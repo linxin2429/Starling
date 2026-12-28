@@ -26,6 +26,7 @@ import (
 
 type responder struct {
 	mqtt.HookBase
+	observe  func(*mqtt.Client, packets.Packet, alink.Request)
 	server   *mqtt.Server
 	at       atomic.Int64
 	received atomic.Int64
@@ -57,6 +58,9 @@ func (h *responder) OnPublished(c *mqtt.Client, p packets.Packet) {
 	req, err := alink.ParseRequest(p.Payload)
 	if err != nil || req.NoReply {
 		return
+	}
+	if h.observe != nil {
+		h.observe(c, p, req)
 	}
 	reply, err := alink.EncodeReply(alink.Reply{ID: req.ID, Code: alink.CodeOK})
 	if err == nil && h.server.Publish(info.ReplyTopic(), reply, false, 1) == nil {

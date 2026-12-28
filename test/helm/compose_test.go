@@ -3,6 +3,8 @@
 package helm_test
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json/v2"
 	"maps"
 	"os"
@@ -12,50 +14,251 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
-func TestComposeMigrationAccess(t *testing.T) {
-	t.Parallel()
-	file, err := filepath.Abs("../../deploy/compose/docker-compose.yaml")
-	require.NoError(t, err)
-	source, err := os.ReadFile(file)
-	require.NoError(t, err)
-	// Compose 2.38 带 --no-env-resolution 时仍要求 env_file 存在。在临时项目目录中放置同名空文件，
-	// 检查不依赖 make env 的产物。
-	project := t.TempDir()
-	for _, name := range regexp.MustCompile(`\./data/secrets/[\w./-]+\.env\b`).FindAllString(string(source), -1) {
-		path := filepath.Join(project, name)
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-		require.NoError(t, os.WriteFile(path, nil, 0o600))
+type (
+	envFile struct {
+		Path string `json:"path"`
 	}
-	// 必须检查 Compose 完成 extends、YAML 合并与 !reset 后的结果。只解析示例，不加载本地口令文件。
-	cmd := exec.CommandContext(t.Context(), "docker", "compose", "--file", file, "--project-directory", project,
-		"--env-file", filepath.Join(filepath.Dir(file), ".env.example"),
-		"--profile", "*", "config", "--no-env-resolution", "--format", "json")
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	require.NoError(t, err, stderr.String())
-
-	type service struct {
+	composeService struct {
+		GracePeriod string `json:"stop_grace_period"`
+		Deploy      struct {
+			Replicas int `json:"replicas"`
+		} `json:"deploy"`
+		Ports []struct {
+			IP string `json:"host_ip"`
+		} `json:"ports"`
+		Networks  map[string]struct{} `json:"networks"`
+		EnvFiles  []envFile           `json:"env_file"`
+		DependsOn map[string]struct {
+			Condition string `json:"condition"`
+		} `json:"depends_on"`
 		Command     []string          `json:"command"`
 		Environment map[string]string `json:"environment"`
 		Secrets     []struct {
 			Source string `json:"source"`
 		} `json:"secrets"`
+		Volumes []struct {
+			Source   string `json:"source"`
+			Target   string `json:"target"`
+			ReadOnly bool   `json:"read_only"`
+		} `json:"volumes"`
 	}
-	var cfg struct {
-		Services map[string]service `json:"services"`
+)
+
+type composeConfig struct {
+	Networks map[string]struct {
+		Internal bool `json:"internal"`
+	} `json:"networks"`
+	Services map[string]composeService `json:"services"`
+}
+
+// composeEnvFile 匹配两份编排中 env_file 引用的生成文件。
+var composeEnvFile = regexp.MustCompile(`(?:\./data/secrets|\.\./\.\./tmp/load)/[\w./-]+\.env\b`)
+
+func renderCompose(t *testing.T, overrides ...string) composeConfig {
+	t.Helper()
+	return renderComposeFiles(t, []string{"--profile", "*"}, overrides...)
+}
+
+func renderComposeFiles(t *testing.T, profiles []string, overrides ...string) composeConfig {
+	t.Helper()
+	// Compose 2.38 带 --no-env-resolution 时仍要求 env_file 存在。把编排复制到同层级的临时目录并放置空文件，
+	// 检查不依赖 make env 和压测环境的产物。
+	root := t.TempDir()
+	project := filepath.Join(root, "deploy", "compose")
+	configs, err := filepath.Abs("../../configs")
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(project, 0o700))
+	require.NoError(t, os.Symlink(configs, filepath.Join(root, "configs")))
+	for _, name := range []string{".env.example", "docker-compose.yaml", "docker-compose.load.yaml"} {
+		source, err := os.ReadFile("../../deploy/compose/" + name)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(project, name), source, 0o600))
+		for _, ref := range composeEnvFile.FindAllString(string(source), -1) {
+			path := filepath.Join(project, ref)
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			require.NoError(t, os.WriteFile(path, nil, 0o600))
+		}
 	}
+	// 必须检查 Compose 完成 extends、YAML 合并与 !reset 后的结果。只解析示例，不加载本地口令文件。
+	args := append([]string{"compose", "--env-file", ".env.example", "-f", "docker-compose.yaml"}, profiles...)
+	args = append(args, "config", "--no-env-resolution", "--format", "json")
+	cmd := exec.CommandContext(t.Context(), "docker", args...)
+	cmd.Dir = project
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "TMPDIR=" + os.Getenv("TMPDIR")}, overrides...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	require.NoError(t, err, stderr.String())
+
+	var cfg composeConfig
 	require.NoError(t, json.Unmarshal(out, &cfg))
-	names := func(s service) []string {
+	return cfg
+}
+
+// TestComposeClusterConfig 只读取叠加配置，绝不启动容器或向服务发起请求。
+func TestComposeClusterConfig(t *testing.T) {
+	t.Parallel()
+	cfg := renderComposeFiles(t, []string{"-f", "docker-compose.load.yaml", "--profile", "infra", "--profile", "demo", "--profile", "observability"}, "IOT_LOAD_GATEWAY=172.17.0.1")
+	require.Contains(t, cfg.Services["postgres"].Command, "max_connections=800")
+	init := cfg.Services["nats-init"]
+	require.Equal(t, []string{"nats", "init", "--replicas=3"}, init.Command)
+	require.Equal(t, "171798691840", init.Environment["IOT_IOTCTL_STREAM_BUDGET_BYTES"])
+	eval := cfg.Services["rule-eval"].Environment
+	require.Equal(t, "4", eval["IOT_RULE_WORKFLOW__ARCHIVE_RPC_PER_SECOND"])
+	require.Equal(t, "549755813888", eval["IOT_RULE_WORKFLOW__ARCHIVE_RESERVED_BYTES"])
+	require.NotContains(t, cfg.Services["rule-sink-default"].Environment, "IOT_RULE_WORKFLOW__ARCHIVE_RESERVED_BYTES")
+	require.Equal(t, "262144", init.Environment["IOT_IOTCTL_P3__BLOCK_SIZE"])
+	for _, node := range []string{"nats", "nats-2", "nats-3"} {
+		require.Equal(t, "service_healthy", init.DependsOn[node].Condition, node)
+		mounts := cfg.Services[node].Volumes
+		require.True(t, slices.ContainsFunc(cfg.Services[node].EnvFiles, func(item envFile) bool {
+			return strings.HasSuffix(item.Path, "/p3/nats.env")
+		}))
+		found := false
+		for _, mount := range mounts {
+			if mount.Target == "/etc/nats/nats-server.conf" {
+				require.True(t, mount.ReadOnly)
+				require.True(t, strings.HasSuffix(mount.Source, "/p3/nats-load.conf"))
+				found = true
+			}
+		}
+		require.True(t, found, node)
+	}
+	for _, name := range append(rolloutWorkloads(), "script-r0") {
+		require.Equal(t, 2, cfg.Services[name].Deploy.Replicas, name)
+		require.Empty(t, cfg.Services[name].Ports, name)
+	}
+	for name, slot := range map[string]string{"processor": "0", "processor-2": "1", "data-writer": ""} {
+		env := cfg.Services[name].Environment
+		prefix := "IOT_PROCESSOR_INGEST__"
+		if name == "data-writer" {
+			prefix = "IOT_DATA_WRITER__INGEST__"
+			require.Equal(t, init.Environment["IOT_IOTCTL_NATS__SERVERS"], env[prefix+"PLAN_MAINTAINER_NATS__SERVERS"])
+		} else {
+			require.Equal(t, slot, env[prefix+"VERIFY_SLOT"])
+			secret := "nats_" + strings.ReplaceAll(name, "-", "_") + "_password"
+			require.Equal(t, "/run/secrets/"+secret, env["IOT_PROCESSOR_NATS__PASSWORD_FILE"])
+			for _, item := range cfg.Services[name].Secrets {
+				if strings.HasPrefix(item.Source, "nats_") {
+					require.Equal(t, secret, item.Source)
+				}
+			}
+		}
+		require.Equal(t, "3", env[prefix+"REPLICAS"])
+		require.Equal(t, init.Environment["IOT_IOTCTL_P3__BLOCK_SIZE"], env[prefix+"BLOCK_SIZE"])
+		require.Equal(t, init.Environment["IOT_IOTCTL_P3__SOURCE_EPOCH_FILE"], env[prefix+"SOURCE_EPOCH_FILE"])
+		require.Equal(t, init.Environment["IOT_IOTCTL_P3__BASELINE_PATH"], env[prefix+"BASELINE_PATH"])
+	}
+	checkComposeIsolation(t, cfg)
+	checkComposeShutdown(t, cfg)
+	checkRecoveryIsolation(t, cfg)
+}
+
+// Compose 的停止宽限须覆盖所有业务单元，叠加配置中的新副本也要逐个核对。
+func checkComposeShutdown(t *testing.T, cfg composeConfig) {
+	t.Helper()
+	for name := range cfg.Services {
+		if !slices.Equal(cfg.Services[name].Command, []string{"serve"}) || name == "obsdemo" {
+			continue
+		}
+		want := 45 * time.Second
+		switch {
+		case name == "alarm" || name == "data-api":
+			want = 150 * time.Second
+		case name == "data-writer" || strings.HasPrefix(name, "rule-") || strings.HasPrefix(name, "script-r"):
+			want = 60 * time.Second
+		case name == "apigw" || name == "command" || name == "push":
+			want = 50 * time.Second
+		case strings.HasPrefix(name, "connector-"):
+			want = 180 * time.Second
+		}
+		got, err := time.ParseDuration(cfg.Services[name].GracePeriod)
+		require.NoError(t, err, name)
+		require.Equal(t, want, got, name)
+	}
+}
+
+func checkComposeIsolation(t *testing.T, cfg composeConfig) {
+	t.Helper()
+	for name, network := range map[string]string{"rule-sink-default": "rule-outbound", "notify-egress": "notify-outbound", "script-r0": "rule-script"} {
+		require.True(t, cfg.Networks[network].Internal)
+		require.Equal(t, []string{network}, slices.Collect(maps.Keys(cfg.Services[name].Networks)), name)
+		require.Empty(t, cfg.Services[name].Ports)
+	}
+	for _, role := range []string{"local-ingress", "rule-eval", "notify-api", "alarm"} {
+		for _, port := range cfg.Services[role].Ports {
+			require.Equal(t, "127.0.0.1", port.IP)
+		}
+	}
+}
+
+// 两个 connector 节点在 Compose 中独立声明，Helm 则用同一个副本模板。
+func composeWorkloads() []string {
+	return append(slices.DeleteFunc(workloads(), func(s string) bool {
+		return s == "connector"
+	}), "connector-1", "connector-2")
+}
+
+func TestComposeTenantRollout(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for _, tc := range []struct {
+		name, internal, external string
+	}{
+		{"example", "*", "019ba570-0000-7000-8000-000000000001"},
+		{"internal", tenant, ""},
+		{"disabled", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var overrides []string
+			if tc.name != "example" {
+				overrides = []string{
+					"IOT_P3_ROLLOUT_INTERNAL=" + tc.internal, "IOT_P3_ROLLOUT_EXTERNAL=" + tc.external,
+					"IOT_P3_RULE_CONFIG=" + filepath.Join(root, "rule.yaml"),
+					"IOT_P3_COMMAND_CONFIG=" + filepath.Join(root, "command.yaml"),
+				}
+			}
+			cfg := renderCompose(t, overrides...)
+			for _, name := range rolloutWorkloads() {
+				checkTenantRollout(t, name, cfg.Services[name].Environment, tc.internal, tc.external)
+			}
+			for _, name := range []string{"rule-eval", "rule-migrate", "command", "command-migrate"} {
+				path := cfg.Services[name].Volumes[0]
+				require.True(t, path.ReadOnly)
+				if tc.name == "example" || strings.HasSuffix(name, "-migrate") {
+					require.NotEqual(t, root, filepath.Dir(path.Source))
+				} else {
+					require.Equal(t, filepath.Join(root, serviceName(name)+".yaml"), path.Source)
+				}
+			}
+		})
+	}
+}
+
+func TestComposeMigrationAccess(t *testing.T) {
+	t.Parallel()
+	cfg := renderCompose(t)
+	checkComposeIsolation(t, cfg)
+	checkComposeShutdown(t, cfg)
+	checkRecoveryIsolation(t, cfg)
+	names := func(s composeService) []string {
 		result := make([]string, 0, len(s.Secrets))
 		for _, item := range s.Secrets {
 			result = append(result, item.Source)
 		}
 		return result
+	}
+	for _, name := range []string{"alarm", "device", "data-writer", "data-api"} {
+		require.Equal(t, "service_completed_successfully", cfg.Services[name].DependsOn["s3-init"].Condition, name)
+	}
+	for _, name := range []string{"command", "processor", "apigw"} {
+		require.Equal(t, "service_completed_successfully", cfg.Services[name].DependsOn["p3-consumers-ready"].Condition, name)
 	}
 	for _, name := range migrationServices() {
 		m := cfg.Services[name+"-migrate"]
@@ -67,11 +270,21 @@ func TestComposeMigrationAccess(t *testing.T) {
 			prefix + "MIGRATE__PASSWORD_FILE":      "/run/secrets/pg_migrator_password",
 		}, m.Environment)
 	}
+	for _, name := range []string{"scheduler", "rule", "alarm", "notify"} {
+		job := cfg.Services[name+"-partitions"]
+		require.Equal(t, []string{"migrate", "partitions"}, job.Command)
+		require.ElementsMatch(t, names(cfg.Services[name+"-migrate"]), names(job))
+		require.Equal(t, cfg.Services[name+"-migrate"].Environment, job.Environment)
+	}
+	for name, want := range map[string][]string{
+		"notify-egress":     {"principal_notifyegressdev1_key"},
+		"rule-sink-default": {"pg_rule_sink_default_password", "nats_rule_sink_default_password", "principal_rulesinkdev1_key"},
+		"script-r0":         {"principal_scriptr0dev1_key", "principal_ruledev1_pub"},
+	} {
+		require.ElementsMatch(t, append(want, "dev-secret.sha256"), names(cfg.Services[name]), name)
+	}
 	// 只有 IAM 与 command 的常驻进程需要迁移连接维护分区。检查展开后的每个副本和独立单元。
-	for _, name := range append(workloads(), "connector-1", "connector-2") {
-		if name == "connector" {
-			continue // Compose 单列两个节点
-		}
+	for _, name := range composeWorkloads() {
 		s, ok := cfg.Services[name]
 		require.True(t, ok, "缺少 %s", name)
 		var migrationEnv []string
@@ -102,7 +315,7 @@ func TestComposeMigrationAccess(t *testing.T) {
 		require.Equal(t, workload, s.Environment["IOT_DATA_CACHE__USERNAME"])
 		require.Equal(t, "iot_"+role.user, s.Environment["IOT_DATA_TDENGINE__USER"])
 		require.Equal(t, role.endpoint, s.Environment["IOT_DATA_TDENGINE__ENDPOINTS"])
-		mounts := []string{"dev-secret.sha256", "pg_app_password", "principal_datadev1_key"}
+		mounts := []string{"dev-secret.sha256", "s3_data_" + role.unit + "_secret_key", "principal_datadev1_key"}
 		for section, secret := range map[string]string{
 			"NATS":     "nats_data_" + role.unit + "_password",
 			"CACHE":    "valkey_data_" + role.unit + "_password",
@@ -112,7 +325,9 @@ func TestComposeMigrationAccess(t *testing.T) {
 			mounts = append(mounts, secret)
 		}
 		if role.unit == "api" {
-			mounts = append(mounts, "principal_apigwdev1_pub", "pg_platform_password", "data_pagination_key")
+			mounts = append(mounts, "principal_apigwdev1_pub", "principal_ruledev1_pub", "pg_app_password", "pg_platform_password", "data_pagination_key")
+		} else {
+			mounts = append(mounts, "ingest_source_epoch", "latest_proof_epoch", "nats_ingest_plan_maintainer_password", "pg_data_writer_password")
 		}
 		require.ElementsMatch(t, mounts, names(s), workload)
 	}
@@ -141,4 +356,118 @@ func TestComposeMigrationAccess(t *testing.T) {
 		}
 		require.True(t, maps.Equal(want, s.Environment), "%s 的环境变量与预期不符", job)
 	}
+}
+
+// TestComposeServiceConfig 重建开发编排里的挂载与服务环境，只使用随机材料。
+// 直接加载每个工作负载实际挂载的配置文件，覆盖角色切换和泄漏检查。
+func TestComposeServiceConfig(t *testing.T) {
+	t.Parallel()
+	cfg := renderCompose(t)
+	signing := map[string]string{"jwt": "iamdev1"}
+	for _, service := range cfg.Services {
+		for _, secret := range service.Secrets {
+			if kid, ok := strings.CutPrefix(secret.Source, "principal_"); ok {
+				kid, _, _ = strings.Cut(kid, "_")
+				signing[kid] = kid
+			}
+		}
+	}
+	keys := signingKeys(t, signing)
+	mqtt := mqttFiles(t)
+	for _, name := range composeWorkloads() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			svc := cfg.Services[name]
+			service := serviceName(name)
+			if strings.HasPrefix(name, "connector-") {
+				service = "connector"
+			}
+			dir := t.TempDir()
+			mounts := map[string]string{}
+			for _, secret := range svc.Secrets {
+				item := secret.Source
+				require.True(t, filepath.IsLocal(item))
+				f := filepath.Join(dir, item)
+				require.NoError(t, os.WriteFile(f, composeCredential(t, item, keys, mqtt), 0o600))
+				mounts["/run/secrets/"+item] = f
+			}
+			var config string
+			for _, vol := range svc.Volumes {
+				require.True(t, vol.ReadOnly)
+				switch vol.Target {
+				case "/etc/iot/" + service + ".yaml":
+					config = vol.Source
+					root, err := filepath.Abs("../../configs")
+					require.NoError(t, err)
+					source, err := filepath.EvalSymlinks(filepath.Dir(config))
+					require.NoError(t, err)
+					require.Equal(t, root, source)
+				case "/var/lib/starling":
+					f := filepath.Join(dir, "baseline.json")
+					require.NoError(t, os.WriteFile(f, ingestFiles(t, 4096)["baseline.json"], 0o600))
+					mounts[vol.Target+"/ingest/baseline.json"] = f
+				default:
+					t.Fatalf("工作负载 %s 未声明挂载点 %s", name, vol.Target)
+				}
+			}
+			require.NotEmpty(t, config)
+			if service == "connector" {
+				// MQTT 证书路径直接写在 YAML 中，临时配置仅将绝对挂载路径映射到本次测试目录。
+				data, err := os.ReadFile(config)
+				require.NoError(t, err)
+				config = filepath.Join(dir, "connector.yaml")
+				data = []byte(strings.ReplaceAll(string(data), "/run/secrets/", dir+"/"))
+				require.NoError(t, os.WriteFile(config, data, 0o600))
+			}
+			env := make([]string, 0, len(svc.Environment))
+			for key, value := range svc.Environment {
+				if strings.HasSuffix(key, "_FILE") || strings.HasSuffix(key, "__BASELINE_PATH") {
+					require.Contains(t, mounts, value)
+					value = mounts[value]
+				}
+				env = append(env, key+"="+value)
+			}
+			loaded, err := load(service, config, env)
+			require.NoError(t, err)
+			grace, err := time.ParseDuration(svc.GracePeriod)
+			require.NoError(t, err, name)
+			checkProcessShutdown(t, name, loaded, grace)
+			require.Equal(t, "dev", loaded.Env)
+			require.Equal(t, ":9090", loaded.Admin.Addr)
+		})
+	}
+}
+
+func composeCredential(t *testing.T, name string, keys map[string]string, mqtt map[string][]byte) []byte {
+	t.Helper()
+	switch name {
+	case "mqtt_tls_cert":
+		return mqtt["tls.crt"]
+	case "mqtt_tls_key":
+		return mqtt["tls.key"]
+	case "mqtt_client_ca":
+		return mqtt["ca.crt"]
+	case "iam_jwt_iamdev1":
+		return []byte(keys["IAMDEV1__PRIVATE_KEY"])
+	case "pki_kek_primary":
+		return []byte("1")
+	case "ingest_source_epoch":
+		return []byte(sourceEpoch)
+	case "latest_proof_epoch":
+		return []byte(proofEpoch)
+	}
+	if key, ok := strings.CutPrefix(name, "principal_"); ok {
+		kid, usage, ok := strings.Cut(key, "_")
+		require.True(t, ok)
+		property := strings.ToUpper(kid) + map[string]string{"key": "__PRIVATE_KEY", "pub": "__PUBLIC_KEY"}[usage]
+		require.Contains(t, keys, property)
+		return []byte(keys[property])
+	}
+	if strings.HasSuffix(name, "_kek") {
+		b := make([]byte, 32)
+		_, err := rand.Read(b)
+		require.NoError(t, err)
+		return []byte("1:" + base64.StdEncoding.EncodeToString(b))
+	}
+	return []byte(credential(t, keys, name))
 }

@@ -22,13 +22,16 @@ import (
 
 // Scope 是签发者给出的数据范围快照，部门层级只在 device 展开。
 type Scope struct {
-	DataScope     principal.DataScope
-	DepartmentIDs []string
-	Creator       string
+	DataScope      principal.DataScope
+	DepartmentIDs  []string
+	Creator        string
+	RequireCurrent bool
+	OrgTreeVersion int64
 }
 
 func (s Scope) equal(other Scope) bool {
 	return s.DataScope == other.DataScope && s.Creator == other.Creator &&
+		s.RequireCurrent == other.RequireCurrent && s.OrgTreeVersion == other.OrgTreeVersion &&
 		slices.Equal(s.DepartmentIDs, other.DepartmentIDs)
 }
 
@@ -72,16 +75,17 @@ type Targets interface {
 type Target struct{ DeviceID, ProductID uuid.UUID }
 
 type resolution struct {
-	products map[uuid.UUID]uuid.UUID
-	err      error
+	page TargetPage
+	err  error
 }
 
 type waiting struct {
-	scope    Scope
-	ids      []uuid.UUID
-	done     <-chan struct{}
-	deadline time.Time
-	reply    chan resolution
+	scope     Scope
+	selection Selection
+	ids       []uuid.UUID
+	done      <-chan struct{}
+	deadline  time.Time
+	reply     chan resolution
 }
 
 // Visibility 将同一租户的解析串行化。队列只合并尚未发出的请求。
@@ -110,16 +114,42 @@ func (v *Visibility) Close() {
 
 // Resolve 按请求顺序返回全部设备。任意设备不可见或与指定产品不符都使整批失败。
 func (v *Visibility) Resolve(ctx context.Context, actor Actor, ids []uuid.UUID, product uuid.UUID) ([]Target, error) {
-	if len(ids) == 0 || len(ids) > 1000 || actor.TenantID == uuid.Nil ||
-		actor.Scope.DataScope == principal.ScopeUnspecified {
-		return nil, missingDevices(ids)
+	if !actor.Scope.RequireCurrent {
+		page, err := v.request(ctx, actor, Selection{IDs: ids})
+		if err != nil {
+			return nil, err
+		}
+		return verify(ids, product, page.products())
 	}
-	q := &waiting{scope: actor.Scope, ids: slices.Clone(ids), done: ctx.Done(), reply: make(chan resolution, 1)}
+	info, err := v.Current(ctx, actor, ids, product)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Target, len(info))
+	for i, t := range info {
+		out[i] = t.Target
+	}
+	return out, nil
+}
+
+func (v *Visibility) request(ctx context.Context, actor Actor, sel Selection) (TargetPage, error) {
+	ids := sel.IDs
+	if len(ids) == 0 && !sel.Enumerate || len(ids) > 1000 || actor.TenantID == uuid.Nil ||
+		actor.Scope.DataScope == principal.ScopeUnspecified {
+		if !actor.Scope.RequireCurrent {
+			return TargetPage{}, missingDevices(ids)
+		}
+		return TargetPage{}, biz.ErrDeviceNotFound
+	}
+	q := &waiting{
+		scope: actor.Scope, selection: sel, ids: slices.Clone(ids),
+		done: ctx.Done(), reply: make(chan resolution, 1),
+	}
 	q.deadline, _ = ctx.Deadline()
 	v.mu.Lock()
 	if v.closed {
 		v.mu.Unlock()
-		return nil, biz.ErrUnavailable
+		return TargetPage{}, biz.ErrUnavailable
 	}
 	queue, active := v.queues[actor.TenantID]
 	v.queues[actor.TenantID] = append(queue, q)
@@ -130,12 +160,12 @@ func (v *Visibility) Resolve(ctx context.Context, actor Actor, ids []uuid.UUID, 
 	v.mu.Unlock()
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return TargetPage{}, ctx.Err()
 	case r := <-q.reply:
 		if r.err != nil {
-			return nil, r.err
+			return TargetPage{}, r.err
 		}
-		return verify(ids, product, r.products)
+		return r.page, nil
 	}
 }
 
@@ -191,7 +221,8 @@ func (v *Visibility) take(tenant uuid.UUID) ([]*waiting, []uuid.UUID) {
 			continue
 		default:
 		}
-		if len(batch) > 0 && !q.scope.equal(batch[0].scope) {
+		if len(batch) > 0 && (!q.scope.equal(batch[0].scope) || q.selection.Enumerate || batch[0].selection.Enumerate ||
+			q.selection.Connectivity != batch[0].selection.Connectivity) {
 			break
 		}
 		before := len(ids)
@@ -232,24 +263,26 @@ func (v *Visibility) retryable(batch []*waiting, delay time.Duration) bool {
 }
 
 func (v *Visibility) lookup(ctx context.Context, a Actor, ids []uuid.UUID, batch []*waiting) (
-	map[uuid.UUID]uuid.UUID, error,
+	TargetPage, error,
 ) {
 	ctx, cancel := context.WithTimeout(ctx, v.timeout)
 	defer cancel()
-	products, err := v.source.Lookup(ctx, a, ids)
+	sel := batch[0].selection
+	sel.IDs = ids
+	products, err := v.resolve(ctx, a, sel)
 	if !errors.Is(err, biz.ErrRateLimited) {
 		return products, err
 	}
 	delay := time.Duration(50+rand.IntN(101)) * time.Millisecond //nolint:gosec // 仅用于限流重试抖动。
 	if deadline, ok := ctx.Deadline(); ok && v.clock.Until(deadline) <= delay || !v.retryable(batch, delay) {
-		return nil, err
+		return TargetPage{}, err
 	}
 	timer := v.clock.NewTimer(delay)
 	defer timer.Stop()
 	select {
 	case <-timer.C():
-		return v.source.Lookup(ctx, a, ids)
+		return v.resolve(ctx, a, sel)
 	case <-ctx.Done():
-		return nil, err
+		return TargetPage{}, err
 	}
 }

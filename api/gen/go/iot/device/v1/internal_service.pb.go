@@ -12,6 +12,7 @@ import (
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -400,9 +401,15 @@ type ResolveDeviceTargetsRequest struct {
 	// 每页条数，0～1000，0 取 1000。
 	PageSize int32 `protobuf:"varint,6,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
 	// 上一页响应中的 next_page_token；令牌绑定租户、目标与范围快照，不一致时返回 INVALID_ARGUMENT。
-	PageToken     string `protobuf:"bytes,7,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	PageToken string `protobuf:"bytes,7,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// 按当前组织树复核。需要展开下级部门时绕过展开缓存，并强制核对预期版本。
+	RequireCurrentScope bool `protobuf:"varint,9,opt,name=require_current_scope,json=requireCurrentScope,proto3" json:"require_current_scope,omitempty"`
+	// 组织树预期版本。强复核且涉及下级部门时必须是正数，不符返回 DEVICE_ORG_TREE_CHANGED。
+	ExpectedOrgTreeVersion int64 `protobuf:"varint,10,opt,name=expected_org_tree_version,json=expectedOrgTreeVersion,proto3" json:"expected_org_tree_version,omitempty"`
+	// 仅 data 使用明确设备 ID 列表且开启强复核时可请求同一快照的状态。
+	IncludeConnectivity bool `protobuf:"varint,11,opt,name=include_connectivity,json=includeConnectivity,proto3" json:"include_connectivity,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *ResolveDeviceTargetsRequest) Reset() {
@@ -506,6 +513,27 @@ func (x *ResolveDeviceTargetsRequest) GetPageToken() string {
 	return ""
 }
 
+func (x *ResolveDeviceTargetsRequest) GetRequireCurrentScope() bool {
+	if x != nil {
+		return x.RequireCurrentScope
+	}
+	return false
+}
+
+func (x *ResolveDeviceTargetsRequest) GetExpectedOrgTreeVersion() int64 {
+	if x != nil {
+		return x.ExpectedOrgTreeVersion
+	}
+	return 0
+}
+
+func (x *ResolveDeviceTargetsRequest) GetIncludeConnectivity() bool {
+	if x != nil {
+		return x.IncludeConnectivity
+	}
+	return false
+}
+
 type isResolveDeviceTargetsRequest_Target interface {
 	isResolveDeviceTargetsRequest_Target()
 }
@@ -548,7 +576,13 @@ type DeviceTarget struct {
 	ProductId string `protobuf:"bytes,2,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"`
 	// 设备名称（deviceName，产品内唯一），供 command 组装下行 Topic、查会话（pkg/session 以 {productKey}.{deviceName}
 	// 为键）与展示；与 device_id 同一快照读出。
-	DeviceName    string `protobuf:"bytes,3,opt,name=device_name,json=deviceName,proto3" json:"device_name,omitempty"`
+	DeviceName string `protobuf:"bytes,3,opt,name=device_name,json=deviceName,proto3" json:"device_name,omitempty"`
+	// 与身份来自同一快照的禁用标志，旧端未返回时不可推断为启用。
+	Disabled *bool `protobuf:"varint,4,opt,name=disabled,proto3,oneof" json:"disabled,omitempty"`
+	// 与身份来自同一快照的设备创建时间。
+	CreateTime *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
+	// 按需提供。对象存在且状态未指定、epoch=0、无变化时刻表示已确认无连接记录。字段缺席表示未知。
+	Connectivity  *DeviceConnectivity `protobuf:"bytes,6,opt,name=connectivity,proto3" json:"connectivity,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -602,6 +636,27 @@ func (x *DeviceTarget) GetDeviceName() string {
 		return x.DeviceName
 	}
 	return ""
+}
+
+func (x *DeviceTarget) GetDisabled() bool {
+	if x != nil && x.Disabled != nil {
+		return *x.Disabled
+	}
+	return false
+}
+
+func (x *DeviceTarget) GetCreateTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreateTime
+	}
+	return nil
+}
+
+func (x *DeviceTarget) GetConnectivity() *DeviceConnectivity {
+	if x != nil {
+		return x.Connectivity
+	}
+	return nil
 }
 
 // ResolveDeviceTargetsResponse 解析设备集合的响应。
@@ -809,7 +864,7 @@ var File_iot_device_v1_internal_service_proto protoreflect.FileDescriptor
 
 const file_iot_device_v1_internal_service_proto_rawDesc = "" +
 	"\n" +
-	"$iot/device/v1/internal_service.proto\x12\riot.device.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x19google/api/resource.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x19iot/device/v1/types.proto\"t\n" +
+	"$iot/device/v1/internal_service.proto\x12\riot.device.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x19google/api/resource.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x1eiot/device/v1/rule_scope.proto\x1a\x19iot/device/v1/types.proto\"t\n" +
 	"\x1aCountProductDevicesRequest\x12)\n" +
 	"\ttenant_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12+\n" +
 	"\n" +
@@ -836,7 +891,7 @@ const file_iot_device_v1_internal_service_proto_rawDesc = "" +
 	"\x0eDeviceNameList\x12?\n" +
 	"\vproduct_key\x18\x01 \x01(\tB\x1e\xe2A\x01\x02\xbaH\x17r\x152\x13^[A-Za-z0-9]{8,32}$R\n" +
 	"productKey\x12Q\n" +
-	"\fdevice_names\x18\x02 \x03(\tB.\xe2A\x01\x02\xbaH'\x92\x01$\b\x01\x10\xe8\a\x18\x01\"\x1br\x192\x17^[A-Za-z0-9_@:-]{4,64}$R\vdeviceNames\"\xe9\x03\n" +
+	"\fdevice_names\x18\x02 \x03(\tB.\xe2A\x01\x02\xbaH'\x92\x01$\b\x01\x10\xe8\a\x18\x01\"\x1br\x192\x17^[A-Za-z0-9_@:-]{4,64}$R\vdeviceNames\"\xa4\x05\n" +
 	"\x1bResolveDeviceTargetsRequest\x12)\n" +
 	"\ttenant_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12$\n" +
 	"\x06filter\x18\x02 \x01(\tB\n" +
@@ -850,14 +905,23 @@ const file_iot_device_v1_internal_service_proto_rawDesc = "" +
 	"\xe2A\x01\x02\xbaH\x03\xc8\x01\x01R\x05scope\x12+\n" +
 	"\tpage_size\x18\x06 \x01(\x05B\x0e\xe2A\x01\x01\xbaH\a\x1a\x05\x18\xe8\a(\x00R\bpageSize\x12#\n" +
 	"\n" +
-	"page_token\x18\a \x01(\tB\x04\xe2A\x01\x01R\tpageTokenB\x0f\n" +
-	"\x06target\x12\x05\xbaH\x02\b\x01\"k\n" +
+	"page_token\x18\a \x01(\tB\x04\xe2A\x01\x01R\tpageToken\x128\n" +
+	"\x15require_current_scope\x18\t \x01(\bB\x04\xe2A\x01\x01R\x13requireCurrentScope\x12F\n" +
+	"\x19expected_org_tree_version\x18\n" +
+	" \x01(\x03B\v\xe2A\x01\x01\xbaH\x04\"\x02(\x00R\x16expectedOrgTreeVersion\x127\n" +
+	"\x14include_connectivity\x18\v \x01(\bB\x04\xe2A\x01\x01R\x13includeConnectivityB\x0f\n" +
+	"\x06target\x12\x05\xbaH\x02\b\x01\"\x9d\x02\n" +
 	"\fDeviceTarget\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12\x1d\n" +
 	"\n" +
 	"product_id\x18\x02 \x01(\tR\tproductId\x12\x1f\n" +
 	"\vdevice_name\x18\x03 \x01(\tR\n" +
-	"deviceName\"\xa4\x01\n" +
+	"deviceName\x12\x1f\n" +
+	"\bdisabled\x18\x04 \x01(\bH\x00R\bdisabled\x88\x01\x01\x12;\n" +
+	"\vcreate_time\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"createTime\x12E\n" +
+	"\fconnectivity\x18\x06 \x01(\v2!.iot.device.v1.DeviceConnectivityR\fconnectivityB\v\n" +
+	"\t_disabled\"\xa4\x01\n" +
 	"\x1cResolveDeviceTargetsResponse\x125\n" +
 	"\atargets\x18\x01 \x03(\v2\x1b.iot.device.v1.DeviceTargetR\atargets\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\x12%\n" +
@@ -874,7 +938,7 @@ const file_iot_device_v1_internal_service_proto_rawDesc = "" +
 	"\n" +
 	"product_id\x18\x01 \x01(\tR\tproductId\x12\x1b\n" +
 	"\tdevice_id\x18\x02 \x01(\tR\bdeviceId\x12\x1a\n" +
-	"\bdisabled\x18\x03 \x01(\bR\bdisabled2\xfc\x04\n" +
+	"\bdisabled\x18\x03 \x01(\bR\bdisabled2\xae\t\n" +
 	"\x0fInternalService\x12\x93\x01\n" +
 	"\x13CountProductDevices\x12).iot.device.v1.CountProductDevicesRequest\x1a*.iot.device.v1.CountProductDevicesResponse\"%\xc2\xf3\x18!\n" +
 	"\x1adevice:productDevice:count\"\x01\x03(\x01\x12\x99\x01\n" +
@@ -883,7 +947,15 @@ const file_iot_device_v1_internal_service_proto_rawDesc = "" +
 	"\x14ResolveDeviceTargets\x12*.iot.device.v1.ResolveDeviceTargetsRequest\x1a+.iot.device.v1.ResolveDeviceTargetsResponse\"&\xc2\xf3\x18\"\n" +
 	"\x1bdevice:deviceTarget:resolve\"\x01\x03(\x01\x12\x9c\x01\n" +
 	"\x15ResolveDeviceIdentity\x12+.iot.device.v1.ResolveDeviceIdentityRequest\x1a,.iot.device.v1.ResolveDeviceIdentityResponse\"(\xc2\xf3\x18$\n" +
-	"\x1ddevice:deviceIdentity:resolve\"\x01\x03(\x01B\xc1\x01\n" +
+	"\x1ddevice:deviceIdentity:resolve\"\x01\x03(\x01\x12|\n" +
+	"\rListRuleScope\x12#.iot.device.v1.ListRuleScopeRequest\x1a$.iot.device.v1.ListRuleScopeResponse\" \xc2\xf3\x18\x1c\n" +
+	"\x15device:ruleScope:read\"\x01\x03(\x01\x12\x91\x01\n" +
+	"\x14ListRuleScopeChanges\x12*.iot.device.v1.ListRuleScopeChangesRequest\x1a+.iot.device.v1.ListRuleScopeChangesResponse\" \xc2\xf3\x18\x1c\n" +
+	"\x15device:ruleScope:read\"\x01\x03(\x01\x12\x88\x01\n" +
+	"\x11BatchGetRuleScope\x12'.iot.device.v1.BatchGetRuleScopeRequest\x1a(.iot.device.v1.BatchGetRuleScopeResponse\" \xc2\xf3\x18\x1c\n" +
+	"\x15device:ruleScope:read\"\x01\x03(\x01\x12\x92\x01\n" +
+	"\x14ReportSecurityWindow\x12*.iot.device.v1.ReportSecurityWindowRequest\x1a+.iot.device.v1.ReportSecurityWindowResponse\"!\xc2\xf3\x18\x1d\n" +
+	"\x16device:security:report\"\x01\x03(\x01B\xc1\x01\n" +
 	"\x11com.iot.device.v1B\x14InternalServiceProtoP\x01Z@github.com/linxin2429/Starling/api/gen/go/iot/device/v1;devicev1\xa2\x02\x03IDX\xaa\x02\rIot.Device.V1\xca\x02\rIot\\Device\\V1\xe2\x02\x19Iot\\Device\\V1\\GPBMetadata\xea\x02\x0fIot::Device::V1b\x06proto3"
 
 var (
@@ -912,26 +984,46 @@ var file_iot_device_v1_internal_service_proto_goTypes = []any{
 	(*ResolveDeviceIdentityRequest)(nil),    // 9: iot.device.v1.ResolveDeviceIdentityRequest
 	(*ResolveDeviceIdentityResponse)(nil),   // 10: iot.device.v1.ResolveDeviceIdentityResponse
 	(*TargetScope)(nil),                     // 11: iot.device.v1.TargetScope
+	(*timestamppb.Timestamp)(nil),           // 12: google.protobuf.Timestamp
+	(*DeviceConnectivity)(nil),              // 13: iot.device.v1.DeviceConnectivity
+	(*ListRuleScopeRequest)(nil),            // 14: iot.device.v1.ListRuleScopeRequest
+	(*ListRuleScopeChangesRequest)(nil),     // 15: iot.device.v1.ListRuleScopeChangesRequest
+	(*BatchGetRuleScopeRequest)(nil),        // 16: iot.device.v1.BatchGetRuleScopeRequest
+	(*ReportSecurityWindowRequest)(nil),     // 17: iot.device.v1.ReportSecurityWindowRequest
+	(*ListRuleScopeResponse)(nil),           // 18: iot.device.v1.ListRuleScopeResponse
+	(*ListRuleScopeChangesResponse)(nil),    // 19: iot.device.v1.ListRuleScopeChangesResponse
+	(*BatchGetRuleScopeResponse)(nil),       // 20: iot.device.v1.BatchGetRuleScopeResponse
+	(*ReportSecurityWindowResponse)(nil),    // 21: iot.device.v1.ReportSecurityWindowResponse
 }
 var file_iot_device_v1_internal_service_proto_depIdxs = []int32{
 	4,  // 0: iot.device.v1.ResolveDeviceTargetsRequest.device_ids:type_name -> iot.device.v1.DeviceIdList
 	5,  // 1: iot.device.v1.ResolveDeviceTargetsRequest.device_names:type_name -> iot.device.v1.DeviceNameList
 	11, // 2: iot.device.v1.ResolveDeviceTargetsRequest.scope:type_name -> iot.device.v1.TargetScope
-	7,  // 3: iot.device.v1.ResolveDeviceTargetsResponse.targets:type_name -> iot.device.v1.DeviceTarget
-	11, // 4: iot.device.v1.ResolveDeviceIdentityRequest.scope:type_name -> iot.device.v1.TargetScope
-	0,  // 5: iot.device.v1.InternalService.CountProductDevices:input_type -> iot.device.v1.CountProductDevicesRequest
-	2,  // 6: iot.device.v1.InternalService.ResolveDeviceAuthContext:input_type -> iot.device.v1.ResolveDeviceAuthContextRequest
-	6,  // 7: iot.device.v1.InternalService.ResolveDeviceTargets:input_type -> iot.device.v1.ResolveDeviceTargetsRequest
-	9,  // 8: iot.device.v1.InternalService.ResolveDeviceIdentity:input_type -> iot.device.v1.ResolveDeviceIdentityRequest
-	1,  // 9: iot.device.v1.InternalService.CountProductDevices:output_type -> iot.device.v1.CountProductDevicesResponse
-	3,  // 10: iot.device.v1.InternalService.ResolveDeviceAuthContext:output_type -> iot.device.v1.DeviceAuthContext
-	8,  // 11: iot.device.v1.InternalService.ResolveDeviceTargets:output_type -> iot.device.v1.ResolveDeviceTargetsResponse
-	10, // 12: iot.device.v1.InternalService.ResolveDeviceIdentity:output_type -> iot.device.v1.ResolveDeviceIdentityResponse
-	9,  // [9:13] is the sub-list for method output_type
-	5,  // [5:9] is the sub-list for method input_type
-	5,  // [5:5] is the sub-list for extension type_name
-	5,  // [5:5] is the sub-list for extension extendee
-	0,  // [0:5] is the sub-list for field type_name
+	12, // 3: iot.device.v1.DeviceTarget.create_time:type_name -> google.protobuf.Timestamp
+	13, // 4: iot.device.v1.DeviceTarget.connectivity:type_name -> iot.device.v1.DeviceConnectivity
+	7,  // 5: iot.device.v1.ResolveDeviceTargetsResponse.targets:type_name -> iot.device.v1.DeviceTarget
+	11, // 6: iot.device.v1.ResolveDeviceIdentityRequest.scope:type_name -> iot.device.v1.TargetScope
+	0,  // 7: iot.device.v1.InternalService.CountProductDevices:input_type -> iot.device.v1.CountProductDevicesRequest
+	2,  // 8: iot.device.v1.InternalService.ResolveDeviceAuthContext:input_type -> iot.device.v1.ResolveDeviceAuthContextRequest
+	6,  // 9: iot.device.v1.InternalService.ResolveDeviceTargets:input_type -> iot.device.v1.ResolveDeviceTargetsRequest
+	9,  // 10: iot.device.v1.InternalService.ResolveDeviceIdentity:input_type -> iot.device.v1.ResolveDeviceIdentityRequest
+	14, // 11: iot.device.v1.InternalService.ListRuleScope:input_type -> iot.device.v1.ListRuleScopeRequest
+	15, // 12: iot.device.v1.InternalService.ListRuleScopeChanges:input_type -> iot.device.v1.ListRuleScopeChangesRequest
+	16, // 13: iot.device.v1.InternalService.BatchGetRuleScope:input_type -> iot.device.v1.BatchGetRuleScopeRequest
+	17, // 14: iot.device.v1.InternalService.ReportSecurityWindow:input_type -> iot.device.v1.ReportSecurityWindowRequest
+	1,  // 15: iot.device.v1.InternalService.CountProductDevices:output_type -> iot.device.v1.CountProductDevicesResponse
+	3,  // 16: iot.device.v1.InternalService.ResolveDeviceAuthContext:output_type -> iot.device.v1.DeviceAuthContext
+	8,  // 17: iot.device.v1.InternalService.ResolveDeviceTargets:output_type -> iot.device.v1.ResolveDeviceTargetsResponse
+	10, // 18: iot.device.v1.InternalService.ResolveDeviceIdentity:output_type -> iot.device.v1.ResolveDeviceIdentityResponse
+	18, // 19: iot.device.v1.InternalService.ListRuleScope:output_type -> iot.device.v1.ListRuleScopeResponse
+	19, // 20: iot.device.v1.InternalService.ListRuleScopeChanges:output_type -> iot.device.v1.ListRuleScopeChangesResponse
+	20, // 21: iot.device.v1.InternalService.BatchGetRuleScope:output_type -> iot.device.v1.BatchGetRuleScopeResponse
+	21, // 22: iot.device.v1.InternalService.ReportSecurityWindow:output_type -> iot.device.v1.ReportSecurityWindowResponse
+	15, // [15:23] is the sub-list for method output_type
+	7,  // [7:15] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_iot_device_v1_internal_service_proto_init() }
@@ -939,6 +1031,7 @@ func file_iot_device_v1_internal_service_proto_init() {
 	if File_iot_device_v1_internal_service_proto != nil {
 		return
 	}
+	file_iot_device_v1_rule_scope_proto_init()
 	file_iot_device_v1_types_proto_init()
 	file_iot_device_v1_internal_service_proto_msgTypes[6].OneofWrappers = []any{
 		(*ResolveDeviceTargetsRequest_Filter)(nil),
@@ -946,6 +1039,7 @@ func file_iot_device_v1_internal_service_proto_init() {
 		(*ResolveDeviceTargetsRequest_DeviceIds)(nil),
 		(*ResolveDeviceTargetsRequest_DeviceNames)(nil),
 	}
+	file_iot_device_v1_internal_service_proto_msgTypes[7].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

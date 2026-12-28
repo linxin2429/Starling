@@ -134,6 +134,7 @@ func (l *lifecycle) start(ctx context.Context) error {
 		return err
 	}
 	l.launch(ctx, "reaper", l.reaper.Run)
+	l.launch(ctx, "security-windows", l.security.Run)
 	l.launch(ctx, l.in.products.Name(), l.in.products.Run)
 	l.launch(ctx, l.devices.Name(), l.devices.Run)
 	for _, sub := range l.broadcasts {

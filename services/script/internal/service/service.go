@@ -167,6 +167,8 @@ func input(in *scriptv1.ScriptInput, fn biz.Function, field string) (biz.Input, 
 	switch fn {
 	case biz.Decode:
 		return v, nil
+	case biz.RuleTransform:
+		return biz.Input{}, biz.ErrInvalidInput
 	case biz.Encode:
 		raw := jsontext.Value(v.Data)
 		if raw.Kind() != '{' || !raw.IsValid() {
@@ -192,10 +194,17 @@ func (s *Internal) execute(ctx context.Context, b biz.Batch) ([]biz.Result, erro
 	defer span.End()
 	span.SetAttributes(
 		attribute.String("iot.tenant_id", b.Key.TenantID.String()),
-		attribute.String("iot.product_id", b.Key.ProductID.String()),
-		attribute.Int64("script.version", b.Key.Version), attribute.String("script.function", b.Function.String()),
+		attribute.String("script.function", b.Function.String()),
 		attribute.Int("script.inputs", len(b.Inputs)),
 	)
+	if b.Key.IsRule() {
+		span.SetAttributes(attribute.String("iot.rule_id", b.Key.RuleID.String()),
+			attribute.String("rule.version_id", b.Key.VersionID.String()),
+			attribute.String("rule.node_id", b.Key.NodeID))
+	} else {
+		span.SetAttributes(attribute.String("iot.product_id", b.Key.ProductID.String()),
+			attribute.Int64("script.version", b.Key.Version))
+	}
 	out, err := s.exec.Execute(ctx, b)
 	failures := 0
 	if err != nil {

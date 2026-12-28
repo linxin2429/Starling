@@ -52,3 +52,19 @@ curl --fail --silent --show-error http://127.0.0.1:19106/readyz
 | [`IotSchedulerOutboxQuarantined`](iot-scheduler-outbox-quarantined.md) | warning | scheduler 的 outbox 存在隔离记录 |
 
 [服务设计](../../../design/scheduler.md) · [SLO](../../../../deploy/observability/slo/scheduler.yaml) · [规则](../../../../deploy/observability/prometheus/rules/scheduler.rules.yaml)
+
+## P3 交接与告警
+
+发布、隔离、审批和恢复顺序见 [P3 升级与恢复](../../p3-upgrade.md)。规则源文件见 [scheduler.rules.yaml](../../../../deploy/observability/prometheus/rules/scheduler.rules.yaml)。预算按 [Sloth 规格](../../../../deploy/observability/slo/scheduler.yaml) 分别结算。
+
+| 告警 | 级别 | 路由 | 现象 |
+|---|---|---|---|
+| [IotSchedulerCronStalled](iot-scheduler-cron-stalled.md) | critical | 平台值班 | 周期计划的决定或发布停滞 |
+| [IotSchedulerCronBlocked](iot-scheduler-cron-blocked.md) | critical | 平台值班 | 存在不能继续求值的周期定义 |
+| [IotSchedulerCronTruncated](iot-scheduler-cron-truncated.md) | warning | 平台值班 | 周期对账查询超过可读历史 |
+| [IotSchedulerCronInspectionFailed](iot-scheduler-cron-inspection-failed.md) | warning | 平台值班 | 周期巡检未完成 |
+| [IotSchedulerCronOrphan](iot-scheduler-cron-orphan.md) | critical | 平台值班 | 周期巡检发现孤儿或配额不一致 |
+| [IotSchedulerCronPartitionLow](iot-scheduler-cron-partition-low.md) | warning | 平台值班 | 周期发生记录的未来分区不足 |
+| [IotSchedulerClockSkew](iot-scheduler-clock-skew.md) | critical | 平台值班 | 调度副本时钟偏差超过分片保护线 |
+| [IotSchedulerCronLatencyBudgetBurn](iot-scheduler-cron-latency-budget-burn.md) | critical / warning | 平台值班 | 周期管理接口在 500 毫秒内响应的错误预算消耗过快 |
+| [IotSchedulerCronFireDelayHigh](iot-scheduler-cron-fire-delay-high.md) | critical / warning | 平台值班 | 周期到期在 1 秒内取得发布确认的错误预算消耗过快 |

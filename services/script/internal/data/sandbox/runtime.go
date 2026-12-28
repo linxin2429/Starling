@@ -64,8 +64,8 @@ const entriesSource = `[
 
 // programs 是各运行时共用的固定内容。removed 是白名单之外的全局名称，只由 goja 的版本决定。
 type programs struct {
-	init, entries *goja.Program
-	removed       []string
+	init, entries, ruleEntry *goja.Program
+	removed                  []string
 }
 
 func newPrograms() (*programs, error) {
@@ -82,6 +82,10 @@ func newPrograms() (*programs, error) {
 		return nil, err
 	}
 	if p.entries, err = compile("entries.js", entriesSource); err != nil {
+		return nil, err
+	}
+	const entry = `typeof transform === "function" ? transform : undefined`
+	if p.ruleEntry, err = compile("transform.js", entry); err != nil {
 		return nil, err
 	}
 	return p, nil
@@ -133,6 +137,9 @@ func (p *programs) create(clk clock.Clock) (*runtime, error) {
 }
 
 func (r *runtime) run(p *programs, script *goja.Program, fn biz.Function, in biz.Input) biz.Result {
+	if fn == biz.RuleTransform {
+		return r.runRule(p, script, in)
+	}
 	if _, err := r.vm.RunProgram(script); err != nil {
 		return r.exception(err)
 	}
@@ -160,10 +167,32 @@ func (r *runtime) run(p *programs, script *goja.Program, fn biz.Function, in biz
 	return res
 }
 
+// 规则转换可在首次结果提交前重算。必须在租户顶层代码执行前移除时钟和随机入口。
+func (r *runtime) runRule(p *programs, script *goja.Program, in biz.Input) biz.Result {
+	if err := r.vm.GlobalObject().Delete("Date"); err != nil {
+		return invalid()
+	}
+	if err := r.vm.Get("Math").ToObject(r.vm).Delete("random"); err != nil {
+		return invalid()
+	}
+	if _, err := r.vm.RunProgram(script); err != nil {
+		return r.exception(err)
+	}
+	value, err := r.vm.RunProgram(p.ruleEntry)
+	if err != nil {
+		return r.exception(err)
+	}
+	entry, ok := goja.AssertFunction(value)
+	if !ok {
+		return biz.Result{Status: biz.CompileFailed, Message: "未定义所需的入口函数"}
+	}
+	return r.call(entry, biz.RuleTransform, in)
+}
+
 func (r *runtime) call(entry goja.Callable, fn biz.Function, in biz.Input) biz.Result {
 	var value goja.Value
 	var err error
-	if fn == biz.Encode {
+	if fn == biz.Encode || fn == biz.RuleTransform {
 		value, err = r.parse(goja.Undefined(), r.vm.ToValue(string(in.Data)))
 		if err != nil {
 			return r.exception(err)

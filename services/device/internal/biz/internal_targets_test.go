@@ -452,3 +452,58 @@ func TestTargetsLists(t *testing.T) {
 		assert.Equal(t, errorx.ReasonInvalidArgument, reasonOf(err), "键集目标不接受下标")
 	})
 }
+
+// TestCurrentTargetScope 校验强展开绕过普通缓存，版本不匹配时既不占查询名额也不读设备。
+func TestCurrentTargetScope(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		expected, actual int64
+		empty            bool
+		rpcErr           error
+		reason           string
+	}{
+		{"match", 3, 3, false, nil, ""},
+		{"none", 3, 3, true, nil, ""},
+		{"missing", 0, 3, false, nil, errorx.ReasonInvalidArgument},
+		{"changed", 2, 3, false, nil, biz.ErrOrgTreeChanged.Reason()},
+		{"rollback", 3, 1, false, nil, biz.ErrOrgTreeChanged.Reason()},
+		{"iam", 3, 0, false, biz.ErrUnavailable, errorx.ReasonUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newTargetsEnv(t)
+			e.deps.Scope = nil
+			direct := mock.NewMockCurrentDepartments(gomock.NewController(t))
+			e.deps.Current = direct
+			uc := biz.NewInternalTargetsUsecase(e.deps)
+			d := targetAt(1)
+			in := biz.TargetsInput{
+				TenantID: testTenant, Scope: biz.ScopeSnapshot{DataScope: principal.ScopeOrgAndBelow},
+				Kind: biz.TargetDeviceIDs, RequireCurrentScope: true, ExpectedOrgTreeVersion: tc.expected,
+				IncludeConnectivity: true, DeviceIDs: []uuid.UUID{d.DeviceID}, PageSize: 50,
+			}
+			expanded := authz.ScopeFilter{TenantID: testTenant.String()}
+			if !tc.empty {
+				in.Scope.DepartmentIDs = []string{testProduct.String()}
+				expanded.OrgIDs = []string{testProduct.String(), d.DeviceID.String()}
+				if tc.expected > 0 {
+					direct.EXPECT().ExpandDepartments(gomock.Any(), testTenant.String(), in.Scope.DepartmentIDs).
+						Return(expanded.OrgIDs, tc.actual, tc.rpcErr)
+				}
+			}
+			if tc.reason == "" {
+				e.targets.EXPECT().ConnectedTargets(gomock.Any(), testTenant, in.DeviceIDs, expanded).Return(nil, nil)
+			}
+			page, err := uc.Resolve(t.Context(), in)
+			if tc.reason != "" {
+				require.Equal(t, tc.reason, errorx.ReasonOf(err))
+				require.Empty(t, e.txCalls)
+				require.Empty(t, e.query.ops)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, 1, page.Excluded)
+				require.Equal(t, []string{"snapshot"}, e.txCalls)
+			}
+		})
+	}
+}

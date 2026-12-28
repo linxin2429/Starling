@@ -35,7 +35,8 @@ func newGroupSvcEnv(t *testing.T) *groupSvcEnv {
 		groups: mock.NewMockGroupRepo(ctrl), usage: mock.NewMockGroupUsageRepo(ctrl), auditor: mock.NewMockAuditor(ctrl),
 	}
 	uc := biz.NewGroupUsecase(biz.GroupDeps{
-		Tx: directTx{}, Auditor: e.auditor, IDs: &seqIDs{}, Groups: e.groups, Usage: e.usage, Scope: passScope{},
+		Journal: &scopeRecorder{},
+		Tx:      directTx{}, Auditor: e.auditor, IDs: &seqIDs{}, Groups: e.groups, Usage: e.usage, Scope: passScope{},
 		BatchLimiter: noLimit{}, Metrics: nopMetrics{},
 		Quota: biz.GroupQuota{GroupsPerTenant: 10, DevicesPerStaticGroup: 100},
 	})

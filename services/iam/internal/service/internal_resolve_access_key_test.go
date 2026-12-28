@@ -125,7 +125,7 @@ func TestInternalResolveAccessKey(t *testing.T) {
 		ID: keyID, TenantID: userTestTenant, AppID: appID, AccessKeyID: ak, SecretCipher: []byte("c"),
 	}, nil)
 	apps.EXPECT().GetApp(gomock.Any(), userTestTenant, appID, biz.LockNone).Return(&biz.App{
-		ID: appID, TenantID: userTestTenant, DisplayName: "订单同步", State: biz.AppStateActive, OwnerUserID: ownerID,
+		ID: appID, TenantID: userTestTenant, DisplayName: "订单同步", State: biz.AppStateActive, OwnerUserID: ownerID, Revision: 9,
 	}, nil)
 	roles.EXPECT().SubjectRoles(gomock.Any(), userTestTenant, biz.SubjectApp, appID).
 		Return([]*biz.Role{{ID: uuid.New(), Code: "ops", DataScope: biz.DataScopeAll}}, nil)
@@ -136,6 +136,7 @@ func TestInternalResolveAccessKey(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, proto.Equal(&iamv1.ResolveAccessKeyResponse{
 		TenantId: userTestTenant.String(), AppId: appID.String(), AppDisplayName: "订单同步",
+		AccessKeyRef: keyID.String(), AppRevision: 9,
 		SecretAccessKey: "sk-plain", RoleCodes: []string{"ops"}, Scopes: []string{"*"},
 		DataScope: iamv1.DataScope_DATA_SCOPE_ALL,
 	}, resp), "%v", resp)

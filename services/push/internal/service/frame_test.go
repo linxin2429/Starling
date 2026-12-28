@@ -21,6 +21,7 @@ const (
 	withUnknown = "{\"subscriptionId\":\"detail\",\"devices\":[\"" + knownDevice + "\"]," +
 		"\"types\":[\"UPDATE_TYPE_PROPERTY\",\"UPDATE_TYPE_FUTURE\",\"UPDATE_TYPE_STATUS\"],\"future\":1}"
 	onlyUnknown = "{\"subscriptionId\":\"new\",\"types\":[\"UPDATE_TYPE_FUTURE\"]}"
+	withHints   = `{"subscriptionId":"hints","types":[4,5,6,7],"devices":["` + knownDevice + `"]}`
 	clientStart = "{\"id\":\"1\",\"subscribe\":"
 	streamStart = "{\"subscriptions\":["
 	maxRequest  = 65536
@@ -77,6 +78,7 @@ func TestControlFrame(t *testing.T) {
 func FuzzClientFrame(f *testing.F) {
 	for _, raw := range []string{
 		clientStart + withUnknown + "}", clientStart + onlyUnknown + "}", "{", "null", "[]", "\xff",
+		clientStart + withHints + "}",
 		`{"id":"1","authenticate":{"accessToken":"value"},"unknown":2}`,
 		`{"id":"1","unsubscribe":{"subscriptionId":"watch"}}`,
 	} {
@@ -104,7 +106,10 @@ func FuzzClientFrame(f *testing.F) {
 }
 
 func FuzzStreamRequest(f *testing.F) {
-	for _, raw := range []string{streamStart + withUnknown + "]}", streamStart + onlyUnknown + "]}", "null", "{}", "\xff"} {
+	for _, raw := range []string{
+		streamStart + withUnknown + "]}", streamStart + onlyUnknown + "]}", "null", "{}", "\xff",
+		streamStart + withHints + "]}",
+	} {
 		f.Add([]byte(raw))
 	}
 	f.Fuzz(func(t *testing.T, raw []byte) {
@@ -123,4 +128,47 @@ func FuzzStreamRequest(f *testing.F) {
 		require.NoError(t, err)
 		require.Equal(t, subs, other)
 	})
+}
+
+func TestDeviceAndPersonalSubscriptionFrames(t *testing.T) {
+	for _, tc := range []struct {
+		name, types    string
+		devices, valid bool
+		want           biz.Kind
+	}{
+		{"仅设备告警", "[5]", true, true, biz.Alarm},
+		{"设备告警缺设备", "[5]", false, false, 0},
+		{"仅平台告警", "[6]", false, true, biz.PlatformAlarm},
+		{"仅本人站内信", "[7]", false, true, biz.Inbox},
+		{"非设备类型混订", "[4,6,7]", false, true, biz.Task | biz.PlatformAlarm | biz.Inbox},
+		{"非设备类型不能指定设备", "[4,6,7]", true, false, 0},
+		{"设备与平台告警", "[5,6]", true, true, biz.Alarm | biz.PlatformAlarm},
+		{"全部类型", "[1,2,3,4,5,6,7]", true, true, biz.Property | biz.Status | biz.Command | biz.Task | biz.Alarm | biz.PlatformAlarm | biz.Inbox},
+		{"重复类型", "[7,7]", false, false, 0},
+		{"未注册类型", "[8]", false, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{"subscriptionId":"status","types":` + tc.types
+			if tc.devices {
+				raw += `,"devices":["` + knownDevice + `"]`
+			}
+			raw += "}"
+			ws, code, wsErr := decodeClientFrame([]byte(clientStart+raw+"}"), maxRequest)
+			require.Zero(t, code)
+			sse, sseErr := decodeStreamRequest([]byte(streamStart+raw+"]}"), maxRequest)
+			if !tc.valid {
+				require.Error(t, wsErr)
+				require.Error(t, sseErr)
+				return
+			}
+			require.NoError(t, wsErr)
+			require.NoError(t, sseErr)
+			require.Len(t, sse, 1)
+			sub, err := subscription(ws.GetSubscribe())
+			require.NoError(t, err)
+			require.Equal(t, sse[0], sub)
+			require.Equal(t, tc.want, sub.Types)
+			require.Equal(t, ws.GetSubscribe().GetTypes(), typesFor(sub.Types))
+		})
+	}
 }

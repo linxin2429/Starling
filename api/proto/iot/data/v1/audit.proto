@@ -97,3 +97,19 @@ message TenantStorageAuditSummary {
   // 依据的租户聚合版本。
   int64 aggregate_version = 3;
 }
+
+// AnalyticsAuditSummary 是数据分析的授权、策略、导出和巡检审计摘要。禁止携带请求值、设备清单或外部访问凭据。
+message AnalyticsAuditSummary {
+  // 策略、任务或检查批次 ID。
+  string resource_id = 1;
+  // 策略修订或步骤号。
+  int64 revision = 2;
+  // 范围的单向摘要。
+  string scope_digest = 3;
+  // 操作后的状态。
+  string state = 4;
+  // 涉及设备、记录或对象的数量。
+  int64 item_count = 5;
+  // 脱敏的失败原因码。
+  string reason = 6;
+}

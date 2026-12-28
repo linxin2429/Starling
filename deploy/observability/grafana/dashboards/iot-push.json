@@ -8,11 +8,11 @@
   "graphTooltip": 1,
   "refresh": "30s",
   "schemaVersion": 41,
-  "version": 1,
+  "version": 2,
   "time": {"from": "now-1h", "to": "now"},
   "templating": {"list": []},
   "annotations": {"list": []},
-  "links": [],
+  "links": [{"title": "P3 总览", "type": "link", "url": "/d/iot-p3", "keepTime": true, "targetBlank": false}, {"title": "告警", "type": "link", "url": "/d/iot-alarm", "keepTime": true, "targetBlank": false}, {"title": "通知", "type": "link", "url": "/d/iot-notify", "keepTime": true, "targetBlank": false}],
   "panels": [
     {"type": "row", "title": "概览", "id": 1, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0}, "panels": []},
     {
@@ -418,6 +418,32 @@
       "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
       "targets": [
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "go_memstats_heap_alloc_bytes{service=\"push\"}", "legendFormat": "{{instance}}"}
+      ]
+    },
+    {"type": "row", "title": "P3 业务提示 · 服务器写出", "id": 40, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 111}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "提示产生至写出 P99",
+      "id": 41,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 112},
+      "description": "在线客户端收到的端到端延迟由独立收帧探针核对。",
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le,kind) (rate(iot_push_p3_update_age_seconds_bucket[5m])))", "legendFormat": "{{kind}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "5 分钟提示丢弃",
+      "id": 42,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 112},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (kind,reason) (increase(iot_push_p3_dropped_total[5m]))", "legendFormat": "{{kind}} · {{reason}}", "exemplar": true, "range": true}
       ]
     }
   ]

@@ -1,0 +1,134 @@
+# rule-eval 的开发配置。运行账号与迁移账号独立，*_FILE 只挂本单元所需材料。
+app:
+  env: dev
+  telemetry:
+    enabled: true
+    endpoint: otel-collector:4317
+    insecure: true
+    sample_ratio: 1
+  shutdown:
+    drain_delay: 1s
+    timeout: 45s
+
+grpc:
+  addr: ":9000"
+db:
+  dsn: postgres://rule_app@postgres:5432/iot_rule?sslmode=disable
+  max_conns: 24
+db_platform:
+  dsn: postgres://rule_platform@postgres:5432/iot_rule?sslmode=disable
+  max_conns: 2
+dek_db:
+  dsn: postgres://rule_app@postgres:5432/iot_rule?sslmode=disable
+  max_conns: 2
+migrate:
+  dsn: postgres://rule_migrator@postgres:5432/iot_rule?sslmode=disable
+  app_role: rule_app
+  platform_role: rule_platform
+  sink_role: rule_sink_app
+
+nats:
+  servers: ["nats://nats:4222"]
+  user: rule-eval
+leader: {}
+outbox:
+  batch_size: 500
+kms:
+  provider: local
+  local:
+    primary: 1
+cache:
+  addrs: ["valkey:6379"]
+  username: rule
+subscription:
+  ws_addr: ":8080"
+
+service_token:
+  active: ruledev1
+principal_token:
+  keys:
+    apigwdev1:
+      service: apigw
+      principal_types: [user, app, service]
+    alarmdev1:
+      service: alarm
+      principal_types: [service]
+    commanddev1:
+      service: command
+      principal_types: [service]
+    notifydev1:
+      service: notify
+      principal_types: [service]
+    rulesinkdev1:
+      service: rule-sink-default
+      principal_types: [service]
+    scriptr0dev1:
+      service: script
+      principal_types: [service]
+
+internal:
+  callers:
+    alarm:
+      - rule:managedRule:upsert
+      - rule:managedRule:disable
+      - rule:managedRule:read
+      - rule:managedRule:preview
+      - rule:managedRule:checkObjects
+      - rule:alarmSignal:read
+    command:
+      - rule:commandDispatch:authorize
+    notify:
+      - rule:notification:check
+    rule-sink-default:
+      - rule:sink:authorizeAttempt
+    script:
+      - rule:ruleScript:resolve
+
+iam:
+  target: dns:///iam:9000
+  timeout: 2s
+device:
+  target: dns:///device:9000
+  timeout: 2s
+product:
+  target: dns:///product:9000
+  timeout: 2s
+command:
+  target: dns:///command:9000
+  timeout: 5s
+alarm:
+  target: dns:///alarm:9000
+  timeout: 2s
+notify:
+  target: dns:///notify-api:9000
+  timeout: 2s
+data:
+  target: dns:///data-api:9000
+  timeout: 2s
+scheduler:
+  target: dns:///scheduler:9000
+  timeout: 2s
+script:
+  draft_timeout: 5s
+  pools:
+    r0:
+      target: dns:///script-r0:9000
+      timeout: 2s
+      max_attempts: 1
+# 与 command 共用经审计的版本及清单。没有去重证据时不发设备命令。
+rule_command_targets:
+  revision: 0
+  entries: []
+
+# 开发环境允许在归档核销、消费水位和缺口复核均通过后受控补发。
+workflow:
+  archive_replay_policy: 1
+  archive_rpc_per_second: 4
+  archive_reserved_bytes: 21474836480 # 日常开发 20 GiB
+
+sink:
+  group: default
+  # 租户来自与 iotctl、NATS 同一份受控清单。开发环境不向外转发。
+  route_revision: 1
+  policy_revision: 1
+  endpoints: []

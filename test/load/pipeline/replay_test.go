@@ -33,8 +33,8 @@ func TestReplaySubjects(t *testing.T) {
 		{"iot.up.0", "iot.up.>", true},
 		{"iot.up.0", "", true},
 		{"iot.up.0", "iot.up.0.>", false},
-		{"timer.processor.fire", "timer.command.>", false},
-		{"timer.processor.fire", "timer.processor.>", true},
+		{"timer.processor.debounce", "timer.command.>", false},
+		{"timer.processor.debounce", "timer.processor.>", true},
 		{"iot.evt.0.prop.t.p", "iot.evt.*.prop.>", true},
 		{"iot.evt.0.cmd.t.p", "iot.evt.*.prop.>", false},
 	} {
@@ -74,10 +74,10 @@ func TestSamplerDoesNotReinject(t *testing.T) {
 	}
 	require.Len(t, ch, 1)
 	msg.Header.Del(mq.HeaderReplay)
-	msg.Subject = "timer.processor.fire"
+	msg.Subject = "timer.processor.debounce"
 	consume(msg)
 	require.Len(t, ch, 2)
-	msg.Subject = "timer.command.fire"
+	msg.Subject = "timer.command.expire"
 	consume(msg)
 	require.True(t, dropped.Load())
 	clk.Advance(2 * time.Minute)
@@ -87,35 +87,26 @@ func TestSamplerDoesNotReinject(t *testing.T) {
 }
 
 func TestReplayMatrix(t *testing.T) {
-	require.Empty(t, replaySubjects(mq.StreamDLQ))
-	for _, tc := range []struct {
-		stream string
-		size   int
-	}{
-		{"EVENTS_7", 7}, {"UPLINK_0", 1}, {mq.StreamTimers, 2},
+	plan := replayPlan()
+	require.NotContains(t, plan, mq.StreamDLQ)
+	require.Len(t, plan["EVENTS_7"], 8)
+	require.Len(t, plan[mq.StreamTimers], 6)
+	require.Len(t, plan["UPLINK_0"], 1)
+	require.Equal(t, []string{"iot.evt.*.>"}, plan["EVENTS_7"][tdWriter].Filters)
+	require.Equal(t, []string{"iot.evt.*.>"}, plan["EVENTS_0"]["rule-eval"].Filters)
+	for _, forbidden := range []string{
+		"timer.rule.orphan_check", "timer.notify.orphan_check", "timer.alarm.storm",
+		"timer.data.cron", "iot.evt.0.alarm.t.p", "iot.up.0.sim", "ingest.receipt.0", "sub.t.s", "notify.t.request",
+		"rule.exec.t", "task.rule.recompute", "dom.alarm.instance.changed",
 	} {
-		require.Len(t, replaySubjects(tc.stream), tc.size)
+		require.False(t, duplicateAllowed(forbidden), forbidden)
 	}
-	const name = "EVENTS_7"
-	expected := replaySubjects(name)
-	cfg := jetstream.ConsumerConfig{
-		Durable: "command-status", AckPolicy: jetstream.AckExplicitPolicy,
-		FilterSubject: mq.EventTypeFilter(mq.EventTypeStatus),
+	for _, allowed := range []string{
+		"timer.processor.debounce", "timer.command.resend", "timer.command.expire",
+		"timer.command.rrpc", "timer.command.retry", "iot.up.0", "iot.evt.2.raw.t.p",
+	} {
+		require.True(t, duplicateAllowed(allowed), allowed)
 	}
-	require.NoError(t, inspectTarget(name, cfg, expected))
-	cfg.FilterSubject = mq.EventTypeFilter(mq.EventTypeCmd)
-	require.ErrorIs(t, inspectTarget(name, cfg, expected), errInvalid)
-	cfg.FilterSubject = ""
-	cfg.FilterSubjects = []string{
-		mq.EventTypeFilter(mq.EventTypeStatus), mq.EventTypeFilter(mq.EventTypeProp),
-		mq.EventTypeFilter(mq.EventTypeEvent),
-	}
-	cfg.Durable = "data-writer-tdengine"
-	require.NoError(t, inspectTarget(name, cfg, expected))
-	cfg.AckPolicy = jetstream.AckNonePolicy
-	require.ErrorIs(t, inspectTarget(name, cfg, expected), errInvalid)
-	cfg.Durable = "unknown"
-	require.ErrorIs(t, inspectTarget(name, cfg, expected), errInvalid)
 	_, err := (bus{}).replayTargets(t.Context(), []*durable{{name: "command-status"}}, false)
 	require.ErrorIs(t, err, errInvalid)
 }
@@ -191,4 +182,43 @@ func TestR3Readiness(t *testing.T) {
 	info.Cluster.Replicas[1].Offline = false
 	info.Config.Replicas = 1
 	require.False(t, ready(info))
+}
+
+func TestTDWriterObservesAdditionalEventsButCannotReissueThem(t *testing.T) {
+	plan := replayPlan()["EVENTS_0"]
+	ds := []*durable{
+		{name: tdWriter, filters: map[string][]string{"EVENTS_0": plan[tdWriter].Filters}},
+		{name: "rule-eval", filters: map[string][]string{"EVENTS_0": plan["rule-eval"].Filters}},
+	}
+	for i, kind := range []string{"cmd", "delivery", "raw", "reply"} {
+		m := inputMessage()
+		m.Subject = "iot.evt.0." + kind + ".tenant.product"
+		retain(m, &jetstream.PubAck{Stream: "EVENTS_0", Sequence: uint64(i + 1)}, ds)
+	}
+	require.Empty(t, ds[0].candidates)
+	require.EqualValues(t, 4, ds[0].last["EVENTS_0"])
+	require.Len(t, ds[1].candidates, 4)
+}
+
+func TestReplayUplinkSource(t *testing.T) {
+	in := inputMessage()
+	in.Subject = "iot.up.0"
+	s := source{stream: "UPLINK_0", seq: 37, msg: in}
+	out := inputMessage()
+	out.Subject = in.Subject
+	h := out.Header
+	h.Set(mq.HeaderReplay, "1")
+	h.Set(mq.HeaderMsgID, "mid-r1")
+	h.Set("Iot-Source-Partition", "0")
+	h.Set("Iot-Source-Epoch", "01010101-0101-7101-8101-010101010101")
+	h.Set("Iot-Source-Sequence", "37")
+	require.NoError(t, s.verify(out, "processor-uplink"))
+	for _, key := range []string{"Iot-Source-Partition", "Iot-Source-Epoch", "Iot-Source-Sequence"} {
+		old := h.Get(key)
+		h.Del(key)
+		require.ErrorIs(t, s.verify(out, "processor-uplink"), errFailed)
+		h.Set(key, "1")
+		require.ErrorIs(t, s.verify(out, "processor-uplink"), errFailed)
+		h.Set(key, old)
+	}
 }

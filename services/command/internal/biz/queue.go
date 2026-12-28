@@ -10,6 +10,14 @@ import (
 
 func (u *UseCase) enqueue(ctx context.Context, job *dispatch) error {
 	c, capacity := job.command, u.opts.QueueCapacity
+	if c.Creator == RuleCreator {
+		if !u.queueAllowed(ctx, job) {
+			return ErrUnavailable
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, u.Clock.Until(job.queuePermit.Until))
+		defer cancel()
+	}
 	added, err := u.Queue.Add(ctx, c, capacity)
 	if err != nil || added {
 		return err
@@ -17,9 +25,18 @@ func (u *UseCase) enqueue(ctx context.Context, job *dispatch) error {
 	if err := u.clean(ctx, c.device()); err != nil {
 		return err
 	}
+	if !u.queueAllowed(ctx, job) {
+		return ErrUnavailable
+	}
 	if added, err = u.Queue.Add(ctx, c, capacity); err != nil || added {
 		return err
 	}
+	return u.resolveFullQueue(ctx, job)
+}
+
+func (u *UseCase) resolveFullQueue(ctx context.Context, job *dispatch) error {
+	c := job.command
+	var err error
 	if job.product.ID == uuid.Nil {
 		job.product, err = u.Products.Product(ctx, c.product())
 		if err != nil {
@@ -28,6 +45,9 @@ func (u *UseCase) enqueue(ctx context.Context, job *dispatch) error {
 	}
 	if job.product.RejectNewest {
 		return ErrQueueFull
+	}
+	if !u.queueAllowed(ctx, job) {
+		return ErrUnavailable
 	}
 	id, err := u.Store.EvictFirst(ctx, c.device(), u.Clock.Now())
 	if err != nil {
@@ -39,13 +59,28 @@ func (u *UseCase) enqueue(ctx context.Context, job *dispatch) error {
 	if err := u.Queue.Remove(ctx, c.device(), []uuid.UUID{id}); err != nil {
 		return err
 	}
-	if added, err = u.Queue.Add(ctx, c, capacity); err != nil {
+	if !u.queueAllowed(ctx, job) {
+		return ErrUnavailable
+	}
+	added, err := u.Queue.Add(ctx, c, u.opts.QueueCapacity)
+	if err != nil {
 		return err
 	}
 	if !added {
 		return ErrConflict
 	}
 	return nil
+}
+
+// queueAllowed 每次写队列及淘汰前复核原许可。队列清理和产品查询耗时不能延长许可。
+func (u *UseCase) queueAllowed(ctx context.Context, job *dispatch) bool {
+	c := job.command
+	if c.Creator != RuleCreator {
+		return true
+	}
+	p := job.queuePermit
+	return c.Rule != nil && u.ruleAllowed(c.TenantID) && ctx.Err() == nil && p.CanDispatch != nil &&
+		p.CanDispatch() && c.checkPermit(u.Clock.Now(), p.Until).Result == ""
 }
 
 func (u *UseCase) clean(ctx context.Context, device Key) error {
@@ -134,6 +169,9 @@ func (u *UseCase) resend(ctx context.Context, device Key, start uuid.UUID, epoch
 	}
 	s, err := u.Sessions.Lookup(ctx, rows[0])
 	if err != nil || s.Node == "" || s.Epoch != epoch {
+		return err
+	}
+	if staged, err := u.Store.StageResend(ctx, rows[0].Ref, epoch, u.Clock.Now()); err != nil || staged {
 		return err
 	}
 	return u.resendPage(ctx, rows, s, since)

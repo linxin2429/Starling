@@ -119,3 +119,79 @@ func TestDeployment(t *testing.T) {
 		env = env[:len(env)-1]
 	}
 }
+
+func TestRuleDeployment(t *testing.T) {
+	key, pub := secrets(t)
+	confPath := filepath.Join(t.TempDir(), "rule.yaml")
+	const config = `pool:
+  name: r0
+service_token:
+  active: scriptr0dev1
+principal_token:
+  keys:
+    ruledev1:
+      service: rule
+      principal_types: [service]
+internal:
+  callers:
+    rule: [script:ruleScript:batchTransform, script:ruleScript:runDraft]
+rule:
+  target: dns:///rule-eval:9000
+  timeout: 1s
+`
+	require.NoError(t, os.WriteFile(confPath, []byte(config), 0o600))
+	c, err := LoadConfig(confPath, pkgconf.WithEnviron(func() []string {
+		return []string{
+			"IOT_SCRIPT_SERVICE_TOKEN__KEYS__SCRIPTR0DEV1__PRIVATE_KEY=" + string(key),
+			"IOT_SCRIPT_PRINCIPAL_TOKEN__KEYS__RULEDEV1__PUBLIC_KEY=" + string(pub),
+		}
+	}))
+	require.NoError(t, err)
+	require.True(t, c.IsRulePool())
+	require.Len(t, c.Internal.Callers, 1)
+	for _, change := range []func(*Config){
+		func(c *Config) { c.Pool.Name = "p0" },
+		func(c *Config) { c.Rule.MaxAttempts = 2 },
+		func(c *Config) { c.Rule.Timeout = 2 * time.Second },
+		func(c *Config) { c.Rule.Target = "" },
+		func(c *Config) { c.ServiceToken.Active = "scriptdev1" },
+		func(c *Config) { c.Internal.Callers = permissions() },
+		func(c *Config) { c.Internal.Callers = map[string][]string{"rule": {"script:rawData:decode"}} },
+		func(c *Config) {
+			c.PrincipalToken.Keys = map[string]authn.VerifierKeyConfig{"processor": {PublicKey: string(pub), Service: "processor", PrincipalTypes: []string{"service"}}}
+		},
+	} {
+		q := c
+		change(&q)
+		require.Error(t, q.Validate())
+	}
+}
+
+func TestRulePoolQuotaCeilings(t *testing.T) {
+	c := DefaultConfig()
+	c.Pool.Name = "r0"
+	require.NoError(t, c.validateLimits())
+	for _, tc := range []struct {
+		name   string
+		change func(*Config)
+	}{
+		{"slots", func(c *Config) { c.Exec.Slots = 5 }},
+		{"pending", func(c *Config) { c.Exec.MaxPendingBatches = 257 }},
+		{"bytes", func(c *Config) { c.Exec.MaxPendingBytes = 128<<20 + 1 }},
+		{"concurrency", func(c *Config) { c.Tenant.MaxConcurrency = 3 }},
+		{"queued", func(c *Config) { c.Tenant.MaxQueued = 33 }},
+		{"tenant bytes", func(c *Config) { c.Tenant.MaxPendingBytes = 48<<20 + 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := c
+			tc.change(&q)
+			require.ErrorContains(t, q.validateLimits(), "规则池")
+			q.Pool.Name = "p0"
+			require.NoError(t, q.validateLimits())
+		})
+	}
+	c.Exec.Slots, c.Tenant.MaxConcurrency = 2, 1
+	c.Exec.MaxPendingBatches, c.Tenant.MaxQueued = 32, 0
+	c.Exec.MaxPendingBytes, c.Tenant.MaxPendingBytes = 16<<20, 4<<20
+	require.NoError(t, c.validateLimits())
+}

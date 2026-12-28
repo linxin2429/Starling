@@ -9,6 +9,7 @@ import (
 
 	datav1 "github.com/linxin2429/Starling/api/gen/go/iot/data/v1"
 	"github.com/linxin2429/Starling/pkg/app"
+	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/latest"
 	"github.com/linxin2429/Starling/pkg/metrics"
 	"github.com/linxin2429/Starling/pkg/tdx"
@@ -16,10 +17,16 @@ import (
 	"github.com/linxin2429/Starling/services/data/internal/biz/route"
 	"github.com/linxin2429/Starling/services/data/internal/biz/schema"
 	"github.com/linxin2429/Starling/services/data/internal/data/client"
+	"github.com/linxin2429/Starling/services/data/internal/data/pg"
 	"github.com/linxin2429/Starling/services/data/internal/data/tdengine"
 	"github.com/linxin2429/Starling/services/data/internal/data/valkey"
 	"github.com/linxin2429/Starling/services/data/internal/service"
 )
+
+func (w *wiring) queries() tdengine.Queries {
+	reg := pg.Registry{DB: w.db, IDs: idgen.V7{}, Clock: w.app.Clock()}
+	return tdengine.Queries{Reader: w.reader, Logger: w.app.Logger(), Repair: reg.Enqueue}
+}
 
 // registerQuery 仅由 data-api 装配。查询与探测均来自独立的只读连接。
 func registerQuery(w *wiring) error {
@@ -38,10 +45,11 @@ func registerQuery(w *wiring) error {
 	trace, _ := tdx.LookupDatabase(schema.TraceDatabase)
 	data := &query.Service{
 		Clock: clk, Visibility: visibility, Routes: w.routes, Executor: executor, MaxBytes: cfg.MaxResponseBytes,
-		Catalog: client.DeviceCatalog{Configs: w.products, Schemas: w.schemas},
-		Live:    valkey.Snapshots{Reader: latest.NewReader(w.cache)},
-		Store:   tdengine.Queries{Reader: w.reader, Logger: w.app.Logger()},
-		TraceDB: route.Database{Name: trace.Name, KeepDays: trace.KeepDays},
+		Catalog:         client.DeviceCatalog{Configs: w.products, Schemas: w.schemas},
+		AggregateModels: w.evidence,
+		Live:            valkey.Snapshots{Reader: latest.NewReader(w.cache)},
+		Store:           w.queries(),
+		TraceDB:         route.Database{Name: trace.Name, KeepDays: trace.KeepDays},
 	}
 	svc, err := service.NewQueryService(data, service.QueryOptions{
 		Key: w.cfg.Pagination.Key, PreviousKey: w.cfg.Pagination.PreviousKey, Timeout: cfg.Timeout, Observe: m.observe,
@@ -52,6 +60,11 @@ func registerQuery(w *wiring) error {
 	datav1.RegisterPropertyServiceServer(w.grpc.GRPC(), svc)
 	datav1.RegisterDeviceLogServiceServer(w.grpc.GRPC(), svc)
 	datav1.RegisterMessageTraceServiceServer(w.grpc.GRPC(), svc)
+	if err := w.registerAnalytics(svc, data); err != nil {
+		visibility.Close()
+		executor.Close()
+		return err
+	}
 	w.app.Add(app.ComponentFunc("query-breaker", breaker.Run))
 	w.app.OnStop("query", func(context.Context) error {
 		visibility.Close()

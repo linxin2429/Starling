@@ -157,7 +157,7 @@ stateDiagram-v2
 
 认证失败、连接抖动、证书将过期、配额逼近的阈值和清除条件归 [alarm](alarm.md)。仅有可信租户归属的计数进入 `dom.iam.security.sampled`、`dom.device.security.sampled`、`dom.pki.security.sampled`。各自 PG 的 outbox 发布 `DomainEvent`，载荷为 `iot.event.v1.SecuritySample`，由 `rule-security` 消费。未知租户、平台根 CA 只进运维指标。
 
-- connector 没有业务 PG，按启动实例 `boot_id` 与已知租户汇总 1 分钟的 MQTT 认证失败及短连接。独立工作池调用 `device.ReportSecurityWindow(tenant_id, window_start, window_end, boot_id, auth_failures, short_sessions, complete, request_id)`，权限 `device:security:report` 只给 connector。计数非负，按 UTC 分钟对齐。窗口封桶时固定 UUIDv4 请求 ID 和不可变计数，进程内限时重试。实例重启换新 boot_id，不重构丢失的计数。device 在窗口结束 30 秒后汇总，按租户和启动实例去重。源中断、缺桶、晚到和覆盖不完整不得推导恢复。采样故障不阻断设备认证。
+- connector 没有业务 PG，按启动实例 `boot_id` 与已知租户汇总 1 分钟的 MQTT 认证失败及短连接。独立工作池调用 `device.ReportSecurityWindow(tenant_id, window_start, window_end, boot_id, auth_failures, short_sessions, complete, request_id, retired)`，权限 `device:security:report` 只给 connector。计数非负，按 UTC 分钟对齐。窗口封桶时固定 UUIDv4 请求 ID、计数和退场标记，进程内限时重试。仅在无活动会话且连续第 5 个完整空闲零桶封口时允许 `retired=true`。未提供退场标记的旧客户端按仍参与处理。实例重启换新 boot_id，不重构丢失的计数。device 在窗口结束 30 秒后汇总，按租户和启动实例去重。源中断、缺桶、晚到和覆盖不完整不得推导恢复。采样故障不阻断设备认证。
 - iam 按已知租户统计登录失败，device 从本库用量和生效配额取数，pki 读取租户叶证书状态，吊销或替换时给原证书 ID 发解除样本。固定 `kind, scope, subject_id, window_start, window_end, value, limit, complete, resolved`，不得带账号、IP、凭据、设备密钥或伪造设备 ID。同一来源、对象、类型和窗口只生成一次 outbox 事实。平台监控面保留独立故障告警。
 
 ## 4. 设备范围和产品模型
@@ -538,6 +538,13 @@ erDiagram
     bigint auth_failures "拒绝次数"
     bigint short_sessions "异常短连接数"
     boolean complete "覆盖是否完整"
+    boolean retired "实例确认退场"
+  }
+  device_security_source {
+    uuid id PK "主键"
+    uuid tenant_id "租户"
+    uuid boot_id "尚未退场的启动实例"
+    timestamptz last_end "最后参与的窗口终点"
   }
   security_sample {
     uuid id PK "主键"
@@ -556,7 +563,8 @@ erDiagram
 - `device_scope_change` 唯一 `(tenant_id,scope_seq,ordinal)`。单行 image ≤ 32 KiB，超限按对象或成员拆行。清理先在同事务确认最小保留时间，按连续完整事务批删除并推进 `floor_seq`，不允许清理半批。工作池按租户轮转，每批最多 500 个序号。未切换旧副本不得发布新范围。
 - 既有 `command` 追加可空 `terminal_revision bigint`，显式检查 `1 ≤ terminal_revision ≤ revision`。每次终态补记只读首修订，新增写出证据与指令修订在同一事务改变。检查分区滚动升级和旧读兼容，保留现有历史时间与索引。
 - `command_rule_action` 除第 6 节列出的字段，保留 `issued_at,expire_at`，唯一 `(tenant_id,command_id)`，另建 `(tenant_id,created_at,id)` 清理索引。与既有指令行同事务插入，发布状态时按同租户和指令读取映射。若 `created_by=system:rule` 却缺失映射，立即隔离，既禁止写出，也禁止将状态作为普通根事件发布。
-- `device_security_window` 以 `(tenant_id,boot_id,window_start)` 和 `(tenant_id,request_id)` 分别唯一。存窗口终点、请求摘要，保留 7 天，覆盖 24 小时请求去重期。各服务 `security_sample` 唯一 `(tenant_id,kind,scope,subject_id,window_end)`，另有 `window_start, limit_value, event_id`，规范样本至少保留 30 天。到期证书的最后在用与解除证据保留到业务对账完成。每个来源的 outbox 由原 relay 管理。
+- 当设备离线队列包含规则动作时，`command_resend_cursor` 按 `(tenant_id,device_id)` 唯一保存会话代次、下一批首个指令、独占令牌及最早领取时间。持有 `finalize.command` 租约的任务通过 `command_platform` 扫描到期项，仅可从该表 SELECT `tenant_id,id,next_at`，按 `(next_at,id)` 排序。回到应用连接，在租户事务内核实会话、领取、推进或清理游标。过期接管必须替换令牌，旧持有者不能推进。写出前仍逐条核实许可和设备状态。
+- `device_security_window` 以 `(tenant_id,boot_id,window_start)` 和 `(tenant_id,request_id)` 分别唯一。存窗口终点、退场标记和请求摘要，保留 7 天，覆盖 24 小时请求去重期。`device_security_source` 用 `(tenant_id,boot_id)` 唯一记录未退场实例最近的窗口终点。按同一事务接管计数并复核退场前连续 5 个完整零桶。原始计数过期不清除未退场实例，漏报和重入首桶均不能推导恢复。各服务 `security_sample` 唯一 `(tenant_id,kind,scope,subject_id,window_end)`，另有 `window_start, limit_value, event_id`，规范样本至少保留 30 天。到期证书的最后在用与解除证据保留到业务对账完成。每个来源的 outbox 由原 relay 管理。
 - 按 [PG-28](../standards/database-postgresql.md) 登记跨租户后台任务。device、command 分别枚举待清理的变化批次和动作映射。device、pki 分别枚举本服务安全窗口、配额或证书的采样及清理候选。各用本服务 `<svc>_platform` 连接与 `db.AsPlatform`，P3 增量只授予租户 ID、候选键、时间及过滤状态列的 SELECT。既有 CRL 等用途继续执行原授权范围。每轮审计主体、范围、起止和结果。回到应用连接，在单租户事务内重查条件、聚合或删除。平台连接禁止读取用户联系方式、完整设备投影、授权快照及证书密钥。
 - iam 的安全采样与过期清理由 `iam_app` 读取平台表 `tenant` 的租户 ID，沿用[会话清理与目录同步](iam.md)的逐租户 `db.WithTenant` 事务。常驻进程不得挂载供离线密钥轮换使用的 `iam_platform`。
 - PG 事务中只做本地检查、条件写入与可靠事件登记，RPC、外网和长计算均在事务外。读模型依赖的原始资料属 device，生效区间、入口去重和转换结果归 rule。push 与 script 无新增持久库。

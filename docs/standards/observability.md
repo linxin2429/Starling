@@ -91,7 +91,7 @@ flowchart LR
 | 身份与访问（iam） | `iot_iam_login_attempts_total{result,platform}`、`iot_iam_password_hash_inflight`、`iot_iam_token_refresh_total{result}`、`iot_iam_audit_records_total{result}`（完整清单见下文「iam 业务指标」） |
 | 产品与物模型（product） | `iot_product_tsl_publishes_total{result}`、`iot_product_script_publishes_total{result}`、`iot_product_tsl_row_budget_ratio`、`iot_product_internal_calls_total{caller,method,result}`、`iot_productclient_revision_regressions_total`（完整清单见下文「product 业务指标」） |
 | 设备与分组（device） | `iot_device_status_events_total{result,state}`、`iot_device_internal_calls_total{caller,method,result}`、`iot_device_tasks_total{kind,result}` 等，完整清单见下文 |
-| 证书（pki） | `iot_pki_signer_ready`、`iot_pki_operations_total{method,result}`、`iot_pki_internal_calls_total{caller,method,result}`、`iot_pki_expiring_certificates`、`iot_pki_issuer_expiration_timestamp_seconds`、`iot_pki_crl_max_entries`、`iot_pki_expiry_check_timestamp_seconds`。签发能力按副本观察，巡检使用当前 `expiry.pki` 持有者的成功样本 |
+| 证书（pki） | `iot_pki_signer_ready`、`iot_pki_operations_total{method,result}`、`iot_pki_internal_calls_total{caller,method,result}`、`iot_pki_expiring_certificates`、`iot_pki_issuer_expiration_timestamp_seconds`、`iot_pki_root_expiration_timestamp_seconds`、`iot_pki_crl_max_entries`、`iot_pki_expiry_check_timestamp_seconds`。签发能力按副本观察，巡检使用当前 `expiry.pki` 持有者的成功样本 |
 | 长任务通知 | `iot_lro_push_errors_total{svc,kind}`。只统计任务状态推送失败，任务最终结果以资源查询为准 |
 | 下行投递 | `iot_downlink_dropped_total`。因 NATS 订阅待处理上限而丢弃的条数，无标签，业务拒绝单独计入 connector 下行结果 |
 
@@ -170,6 +170,7 @@ apigw 的业务指标在 `services/apigw/internal/data/metrics.go` 集中定义�
 
 - 告警按「增长」判断的固定标签组合在 apigw 启动时预先输出为 0：`auth_requests{auth="jwt"|"aksk", result="unavailable"|"tenant_unknown"}`、`outbound_token_errors{reason="no_auth_result"}`、`state_store_errors{op}`、`access_key_resolves{result="unavailable"|"throttled"}`、`revocation_epoch_resets{reason}`、`tenant_state_events{result="rejected_jump"}`、各 `trigger` 的 `tenant_state_rebuilds{result="error"|"lost"}`、`idempotency_requests{result="record_failed"|"over_quota"|"bytes_over_quota"}`、`delegation_audit{result="error"}`。
 - 北向 HTTP 指标：`iot_http_requests_total` 与 `iot_http_request_duration_seconds` 的常量标签为 `server="api"`；耗时使用北向专用桶 0.005～5 秒（10 个桶，经 `httpx.WithDurationBuckets`，保留 1 秒桶供延迟 SLI 使用；command 同步等待设备的两条路由不计入耗时）。其他服务同样输出这两个指标，告警与看板按抓取任务附加的 `service="apigw"` 过滤。
+- P3 的新增路由超过 200 条。为满足 OBS-12，`iot_http_requests_total` 的 `route` 按后端归并成 `/api/v1/data/*`、`/api/v1/alarm/*`、`/api/v1/notify/*`、`/api/v1/rule/*`，保留真实 `method` 和 `code`。P2 路由及 command 504 预算维持原口径。耗时仍以 `route="*"` 跨路由合并，10 种方法至多 130 条序列。排查单条路由时用日志或追踪中的原模板。
 - apigw 依赖的 pkg 指标：`iot_http_*`、`iot_ratelimit_requests_total{limiter="apigw_*"}`（含 AK 回源限额 `apigw_akres`、`apigw_akres_global`）、`iot_authn_jwks_*`、`iot_iamclient_broadcast_*`、`iot_mq_*`（`svc="apigw"`；消费者 `consumer="apigw-dom-token"`、`"apigw-dom-tenant"`）、`iot_cache_pool_*`（`pool="valkey"`、`"valkey-state-writer"`）。gRPC 客户端由 otelgrpc 只生成追踪，没有 Prometheus 指标；iam 后端延迟以 iam 的 `grpc_server_handling_seconds` 观测。
 
 #### product 业务指标
@@ -284,7 +285,7 @@ P2 数据面服务的业务指标（[P2 数据面共享契约](../design/data-pl
 | `iot_processor_script_retry_total` | counter | `pool`、`reason`（`platform` / `tenant_overload`） | 转存 SCRIPT_RETRY 的信封数：`platform` 为 script-runner 平台侧故障或池的执行能力不足，`tenant_overload` 为租户超出脚本名额 |
 | `iot_processor_script_overload_rejected_total` | counter | `pool` | 租户过载且超出转存上限，按 6801 处理的信封数 |
 | `iot_processor_points_total` | counter | `kind`（`property` / `event`）、`result`（`accepted` / `dropped`） | 数据点计量 |
-| `iot_processor_batch_stage_duration_seconds` | histogram | `stage`（`resolve` / `script` / `dedup` / `recheck` / `publish` / `record` / `encode` / `defer`） | 批处理各阶段耗时，`defer` 为转存 SCRIPT_RETRY |
+| `iot_processor_batch_stage_duration_seconds` | histogram | `stage`（`resolve` / `script` / `dedup` / `recheck` / `publish` / `record` / `encode` / `defer` / `receipt`） | 批处理各阶段耗时，`defer` 为转存 SCRIPT_RETRY，`receipt` 为处理凭证发布 |
 | `iot_processor_debounce_total` | counter | `result`（`scheduled` / `superseded` / `offline` / `reconnected`） | 离线防抖登记与到期判定的正常结果，降级另计 |
 | `iot_processor_circuit_open` | gauge | `dependency`（`events` / `script_retry` / `scheduler` / `valkey`） | processor 侧熔断状态（1 为打开）；product 见 `iot_processor_product_circuit_open` |
 | `iot_processor_best_effort_failures_total` | counter | `target`（`trace` / `realtime` / `reply`） | 至多一次发布（TRACE、`rt`、系统应答）的失败 |
@@ -434,6 +435,7 @@ P2 数据面告警（名称按 OBS-70；`for` 与处置见各服务设计的「�
 | `IotInfraTdengineDnodeDown` | `taos_cluster_info_dnodes_alive` 小于 `taos_cluster_info_dnodes_total` 持续 2 分钟（TD-63） | `critical` | infra |
 | `IotInfraTdengineDiskHigh` | dnode 磁盘使用率超过 80% 持续 10 分钟（TD-63） | `warning` | infra |
 | `IotInfraTdengineSubtablesSurge` | 子表当前总数超过 1 万张且比 24 小时前增长超过 20%（TD-63） | `warning` | infra |
+| [IotInfraTempoLiveTracesExceeded](../ops/runbooks/infra/iot-infra-tempo-live-traces-exceeded.md) | 最近 5 分钟观测到 `tempo_discarded_spans_total{reason="live_traces_exceeded"}` 增量。告警汇总丢弃量，看板另取 `tempo_ingester_live_traces` 最大值，两者均不保留租户标签 | `warning` | infra |
 | `IotProcessorUplinkPaused` | `processor-uplink` 因 EVENTS 或 SCRIPT_RETRY 写满或不可用、或 processor 侧 product 熔断打开而暂停拉取；EVENTS 整体故障时同样覆盖 `processor-script-{pool}` 与 `processor-timer` 的暂停（`iot_mq_consumer_paused`） | `warning` | processor |
 | `IotProcessorDebounceDegraded` | `iot_processor_debounce_degraded_total{cause!="session_read"}` 增长（scheduler 不可用、超时、熔断打开或超配额，或取不到产品配置，离线防抖降级） | `warning` | processor |
 | `IotProcessorTimerSessionDegraded` | `iot_processor_debounce_degraded_total{cause="session_read"}` 增长：防抖到期复核读会话失败（Valkey 出错或 processor 侧 Valkey 熔断打开），直接产出 OFFLINE | `warning` | processor |
@@ -515,11 +517,52 @@ SLO 燃烧率告警（OBS-81），以及积压、outbox（MQ-73）、分区（PG
 | script-runner | `IotScriptAvailabilityBudgetBurn`、`IotScriptLatencyBudgetBurn` | — |
 | push | `IotPushAvailabilityBudgetBurn`（握手可用性）、`IotPushDeliveryLatencyBudgetBurn`（投递时延） | — |
 
+#### P3 业务指标
+
+以下各行由前缀和指标名拼接，`_total` 为计数器。时延、耗时、候选数和风暴桶成员数用直方图，当前存量、进度、时刻和最老等待用 gauge。协议和渠道只记录枚举，禁止把消息 ID、用户、租户、组名、地址、查询正文或供应商原始错误放入业务标签。分区序号、流与 durable 名由部署配置限定。
+
+使用 `pkg/metrics.NewScope` 的指标在注册时按 `Enum` 白名单和未知值 `other` 计算上界，直方图也计入 +Inf、sum 和 count。单指标超过 1000 条序列则启动失败。转发耗时上限为 15 种协议 × 6 个阶段 × 11 条序列 = 990，通知目标计数上限为 10 种渠道 × 9 种状态 × 8 种原因 = 720。计数器预建零值，最近扫描和探测结果只在采集后登记。缺少采集结果按未知处理。
+
+processor 的来源分区展示 0～7，其他归入 `other`，用量取该组最大值。脚本池保留配置中的前 64 个，其余归入 `*`。业务判断始终使用原分区和原池。按桶上界计算，计划大小最多 9 × 3 × 24 = 648 条序列，核验耗时最多 9 × 6 × 11 = 594 条，凭证大小最多 (9 + 65) × 10 = 740 条。
+
+| 前缀 | 指标名与标签 | 口径 |
+|---|---|---|
+| `iot_app_` | `ready`、`readiness_timestamp_seconds` | 最近一次真实 `/readyz` 结果和完成时刻。抓取指标不发起依赖检查。看板同时检查 `up` 和最近 60 秒内是否有结果 |
+| `iot_mq_` | `consumer_stream_paused{stream,consumer}` | 当前副本对流与 durable 的主动暂停。只有所有活跃副本均暂停才抑制该流对应的积压与停止确认告警。保留 P2 的 `consumer_paused{consumer}` |
+| `iot_scheduler_` | `clock_skew_seconds`、`cron_future_partitions`、`cron_pending`、`cron_oldest_pending_seconds`、`cron_due_lag_seconds`、`cron_blocked`、`cron_orphans`、`cron_inspection_failed` | 数据库与本地绝对时差、连续未来月数、待投、到期未决、孤儿与最近巡检未完成的持有分片数 |
+| `iot_scheduler_` | `cron_decisions_total{owner,policy,result}`、`cron_publish_total{owner,result}`、`cron_queries_total{method,result}`、`cron_fire_delay_seconds`、`cron_publish_duration_seconds` | 权威决定和查询，周期快照从应投到总线确认的时延与单批发布耗时分别计量 |
+| `iot_iam_` | `grant_checks_total{caller,result}`、`notification_resolutions_total{result}`、`security_samples_total{result}` | 每批授权复核和收件人解析结果，登录安全分钟样本 |
+| `iot_connector_`、`iot_device_`、`iot_pki_` | 依次为 `security_reports_total{result}`、`security_windows_total{result}`、`security_samples_total{result}` | 上报、按启动实例检查覆盖的安全窗口、证书采样 |
+| `iot_command_` | `rule_dispatch_total{trigger,result}` | 规则控制的复核及写出结果，单列摘要冲突与代次倒退 |
+| `iot_processor_` | `rule_points_total{result}`、`ingest_failures_total{stage}`、`ingest_plan_usage_ratio{partition}`、`ingest_plan_memory_bytes{class}` | 属性点资格、来源证明故障、分区计划水位和在途预留 |
+| `iot_processor_` | `ingest_plan_bytes_total{partition,phase}`、`ingest_plan_parts_total{partition,phase}`、`ingest_verified_total{partition}`、`ingest_receipts_total{source}`、`ingest_receipt_items_total{source}` | 计划字节和片数、闭合确认、已发布凭证批次和源序号数 |
+| `iot_processor_` | `ingest_plan_reads_total{partition,reason}`、`ingest_plan_size_bytes{partition,phase}`、`ingest_receipt_size_bytes{source,partition,pool}`、`ingest_verification_seconds{partition,result}` | 结果回读、完整计划与凭证大小的直方图、含排队的边界核验时延。上行凭证按分区、脚本重试按池统计 |
+| `iot_data_` | `ingest_checkpoint_ready`、`ingest_checkpoint_age_seconds`、`ingest_missing_sequences{source}`、`coverage_gaps_total{source,cause}` | 完整截点可用性、距截点时间、冻结目标内的未证序号、留存缺口 |
+| `iot_data_` | `ingest_receipts_total{result}`、`ingest_merged_blocks_total`、`ingest_receipt_duration_seconds`、`mirror_records_total{result}`、`mirror_delay_seconds`、`rule_exec_records_total{result}`、`rule_exec_delay_seconds` | 凭证、镜像和执行摘要独立写入。摘要时延从原记录时刻算至确认 |
+| `iot_data_` | `analysis_scanned_rows_total{query}`、`analysis_fallback_total{cause}`、`status_prefix_at_risk`、`status_prefix_invalid_total{cause}`、`aggregate_parts_total{result}`、`grants_total{operation,result}` | 分析回读、状态前缀失效预警、分片重建与访问复核 |
+| `iot_data_` | `rollup_delay_seconds{granularity}`、`rollup_windows_total{granularity,result}`、`rollup_overdue{granularity}`、`rollup_scan_timestamp_seconds{granularity}`、`rollup_integrity_errors_total{kind}` | 小时和日汇总分开计算，补算仅计入窗口状态。逾期存量与最近一次完整扫描同时报告 |
+| `iot_data_` | `export_duration_seconds{format,result}`、`export_stage_bytes_total{stage}`、`archive_checks_total{result}`、`orphan_findings_total{kind}`、`last_inspection_timestamp_seconds` | 导出终态、实际写入量、原始摘要核销和巡检 |
+| `iot_rule_` | `engine_candidates{source}`、`engine_duration_seconds{stage}`、`engine_decisions_total{kind,result}`、`engine_state_total{operation,result}`、`engine_late_seconds{kind}` | 候选命中、内核各阶段耗时与判定、投影修复、迟到 |
+| `iot_rule_` | `scope_lag_seconds`、`scope_gaps_total{reason}`、`catalog_blocked_total{reason}`、`pending{kind}`、`pending_oldest_seconds{kind}`、`cleanup_rows_total{table,result}`、`guard_rejected_total{reason}` | 范围一致性、待办逾期、清理和主动保护 |
+| `iot_rule_` | `decision_seconds{source,result}`、`first_dispatch_seconds{kind,result}`、`sli_total{objective,result}`、`actions_total{kind,result}`、`attempts_total{kind,result}` | 首次合法决策、就绪动作首投和订阅索引各结算一次。逻辑动作和物理尝试分计 |
+| `iot_rule_` | `archive_checks_total{result}`、`archive_repairs_total{result}`、`archive_pending_bytes`、`archive_reserved_bytes`、`archive_gaps` | 归档核销、按原文修复、未核销总量与预留上限 |
+| `iot_rule_` | `sink_dispatch_total{stage,result}`、`sink_dispatch_oldest_seconds{stage}`、`sink_attempts_total{protocol,result}`、`sink_duration_seconds{protocol,stage}`、`sink_budget_ratio{scope,unit}`、`sink_circuits{state}`、`sink_authorization_total{result}` | 转发视图区分发布、接管、物理发送和回报。MQTT 5 的 PUBACK 0x10 单独计为 `result=no_subscribers` 并告警。按目标、租户和组报告最大预算比例 |
+| `iot_rule_` | `sub_index_seconds{result}`、`sub_index_pending`、`sub_index_oldest_seconds`、`sub_gaps_total{reason}`、`sub_requests_total{operation,result}`、`sub_receipts_total{result}`、`sub_sessions` | 订阅索引、缺口、租约回执与实时会话 |
+| `iot_alarm_` | `signal_total{kind,result}`、`signal_duration_seconds{result}`、`signal_sli_total{result}`、`pending_age_seconds{kind}`、`change_counter_lock_seconds{phase}`、`instance_changes_total{change,level}` | 信号接管、最老逾期、变更流水锁等待与持有、已提交的实例变更 |
+| `iot_alarm_` | `decisions_total{stage,reason}`、`timer_total{kind,result}`、`bucket_members{stage}`、`notification_total{state,reason}`、`integrity_errors_total{kind}`、`realtime_errors_total{kind}` | 降噪决策、定时意图、已封桶成员、通知修订、完整性异常与提交后提示失败 |
+| `iot_notify_` | `requests_total{source,result}`、`targets_total{channel,state,reason}`、`attempts_total{channel,operation,result}`、`receipts_total{channel,result}`、`merged_members_total{channel}`、`integrity_failures_total{stage}` | 接管、目标状态变化、物理尝试、回证、合并节省量与证据异常 |
+| `iot_notify_` | `ready_age_seconds{kind,channel}`、`unresolved{channel,reason}`、`inbox_duration_seconds{result}`、`dispatch_delay_seconds{channel,result}`、`sli_total{objective,result}` | 已就绪的最老等待、待查证存量、首次入箱和首次调度。超时未完成也计入 SLI 失败 |
+| `iot_notify_` | `batch_targets{channel,objective,role}`、`batch_scan_timestamp_seconds` | 按首次尝试批次去重后的成功数与合格分母，分别统计接收、送达、回证覆盖和已读。未知保留在对应分母，附最近完整扫描时刻 |
+| `iot_alarm_`、`iot_notify_` | `internal_calls_total{caller,method,result}` | 内部调用的身份和方法授权结果，未登记的身份归入 unknown |
+| `iot_rule_`、`iot_alarm_`、`iot_notify_` | `future_partitions` | 所需月表共有的连续未来完整月数 |
+| `iot_push_` | `p3_update_age_seconds{kind}`、`p3_dropped_total{kind,reason}` | 告警、平台告警、站内信、任务更新提示的时延和丢弃 |
+
 ### 2.4 exemplar
 
 - **OBS-20 必须**：延迟 histogram 与关键计数器通过 `metrics.ObserveCtx` / `metrics.AddCtx` 记录：当前 span 已采样时自动附带 `trace_id` exemplar；`metrics.Handler` 以 OpenMetrics 格式输出 `/metrics`（否则 exemplar 不会暴露）。
 - HTTP 入口的中间件顺序为 `RequestID → Tracing → Metrics → AccessLog → Recover`：`Tracing` 在外层先创建 span，`Metrics` 才能为 `iot_http_*` 附带 exemplar，访问日志才带 `trace_id`（`pkg/httpx` 的 `Tracing` 文档注释，示例见 `test/obsdemo`）。
 - Prometheus 开启 `exemplar-storage`，Grafana 的 Prometheus 数据源配置 exemplar 跳转到 Tempo。
+- 对于批量处理的 MQTT PUBLISH，`iot_processor_messages_total{result}` 的 exemplar 使用该信封原有的已采样 trace。受控 DEBUG 诊断使用同一 trace 下的 `processor.UplinkResult` span，并通过 link 关联批次。日志只增加 `mid` 和低基数 `result` 用于逐条核对。[观测验收](../../deploy/observability/README.md) 同时验证成功与设备错误两条路径。
 
 ## 3. 追踪
 
@@ -691,6 +734,8 @@ slos:
         labels:
           severity: warning
 ```
+
+P3 的规则输入、生成脚本、看板和部署约束见[观测配置](../../deploy/observability/README.md)。每个预算按可计事件的原始样本在 30 天内加权，窗口没有合格流量时不计算达标率。告警详情按 `runbook_url` 进入对应服务的操作手册，发布和恢复顺序见 [P3 升级与恢复](../ops/p3-upgrade.md)。
 
 ### 6.3 记录规则
 

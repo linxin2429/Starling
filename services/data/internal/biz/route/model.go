@@ -49,7 +49,9 @@ type Period struct {
 // Storage 保存单个租户的档位变更历史。Periods 在发布给缓存后不可修改。
 type Storage struct {
 	State
-	Periods []Period
+	Periods                               []Period
+	RawPrunedThrough, MirrorPrunedThrough time.Time
+	Revision                              int64
 }
 
 // Validate 在进入缓存前拒绝未知库、间隙、倒序以及档位与末段不一致的记录。
@@ -82,7 +84,7 @@ func (r Storage) active(catalog Catalog, now time.Time) []Database {
 	all := make([]Database, 0, len(catalog))
 	for _, p := range slices.Backward(r.Periods) {
 		db := catalog.byName(p.Database)
-		if seen[p.Database] || (p.EndTime != nil && !p.EndTime.After(db.Since(now))) {
+		if seen[p.Database] || (p.EndTime != nil && !p.EndTime.Add(5*time.Minute).After(db.Since(now))) {
 			continue
 		}
 		all = append(all, db)
@@ -97,10 +99,18 @@ func (r Storage) active(catalog Catalog, now time.Time) []Database {
 func (r Storage) Next(state State, catalog Catalog, now time.Time, delay time.Duration) (Storage, bool) {
 	db := catalog[state.Tier]
 	if len(r.Periods) == 0 {
-		return Storage{State: state, Periods: []Period{{Database: db.Name}}}, true
+		return Storage{State: state, Periods: []Period{{Database: db.Name}}, Revision: 1}, true
 	}
 	periods := r.Periods
-	for len(periods) > 1 && !periods[0].EndTime.After(catalog.byName(periods[0].Database).Since(now)) {
+	for len(periods) > 1 {
+		p := periods[0]
+		if !p.empty() && p.EndTime.Add(5*time.Minute).After(catalog.byName(p.Database).Since(now)) {
+			break
+		}
+		if !p.empty() {
+			r.RawPrunedThrough = later(r.RawPrunedThrough, p.EndTime.Add(5*time.Minute))
+			r.MirrorPrunedThrough = later(r.MirrorPrunedThrough, *p.EndTime)
+		}
 		periods = periods[1:]
 	}
 	changed := state.Version > r.Version
@@ -121,5 +131,39 @@ func (r Storage) Next(state State, catalog Catalog, now time.Time, delay time.Du
 		last.EndTime = &activation
 		periods = append(periods, Period{Database: db.Name, StartTime: &activation})
 	}
-	return Storage{State: state, Periods: periods}, true
+	r.State, r.Periods = state, periods
+	r.Revision++
+	return r, true
+}
+
+func later(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return b
+	}
+	return a
+}
+
+func (p Period) empty() bool {
+	return p.StartTime != nil && p.EndTime != nil && p.EndTime.Equal(*p.StartTime)
+}
+
+// Bounds 在主库读取的路由版本上按现时 KEEP 与已裁前缀计算安全起点。
+// 原始表允许超前五分钟；镜像不含超前点。历史补报的采样时间没有路由段起点下限。
+func (r Storage) Bounds(catalog Catalog, now time.Time, mirror bool) (time.Time, []Database) {
+	now = now.UTC().Truncate(time.Millisecond)
+	through, skew := r.RawPrunedThrough, 5*time.Minute
+	if mirror {
+		through, skew = r.MirrorPrunedThrough, 0
+	}
+	for _, p := range r.Periods {
+		if p.empty() || p.StartTime != nil && p.StartTime.After(now) {
+			continue
+		}
+		cut := catalog.byName(p.Database).Since(now).Add(24 * time.Hour)
+		if p.EndTime != nil && p.EndTime.Add(skew).Before(cut) {
+			cut = p.EndTime.Add(skew)
+		}
+		through = later(through, cut)
+	}
+	return through, r.active(catalog, now)
 }

@@ -112,3 +112,66 @@ func TestValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestIngestConfiguration(t *testing.T) {
+	t.Parallel()
+	valid := DefaultConfig().Ingest
+	require.NoError(t, valid.validate())
+	require.Equal(t, "/var/lib/starling/ingest/baseline.json", valid.BaselinePath)
+	valid.SourceEpoch = idgen.NewString()
+	require.ErrorContains(t, valid.validate(), "verify_slot")
+	valid.VerifySlot = 0
+	for _, size := range []int64{4096, 262144, 1048576} {
+		c := valid
+		c.BlockSize = size
+		require.NoError(t, c.validate())
+	}
+	for _, change := range []func(*IngestConfig){
+		func(c *IngestConfig) { c.VerifySlot = 64 },
+		func(c *IngestConfig) { c.Replicas = 2 },
+		func(c *IngestConfig) { c.BlockSize = 0 },
+		func(c *IngestConfig) { c.SourceEpoch = "00000000-0000-0000-0000-000000000000" },
+		func(c *IngestConfig) { c.SourceEpoch = "invalid" },
+		func(c *IngestConfig) { c.BaselinePath = "" },
+	} {
+		c := valid
+		change(&c)
+		require.Error(t, c.validate())
+	}
+}
+
+func TestStrictReplicas(t *testing.T) {
+	t.Parallel()
+	c := validConfig(t)
+	c.Ingest.SourceEpoch = idgen.NewString()
+	c.Ingest.VerifySlot = 0
+	for _, env := range []string{"staging", "prod"} {
+		c.App.Env = env
+		require.ErrorContains(t, c.Validate(), "ingest.replicas=3")
+	}
+	c.Ingest.Replicas = 3
+	require.NoError(t, c.Ingest.validate())
+}
+
+func TestVerifySlotFromPodIndex(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		raw   string
+		valid bool
+		want  VerifySlot
+	}{{"", false, 0}, {"00", false, 0}, {"0", true, 0}, {"1", true, 1}, {"63", true, 63}, {"64", false, 0}} {
+		cfg := DefaultConfig()
+		err := pkgconf.Load(&cfg.Ingest, pkgconf.WithEnvPrefix("POD_"), pkgconf.WithEnviron(func() []string {
+			return []string{"POD_VERIFY_SLOT=" + tc.raw, "POD_SOURCE_EPOCH=" + idgen.NewString()}
+		}))
+		if err == nil {
+			err = cfg.Ingest.validate()
+		}
+		if !tc.valid {
+			require.Error(t, err, tc.raw)
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, tc.want, cfg.Ingest.VerifySlot)
+	}
+}

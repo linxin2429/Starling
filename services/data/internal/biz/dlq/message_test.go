@@ -224,7 +224,7 @@ func TestSingleReplay(t *testing.T) {
 		require.Equal(t, int32(5), n)
 		require.Equal(t, n, f.audits[0].ReplayCount)
 		require.Equal(t, []string{
-			"replay_requested", "data-writer-tdengine", "device-status", "command-status", "publish", "delete",
+			"replay_requested", "data-writer-tdengine", "device-status", "command-status", "rule-eval", "publish", "delete",
 		}, f.calls)
 		if dup {
 			require.Equal(t, 1, f.counts["replay/duplicate"])
@@ -260,7 +260,8 @@ func TestRequiredAudit(t *testing.T) {
 	f.rows[1].Subject = "audit.iam.user.created"
 	_, _, err := uc.Replay(ctx, 1)
 	require.ErrorIs(t, err, biz.ErrDLQMessageNotReplayable)
-	require.Empty(t, f.calls)
+	require.Equal(t, []string{"replay_failed"}, f.calls)
+	require.Equal(t, biz.ErrDLQMessageNotReplayable.Reason(), f.audits[0].ErrorReason)
 }
 
 func TestFailureAudit(t *testing.T) {

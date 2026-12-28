@@ -70,6 +70,8 @@ func newRoleTestEnv(t *testing.T) *roleTestEnv {
 		Grants: biz.NewGrantChecker(cat), Catalog: cat, Roles: e.roles, Departments: e.depts, Versions: versions,
 		Auditor: e.audit, Clock: clock.NewFake(roleTestNow), IDs: &seqIDs{},
 	})
+	e.vrepo.EXPECT().AdvanceEpochs(gomock.Any(), gomock.Any(), biz.EpochGrant, gomock.Any()).
+		DoAndReturn(epochAdvanced).AnyTimes()
 	return e
 }
 
@@ -681,6 +683,8 @@ func TestRoleDelete(t *testing.T) {
 	)
 	ctx := e.userCtx(principal.ScopeOrgAndBelow, []uuid.UUID{e.tree.A.ID}, "iam:*:*")
 	require.NoError(t, e.uc.DeleteRole(ctx, old.ID, old.Revision))
+	require.Len(t, e.audit.epochs, 1)
+	assert.Equal(t, &biz.EpochAudit{Kind: biz.EpochGrant, Value: 2, Reason: "role_deleted"}, e.audit.epochs[0].New)
 	assert.Equal(t, []string{"perm/role_deleted"}, e.metrics.bumps)
 	require.Len(t, e.events.events, 1)
 	assert.Equal(t, biz.PermissionChanged{
@@ -721,6 +725,12 @@ func TestRoleDeleteErrors(t *testing.T) {
 			locked(e)
 			e.roles.EXPECT().RoleInUse(gomock.Any(), tenantA, old.ID).Return(false, nil)
 			e.roles.EXPECT().DeleteRole(gomock.Any(), tenantA, old.ID).Return(boom)
+		}},
+		{name: "代次审计失败", target: boom, setup: func(e *roleTestEnv) {
+			locked(e)
+			e.roles.EXPECT().RoleInUse(gomock.Any(), tenantA, old.ID).Return(false, nil)
+			e.roles.EXPECT().DeleteRole(gomock.Any(), tenantA, old.ID).Return(nil)
+			e.audit.epochErr = boom
 		}},
 		{name: "递增版本失败", target: boom, setup: func(e *roleTestEnv) {
 			locked(e)

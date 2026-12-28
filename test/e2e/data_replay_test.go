@@ -161,8 +161,8 @@ func (s *sdkTestProduct) resendBatch(t *testing.T, d *devicev1.Device, c *device
 	require.Equal(t, sample.v1, row.GetValues()["v1"].GetDoubleValue())
 }
 
-// 单独订阅本次产品的 cmd，保留 JetStream 给出的确切流序号，不拉取或改动业务消费者。
-func watchCommands(t *testing.T, bus *mq.Conn, stream, subject string) jetstream.Consumer {
+// 单独订阅本次产品的指定事件，保留 JetStream 给出的确切流序号，不拉取或改动业务消费者。
+func watchDeviceEvents(t *testing.T, bus *mq.Conn, stream, subject string) jetstream.Consumer {
 	t.Helper()
 	js := bus.JetStream()
 	name := "e2e-" + idgen.NewString()
@@ -208,10 +208,12 @@ func waitCommandWriter(t *testing.T, bus *mq.Conn, stream string, sequence uint6
 	require.EventuallyWithT(t, func(check *assert.CollectT) {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
-		floor, err := bus.ConsumerAckFloor(ctx, stream, commandWriter)
-		require.NoError(check, err)
-		require.GreaterOrEqual(check, floor, sequence)
-	}, sdkWait, iamPollInterval, "等待指令归档消费者确认 %s/%d", stream, sequence)
+		for _, durable := range []string{commandWriter, dlqWriter, "rule-eval"} {
+			floor, err := bus.ConsumerAckFloor(ctx, stream, durable)
+			require.NoError(check, err)
+			require.GreaterOrEqual(check, floor, sequence, "消费者 %s", durable)
+		}
+	}, sdkWait, iamPollInterval, "等待指令归档、时序写入和规则消费者确认 %s/%d", stream, sequence)
 }
 
 func (s *sdkTestProduct) replayCommand(t *testing.T, bus *mq.Conn, tenant string, d *devicev1.Device) {
@@ -221,7 +223,7 @@ func (s *sdkTestProduct) replayCommand(t *testing.T, bus *mq.Conn, tenant string
 	partition := mq.Partition(deviceID, mq.DefaultPartitions)
 	stream := mq.PartitionStreamName(mq.StreamEvents, partition)
 	subject := mq.EventSubject(partition, mq.EventTypeCmd, uuid.MustParse(tenant), pid)
-	watch := watchCommands(t, bus, stream, subject)
+	watch := watchDeviceEvents(t, bus, stream, subject)
 	trace := s.checkDataCommand(t, d)
 	mid := strings.TrimPrefix(trace, "messageTraces/")
 	cmd := s.commandRecord(t, "commands/"+mid)
@@ -243,20 +245,27 @@ func (s *sdkTestProduct) replayCommand(t *testing.T, bus *mq.Conn, tenant string
 	waitCommandWriter(t, bus, stream, last)
 	s.checkArchivedCommand(t, tenant, cmd)
 
-	// 已确认 N+1 落库，再用真实 N 的原始事件身份重新发布。仅换流去重键。
+	// 已确认 N+1 落库，再用真实 N 的原始事件身份和平台重投标记重新发布。
 	older := seen[cmd.GetRevision()-1]
 	original := seen[1]
 	admin := s.owner.g.padm(t)
 	t.Cleanup(func() {
 		if t.Failed() {
 			for _, e := range []commandEvent{older, original} {
-				s.owner.g.cleanupConsumerDLQ(t, admin, commandDLQ, e.header.Get(mq.HeaderID))
+				for _, source := range []string{commandDLQ, dlqSource, dlqRule} {
+					s.owner.g.cleanupConsumerDLQ(t, admin, source, e.header.Get(mq.HeaderID))
+				}
 			}
 		}
 	})
-	h := maps.Clone(older.header)
-	h.Set(mq.HeaderMsgID, h.Get(mq.HeaderID)+"-dup")
-	ack, err := bus.JetStream().PublishMsg(probeCtx(t), &nats.Msg{Subject: subject, Header: h, Data: older.payload})
+	// 只有两个修订时，N 与下面将经 DLQ 重放的 CREATED 是同一事件，为该次重放保留 -r1。
+	ordinal := int64(1)
+	if older.seq == original.seq {
+		ordinal = 2
+	}
+	copyEvent, err := mq.ReplayMessage(&nats.Msg{Subject: subject, Header: older.header, Data: older.payload}, ordinal)
+	require.NoError(t, err)
+	ack, err := bus.JetStream().PublishMsg(probeCtx(t), copyEvent)
 	require.NoError(t, err)
 	require.False(t, ack.Duplicate)
 	require.Equal(t, stream, ack.Stream)
@@ -264,6 +273,9 @@ func (s *sdkTestProduct) replayCommand(t *testing.T, bus *mq.Conn, tenant string
 	require.Equal(t, ack.Sequence, duplicate.seq)
 	require.Greater(t, duplicate.seq, last)
 	require.Equal(t, older.payload, duplicate.payload)
+	require.Equal(t, older.header.Get(mq.HeaderID), duplicate.header.Get(mq.HeaderID))
+	require.Equal(t, strconv.FormatInt(ordinal, 10), duplicate.header.Get(mq.HeaderReplay))
+	require.Equal(t, copyEvent.Header.Get(mq.HeaderMsgID), duplicate.header.Get(mq.HeaderMsgID))
 	waitCommandWriter(t, bus, stream, duplicate.seq)
 	s.owner.g.requireCommandAccepted(t, admin, older)
 	s.checkArchivedCommand(t, tenant, cmd)
@@ -286,9 +298,11 @@ func (s *sdkTestProduct) replayCommand(t *testing.T, bus *mq.Conn, tenant string
 func (g *gateway) requireCommandAccepted(t *testing.T, admin map[string]string, event commandEvent) {
 	t.Helper()
 	mid := event.header.Get(mq.HeaderID)
-	letter, err := g.findDLQ(probeCtx(t), admin, commandDLQ, mid)
-	require.NoError(t, err)
-	require.Nil(t, letter, "合法的旧修订号不应进入死信，mid=%s", mid)
+	for _, source := range []string{commandDLQ, dlqSource, dlqRule} {
+		letter, err := g.findDLQ(probeCtx(t), admin, source, mid)
+		require.NoError(t, err)
+		require.Nil(t, letter, "合法的旧修订号不应进入 %s 死信，mid=%s", source, mid)
+	}
 }
 
 func (g *gateway) replayOldCommand(t *testing.T, admin map[string]string, bus *mq.Conn,
@@ -298,6 +312,7 @@ func (g *gateway) replayOldCommand(t *testing.T, admin map[string]string, bus *m
 	h := maps.Clone(old.header)
 	seq := strconv.FormatUint(old.seq, 10)
 	h.Set(mq.HeaderMsgID, "dlq-"+stream+"-"+seq+"-"+commandWriter)
+	h.Set(jetstream.ExpectedStreamHeader, mq.StreamDLQ)
 	h.Set(mq.HeaderDLQSubject, subject)
 	h.Set(mq.HeaderDLQStream, stream)
 	h.Set(mq.HeaderDLQSequence, seq)

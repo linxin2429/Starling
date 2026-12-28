@@ -18,6 +18,10 @@ type downlinkPublisher interface {
 
 // Realtime 沿用 EVENTS 已发布的字节、租户、事件 ID 与时间。
 func (p *Publisher) Realtime(ctx context.Context, e biz.Event, body []byte) {
+	if p.blocked != nil && p.blocked() {
+		p.metrics.bestEffort.WithLabelValues("realtime").Inc()
+		return
+	}
 	kind, typ := mq.EventTypeProp, mq.CETypePropertyReported
 	if e.State != nil {
 		kind, typ = mq.EventTypeStatus, mq.CETypeStatusChanged
@@ -33,6 +37,10 @@ func (p *Publisher) Realtime(ctx context.Context, e biz.Event, body []byte) {
 
 // Reply 只给原连接发送 QoS0 系统应答，十秒后过期。
 func (p *Publisher) Reply(ctx context.Context, r biz.Reply) {
+	if p.blocked != nil && p.blocked() {
+		p.metrics.bestEffort.WithLabelValues("reply").Inc()
+		return
+	}
 	msg := &eventv1.DownlinkMessage{
 		Mid: idgen.NewString(), Kind: eventv1.DownlinkKind_DOWNLINK_KIND_SYSTEM_REPLY, TenantId: r.TenantID.String(),
 		DeviceId: r.DeviceID.String(), GatewayId: optionalID(r.GatewayID),

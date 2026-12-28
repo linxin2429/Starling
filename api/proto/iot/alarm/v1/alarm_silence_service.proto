@@ -1,0 +1,333 @@
+syntax = "proto3";
+
+package iot.alarm.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Alarm API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// AlarmSilenceService 管理告警静默。仅直接租户用户且数据范围为全部时可用，跨租户资源不可见。
+service AlarmSilenceService {
+  // GetAlarmSilence 查看告警静默。
+  rpc GetAlarmSilence(GetAlarmSilenceRequest) returns (AlarmSilence) {
+    option (google.api.http) = {get: "/api/v1/{name=alarmSilences/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmSilence:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListAlarmSilences 分页查询告警静默。按 display_name 精确匹配或前缀筛选，支持 create_time、update_time 排序。
+  rpc ListAlarmSilences(ListAlarmSilencesRequest) returns (ListAlarmSilencesResponse) {
+    option (google.api.http) = {get: "/api/v1/alarmSilences"};
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmSilence:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // CreateAlarmSilence 创建告警静默，名称与完整定义必填。
+  rpc CreateAlarmSilence(CreateAlarmSilenceRequest) returns (AlarmSilence) {
+    option (google.api.http) = {
+      post: "/api/v1/alarmSilences"
+      body: "alarm_silence"
+    };
+    option (google.api.method_signature) = "alarm_silence";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmSilence:create"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateAlarmSilence 修改告警静默，必须携带 etag 与 update_mask。全量替换使用星号。
+  rpc UpdateAlarmSilence(UpdateAlarmSilenceRequest) returns (AlarmSilence) {
+    option (google.api.http) = {
+      patch: "/api/v1/{alarm_silence.name=alarmSilences/*}"
+      body: "alarm_silence"
+    };
+    option (google.api.method_signature) = "alarm_silence,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmSilence:update"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DeleteAlarmSilence 删除未被引用的告警静默，保留历史修订。
+  rpc DeleteAlarmSilence(DeleteAlarmSilenceRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=alarmSilences/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmSilence:delete"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// AlarmSilence 租户内的告警静默。
+message AlarmSilence {
+  option (google.api.resource) = {
+    type: "alarm.iot/AlarmSilence"
+    pattern: "alarmSilences/{alarm_silence}"
+    singular: "alarmSilence"
+    plural: "alarmSilences"
+  };
+  // 资源名，格式 alarmSilences/{alarm_silence}，ID 为 UUIDv7。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 名称，创建时必填，最长 128 字符。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 目标策略 UUID。
+  string policy_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 限定设备，空表示全部。
+  repeated string device_ids = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      min_items: 0
+      max_items: 1000
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+  // 限定等级，空表示全部。
+  repeated int32 levels = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 5
+      unique: true
+      items: {
+        int32: {
+          gte: 1
+          lte: 5
+        }
+      }
+    }
+  ];
+  // 生效时刻，含。
+  google.protobuf.Timestamp start_time = 6 [(google.api.field_behavior) = OPTIONAL];
+  // 结束时刻，不含。
+  google.protobuf.Timestamp end_time = 7 [(google.api.field_behavior) = OPTIONAL];
+  // 每周重复规则，缺省使用一次性区间。
+  WeeklySilence weekly = 8 [(google.api.field_behavior) = OPTIONAL];
+  // 静默原因，写入审计。
+  string reason = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 256
+    }
+  ];
+  // 控制修订。
+  int64 revision = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时刻。
+  google.protobuf.Timestamp create_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 变更时刻。
+  google.protobuf.Timestamp update_time = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观锁标记，修改时须匹配。
+  string etag = 13 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// GetAlarmSilenceRequest 查看告警静默的请求。
+message GetAlarmSilenceRequest {
+  // 资源名，格式 alarmSilences/{alarm_silence}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmSilences/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmSilence"
+  ];
+}
+
+// ListAlarmSilencesRequest 分页查询告警静默的请求。
+message ListAlarmSilencesRequest {
+  // 每页条数，默认 20，上限 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 前页令牌，绑定租户、主体、范围和过滤条件。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 4096
+    }
+  ];
+  // 跳过条数，上限 10000。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤，支持文档所列字段的 AND 子集。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 排序字段与可选的 desc 后缀，默认按创建时间降序。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 128
+    }
+  ];
+}
+
+// ListAlarmSilencesResponse 告警静默列表。
+message ListAlarmSilencesResponse {
+  // 本页告警静默。
+  repeated AlarmSilence alarm_silences = 1;
+  // 下一页令牌，空表示结束。
+  string next_page_token = 2;
+  // 过滤后的总数。
+  int32 total_size = 3;
+}
+
+// CreateAlarmSilenceRequest 创建告警静默，名称与完整定义必填的请求。
+message CreateAlarmSilenceRequest {
+  // 新建的告警静默。
+  AlarmSilence alarm_silence = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// UpdateAlarmSilenceRequest 修改告警静默，必须携带 etag 与 update_mask的请求。
+message UpdateAlarmSilenceRequest {
+  // 更新的告警静默，name 和 etag 必填。
+  AlarmSilence alarm_silence = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 受控字段路径，不能修改输出字段。
+  // (-- api-linter: core::0134::update-mask-optional-behavior=disabled
+  //     aip.dev/not-precedent: 告警配置包含实际设备动作和通知对象，按安全约定要求显式声明更新范围。 --)
+  google.protobuf.FieldMask update_mask = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// DeleteAlarmSilenceRequest 删除未被引用的告警静默，保留历史修订的请求。
+message DeleteAlarmSilenceRequest {
+  // 资源名，格式 alarmSilences/{alarm_silence}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmSilences/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmSilence"
+  ];
+  // 乐观锁标记，修改时须匹配。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// WeeklySilence 在指定时区内每周重复的半开时段。
+message WeeklySilence {
+  // 当地周一为 1，周日为 7。
+  int32 weekday = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 7
+    }
+  ];
+  // 起始分钟，含。
+  int32 start_minute = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 1439
+    }
+  ];
+  // 结束分钟，不含，早于起点表示跨午夜。
+  int32 end_minute = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 1440
+    }
+  ];
+  // IANA 时区。
+  string time_zone = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 时区库版本，非 UTC 时必填。
+  string tzdb_version = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 16
+    }
+  ];
+}

@@ -55,6 +55,7 @@ type dlqRig struct {
 	users    dlqIdentities
 	messages datav1.DlqMessageServiceClient
 	tasks    datav1.DlqReplayTaskServiceClient
+	exports  datav1.DataExportTaskServiceClient
 	push     chan *eventv1.TaskUpdate
 }
 
@@ -69,7 +70,8 @@ func (a dlqIdentities) VerifyPrincipalToken(_ context.Context, token string) (*p
 }
 
 func (a dlqIdentities) Authorize(_ context.Context, p *principal.Principal, permission string) error {
-	if p == a["forbidden"] || !strings.HasPrefix(permission, "data:dlq") {
+	if p == a["forbidden"] || !strings.HasPrefix(permission, "data:dlq") && !strings.HasPrefix(permission,
+		"data:dataExportTask:") {
 		return status.Error(codes.PermissionDenied, "没有死信权限")
 	}
 	return nil
@@ -81,6 +83,11 @@ func dlqCaller(t *testing.T, token string) context.Context {
 }
 
 func newDLQRig(t *testing.T) *dlqRig {
+	t.Helper()
+	return newTaskRig(t, nil)
+}
+
+func newTaskRig(t *testing.T, setup func(*wiring, dlqIdentities)) *dlqRig {
 	t.Helper()
 	ctx := t.Context()
 	pg, err := pkgtestutil.StartPostgres(ctx)
@@ -136,6 +143,9 @@ func newDLQRig(t *testing.T) *dlqRig {
 		app: a, cfg: &cfg, identity: "dlq-it", db: d.App, platform: d.Platform, grpc: srv, mq: conn,
 		publisher: mq.NewPublisher(conn, mq.PublisherOptions{Service: "data"}), writer: writer, audit: recorder,
 	}
+	if setup != nil {
+		setup(w, users)
+	}
 	require.NoError(t, registerDLQ(ctx, w))
 	r := &dlqRig{w: w, db: d, users: users, push: make(chan *eventv1.TaskUpdate, 256)}
 	r.connect(t)
@@ -151,6 +161,7 @@ func (r *dlqRig) connect(t *testing.T) {
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return ln.DialContext(ctx) }))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, cc.Close()) })
+	r.exports = datav1.NewDataExportTaskServiceClient(cc)
 	r.messages = datav1.NewDlqMessageServiceClient(cc)
 	r.tasks = datav1.NewDlqReplayTaskServiceClient(cc)
 	tenant := uuid.MustParse(audit.PlatformTenantID)
@@ -352,14 +363,17 @@ func (r *dlqRig) single(t *testing.T) {
 		"SELECT payload FROM mq_outbox WHERE tenant_id=? AND subject=?", tenant,
 		mq.AuditSubject("data", "dlq_message", "replay_failed")).Scan(&auditRows).Error
 	require.NoError(t, err)
-	require.Len(t, auditRows, 1)
-	record := &eventv1.AuditRecord{}
-	require.NoError(t, proto.Unmarshal(auditRows[0].Payload, record))
-	require.Equal(t, eventv1.AuditRecord_RESULT_FAILED, record.GetResult())
-	require.Equal(t, "UNAVAILABLE", record.GetErrorReason())
-	require.Equal(t, tenant.String(), record.GetTenantId())
-	require.Equal(t, r.users["owner"].ID, record.GetActor().GetId())
-	require.Equal(t, broken, record.GetResourceName())
+	require.Len(t, auditRows, 2)
+	reasons := make(map[string]string)
+	for _, row := range auditRows {
+		record := &eventv1.AuditRecord{}
+		require.NoError(t, proto.Unmarshal(row.Payload, record))
+		require.Equal(t, eventv1.AuditRecord_RESULT_FAILED, record.GetResult())
+		require.Equal(t, tenant.String(), record.GetTenantId())
+		require.Equal(t, r.users["owner"].ID, record.GetActor().GetId())
+		reasons[record.GetResourceName()] = record.GetErrorReason()
+	}
+	require.Equal(t, map[string]string{bad: "DLQ_MESSAGE_NOT_REPLAYABLE", broken: "UNAVAILABLE"}, reasons)
 
 	r.page(t, bad, broken)
 	for _, name := range []string{bad, broken} {

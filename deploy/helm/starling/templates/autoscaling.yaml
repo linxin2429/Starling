@@ -4,7 +4,13 @@
 {{- $durables := dict
     "processor" (dict "processor-uplink" "UPLINK")
     "command" (dict "command-reply" "EVENTS" "command-status" "EVENTS" "command-timer" "TIMERS")
-    "data-writer" (dict "data-writer-latest" "EVENTS" "data-writer-tdengine" "EVENTS") }}
+    "data-writer" (dict "data-writer-latest" "EVENTS" "data-writer-tdengine" "EVENTS" "data-ingest-receipt" "INGEST_RECEIPTS" "data-rule-exec" "RULE_EXEC")
+    "rule-eval" (dict "rule-eval" "EVENTS" "rule-sub-index" "SUB")
+    "notify-api" (dict "notify-send" "NOTIFY") }}
+{{- range $group, $policy := .Values.sink.groups }}
+  {{- $name := printf "rule-sink-%s" $group }}
+  {{- $_ := set $durables $name (dict $name (printf "SINK_%s" $group)) }}
+{{- end }}
 {{- range $name := include "starling.names" . | fromJsonArray }}
 {{- $id := printf "%s-%s" (include "starling.instance" $) $name }}
 {{- $ctx := dict "root" $ "name" $name "id" $id "role" "serve" }}
@@ -19,12 +25,18 @@ metadata:
   labels:
     {{- include "starling.labels" $ctx | nindent 4 }}
 spec:
-  scaleTargetRef: {name: {{ $id }}}
+  scaleTargetRef:
+    name: {{ $id }}
+    {{- if eq $name "processor" }}
+    apiVersion: apps/v1
+    kind: StatefulSet
+    {{- end }}
   minReplicaCount: {{ $scale.minReplicas }}
   maxReplicaCount: {{ $scale.maxReplicas }}
   triggers:
     {{- range $consumer, $stream := get $durables $name }}
-    {{- $partitioned := ne $stream "TIMERS" }}
+    {{- $partitioned := has $stream (list "UPLINK" "EVENTS") }}
+    {{- $threshold := ternary "rule-sink" $consumer (hasPrefix "rule-sink-" $consumer) }}
     {{- range $p := until (ternary 8 1 $partitioned) }}
     - type: nats-jetstream
       metadata:
@@ -33,8 +45,14 @@ spec:
         useHttps: {{ $keda.useHttps | quote }}
         consumer: {{ $consumer | quote }}
         stream: {{ ternary (printf "%s_%d" $stream $p) $stream $partitioned | quote }}
-        lagThreshold: {{ get $keda.lagThreshold $consumer | quote }}
+        lagThreshold: {{ get $keda.lagThreshold $threshold | quote }}
     {{- end }}
+    {{- end }}
+    {{- if $scale.cpuUtilization }}
+    - type: cpu
+      metricType: Utilization
+      metadata:
+        value: {{ $scale.cpuUtilization | quote }}
     {{- end }}
 {{- else }}
 ---

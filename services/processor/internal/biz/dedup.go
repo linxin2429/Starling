@@ -4,19 +4,35 @@ import (
 	"context"
 )
 
-func (p *Pipeline) lookup(ctx context.Context, jobs []*work) {
+func (k DedupKey) identity() DedupKey {
+	k.Source, k.Bucket = [2]byte{}, 0
+	return k
+}
+
+func restoredDedup(jobs []*work) map[DedupKey]*work {
 	byKey := make(map[DedupKey]*work)
+	// 已选择但尚未确认的首项也参与批内去重。新项须等待其确实发布，
+	// 输入顺序不影响这个依赖，多个已冻结决定则保持各自内容。
+	for _, w := range jobs {
+		if w.active() && w.store && w.selected != nil && w.selected.Kind == Decided {
+			byKey[w.key.identity()] = w
+		}
+	}
+	return byKey
+}
+
+func (p *Pipeline) lookup(ctx context.Context, jobs []*work) {
+	byKey := restoredDedup(jobs)
 	var first []*work
 	var keys []DedupKey
 	for _, w := range jobs {
-		if !w.active() || w.e.Kind != Publish {
+		if !w.active() || w.e.Kind != Publish || w.selected != nil || w.deferReason != "" {
 			continue
 		}
 		if !w.prepare() || w.r.op == unsupported {
 			continue
 		}
-		identity := w.key
-		identity.Source, identity.Bucket = [2]byte{}, 0
+		identity := w.key.identity()
 		if prev := byKey[identity]; prev != nil {
 			w.primary = prev
 			continue

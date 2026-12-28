@@ -24,7 +24,7 @@ func NewVersionRepo(d *Data) *VersionRepo { return &VersionRepo{d: d} }
 func settingFrom(row *tenantSettingModel) *biz.TenantSetting {
 	return &biz.TenantSetting{
 		TenantID: row.TenantID, PermVersion: row.PermVersion, OrgTreeVersion: row.OrgTreeVersion,
-		CatalogVersion: int(row.CatalogVersion),
+		CatalogVersion: int(row.CatalogVersion), GrantEpoch: row.GrantEpoch,
 	}
 }
 

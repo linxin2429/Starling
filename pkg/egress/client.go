@@ -52,6 +52,8 @@ type Config struct {
 	MaxIdleConnsPerHost int `koanf:"max_idle_conns_per_host"`
 	// MaxRedirects 为最多跟随的重定向次数，默认 5；0 表示不跟随（直接返回 3xx 响应）。
 	MaxRedirects int `koanf:"max_redirects"`
+	// MaxResponseHeaderBytes 为响应头上限。严格模式为 16 KiB，可进一步收紧，其他模式零值沿用标准库。
+	MaxResponseHeaderBytes int64 `koanf:"max_response_header_bytes"`
 	// MaxResponseBytes 为响应体大小上限，默认 10 MiB；超过时读取返回 ErrResponseTooLarge。
 	MaxResponseBytes int64 `koanf:"max_response_bytes"`
 	// ProxyURL 为可选的出站代理（http / https / socks5）。代理由平台配置、视为可信。
@@ -91,6 +93,11 @@ func (c Config) Validate() error {
 		return errors.New("egress: 超时参数必须大于 0")
 	case c.MaxRedirects < 0:
 		return errors.New("egress: max_redirects 不能为负数")
+	case c.MaxResponseHeaderBytes < 0:
+		return errors.New("egress: 响应头上限不能为负")
+	case len(c.Policy.Targets) > 0 &&
+		(c.ProxyURL != "" || c.MaxRedirects != 0 || c.MaxResponseHeaderBytes > strictHeaderLimit):
+		return errors.New("egress: 固定目标禁用代理与重定向，响应头上限不能超过 16 KiB")
 	case c.MaxResponseBytes <= 0:
 		return errors.New("egress: max_response_bytes 必须大于 0")
 	}
@@ -126,13 +133,17 @@ func NewClient(cfg Config, opts ...Option) (*Client, error) {
 		dialer: NewDialer(policy, append(opts, WithDialTimeout(cfg.DialTimeout))...),
 	}
 	tr := &http.Transport{
-		DialContext:           c.dialContext,
-		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
-		TLSHandshakeTimeout:   cfg.TLSHandshakeTimeout,
-		ResponseHeaderTimeout: cfg.ResponseHeaderTimeout,
-		IdleConnTimeout:       cfg.IdleConnTimeout,
-		MaxIdleConnsPerHost:   cfg.MaxIdleConnsPerHost,
-		ForceAttemptHTTP2:     true,
+		DialContext:            c.dialContext,
+		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSHandshakeTimeout:    cfg.TLSHandshakeTimeout,
+		ResponseHeaderTimeout:  cfg.ResponseHeaderTimeout,
+		IdleConnTimeout:        cfg.IdleConnTimeout,
+		MaxIdleConnsPerHost:    cfg.MaxIdleConnsPerHost,
+		ForceAttemptHTTP2:      true,
+		MaxResponseHeaderBytes: cfg.MaxResponseHeaderBytes,
+	}
+	if policy.strict() {
+		c.restrictTransport(tr)
 	}
 	if cfg.ProxyURL != "" {
 		pu, addr, err := parseProxy(cfg.ProxyURL)
@@ -182,6 +193,9 @@ func cmpOr(v, def string) string {
 
 // HTTPClient 返回底层 *http.Client，供需要标准客户端的 SDK 使用；策略、重定向、超时与响应体上限同样生效。
 func (c *Client) HTTPClient() *http.Client { return c.http }
+
+// CloseIdleConnections 立即淘汰所有空闲连接，供轮密及策略收紧时调用。
+func (c *Client) CloseIdleConnections() { c.http.CloseIdleConnections() }
 
 // Dialer 返回客户端使用的拨号器（同一策略），供 TCP 类 sink 复用。
 func (c *Client) Dialer() *Dialer { return c.dialer }
@@ -294,6 +308,13 @@ type guardTransport struct {
 	next http.RoundTripper
 }
 
+// CloseIdleConnections 将标准库客户端的关闭请求传递给被包装的传输层。
+func (g *guardTransport) CloseIdleConnections() {
+	if closer, ok := g.next.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
 // RoundTrip 实现 http.RoundTripper：每一跳生成一个客户端 span。
 //
 // 不使用 otelhttp：它会把含查询参数与路径的完整 URL 写入 url.full，而 webhook / 通知渠道的令牌常在其中
@@ -358,6 +379,12 @@ func (g *guardTransport) roundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	req = req.Clone(req.Context()) // RoundTripper 不得修改调用方的请求
+	if g.c.policy.strict() {
+		if err := prepareStrict(req); err != nil {
+			closeBody(req)
+			return nil, err
+		}
+	}
 	for _, h := range strippedHeaders {
 		req.Header.Del(h)
 	}
@@ -388,7 +415,7 @@ func (c *Client) checkTarget(ctx context.Context, u *url.URL) error {
 	err := c.policy.CheckURL(u)
 	if err == nil && c.proxyAddr != "" {
 		if host := u.Hostname(); !isIPLiteral(host) {
-			err = c.policy.checkResolved(ctx, c.resolver, "ip", host)
+			err = c.policy.checkResolved(ctx, c.resolver, host, 0)
 		}
 	}
 	if err != nil {

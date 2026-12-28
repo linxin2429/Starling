@@ -50,7 +50,7 @@ func (r *Repository) create(ctx context.Context, k biz.Key, req biz.Request, kin
 	switch {
 	case err == nil:
 		return nil
-	case errorx.From(err).Metadata()[db.MetaConstraint] == requestKey:
+	case duplicateAction(errorx.From(err).Metadata()[db.MetaConstraint]):
 		return biz.ErrDuplicate
 	case db.IsCommitUnknown(err):
 		return biz.ErrTimeout.WithMetadata(kind, name).WithCause(err)
@@ -63,7 +63,7 @@ func (r *Repository) requestFailure(ctx context.Context, tx *gorm.DB, m *biz.Cha
 	if m.RequestFailure == "" {
 		return nil
 	}
-	if biz.RetryableRejection(m.RequestFailure) {
+	if m.Rule == nil && biz.RetryableRejection(m.RequestFailure) {
 		return tx.Exec(`DELETE FROM command_request WHERE tenant_id=? AND resource_id=?`, m.TenantID, m.ID).Error
 	}
 	if m.Mode == biz.Sync {

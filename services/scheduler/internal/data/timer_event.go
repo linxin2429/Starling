@@ -23,14 +23,18 @@ func timerEvent(t *biz.Timer) mq.Event {
 	if headerTime.IsZero() {
 		headerTime = headerTime.Add(time.Nanosecond)
 	}
+	payload := &eventv1.TimerFired{
+		FireId: t.FireID.String(), TenantId: t.TenantID.String(), Owner: t.Owner, Kind: t.Key.Kind, Key: t.Key.Name,
+		Version: t.Version, FireTime: timestamppb.New(t.FireAt), ScheduleTime: timestamppb.New(t.ScheduledAt),
+		Payload: t.Payload,
+	}
+	if t.Key.Kind == biz.CronKind {
+		payload.CronRevision, payload.OccurrenceId, payload.OccurrenceSeq = t.CronRevision, payload.FireId, t.Version
+	}
 	return mq.Event{
 		ID: t.FireID, Subject: mq.TimerSubject(t.Owner, t.Key.Kind), Type: mq.CETypeTimerFired,
 		Tenant: t.TenantID, Time: headerTime,
-		Payload: &eventv1.TimerFired{
-			FireId: t.FireID.String(), TenantId: t.TenantID.String(), Owner: t.Owner, Kind: t.Key.Kind, Key: t.Key.Name,
-			Version: t.Version, FireTime: timestamppb.New(t.FireAt),
-			ScheduleTime: timestamppb.New(t.ScheduledAt), Payload: t.Payload,
-		},
+		Payload: payload,
 	}
 }
 
@@ -67,7 +71,11 @@ func (p *FirePublisher) Publish(ctx context.Context, ts []*biz.Timer) []biz.Fire
 			}
 		}
 	}
-	ctx, span := p.tracer.Start(ctx, "scheduler.dispatch", trace.WithLinks(links...), trace.WithAttributes(
+	operation := "scheduler.dispatch"
+	if kind := ts[0].Key.Kind; kind == biz.CronKind || kind == biz.InspectionKind {
+		operation = "scheduler.cron.publish"
+	}
+	ctx, span := p.tracer.Start(ctx, operation, trace.WithLinks(links...), trace.WithAttributes(
 		attribute.Int("scheduler.shard", ts[0].Shard), attribute.Int("scheduler.count", len(ts))))
 	defer span.End()
 	results := make([]biz.FireResult, len(ts))

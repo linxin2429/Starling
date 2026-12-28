@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/linxin2429/Starling/pkg/clock"
@@ -17,7 +18,9 @@ import (
 )
 
 // MessageCounter 统计每条信封本次处理的实际结果。
-type MessageCounter interface{ Message(result string) }
+type MessageCounter interface {
+	Message(ctx context.Context, result string, parent *trace.SpanContext)
+}
 
 // Reporter 在消费边界对降级、配置刷新、转存与产品损坏日志限频。
 type Reporter struct {
@@ -89,22 +92,24 @@ type Consumers struct {
 }
 
 // NewConsumers 预编译上行信封与到期通知的校验规则。
-func NewConsumers(partitions int, pipeline *biz.Pipeline, metrics MessageCounter,
+func NewConsumers(partitions int, sourceEpoch string, pipeline *biz.Pipeline, metrics MessageCounter,
 	reporter *Reporter,
 ) (*Consumers, error) {
 	d, err := newDecoder(partitions)
 	if err != nil {
 		return nil, err
 	}
+	d.sourceEpoch = sourceEpoch
 	return &Consumers{decoder: d, pipeline: pipeline, metrics: metrics, reporter: reporter}, nil
 }
 
 // BatchSpec 返回主消费或指定脚本池的批量消费配置。池名为空表示主消费。
 func (c *Consumers) BatchSpec(pool string, gate *biz.Gate) mq.ConsumerSpec {
 	spec := mq.ConsumerSpec{
-		Service: "processor", Durable: "processor-uplink", Streams: mq.UplinkStreamNames(c.decoder.partitions),
+		Service: "processor", Durable: biz.UplinkDurable, Streams: mq.UplinkStreamNames(c.decoder.partitions),
 		FilterSubjects: []string{"iot.up.>"}, AckWait: 30 * time.Second, HandlerTimeout: 10 * time.Second,
-		MaxDeliver: 8, MaxAckPending: 1024, BatchSize: 64, Concurrency: 2, MaxBatch: 64, MaxWait: 20 * time.Millisecond,
+		MaxDeliver: 8, MaxAckPending: biz.UplinkPending, BatchSize: 64, Concurrency: 2, MaxBatch: 64,
+		MaxWait:      20 * time.Millisecond,
 		BatchHandler: func(ctx context.Context, ds []*mq.Delivery) []error { return c.batch(ctx, ds, pool, gate) },
 	}
 	if pool != "" {
@@ -194,14 +199,17 @@ func (c *Consumers) batch(ctx context.Context, ds []*mq.Delivery, pool string, g
 	indexes := make([]int, 0, len(ds))
 	envs := make([]biz.Envelope, 0, len(ds))
 	for i, d := range ds {
-		if typ := d.Type(); typ != "" && typ != mq.CETypeUplinkReceived {
+		if typ := d.Type(); typ != "" && typ != mq.CETypeUplinkReceived && c.decoder.sourceEpoch == "" {
 			errs[i] = mq.ErrSkip
 			continue
 		}
 		e, err := c.decoder.uplink(&d.Message, pool)
+		if err == nil && c.decoder.sourceEpoch != "" {
+			e.Delivery, err = c.decoder.position(&d.Message, d.Stream(), d.Sequence(), e, pool)
+		}
 		if err != nil {
 			errs[i] = mq.Permanent(err)
-			c.metrics.Message("invalid")
+			c.metrics.Message(ctx, "invalid", nil)
 			continue
 		}
 		e.NumDelivered = d.NumDelivered()
@@ -215,7 +223,7 @@ func (c *Consumers) batch(ctx context.Context, ds []*mq.Delivery, pool string, g
 	for i, res := range c.pipeline.HandleBatch(ctx, envs) {
 		idx := indexes[i]
 		result, err := disposition(res, gate)
-		c.metrics.Message(result)
+		c.observeResult(ctx, envs[i], result)
 		errs[idx] = err
 		if errors.Is(err, biz.ErrHandlerPanic) {
 			c.reporter.logger.ErrorContext(ds[idx].Context(ctx), "上行处理发生 panic，等待单条重试", "mid", envs[i].MID)
@@ -223,11 +231,33 @@ func (c *Consumers) batch(ctx context.Context, ds []*mq.Delivery, pool string, g
 		if errors.Is(err, biz.ErrProductCorrupted) {
 			c.reporter.Report(ds[idx].Context(ctx), envs[i], "data_corrupted", pool, 0)
 		}
-		if result == "device_error" || result == "script_error" {
-			c.reporter.logger.DebugContext(ds[idx].Context(ctx), "设备上报处理失败", "result", result)
-		}
 	}
 	return errs
+}
+
+// observeResult 将每次上报的结果关联到原信封，避免同批另一设备的链路出现在 exemplar 中。
+// 只在临时打开 DEBUG 时记录逐条诊断信息，原载荷、凭据和报错原文不得写入。
+func (c *Consumers) observeResult(ctx context.Context, e biz.Envelope, result string) {
+	if e.Kind != biz.Publish {
+		c.metrics.Message(ctx, result, nil)
+		return
+	}
+	c.metrics.Message(ctx, result, e.TraceParent)
+	if c.reporter == nil || !c.reporter.logger.Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+	var links []trace.Link
+	if e.TraceParent != nil && e.TraceParent.IsValid() {
+		if batch := trace.SpanContextFromContext(ctx); batch.IsValid() {
+			links = []trace.Link{{SpanContext: batch}}
+		}
+		ctx = trace.ContextWithSpanContext(ctx, *e.TraceParent)
+	}
+	mid := e.MID.String()
+	ctx, span := otel.Tracer("processor").Start(ctx, "processor.UplinkResult", trace.WithLinks(links...),
+		trace.WithAttributes(attribute.String("iot.mid", mid), attribute.String("iot.result", result)))
+	defer span.End()
+	c.reporter.logger.DebugContext(ctx, "上行信封处理结果", "mid", mid, "result", result)
 }
 
 func disposition(result biz.Result, gate *biz.Gate) (string, error) {

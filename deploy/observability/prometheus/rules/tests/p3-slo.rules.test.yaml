@@ -1,0 +1,212 @@
+# P3 固定序列测试，按服务、等级、路由及实际告警条数断言。
+rule_files:
+  - ../alarm.slo.rules.yaml
+  - ../data.slo.rules.yaml
+  - ../notify.slo.rules.yaml
+  - ../rule.slo.rules.yaml
+  - ../scheduler.slo.rules.yaml
+evaluation_interval: 15s
+fuzzy_compare: true
+
+tests:
+  - name: 十八项 SLO 的原始事件、整数桶格式和快慢燃烧窗口，非合格请求不稀释分母
+    interval: 15s
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.alarm.v1.PublicService",grpc_code="Internal"}'
+        values: '0x4 0+30x12 360x32'
+      - series: 'grpc_server_handled_total{grpc_service="iot.alarm.v1.PublicService",grpc_code="OK"}'
+        values: '0x4 0+70x12 840+1000000x20'
+      - series: 'grpc_server_handled_total{grpc_service="iot.alarm.v1.PublicService",grpc_code="InvalidArgument"}'
+        values: '0+5000000x40'
+      - series: 'grpc_server_handled_total{grpc_service="iot.alarm.v1.InternalService",grpc_code="Internal"}'
+        values: '0+5000000x40'
+      - series: 'grpc_server_handled_total{grpc_service="iot.notify.v1.PublicService",grpc_code="Internal"}'
+        values: '0x4 0+30x12 360x32'
+      - series: 'grpc_server_handled_total{grpc_service="iot.notify.v1.PublicService",grpc_code="OK"}'
+        values: '0x4 0+70x12 840+1000000x20'
+      - series: 'grpc_server_handled_total{grpc_service="iot.notify.v1.PublicService",grpc_code="InvalidArgument"}'
+        values: '0+5000000x40'
+      - series: 'grpc_server_handled_total{grpc_service="iot.notify.v1.InternalService",grpc_code="Internal"}'
+        values: '0+5000000x40'
+      - series: 'grpc_server_handled_total{grpc_service="iot.rule.v1.PublicService",grpc_code="Internal"}'
+        values: '0x4 0+30x12 360x32'
+      - series: 'grpc_server_handled_total{grpc_service="iot.rule.v1.PublicService",grpc_code="OK"}'
+        values: '0x4 0+70x12 840+1000000x20'
+      - series: 'grpc_server_handled_total{grpc_service="iot.rule.v1.PublicService",grpc_code="InvalidArgument"}'
+        values: '0+5000000x40'
+      - series: 'grpc_server_handled_total{grpc_service="iot.rule.v1.InternalService",grpc_code="Internal"}'
+        values: '0+5000000x40'
+      - series: 'iot_rule_sli_total{objective="decision",result="good"}'
+        values: '0x4 0+70x12 840+1000000x20'
+      - series: 'iot_rule_sli_total{objective="decision",result="bad"}'
+        values: '0x4 0+30x12 360x32'
+      - series: 'iot_rule_sli_total{objective="dispatch",result="good"}'
+        values: '0x4 0+70x12 840+1000000x20'
+      - series: 'iot_rule_sli_total{objective="dispatch",result="bad"}'
+        values: '0x4 0+30x12 360x32'
+      - series: 'iot_rule_sli_total{objective="index",result="good"}'
+        values: '0x4 0+70x12 840+1000000x20'
+      - series: 'iot_rule_sli_total{objective="index",result="bad"}'
+        values: '0x4 0+30x12 360x32'
+      - series: 'iot_notify_sli_total{objective="inbox",result="good"}'
+        values: '0x4 0+70x12 840+1000000x20'
+      - series: 'iot_notify_sli_total{objective="inbox",result="bad"}'
+        values: '0x4 0+30x12 360x32'
+      - series: 'iot_notify_sli_total{objective="dispatch",result="good"}'
+        values: '0x4 0+70x12 840+1000000x20'
+      - series: 'iot_notify_sli_total{objective="dispatch",result="bad"}'
+        values: '0x4 0+30x12 360x32'
+      - series: 'iot_alarm_signal_sli_total{result="good"}'
+        values: '0x4 0+70x12 840+1000000x20'
+      - series: 'iot_alarm_signal_sli_total{result="bad"}'
+        values: '0x4 0+30x12 360x32'
+      - series: 'iot_data_query_duration_seconds_count{query="state"}'
+        values: '0x4 0+100x12 1200+1000000x20'
+      - series: 'iot_data_query_duration_seconds_bucket{query="state",le="2.0"}'
+        values: '0x4 0+70x12 840+1000000x20'
+      - series: 'iot_data_query_duration_seconds_count{query="interpolation"}'
+        values: '0x4 0+100x12 1200+1000000x20'
+      - series: 'iot_data_query_duration_seconds_bucket{query="interpolation",le="2"}'
+        values: '0x4 0+70x12 840+1000000x20'
+      - series: 'iot_data_query_duration_seconds_count{query="rollup"}'
+        values: '0x4 0+100x12 1200+1000000x20'
+      - series: 'iot_data_query_duration_seconds_bucket{query="rollup",le="2.0"}'
+        values: '0x4 0+70x12 840+1000000x20'
+      - series: 'iot_data_query_duration_seconds_count{query="rule_aggregate"}'
+        values: '0x4 0+100x12 1200+1000000x20'
+      - series: 'iot_data_query_duration_seconds_bucket{query="rule_aggregate",le="4.0"}'
+        values: '0x4 0+70x12 840+1000000x20'
+      - series: 'iot_data_rule_exec_delay_seconds_count'
+        values: '0x4 0+100x12 1200+1000000x20'
+      - series: 'iot_data_rule_exec_delay_seconds_bucket{le="5.0"}'
+        values: '0x4 0+70x12 840+1000000x20'
+      - series: 'iot_data_rollup_delay_seconds_count{granularity="hour"}'
+        values: '0x4 0+100x12 1200+1000000x20'
+      - series: 'iot_data_rollup_delay_seconds_bucket{granularity="hour",le="900"}'
+        values: '0x4 0+70x12 840+1000000x20'
+      - series: 'iot_data_rollup_delay_seconds_count{granularity="day"}'
+        values: '0x4 0+100x12 1200+1000000x20'
+      - series: 'iot_data_rollup_delay_seconds_bucket{granularity="day",le="3600.0"}'
+        values: '0x4 0+70x12 840+1000000x20'
+      - series: 'iot_scheduler_cron_fire_delay_seconds_count'
+        values: '0x4 0+100x12 1200+1000000x20'
+      - series: 'iot_scheduler_cron_fire_delay_seconds_bucket{le="1.0"}'
+        values: '0x4 0+70x12 840+1000000x20'
+      - series: 'grpc_server_handling_seconds_count{grpc_service="iot.scheduler.v1.InternalService",grpc_method="UpsertCron"}'
+        values: '0x4 0+100x12 1200+1000000x20'
+      - series: 'grpc_server_handling_seconds_bucket{grpc_service="iot.scheduler.v1.InternalService",grpc_method="UpsertCron",le="0.5"}'
+        values: '0x4 0+70x12 840+1000000x20'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotAlarmAvailabilityBudgetBurn|IotAlarmSignalLatencyBudgetBurn|IotDataAnalyticsLatencyHigh|IotDataRollupLatencyBudgetBurn|IotDataRuleExecLagHigh|IotNotifyAvailabilityBudgetBurn|IotNotifyDispatchBudgetBurn|IotNotifyInboxBudgetBurn|IotRuleAvailabilityBudgetBurn|IotRuleDecisionBudgetBurn|IotRuleDispatchBudgetBurn|IotRuleSubscriptionIndexBudgetBurn|IotSchedulerCronFireDelayHigh|IotSchedulerCronLatencyBudgetBurn"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotAlarmAvailabilityBudgetBurn|IotAlarmSignalLatencyBudgetBurn|IotDataAnalyticsLatencyHigh|IotDataRollupLatencyBudgetBurn|IotDataRuleExecLagHigh|IotNotifyAvailabilityBudgetBurn|IotNotifyDispatchBudgetBurn|IotNotifyInboxBudgetBurn|IotRuleAvailabilityBudgetBurn|IotRuleDecisionBudgetBurn|IotRuleDispatchBudgetBurn|IotRuleSubscriptionIndexBudgetBurn|IotSchedulerCronFireDelayHigh|IotSchedulerCronLatencyBudgetBurn"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{alertname="IotRuleAvailabilityBudgetBurn",service="rule",severity="critical",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotRuleAvailabilityBudgetBurn",service="rule",severity="warning",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotRuleDecisionBudgetBurn",service="rule",severity="critical",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotRuleDecisionBudgetBurn",service="rule",severity="warning",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotRuleDispatchBudgetBurn",service="rule",severity="critical",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotRuleDispatchBudgetBurn",service="rule",severity="warning",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotRuleSubscriptionIndexBudgetBurn",service="rule",severity="critical",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotRuleSubscriptionIndexBudgetBurn",service="rule",severity="warning",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotAlarmAvailabilityBudgetBurn",service="alarm",severity="critical",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotAlarmAvailabilityBudgetBurn",service="alarm",severity="warning",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotAlarmSignalLatencyBudgetBurn",service="alarm",severity="critical",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotAlarmSignalLatencyBudgetBurn",service="alarm",severity="warning",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotNotifyAvailabilityBudgetBurn",service="notify",severity="critical",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotNotifyAvailabilityBudgetBurn",service="notify",severity="warning",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotNotifyInboxBudgetBurn",service="notify",severity="critical",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotNotifyInboxBudgetBurn",service="notify",severity="warning",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotNotifyDispatchBudgetBurn",service="notify",severity="critical",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotNotifyDispatchBudgetBurn",service="notify",severity="warning",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotDataAnalyticsLatencyHigh",service="data",severity="critical",team="platform"}'
+            value: 4
+          - labels: '{alertname="IotDataAnalyticsLatencyHigh",service="data",severity="warning",team="platform"}'
+            value: 4
+          - labels: '{alertname="IotDataRuleExecLagHigh",service="data",severity="critical",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotDataRuleExecLagHigh",service="data",severity="warning",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotDataRollupLatencyBudgetBurn",service="data",severity="critical",team="platform"}'
+            value: 2
+          - labels: '{alertname="IotDataRollupLatencyBudgetBurn",service="data",severity="warning",team="platform"}'
+            value: 2
+          - labels: '{alertname="IotSchedulerCronLatencyBudgetBurn",service="scheduler",severity="critical",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotSchedulerCronLatencyBudgetBurn",service="scheduler",severity="warning",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotSchedulerCronFireDelayHigh",service="scheduler",severity="critical",team="platform"}'
+            value: 1
+          - labels: '{alertname="IotSchedulerCronFireDelayHigh",service="scheduler",severity="warning",team="platform"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotAlarmAvailabilityBudgetBurn|IotAlarmSignalLatencyBudgetBurn|IotDataAnalyticsLatencyHigh|IotDataRollupLatencyBudgetBurn|IotDataRuleExecLagHigh|IotNotifyAvailabilityBudgetBurn|IotNotifyDispatchBudgetBurn|IotNotifyInboxBudgetBurn|IotRuleAvailabilityBudgetBurn|IotRuleDecisionBudgetBurn|IotRuleDispatchBudgetBurn|IotRuleSubscriptionIndexBudgetBurn|IotSchedulerCronFireDelayHigh|IotSchedulerCronLatencyBudgetBurn"})'
+        eval_time: 6m
+        exp_samples: []
+      - expr: 'count(slo:period_error_budget_remaining:ratio < 0)'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 18
+      - expr: 'count(slo:period_error_budget_remaining:ratio > 0.9)'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{}'
+            value: 18
+
+  - name: 零请求、内部服务和确定拒绝不能创造可用性样本
+    interval: 15s
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.alarm.v1.InternalService",grpc_code="Unavailable"}'
+        values: '0+40x18'
+      - series: 'grpc_server_handled_total{grpc_service="iot.notify.v1.ChannelService",grpc_code="PermissionDenied"}'
+        values: '0+3x18'
+      - series: 'grpc_server_handled_total{grpc_service="iot.rule.v1.RuleService",grpc_code="OK"}'
+        values: '0x18'
+      - series: 'iot_notify_sli_total{objective="inbox",result="bad"}'
+        values: '0x18'
+      - series: 'iot_notify_sli_total{objective="inbox",result="good"}'
+        values: '0x18'
+    promql_expr_test:
+      - expr: 'slo:sli_error:ratio_rate5m'
+        eval_time: 3m
+        exp_samples: []
+      - expr: 'slo:period_error_budget_remaining:ratio'
+        eval_time: 3m
+        exp_samples: []
+      - expr: 'count(ALERTS{alertstate="firing"})'
+        eval_time: 3m
+        exp_samples: []
+
+  - name: 温和燃烧只发工单，错误过载属于系统责任
+    interval: 15s
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.rule.v1.RuleService",grpc_code="OK"}'
+        values: '0+998x18'
+      - series: 'grpc_server_handled_total{grpc_service="iot.rule.v1.RuleService",grpc_code="ResourceExhausted"}'
+        values: '0+2x18'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleAvailabilityBudgetBurn"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{alertname="IotRuleAvailabilityBudgetBurn",service="rule",severity="warning",team="platform"}'
+            value: 1

@@ -11,6 +11,7 @@ import (
 var englishMessages = map[string]string{
 	errorx.ReasonUnauthenticated:         "Authentication credentials are missing or invalid",
 	errorx.ReasonTenantMismatch:          "Access to another tenant is not allowed",
+	errorx.ReasonPermissionDenied:        "This principal type is not allowed for the operation",
 	errorx.ReasonInvalidArgument:         "Invalid request",
 	errorx.ReasonRateLimited:             "Too many requests, please retry later",
 	errorx.ReasonConflict:                "The request conflicts with a previous request",
@@ -39,5 +40,5 @@ var allErrors = []*errorx.Error{
 	biz.ErrTokenRefreshRequired, biz.ErrSignatureInvalid, biz.ErrSignatureExpired, biz.ErrNonceReplayed,
 	biz.ErrTenantMismatch, biz.ErrTenantDisabled, biz.ErrTenantNotFound, biz.ErrAppIPDenied,
 	biz.ErrIdempotencyKeyReused, biz.ErrStateUnavailable, biz.ErrTenantUnknown, biz.ErrRouteMissing,
-	biz.ErrNoAuthResult,
+	biz.ErrNoAuthResult, biz.ErrPrincipalType,
 }

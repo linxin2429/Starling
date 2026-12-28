@@ -14,6 +14,8 @@ type State struct {
 	Status     map[string]*pushv1.StatusUpdate
 	Commands   map[string]*pushv1.CommandUpdate
 	Tasks      map[string]*pushv1.TaskUpdate
+	Alarms     map[string]*pushv1.AlarmUpdate
+	Inbox      map[string]*pushv1.InboxUpdate
 }
 
 // NewState 返回空的页面状态。
@@ -23,6 +25,8 @@ func NewState() *State {
 		Status:     make(map[string]*pushv1.StatusUpdate),
 		Commands:   make(map[string]*pushv1.CommandUpdate),
 		Tasks:      make(map[string]*pushv1.TaskUpdate),
+		Alarms:     make(map[string]*pushv1.AlarmUpdate),
+		Inbox:      make(map[string]*pushv1.InboxUpdate),
 	}
 }
 
@@ -39,15 +43,23 @@ func (s *State) Merge(f *pushv1.ServerFrame) {
 			s.Status[u.GetDevice()] = u
 		}
 	case *pushv1.ServerFrame_Command:
-		u := v.Command
-		if prev := s.Commands[u.GetCommand()]; prev == nil || u.GetRevision() > prev.GetRevision() {
-			s.Commands[u.GetCommand()] = u
-		}
+		mergeRevision(s.Commands, v.Command.GetCommand(), v.Command)
 	case *pushv1.ServerFrame_Task:
 		u := v.Task
 		if prev := s.Tasks[u.GetTask()]; prev == nil || newerTask(u, prev) {
 			s.Tasks[u.GetTask()] = u
 		}
+	case *pushv1.ServerFrame_Alarm:
+		mergeRevision(s.Alarms, v.Alarm.GetAlarm(), v.Alarm)
+	case *pushv1.ServerFrame_Inbox:
+		// 保留删除修订，重连后迟到的旧基线不能复活站内信。
+		mergeRevision(s.Inbox, v.Inbox.GetInboxMessage(), v.Inbox)
+	}
+}
+
+func mergeRevision[T interface{ GetRevision() int64 }](items map[string]T, key string, update T) {
+	if previous, ok := items[key]; !ok || update.GetRevision() > previous.GetRevision() {
+		items[key] = update
 	}
 }
 

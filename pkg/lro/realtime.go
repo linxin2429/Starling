@@ -45,7 +45,7 @@ func (s *Store) checkKind(kind string) error {
 
 // publishUpdate 只在提交后执行。进度推送至多一次，失败不能导致步骤重投或重跑终态钩子。
 func (s *Store) publishUpdate(ctx context.Context, t *Task) {
-	if s.publisher == nil {
+	if s.publisher == nil || s.notifyTask != nil && !s.notifyTask(t) {
 		return
 	}
 	collection := s.collections[t.Kind]

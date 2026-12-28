@@ -39,6 +39,9 @@ func (c *Client) CreateProduct(ctx context.Context, d scenario.Demand, name stri
 			OfflineDebounce: durationpb.New(5 * time.Second),
 		},
 	}
+	if d.Profile == "json2" {
+		in.Runtime.LateThreshold = durationpb.New(scenario.SampleThreshold)
+	}
 	var created productv1.Product
 	if err := c.call(ctx, tenant, http.MethodPost, "products", in, &created); err != nil {
 		return provision.Product{}, fmt.Errorf("创建产品: %w", err)
@@ -67,10 +70,18 @@ func (c *Client) CreateProduct(ctx context.Context, d scenario.Demand, name stri
 	if !validProduct(&p, created.GetName(), d.Profile) {
 		return provision.Product{}, errors.New("发布产品的标识或版本不匹配")
 	}
+	var threshold int64
+	if d.Profile == "json2" {
+		if p.GetRuntime().GetLateThreshold().AsDuration() != scenario.SampleThreshold {
+			return provision.Product{}, errors.New("双属性产品实际迟到阈值与采样计划不符")
+		}
+		threshold = scenario.SampleThreshold.Milliseconds()
+	}
 	return provision.Product{
 		Key: d.Key, TenantID: tenant, ProductID: id, ProductKey: p.GetProductKey(), Profile: d.Profile,
-		ScriptVersion: p.GetScriptVersion(),
-		DebounceMS:    p.GetRuntime().GetOfflineDebounce().AsDuration().Milliseconds(),
+		ScriptVersion:   p.GetScriptVersion(),
+		DebounceMS:      p.GetRuntime().GetOfflineDebounce().AsDuration().Milliseconds(),
+		LateThresholdMS: threshold,
 	}, nil
 }
 

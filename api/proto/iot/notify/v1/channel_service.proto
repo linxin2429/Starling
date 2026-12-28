@@ -1,0 +1,520 @@
+syntax = "proto3";
+
+package iot.notify.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/field_mask.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/notify/v1/dispatch.proto";
+import "iot/notify/v1/reading.proto";
+import "iot/notify/v1/resources.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Notify API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// ChannelService 仅供直接登录、具有全租户数据范围的用户管理渠道。
+// (-- api-linter: core::0121::resource-must-support-list=disabled
+//     aip.dev/not-precedent: 连接测试仅允许原操作人按单条标识查询，禁止遍历测试记录。 --)
+service ChannelService {
+  // CreateChannel 新建渠道草稿。
+  rpc CreateChannel(CreateChannelRequest) returns (Channel) {
+    option (google.api.http) = {
+      post: "/api/v1/notificationChannels"
+      body: "channel"
+    };
+    option (google.api.method_signature) = "channel";
+    option (iot.common.v1.auth) = {
+      permission: "notify:channel:create"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // GetChannel 获取渠道，未指定修订时返回当前版本。
+  rpc GetChannel(GetChannelRequest) returns (Channel) {
+    option (google.api.http) = {get: "/api/v1/{name=notificationChannels/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "notify:channel:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListChannels 列出受权渠道。可按 display_name、state、channel_type 过滤。
+  rpc ListChannels(ListChannelsRequest) returns (ListChannelsResponse) {
+    option (google.api.http) = {get: "/api/v1/notificationChannels"};
+    option (iot.common.v1.auth) = {
+      permission: "notify:channel:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateChannel 编辑渠道，已生效配置另建草稿。
+  rpc UpdateChannel(UpdateChannelRequest) returns (Channel) {
+    option (google.api.http) = {
+      patch: "/api/v1/{channel.name=notificationChannels/*}"
+      body: "channel"
+    };
+    option (google.api.method_signature) = "channel,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "notify:channel:update"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // DeleteChannel 退役无引用的渠道，返回墓碑。
+  rpc DeleteChannel(DeleteChannelRequest) returns (Channel) {
+    option (google.api.http) = {delete: "/api/v1/{name=notificationChannels/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "notify:channel:delete"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // SubmitChannel 校验并冻结渠道的候选内容，返回候选摘要。
+  rpc SubmitChannel(SubmitChannelRequest) returns (Channel) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationChannels/*}:submit"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:channel:submit"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // PublishChannel 核对候选摘要与批准人，发布独立修订。
+  rpc PublishChannel(PublishChannelRequest) returns (Channel) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationChannels/*}:publish"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:channel:publish"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // RejectChannel 驳回待审渠道并保留脱敏原因。
+  rpc RejectChannel(RejectChannelRequest) returns (Channel) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationChannels/*}:reject"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:channel:reject"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // DisableChannel 停用渠道，已撤销的修订无法恢复。
+  rpc DisableChannel(DisableChannelRequest) returns (Channel) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationChannels/*}:disable"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:channel:disable"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // RotateChannelSecret 仅替换同一账号密钥，新版本仍须测试与审批。
+  rpc RotateChannelSecret(RotateChannelSecretRequest) returns (Channel) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationChannels/*}:rotateSecret"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:channel:rotateSecret"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // TestChannel 只验证连通性。超时可用测试记录查询。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 该方法登记一项异步工作，直接返回可查证的记录或挑战。 --)
+  rpc TestChannel(TestChannelRequest) returns (ChannelTest) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationChannels/*}:test"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:channel:test"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // GetChannelTest 按权限和操作人查询连接测试。
+  rpc GetChannelTest(GetChannelTestRequest) returns (ChannelTest) {
+    option (google.api.http) = {get: "/api/v1/{name=channelTests/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "notify:channelTest:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // SendChannelTest 向单个已验证目标发送固定测试标记，不接受自填地址和正文。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 该方法登记一项异步工作，直接返回可查证的记录或挑战。 --)
+  rpc SendChannelTest(SendChannelTestRequest) returns (Notification) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationChannels/*}:sendTest"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:channel:sendTest"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+}
+
+// CreateChannelRequest 新建渠道草稿。
+message CreateChannelRequest {
+  // 待创建的渠道。
+  Channel channel = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// GetChannelRequest 获取渠道，未指定修订时返回当前版本。
+// (-- api-linter: core::0131::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 支持按修订回读已发布的快照，不将修订拼接进资源名。 --)
+message GetChannelRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationChannels/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Channel"
+  ];
+  // 可选已发布修订。
+  int64 revision = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+}
+
+// ListChannelsRequest 分页查询渠道。
+message ListChannelsRequest {
+  // 单页数量，默认 50，最多 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页的令牌，使用时不可改变过滤和排序。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 额外跳过的数量。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤表达式，可用字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 排序，默认 create_time desc, name desc。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// ListChannelsResponse 渠道查询结果。
+message ListChannelsResponse {
+  // 当前页的渠道。
+  repeated Channel channels = 1;
+  // 下一页令牌，末页为空。
+  string next_page_token = 2;
+  // 符合过滤条件的总条数。
+  int32 total_size = 3;
+}
+
+// UpdateChannelRequest 编辑渠道，已生效配置另建草稿。
+message UpdateChannelRequest {
+  // 含资源名和 etag 的变更。
+  Channel channel = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 可更新字段掩码，* 替换所有可编辑字段。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DeleteChannelRequest 退役无引用的渠道，返回墓碑。
+message DeleteChannelRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationChannels/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Channel"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// SubmitChannelRequest 校验并冻结渠道的候选内容，返回候选摘要。
+message SubmitChannelRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationChannels/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Channel"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// PublishChannelRequest 核对候选摘要与批准人，发布独立修订。
+message PublishChannelRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationChannels/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Channel"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 提交审批时获得的候选内容摘要。
+  bytes candidate_digest = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// RejectChannelRequest 驳回待审渠道并保留脱敏原因。
+message RejectChannelRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationChannels/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Channel"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 提交审批时获得的候选内容摘要。
+  bytes candidate_digest = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32
+  ];
+  // 受控原因码，禁止输入敏感信息。
+  string reason = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Z][A-Z0-9_]{0,63}$"
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// DisableChannelRequest 停用渠道，已撤销的修订无法恢复。
+message DisableChannelRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationChannels/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Channel"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 指定修订，零表示停用全部。
+  int64 revision = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// RotateChannelSecretRequest 仅替换同一账号密钥，新版本仍须测试与审批。
+message RotateChannelSecretRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationChannels/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Channel"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 同一端点的新密钥。
+  DispatchEndpoint endpoint = 3 [
+    (google.api.field_behavior) = INPUT_ONLY,
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// TestChannelRequest 只验证连通性。超时可用测试记录查询。
+message TestChannelRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationChannels/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Channel"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// GetChannelTestRequest 按权限和操作人查询连接测试。
+message GetChannelTestRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^channelTests/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/ChannelTest"
+  ];
+}
+
+// SendChannelTestRequest 向单个已验证目标发送固定测试标记，不接受自填地址和正文。
+message SendChannelTestRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationChannels/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Channel"
+  ];
+  // 渠道修订。
+  int64 revision = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 仅允许已验证的测试接收人或固定端点。
+  Selector recipient = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 确认接受可能发生的费用。
+  bool confirm_billing = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bool.const = true
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}

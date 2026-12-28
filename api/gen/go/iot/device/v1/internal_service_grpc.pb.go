@@ -23,6 +23,10 @@ const (
 	InternalService_ResolveDeviceAuthContext_FullMethodName = "/iot.device.v1.InternalService/ResolveDeviceAuthContext"
 	InternalService_ResolveDeviceTargets_FullMethodName     = "/iot.device.v1.InternalService/ResolveDeviceTargets"
 	InternalService_ResolveDeviceIdentity_FullMethodName    = "/iot.device.v1.InternalService/ResolveDeviceIdentity"
+	InternalService_ListRuleScope_FullMethodName            = "/iot.device.v1.InternalService/ListRuleScope"
+	InternalService_ListRuleScopeChanges_FullMethodName     = "/iot.device.v1.InternalService/ListRuleScopeChanges"
+	InternalService_BatchGetRuleScope_FullMethodName        = "/iot.device.v1.InternalService/BatchGetRuleScope"
+	InternalService_ReportSecurityWindow_FullMethodName     = "/iot.device.v1.InternalService/ReportSecurityWindow"
 )
 
 // InternalServiceClient is the client API for InternalService service.
@@ -33,9 +37,9 @@ const (
 // apigw 不得注册或转发。调用方以自己的服务身份调用（服务令牌，kid 与服务名绑定，ADR-0027）；device 对服务主体按配置的
 // 调用方白名单（internal.callers：服务名 → 允许的权限码）逐方法放行，不在白名单内返回 PERMISSION_DENIED（iam 遗留 N-13）。
 // 服务主体令牌不带租户：租户由请求参数给出（认证上下文由 productKey 经 product 的路由确定），device 只在该租户的事务内读取。
-// 内部方法只读主库（不经只读副本）：调用方以 revision 判断新旧，副本延迟会返回比已广播的值更旧的结果。
+// 内部查询只读主库（不经只读副本）：调用方以 revision 判断新旧，副本延迟会返回比已广播的值更旧的结果。
 // 带 scope 的方法信任白名单内调用方提供的数据范围快照（device 无法核实它来自真实用户），只保证结果不超出快照。
-// 设计见第 6.5、6.7、6.11、6.12 节。
+// 设计见第 6.5、6.7、6.11、6.12 节及 P3 接入设计第 3、4 节。
 type InternalServiceClient interface {
 	// CountProductDevices 返回租户内某个产品下未删除的设备数，供 product 删除产品前确认没有设备（product 设计 D13）。
 	// 产品不存在或已删除时返回 0（不报错）。调用方白名单：product。
@@ -64,7 +68,7 @@ type InternalServiceClient interface {
 	// 查询超时（语句超时 3s）返回 TIMEOUT；同一租户并发的设备集合解析过多返回 RATE_LIMITED（与北向列表分别计数，其他租户的查询
 	// 只会使本方法排队、不会使其被拒），调用方超时建议 5s。
 	// 调用方白名单：command（P2：单设备指令的对象级授权与取 device_name）、data（P2：TD-23 查询设备集合）、
-	// push（P2：订阅设备的可见性）、connector（P2：管理 API 的对象级授权，取 product_id 与 device_name）；ota（P4 接入时
+	// rule、alarm（P3：复核授权）、push（P2：订阅设备的可见性）、connector（P2：管理 API 的对象级授权，取 product_id 与 device_name）；ota（P4 接入时
 	// 登记）；其他服务接入时在 internal.callers 登记权限码、在 principal_token.keys 登记 kid，未登记返回 PERMISSION_DENIED。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
@@ -80,6 +84,26 @@ type InternalServiceClient interface {
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ResolveDeviceIdentity(ctx context.Context, in *ResolveDeviceIdentityRequest, opts ...grpc.CallOption) (*ResolveDeviceIdentityResponse, error)
+	// ListRuleScope 分段扫描规则目录。仅 rule 可用，首次从设备开始，续页同时传回 next_section 和 next_page_token。
+	// 本方法返回多个异构集合的分段切片，协议按 3 MiB 限制编码大小，截止时间为 2 秒。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0132::method-name-plural=disabled
+	//     aip.dev/not-precedent: 内部目录同步只有一份范围视图，无 HTTP 路由。 --)
+	ListRuleScope(ctx context.Context, in *ListRuleScopeRequest, opts ...grpc.CallOption) (*ListRuleScopeResponse, error)
+	// ListRuleScopeChanges 返回固定上界内的有序变化。仅 rule 可用，保留期缺口或缺项返回 DEVICE_RULE_SCOPE_GAP。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部目录追赶无 HTTP 路由。 --)
+	ListRuleScopeChanges(ctx context.Context, in *ListRuleScopeChangesRequest, opts ...grpc.CallOption) (*ListRuleScopeChangesResponse, error)
+	// BatchGetRuleScope 在同一主库快照复核设备和分组。仅 rule 可用，响应水位不能替代增量追赶。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0231::plural-method-name=disabled
+	//     aip.dev/not-precedent: 内部按交叉条件复核一份范围视图，无 HTTP 路由。 --)
+	BatchGetRuleScope(ctx context.Context, in *BatchGetRuleScopeRequest, opts ...grpc.CallOption) (*BatchGetRuleScopeResponse, error)
+	// ReportSecurityWindow 仅供 connector 上报已知租户的不可变分钟汇总。重试必须使用同一请求 ID 与计数。
+	// 不含用户、IP、密钥、设备明细。按 SEC-120 留存窗口和去重证据、记录质量指标，不为每个桶重复写业务审计。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部采样写入无 HTTP 路由。 --)
+	ReportSecurityWindow(ctx context.Context, in *ReportSecurityWindowRequest, opts ...grpc.CallOption) (*ReportSecurityWindowResponse, error)
 }
 
 type internalServiceClient struct {
@@ -130,6 +154,46 @@ func (c *internalServiceClient) ResolveDeviceIdentity(ctx context.Context, in *R
 	return out, nil
 }
 
+func (c *internalServiceClient) ListRuleScope(ctx context.Context, in *ListRuleScopeRequest, opts ...grpc.CallOption) (*ListRuleScopeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListRuleScopeResponse)
+	err := c.cc.Invoke(ctx, InternalService_ListRuleScope_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) ListRuleScopeChanges(ctx context.Context, in *ListRuleScopeChangesRequest, opts ...grpc.CallOption) (*ListRuleScopeChangesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListRuleScopeChangesResponse)
+	err := c.cc.Invoke(ctx, InternalService_ListRuleScopeChanges_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) BatchGetRuleScope(ctx context.Context, in *BatchGetRuleScopeRequest, opts ...grpc.CallOption) (*BatchGetRuleScopeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BatchGetRuleScopeResponse)
+	err := c.cc.Invoke(ctx, InternalService_BatchGetRuleScope_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) ReportSecurityWindow(ctx context.Context, in *ReportSecurityWindowRequest, opts ...grpc.CallOption) (*ReportSecurityWindowResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReportSecurityWindowResponse)
+	err := c.cc.Invoke(ctx, InternalService_ReportSecurityWindow_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // InternalServiceServer is the server API for InternalService service.
 // All implementations must embed UnimplementedInternalServiceServer
 // for forward compatibility.
@@ -138,9 +202,9 @@ func (c *internalServiceClient) ResolveDeviceIdentity(ctx context.Context, in *R
 // apigw 不得注册或转发。调用方以自己的服务身份调用（服务令牌，kid 与服务名绑定，ADR-0027）；device 对服务主体按配置的
 // 调用方白名单（internal.callers：服务名 → 允许的权限码）逐方法放行，不在白名单内返回 PERMISSION_DENIED（iam 遗留 N-13）。
 // 服务主体令牌不带租户：租户由请求参数给出（认证上下文由 productKey 经 product 的路由确定），device 只在该租户的事务内读取。
-// 内部方法只读主库（不经只读副本）：调用方以 revision 判断新旧，副本延迟会返回比已广播的值更旧的结果。
+// 内部查询只读主库（不经只读副本）：调用方以 revision 判断新旧，副本延迟会返回比已广播的值更旧的结果。
 // 带 scope 的方法信任白名单内调用方提供的数据范围快照（device 无法核实它来自真实用户），只保证结果不超出快照。
-// 设计见第 6.5、6.7、6.11、6.12 节。
+// 设计见第 6.5、6.7、6.11、6.12 节及 P3 接入设计第 3、4 节。
 type InternalServiceServer interface {
 	// CountProductDevices 返回租户内某个产品下未删除的设备数，供 product 删除产品前确认没有设备（product 设计 D13）。
 	// 产品不存在或已删除时返回 0（不报错）。调用方白名单：product。
@@ -169,7 +233,7 @@ type InternalServiceServer interface {
 	// 查询超时（语句超时 3s）返回 TIMEOUT；同一租户并发的设备集合解析过多返回 RATE_LIMITED（与北向列表分别计数，其他租户的查询
 	// 只会使本方法排队、不会使其被拒），调用方超时建议 5s。
 	// 调用方白名单：command（P2：单设备指令的对象级授权与取 device_name）、data（P2：TD-23 查询设备集合）、
-	// push（P2：订阅设备的可见性）、connector（P2：管理 API 的对象级授权，取 product_id 与 device_name）；ota（P4 接入时
+	// rule、alarm（P3：复核授权）、push（P2：订阅设备的可见性）、connector（P2：管理 API 的对象级授权，取 product_id 与 device_name）；ota（P4 接入时
 	// 登记）；其他服务接入时在 internal.callers 登记权限码、在 principal_token.keys 登记 kid，未登记返回 PERMISSION_DENIED。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
@@ -185,6 +249,26 @@ type InternalServiceServer interface {
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ResolveDeviceIdentity(context.Context, *ResolveDeviceIdentityRequest) (*ResolveDeviceIdentityResponse, error)
+	// ListRuleScope 分段扫描规则目录。仅 rule 可用，首次从设备开始，续页同时传回 next_section 和 next_page_token。
+	// 本方法返回多个异构集合的分段切片，协议按 3 MiB 限制编码大小，截止时间为 2 秒。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0132::method-name-plural=disabled
+	//     aip.dev/not-precedent: 内部目录同步只有一份范围视图，无 HTTP 路由。 --)
+	ListRuleScope(context.Context, *ListRuleScopeRequest) (*ListRuleScopeResponse, error)
+	// ListRuleScopeChanges 返回固定上界内的有序变化。仅 rule 可用，保留期缺口或缺项返回 DEVICE_RULE_SCOPE_GAP。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部目录追赶无 HTTP 路由。 --)
+	ListRuleScopeChanges(context.Context, *ListRuleScopeChangesRequest) (*ListRuleScopeChangesResponse, error)
+	// BatchGetRuleScope 在同一主库快照复核设备和分组。仅 rule 可用，响应水位不能替代增量追赶。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0231::plural-method-name=disabled
+	//     aip.dev/not-precedent: 内部按交叉条件复核一份范围视图，无 HTTP 路由。 --)
+	BatchGetRuleScope(context.Context, *BatchGetRuleScopeRequest) (*BatchGetRuleScopeResponse, error)
+	// ReportSecurityWindow 仅供 connector 上报已知租户的不可变分钟汇总。重试必须使用同一请求 ID 与计数。
+	// 不含用户、IP、密钥、设备明细。按 SEC-120 留存窗口和去重证据、记录质量指标，不为每个桶重复写业务审计。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部采样写入无 HTTP 路由。 --)
+	ReportSecurityWindow(context.Context, *ReportSecurityWindowRequest) (*ReportSecurityWindowResponse, error)
 	mustEmbedUnimplementedInternalServiceServer()
 }
 
@@ -206,6 +290,18 @@ func (UnimplementedInternalServiceServer) ResolveDeviceTargets(context.Context, 
 }
 func (UnimplementedInternalServiceServer) ResolveDeviceIdentity(context.Context, *ResolveDeviceIdentityRequest) (*ResolveDeviceIdentityResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveDeviceIdentity not implemented")
+}
+func (UnimplementedInternalServiceServer) ListRuleScope(context.Context, *ListRuleScopeRequest) (*ListRuleScopeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListRuleScope not implemented")
+}
+func (UnimplementedInternalServiceServer) ListRuleScopeChanges(context.Context, *ListRuleScopeChangesRequest) (*ListRuleScopeChangesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListRuleScopeChanges not implemented")
+}
+func (UnimplementedInternalServiceServer) BatchGetRuleScope(context.Context, *BatchGetRuleScopeRequest) (*BatchGetRuleScopeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchGetRuleScope not implemented")
+}
+func (UnimplementedInternalServiceServer) ReportSecurityWindow(context.Context, *ReportSecurityWindowRequest) (*ReportSecurityWindowResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReportSecurityWindow not implemented")
 }
 func (UnimplementedInternalServiceServer) mustEmbedUnimplementedInternalServiceServer() {}
 func (UnimplementedInternalServiceServer) testEmbeddedByValue()                         {}
@@ -300,6 +396,78 @@ func _InternalService_ResolveDeviceIdentity_Handler(srv interface{}, ctx context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _InternalService_ListRuleScope_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListRuleScopeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ListRuleScope(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ListRuleScope_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ListRuleScope(ctx, req.(*ListRuleScopeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_ListRuleScopeChanges_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListRuleScopeChangesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ListRuleScopeChanges(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ListRuleScopeChanges_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ListRuleScopeChanges(ctx, req.(*ListRuleScopeChangesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_BatchGetRuleScope_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BatchGetRuleScopeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).BatchGetRuleScope(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_BatchGetRuleScope_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).BatchGetRuleScope(ctx, req.(*BatchGetRuleScopeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_ReportSecurityWindow_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReportSecurityWindowRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ReportSecurityWindow(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ReportSecurityWindow_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ReportSecurityWindow(ctx, req.(*ReportSecurityWindowRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // InternalService_ServiceDesc is the grpc.ServiceDesc for InternalService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -322,6 +490,22 @@ var InternalService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ResolveDeviceIdentity",
 			Handler:    _InternalService_ResolveDeviceIdentity_Handler,
+		},
+		{
+			MethodName: "ListRuleScope",
+			Handler:    _InternalService_ListRuleScope_Handler,
+		},
+		{
+			MethodName: "ListRuleScopeChanges",
+			Handler:    _InternalService_ListRuleScopeChanges_Handler,
+		},
+		{
+			MethodName: "BatchGetRuleScope",
+			Handler:    _InternalService_BatchGetRuleScope_Handler,
+		},
+		{
+			MethodName: "ReportSecurityWindow",
+			Handler:    _InternalService_ReportSecurityWindow_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

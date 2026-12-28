@@ -1,0 +1,365 @@
+syntax = "proto3";
+
+package iot.notify.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/field_mask.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/notify/v1/resources.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Notify API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// AnnouncementService 仅供直接登录、具有全租户数据范围的用户管理租户公告。
+service AnnouncementService {
+  // CreateAnnouncement 新建租户公告草稿。
+  rpc CreateAnnouncement(CreateAnnouncementRequest) returns (Announcement) {
+    option (google.api.http) = {
+      post: "/api/v1/announcements"
+      body: "announcement"
+    };
+    option (google.api.method_signature) = "announcement";
+    option (iot.common.v1.auth) = {
+      permission: "notify:announcement:create"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // GetAnnouncement 获取租户公告，未指定修订时返回当前版本。
+  rpc GetAnnouncement(GetAnnouncementRequest) returns (Announcement) {
+    option (google.api.http) = {get: "/api/v1/{name=announcements/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "notify:announcement:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListAnnouncements 列出受权租户公告。可按 display_name、state 过滤。
+  rpc ListAnnouncements(ListAnnouncementsRequest) returns (ListAnnouncementsResponse) {
+    option (google.api.http) = {get: "/api/v1/announcements"};
+    option (iot.common.v1.auth) = {
+      permission: "notify:announcement:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateAnnouncement 编辑租户公告，已生效配置另建草稿。
+  rpc UpdateAnnouncement(UpdateAnnouncementRequest) returns (Announcement) {
+    option (google.api.http) = {
+      patch: "/api/v1/{announcement.name=announcements/*}"
+      body: "announcement"
+    };
+    option (google.api.method_signature) = "announcement,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "notify:announcement:update"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // DeleteAnnouncement 退役无引用的租户公告，返回墓碑。
+  rpc DeleteAnnouncement(DeleteAnnouncementRequest) returns (Announcement) {
+    option (google.api.http) = {delete: "/api/v1/{name=announcements/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "notify:announcement:delete"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // SubmitAnnouncement 校验并冻结租户公告的候选内容，返回候选摘要。
+  rpc SubmitAnnouncement(SubmitAnnouncementRequest) returns (Announcement) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=announcements/*}:submit"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:announcement:submit"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // PublishAnnouncement 核对候选摘要与批准人，发布独立修订。
+  rpc PublishAnnouncement(PublishAnnouncementRequest) returns (Announcement) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=announcements/*}:publish"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:announcement:publish"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // RejectAnnouncement 驳回待审租户公告并保留脱敏原因。
+  rpc RejectAnnouncement(RejectAnnouncementRequest) returns (Announcement) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=announcements/*}:reject"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:announcement:reject"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // WithdrawAnnouncement 撤回展示中或已获批的计划公告。
+  rpc WithdrawAnnouncement(WithdrawAnnouncementRequest) returns (Announcement) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=announcements/*}:withdraw"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:announcement:withdraw"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+}
+
+// CreateAnnouncementRequest 新建租户公告草稿。
+message CreateAnnouncementRequest {
+  // 待创建的租户公告。
+  Announcement announcement = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// GetAnnouncementRequest 获取租户公告，未指定修订时返回当前版本。
+// (-- api-linter: core::0131::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 支持按修订回读已发布的快照，不将修订拼接进资源名。 --)
+message GetAnnouncementRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^announcements/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Announcement"
+  ];
+  // 可选已发布修订。
+  int64 revision = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+}
+
+// ListAnnouncementsRequest 分页查询租户公告。
+message ListAnnouncementsRequest {
+  // 单页数量，默认 50，最多 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页的令牌，使用时不可改变过滤和排序。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 额外跳过的数量。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤表达式，可用字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 排序，默认 create_time desc, name desc。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// ListAnnouncementsResponse 租户公告查询结果。
+message ListAnnouncementsResponse {
+  // 当前页的租户公告。
+  repeated Announcement announcements = 1;
+  // 下一页令牌，末页为空。
+  string next_page_token = 2;
+  // 符合过滤条件的总条数。
+  int32 total_size = 3;
+}
+
+// UpdateAnnouncementRequest 编辑租户公告，已生效配置另建草稿。
+message UpdateAnnouncementRequest {
+  // 含资源名和 etag 的变更。
+  Announcement announcement = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 可更新字段掩码，* 替换所有可编辑字段。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DeleteAnnouncementRequest 退役无引用的租户公告，返回墓碑。
+message DeleteAnnouncementRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^announcements/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Announcement"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// SubmitAnnouncementRequest 校验并冻结租户公告的候选内容，返回候选摘要。
+message SubmitAnnouncementRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^announcements/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Announcement"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// PublishAnnouncementRequest 核对候选摘要与批准人，发布独立修订。
+message PublishAnnouncementRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^announcements/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Announcement"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 提交审批时获得的候选内容摘要。
+  bytes candidate_digest = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// RejectAnnouncementRequest 驳回待审租户公告并保留脱敏原因。
+message RejectAnnouncementRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^announcements/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Announcement"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 提交审批时获得的候选内容摘要。
+  bytes candidate_digest = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32
+  ];
+  // 受控原因码，禁止输入敏感信息。
+  string reason = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Z][A-Z0-9_]{0,63}$"
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// WithdrawAnnouncementRequest 撤回展示中或已获批的计划公告。
+message WithdrawAnnouncementRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^announcements/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Announcement"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}

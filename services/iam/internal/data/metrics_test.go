@@ -7,6 +7,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/authz"
 )
 
 func TestMetricsPreinitAlertSeries(t *testing.T) {
@@ -39,4 +42,30 @@ iot_iam_internal_calls_total{caller="unknown",method="/iot.iam.v1.InternalServic
 	require.Equal(t, 2, testutil.CollectAndCount(m.loginAttempts))
 	require.InDelta(t, 0, testutil.ToFloat64(m.loginAttempts.WithLabelValues("failed", "true")), 0)
 	require.InDelta(t, 0, testutil.ToFloat64(m.loginAttempts.WithLabelValues("locked", "true")), 0)
+}
+
+func TestGrantAndSampleMetrics(t *testing.T) {
+	t.Parallel()
+	m, err := NewMetrics(prometheus.NewRegistry())
+	require.NoError(t, err)
+	require.Equal(t, 18, testutil.CollectAndCount(m.grantChecks))
+	require.Equal(t, 1, testutil.CollectAndCount(m.notificationResolutions))
+	require.Equal(t, 1, testutil.CollectAndCount(m.securitySamples))
+	m.InternalCall("device", iamv1.InternalService_BatchCheckGrants_FullMethodName, authz.CallDenied)
+	m.InternalCall("rule", iamv1.InternalService_ResolveNotificationRecipients_FullMethodName, authz.CallDenied)
+	m.GrantChecked("rule", "allowed")
+	m.SecuritySampled("error")
+	require.Equal(t, 18, testutil.CollectAndCount(m.grantChecks))
+	for _, counter := range []prometheus.Counter{
+		m.grantChecks.WithLabelValues(authz.UnknownCaller, "denied"),
+		m.grantChecks.WithLabelValues("rule", "allowed"),
+		m.notificationResolutions.WithLabelValues("denied"),
+		m.securitySamples.WithLabelValues("error"),
+	} {
+		require.InDelta(t, 1, testutil.ToFloat64(counter), 0)
+	}
+	var disabled *Metrics
+	disabled.GrantChecked("rule", "error")
+	disabled.RecipientsResolved("error")
+	disabled.SecuritySampled("error")
 }

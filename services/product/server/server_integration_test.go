@@ -269,9 +269,9 @@ func startServer(t *testing.T) *testEnv {
 		rogue:  testutil.NewSigner(t, "rogue", []string{"service"}, "iot-internal"),
 	}
 	// 先占一个地址给替身 iam：配置需要 iam 地址，而替身需要 product 的服务公钥
-	signers := make([]*testutil.Signer, 0, 8)
+	signers := make([]*testutil.Signer, 0, 10)
 	signers = append(signers, e.apigw, e.device, e.data, e.rogue, e.script)
-	for _, svc := range []string{"connector", "processor", "command"} {
+	for _, svc := range []string{"connector", "processor", "command", "rule", "alarm"} {
 		caller := testutil.NewSigner(t, svc, []string{"service"}, "iot-internal")
 		e.otherCallers = append(e.otherCallers, caller)
 		signers = append(signers, caller)

@@ -1,0 +1,24 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["rules", "dashboards"],
+  "properties": {
+    "rules": {"$ref": "#/definitions/assets"},
+    "dashboards": {"$ref": "#/definitions/assets"}
+  },
+  "definitions": {
+    "assets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "labels"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "labels": {
+          "type": "object",
+          "additionalProperties": {"type": "string", "maxLength": 63}
+        }
+      }
+    }
+  }
+}

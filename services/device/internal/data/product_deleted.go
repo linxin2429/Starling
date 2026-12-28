@@ -45,7 +45,7 @@ func (c *ProductCatalog) VerifyProductKey(ctx context.Context, productKey string
 	return toProduct(cfg, err, uuid.Nil)
 }
 
-// Tombstone 实现 biz.ProductTombstoneRepo：INSERT … ON CONFLICT DO NOTHING（处理时尚无状态行则直接写入带墓碑的新行，
+// Tombstone 实现 biz.ProductTombstoneRepo：取排队锁 → INSERT … ON CONFLICT DO NOTHING（处理时尚无状态行则直接写入带墓碑的新行，
 // 第 7.3 节）→ FOR UPDATE 读取（与建设备的 FOR SHARE 串行化）→ 墓碑为空时写入。productKey 已被同租户的另一产品占用时
 // 没有本产品的行，返回 INTERNAL（biz 已核实该键不属于存活的产品，出现即数据不一致）。
 func (r *ProductStateRepo) Tombstone(ctx context.Context, tenantID, productID uuid.UUID, productKey string,
@@ -53,6 +53,9 @@ func (r *ProductStateRepo) Tombstone(ctx context.Context, tenantID, productID uu
 ) (time.Time, error) {
 	tx, err := r.d.tx(ctx)
 	if err != nil {
+		return time.Time{}, err
+	}
+	if err := queueProduct(tx, "pg_advisory_xact_lock", tenantID, productID); err != nil {
 		return time.Time{}, err
 	}
 	now, by, deleteTime := r.d.now(), biz.CreatedBy(ctx), deleteTime.UTC().Truncate(time.Microsecond)

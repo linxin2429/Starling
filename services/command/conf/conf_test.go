@@ -11,16 +11,21 @@ import (
 	"github.com/linxin2429/Starling/pkg/authn"
 	"github.com/linxin2429/Starling/pkg/clock"
 	pkgconf "github.com/linxin2429/Starling/pkg/conf"
+	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 )
 
 const sampleConfig = "../../../configs/command.yaml"
 
-func environment(t *testing.T) pkgconf.Option {
+func environment(t *testing.T, extra ...string) pkgconf.Option {
 	t.Helper()
 	gw, err := authn.GenerateSigningKey()
 	require.NoError(t, err)
 	pub, err := authn.MarshalPublicKeyPEM(gw.Public().Key)
+	require.NoError(t, err)
+	ruleKey, err := authn.GenerateSigningKey()
+	require.NoError(t, err)
+	rulePub, err := authn.MarshalPublicKeyPEM(ruleKey.Public().Key)
 	require.NoError(t, err)
 	key, err := authn.GenerateSigningKey()
 	require.NoError(t, err)
@@ -28,10 +33,36 @@ func environment(t *testing.T) pkgconf.Option {
 	require.NoError(t, err)
 	vars := []string{
 		"IOT_COMMAND_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PUBLIC_KEY=" + string(pub),
+		"IOT_COMMAND_PRINCIPAL_TOKEN__KEYS__RULEDEV1__SERVICE=rule",
+		"IOT_COMMAND_PRINCIPAL_TOKEN__KEYS__RULEDEV1__PRINCIPAL_TYPES=service",
+		"IOT_COMMAND_PRINCIPAL_TOKEN__KEYS__RULEDEV1__PUBLIC_KEY=" + string(rulePub),
 		"IOT_COMMAND_SERVICE_TOKEN__KEYS__COMMANDDEV1__PRIVATE_KEY=" + string(pem),
 		"IOT_COMMAND_PAGINATION__KEY=" + rand.Text() + rand.Text(),
 	}
-	return pkgconf.WithEnviron(func() []string { return vars })
+	return pkgconf.WithEnviron(func() []string { return append(vars, extra...) })
+}
+
+func TestRuleRolloutConfiguration(t *testing.T) {
+	t.Parallel()
+	a, b := idgen.New(), idgen.New()
+	c, err := LoadConfig(sampleConfig, environment(t,
+		"IOT_COMMAND_ROLLOUT__INTERNAL="+a.String()+","+b.String(), "IOT_COMMAND_ROLLOUT__EXTERNAL="+a.String()))
+	require.NoError(t, err)
+	g, err := c.Rollout.Compile(c.App.Env)
+	require.NoError(t, err)
+	require.True(t, g.External(a))
+	require.True(t, g.Internal(b))
+	require.False(t, g.External(b))
+	c.Rollout.Internal = b.String()
+	require.ErrorContains(t, c.Validate(), "rollout.external")
+	c.Rollout.Internal, c.Rollout.External = "*", "*"
+	c.App.Env = "prod"
+	require.ErrorContains(t, c.Validate(), "rollout.internal")
+	c = DefaultConfig()
+	g, err = c.Rollout.Compile(c.App.Env)
+	require.NoError(t, err)
+	require.False(t, g.External(a))
+	require.False(t, g.Internal(a))
 }
 
 func TestLoadConfig(t *testing.T) {
@@ -64,8 +95,17 @@ func TestInvalid(t *testing.T) {
 	cfg, err := LoadConfig(sampleConfig, environment(t))
 	require.NoError(t, err)
 	for name, change := range map[string]func(*Config){
-		"app role":    func(c *Config) { c.Migrate.AppRole = c.Migrate.PlatformRole },
-		"bypass":      func(c *Config) { c.DB.AllowPlatform = true },
+		"app role":       func(c *Config) { c.Migrate.AppRole = c.Migrate.PlatformRole },
+		"bypass":         func(c *Config) { c.DB.AllowPlatform = true },
+		"rule timeout":   func(c *Config) { c.Rule.Timeout = 2 * time.Second },
+		"rule retention": func(c *Config) { c.RuleAction.Retention = time.Hour },
+		"rule caller":    func(c *Config) { c.Internal.Callers = map[string][]string{"apigw": {"command:ruleCommand:read"}} },
+		"rule wildcard":  func(c *Config) { c.Internal.Callers = map[string][]string{"rule": {"*"}} },
+		"rule key": func(c *Config) {
+			c.PrincipalToken.Keys = map[string]authn.VerifierKeyConfig{"ruledev1": {
+				Service: "rule", PrincipalTypes: []string{"user"}, PublicKey: cfg.PrincipalToken.Keys["ruledev1"].PublicKey,
+			}}
+		},
 		"pool":        func(c *Config) { c.DBPlatform.DSN = c.DB.DSN },
 		"grace":       func(c *Config) { c.GRPC.MaxConnectionAgeGrace = 30 * time.Second },
 		"scheduler":   func(c *Config) { c.Scheduler.Target = "" },

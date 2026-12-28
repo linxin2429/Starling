@@ -59,6 +59,7 @@ type balanceFixture struct {
 	clk                               *clock.Fake
 	peers                             []string
 	missing, available, broken, relay bool
+	unsafeClock                       bool
 	rejectAudit, failRelease          bool
 	lost                              [ShardCount]chan struct{}
 	runners                           [ShardCount]int
@@ -104,6 +105,9 @@ func (f *balanceFixture) Refresh(_ context.Context, available bool) ([]string, e
 }
 
 func (f *balanceFixture) Check(context.Context) error {
+	if f.unsafeClock {
+		return ErrClockSkew
+	}
 	if f.broken {
 		return errors.New("database")
 	}
@@ -266,5 +270,21 @@ func TestBalanceAuditAndLeaseLoss(t *testing.T) {
 		cancel()
 		require.NoError(t, <-done)
 		require.Len(t, f.ended, 17)
+	})
+}
+
+func TestUnsafeClockStopsAllShards(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, cancel, done := newManagerFixture(t)
+		require.Equal(t, 16, f.active())
+		f.unsafeClock = true
+		f.tick(1)
+		require.Zero(t, f.active())
+		require.False(t, f.relay)
+		f.unsafeClock = false
+		f.tick(1)
+		require.Equal(t, 16, f.active())
+		cancel()
+		require.NoError(t, <-done)
 	})
 }

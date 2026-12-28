@@ -35,6 +35,9 @@ func TestQueryRegistry(t *testing.T) {
 	require.Len(t, info[datav1.PropertyService_ServiceDesc.ServiceName].Methods, 4)
 	require.Len(t, info[datav1.DeviceLogService_ServiceDesc.ServiceName].Methods, 4)
 	require.Len(t, info[datav1.MessageTraceService_ServiceDesc.ServiceName].Methods, 1)
+	require.Len(t, info[datav1.AnalysisService_ServiceDesc.ServiceName].Methods, 3)
+	require.Len(t, info[datav1.RollupPolicyService_ServiceDesc.ServiceName].Methods, 4)
+	require.Len(t, info[datav1.InternalService_ServiceDesc.ServiceName].Methods, 3)
 	require.Error(t, registerQuery(w))
 }
 

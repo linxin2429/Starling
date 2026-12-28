@@ -6,8 +6,12 @@ package testutil
 import (
 	"context"
 	"io"
+	"net/url"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
 
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/db"
@@ -21,6 +25,8 @@ type DB struct {
 	Database *pkgtestutil.Database
 	// App 为运行时连接（<库>_app，受 RLS 约束）。
 	App *db.DB
+	// Writer 是独立写入账号，只能访问进度表和授权业务列。
+	Writer *db.DB
 	// Platform 为平台账号连接（AllowPlatform）。
 	Platform *db.DB
 	// Migrator 为表 owner 连接（不受 RLS 约束，用于准备与核对数据）。
@@ -43,7 +49,7 @@ func Config(dsn, password string, mutate func(*db.Config)) db.Config {
 // Migrate 在测试库上执行全部迁移（含 Go 迁移）。
 func Migrate(t *testing.T, d *pkgtestutil.Database) migrations.Roles {
 	t.Helper()
-	roles := migrations.Roles{App: d.AppRole(), Platform: d.PlatformRole()}
+	roles := migrations.Roles{App: d.AppRole(), Platform: d.PlatformRole(), Writer: d.Name + "_writer"}
 	gm, err := migrations.GoMigrations(roles)
 	if err != nil {
 		t.Fatal(err)
@@ -68,6 +74,7 @@ func Migrate(t *testing.T, d *pkgtestutil.Database) migrations.Roles {
 func NewDB(t *testing.T, pg *pkgtestutil.Postgres, clk clock.Clock) *DB {
 	t.Helper()
 	d := pg.NewDatabase(t)
+	writerDSN := createWriter(t, pg, d)
 	out := &DB{Database: d, Roles: Migrate(t, d)}
 	open := func(name string, cfg db.Config) *db.DB {
 		pool, err := db.Open(context.Background(), cfg, db.WithName(name), db.WithClock(clk))
@@ -77,8 +84,39 @@ func NewDB(t *testing.T, pg *pkgtestutil.Postgres, clk clock.Clock) *DB {
 		t.Cleanup(pool.Close)
 		return pool
 	}
+	out.Writer = open("writer", Config(writerDSN, d.Password, nil))
 	out.App = open("app", Config(d.AppDSN, d.Password, nil))
 	out.Platform = open("platform", Config(d.PlatformDSN, d.Password, func(c *db.Config) { c.AllowPlatform = true }))
 	out.Migrator = open("migrator", Config(d.MigratorDSN, d.Password, nil))
 	return out
+}
+
+// createWriter 模拟生产的独立登录，口令为测试库已生成的随机十六进制值。
+func createWriter(t *testing.T, pg *pkgtestutil.Postgres, d *pkgtestutil.Database) string {
+	t.Helper()
+	dsn := pg.AdminDSNFor(t, d.Name)
+	admin, err := pgx.Connect(t.Context(), dsn)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, admin.Close(t.Context())) }()
+	name := d.Name + "_writer"
+	role := pgx.Identifier{name}.Sanitize()
+	_, err = admin.Exec(t.Context(), "CREATE ROLE "+role+" LOGIN NOBYPASSRLS PASSWORD '"+d.Password+"'")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		// 恢复演练可能终止测试库的全部连接。清理时从管理地址重新建连。
+		cleanup, err := pgx.Connect(ctx, dsn)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, cleanup.Close(ctx)) }()
+		if _, err := cleanup.Exec(ctx, "DROP OWNED BY "+role+"; DROP ROLE "+role); err != nil {
+			t.Errorf("清理独立写账号: %v", err)
+		}
+	})
+	_, err = admin.Exec(t.Context(), "GRANT USAGE ON SCHEMA public TO "+role)
+	require.NoError(t, err)
+	u, err := url.Parse(d.AppDSN)
+	require.NoError(t, err)
+	u.User = url.User(name)
+	return u.String()
 }

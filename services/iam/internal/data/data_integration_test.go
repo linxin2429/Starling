@@ -275,6 +275,7 @@ func newEnv(t *testing.T) *env {
 	require.NoError(t, err)
 	codec := aip.NewCodec("审计值")
 	service.RegisterTenantAudit(codec)
+	service.RegisterEpochAudit(codec)
 	e := &env{
 		d: d, data: dd, tx: data.NewTransactor(dd), events: data.NewEventPublisher(dd, writer),
 		auditor: data.NewAuditor(dd, rec, codec), clk: clk,

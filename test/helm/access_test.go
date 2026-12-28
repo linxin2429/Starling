@@ -15,20 +15,26 @@ import (
 // 逐条核对信任边界。名称和端口来自各服务的设计附录，不读取 Chart 自身的调用表。
 func calls() map[string][]string {
 	return map[string][]string{
-		"iam":         {},
-		"apigw":       {"command", "connector", "data-api", "device", "iam", "pki", "processor", "product"},
-		"pki":         {"iam", "device"},
-		"device":      {"iam", "product"},
-		"product":     {"device", "iam", "script-p0", "script-p1"},
-		"command":     {"device", "iam", "product", "scheduler", "script-p0", "script-p1"},
-		"processor":   {"product", "scheduler", "script-p0", "script-p1"},
-		"scheduler":   {},
-		"connector":   {"iam", "product", "device", "pki"},
-		"script-p0":   {"product"},
-		"script-p1":   {"product"},
-		"data-api":    {"iam", "product", "device"},
-		"data-writer": {"iam", "product"},
-		"push":        {"iam", "device"},
+		"iam":               {},
+		"apigw":             {"command", "connector", "data-api", "device", "iam", "pki", "processor", "product", "rule-eval", "alarm", "notify-api"},
+		"pki":               {"iam", "device"},
+		"device":            {"iam", "product"},
+		"product":           {"device", "iam", "script-p0", "script-p1"},
+		"command":           {"rule-eval", "device", "iam", "product", "scheduler", "script-p0", "script-p1"},
+		"processor":         {"product", "scheduler", "script-p0", "script-p1"},
+		"scheduler":         {},
+		"connector":         {"iam", "product", "device", "pki"},
+		"script-p0":         {"product"},
+		"script-p1":         {"product"},
+		"script-r0":         {"rule-eval"},
+		"rule-eval":         {"iam", "device", "product", "command", "alarm", "notify-api", "data-api", "scheduler", "script-r0"},
+		"rule-sink-default": {"rule-eval"},
+		"alarm":             {"iam", "product", "device", "rule-eval", "notify-api", "scheduler"},
+		"notify-api":        {"iam", "alarm", "rule-eval"},
+		"notify-egress":     {"notify-api"},
+		"data-api":          {"iam", "product", "device", "scheduler"},
+		"data-writer":       {"iam", "product"},
+		"push":              {"iam", "device"},
 	}
 }
 
@@ -63,7 +69,7 @@ func peerID(t *testing.T, peer object) string {
 	const app = "app.kubernetes.io/name"
 	if _, ok := peer["namespaceSelector"]; !ok {
 		require.Equal(t, object{"podSelector": object{"matchLabels": object{
-			app: labels[app], "app.kubernetes.io/component": "serve", "app.kubernetes.io/instance": "p1",
+			app: labels[app], "app.kubernetes.io/component": "serve", "app.kubernetes.io/instance": "p1", "starling.io/environment": "staging",
 		}}}, peer)
 		return labels[app].(string)
 	}
@@ -86,22 +92,27 @@ func checkNetwork(t *testing.T, name string, all map[string]object) {
 		direct = "databases/postgres:5432/TCP"
 		cache  = "databases/valkey:6379/TCP"
 		kms    = "security/openbao:8200/TCP"
+		s3     = "storage/seaweedfs-s3:8333/TCP"
 	)
 	peers := map[string][]string{
-		"iam":         {db, direct, cache, kms},
-		"apigw":       {cache},
-		"pki":         {db, kms},
-		"device":      {db, kms, "storage/seaweedfs-s3:8333/TCP"},
-		"product":     {db, kms},
-		"command":     {db, direct, cache},
-		"processor":   {cache},
-		"scheduler":   {db, cache},
-		"connector":   {cache},
-		"data-writer": {db, cache, "databases/taosadapter-writer:6041/TCP"},
-		"data-api":    {db, cache, "databases/taosadapter-reader:6041/TCP"},
+		"iam":               {db, direct, cache, kms},
+		"apigw":             {cache},
+		"pki":               {db, kms},
+		"device":            {db, kms, s3},
+		"product":           {db, kms},
+		"command":           {db, direct, cache},
+		"processor":         {cache},
+		"scheduler":         {db, cache},
+		"connector":         {cache},
+		"rule-eval":         {db, cache, kms},
+		"rule-sink-default": {db},
+		"alarm":             {db, kms, s3},
+		"notify-api":        {db, kms},
+		"data-writer":       {db, cache, s3, "databases/taosadapter-writer:6041/TCP"},
+		"data-api":          {db, cache, s3, "databases/taosadapter-reader:6041/TCP"},
 	}
 	egress := []string{"kube-system/kube-dns:53/TCP", "kube-system/kube-dns:53/UDP", "monitoring/otel-collector:4317/TCP"}
-	if serviceName(name) != "script" {
+	if serviceName(name) != "script" && name != "notify-egress" {
 		egress = append(egress, "messaging/nats:4222/TCP")
 	}
 	egress = append(egress, peers[name]...)
@@ -121,7 +132,7 @@ func checkNetwork(t *testing.T, name string, all map[string]object) {
 			ingress = append(ingress, caller+":9000/TCP")
 		}
 	}
-	env := envVars(t, all["Deployment/p1-"+name])
+	env := envVars(t, all[workloadKey(name)])
 	for _, target := range deps[name] {
 		egress = append(egress, target+":9000/TCP")
 		checkTarget(t, env, name, target)
@@ -168,25 +179,29 @@ func checkCredentials(t *testing.T, name string, secret object) {
 			nats, cache, db, kms, migrate, page, "CAPTCHA__KEY", "DB_DEK__PASSWORD", "LOGIN__KEY_HASH_KEY", "PII__HMAC_KEY",
 			"JWT__KEYS__IAM1__PRIVATE_KEY", "REFRESH__KEYS__REFRESH1__KEY",
 		},
-		"product":     {nats, db, kms, page},
-		"pki":         {nats, db, platform, kms, page},
-		"device":      {nats, db, platform, kms, page, "OSS__SECRET_KEY"},
-		"scheduler":   {nats, db, platform, cache},
-		"command":     {nats, db, platform, cache, page, migrate},
-		"connector":   {cache, "NATS_SIGNING__SEED"},
-		"processor":   {nats, cache},
-		"push":        {nats},
-		"data-api":    {nats, cache, db, td, platform, page},
-		"data-writer": {nats, cache, db, td},
+		"product":           {nats, db, kms, page},
+		"pki":               {nats, db, platform, kms, page},
+		"device":            {nats, db, platform, kms, page, "OSS__SECRET_KEY"},
+		"scheduler":         {nats, db, platform, cache, page},
+		"command":           {nats, db, platform, cache, page, migrate},
+		"connector":         {cache, "NATS_SIGNING__SEED"},
+		"processor":         {cache},
+		"push":              {nats},
+		"rule-eval":         {nats, cache, db, platform, kms, page, "DEK_DB__PASSWORD"},
+		"rule-sink-default": {nats, db},
+		"alarm":             {nats, db, platform, kms, page, "DEK_DB__PASSWORD", "OSS__SECRET_KEY"},
+		"notify-api":        {nats, db, platform, kms, page, "DEK_DB__PASSWORD", "PII_HMAC_KEY"},
+		"data-api":          {nats, cache, db, td, platform, page, "OSS__SECRET_KEY"},
+		"data-writer":       {nats, cache, db, td, "OSS__SECRET_KEY"},
 	}
 	want := append([]string{"APP__DEV_SECRET_SHA256"}, grants[name]...)
 	if !slices.Contains([]string{"iam", "apigw", "scheduler"}, name) {
-		want = append(want, "SERVICE_TOKEN__KEYS__"+strings.ToUpper(serviceName(name))+"1__PRIVATE_KEY")
+		want = append(want, "SERVICE_TOKEN__KEYS__"+strings.ToUpper(strings.ReplaceAll(issuer(name), "-", ""))+"1__PRIVATE_KEY")
 	}
 	public := map[string]bool{}
 	for caller, targets := range calls() {
 		if slices.Contains(targets, name) {
-			public["PRINCIPAL_TOKEN__KEYS__"+strings.ToUpper(serviceName(caller))+"1__PUBLIC_KEY"] = true
+			public["PRINCIPAL_TOKEN__KEYS__"+strings.ToUpper(strings.ReplaceAll(issuer(caller), "-", ""))+"1__PUBLIC_KEY"] = true
 		}
 	}
 	want = slices.AppendSeq(want, maps.Keys(public))
@@ -215,7 +230,7 @@ func TestReaderAccess(t *testing.T) {
 			"from": []any{object{
 				"namespaceSelector": object{"matchLabels": object{"kubernetes.io/metadata.name": "iot"}},
 				"podSelector": object{"matchLabels": object{
-					"app.kubernetes.io/name": "data-api", "app.kubernetes.io/instance": "p1", "app.kubernetes.io/component": "serve",
+					"app.kubernetes.io/name": "data-api", "app.kubernetes.io/instance": "p1", "starling.io/environment": "staging", "app.kubernetes.io/component": "serve",
 				}},
 			}},
 			"ports": []any{object{"port": 6041, "protocol": "TCP"}},
@@ -243,7 +258,7 @@ func TestWriterAccess(t *testing.T) {
 	// 两个 adapter 可以在不同的命名空间。初始化期间额外放行同一个受控 Job。
 	name := "NetworkPolicy/p1-tdengine-writer"
 	labels := object{
-		"app.kubernetes.io/name": "iotctl", "app.kubernetes.io/instance": "p1", "batch.kubernetes.io/job-name": "td-maintenance",
+		"app.kubernetes.io/name": "iotctl", "app.kubernetes.io/instance": "p1", "starling.io/environment": "staging", "batch.kubernetes.io/job-name": "td-maintenance",
 	}
 	peer := func(selector object) object {
 		return object{
@@ -253,7 +268,7 @@ func TestWriterAccess(t *testing.T) {
 	}
 	for _, extra := range []string{"", job} {
 		from := []any{peer(object{
-			"app.kubernetes.io/name": "data-writer", "app.kubernetes.io/instance": "p1", "app.kubernetes.io/component": "serve",
+			"app.kubernetes.io/name": "data-writer", "app.kubernetes.io/instance": "p1", "starling.io/environment": "staging", "app.kubernetes.io/component": "serve",
 		})}
 		if extra != "" {
 			from = append(from, peer(labels))

@@ -1,0 +1,260 @@
+syntax = "proto3";
+
+package iot.data.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Data API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// RollupPolicyService 配置每个产品唯一的小时与日汇总策略，仅限本租户拥有全部数据范围的用户。
+service RollupPolicyService {
+  // CreateRollupPolicy 创建策略。需要属性和设备读权，重复产品返回 DATA_ROLLUP_POLICY_EXISTS。
+  rpc CreateRollupPolicy(CreateRollupPolicyRequest) returns (RollupPolicy) {
+    option (google.api.http) = {
+      post: "/api/v1/rollupPolicies"
+      body: "rollup_policy"
+    };
+    option (google.api.method_signature) = "rollup_policy";
+    option (iot.common.v1.auth) = {
+      permission: "data:rollupPolicy:create"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // GetRollupPolicy 查询策略当前修订及覆盖，不存在时返回 DATA_ROLLUP_POLICY_NOT_FOUND。
+  rpc GetRollupPolicy(GetRollupPolicyRequest) returns (RollupPolicy) {
+    option (google.api.http) = {get: "/api/v1/{name=rollupPolicies/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "data:rollupPolicy:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // ListRollupPolicies 按创建时间列出策略，可按 product、enabled 过滤。
+  rpc ListRollupPolicies(ListRollupPoliciesRequest) returns (ListRollupPoliciesResponse) {
+    option (google.api.http) = {get: "/api/v1/rollupPolicies"};
+    option (iot.common.v1.auth) = {
+      permission: "data:rollupPolicy:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // UpdateRollupPolicy 只允许更新 enabled 和 property_paths。启用或变更路径须重新授权。
+  // 提供 etag 时须匹配原修订，否则返回 CONFLICT。停用后仍可读取历史已发布结果。
+  rpc UpdateRollupPolicy(UpdateRollupPolicyRequest) returns (RollupPolicy) {
+    option (google.api.http) = {
+      patch: "/api/v1/{rollup_policy.name=rollupPolicies/*}"
+      body: "rollup_policy"
+    };
+    option (google.api.method_signature) = "rollup_policy,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "data:rollupPolicy:update"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+}
+
+// RollupPolicy 按 UTC 计算原始采样的整小时和整日统计，未启用的时段不回补。
+message RollupPolicy {
+  option (google.api.resource) = {
+    type: "data.iot/RollupPolicy"
+    pattern: "rollupPolicies/{rollup_policy}"
+    singular: "rollupPolicy"
+    plural: "rollupPolicies"
+  };
+
+  // State 是实际执行状态，enabled 表示期望状态。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 停用。
+    STATE_DISABLED = 1;
+    // 等待范围与计划核实。
+    STATE_ENABLING = 2;
+    // 可计算。
+    STATE_ACTIVE = 3;
+    // 因授权或配额暂停，须显式启用。
+    STATE_SUSPENDED = 4;
+  }
+
+  // 资源名 rollupPolicies/{rollup_policy}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 绑定的产品，创建时必填，后续不可变。
+  string product = 2 [
+    (google.api.field_behavior) = IMMUTABLE,
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 1～10 个互异的数值属性路径，支持模块与结构字段。创建及替换时必填。
+  repeated string property_paths = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 10
+      unique: true
+      items: {
+        string: {
+          max_len: 129
+          pattern: "^[A-Za-z][A-Za-z0-9_]*(:[A-Za-z][A-Za-z0-9_]*)?([.][A-Za-z][A-Za-z0-9_]*)?$"
+        }
+      }
+    }
+  ];
+  // 创建时默认停用。更新时可显式传 false。
+  optional bool enabled = 4 [(google.api.field_behavior) = OPTIONAL];
+  // 执行状态。
+  State state = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 原始策略修订。
+  int64 revision = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观并发令牌。
+  string etag = 7;
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 变更时间。
+  google.protobuf.Timestamp update_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 本次授权最早的小时窗口起点。
+  google.protobuf.Timestamp hour_start_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 本次授权最早的日窗口起点。
+  google.protobuf.Timestamp day_start_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已确认的未修复窗口数。
+  int64 gap_count = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近一次成功发布时刻。
+  google.protobuf.Timestamp last_publish_time = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近一次执行失败的脱敏原因。
+  string error_reason = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已预留的设备与属性组合数量。
+  int64 series_count = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// CreateRollupPolicyRequest 创建策略。
+message CreateRollupPolicyRequest {
+  // 需要给出产品和路径。
+  RollupPolicy rollup_policy = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 客户端生成的幂等 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  option (buf.validate.message).cel = {
+    id: "rollup_create"
+    message: "产品和属性路径必填"
+    expression: "!has(this.rollup_policy) || (this.rollup_policy.product != '' && size(this.rollup_policy.property_paths)>0)"
+  };
+}
+
+// GetRollupPolicyRequest 获取一份策略。
+message GetRollupPolicyRequest {
+  // 策略资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "data.iot/RollupPolicy",
+    (buf.validate.field).string.pattern = "^rollupPolicies/[0-9a-f-]{36}$"
+  ];
+}
+
+// UpdateRollupPolicyRequest 修改策略，更新后已选路径不得为空。
+message UpdateRollupPolicyRequest {
+  // 提供资源名、变更值及可选 etag。
+  RollupPolicy rollup_policy = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 省略时只更新显式设置的字段。星号替换所有可修改字段。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 客户端生成的幂等 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ListRollupPoliciesRequest 分页获取租户的汇总策略。
+message ListRollupPoliciesRequest {
+  // 默认 20，最大 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应的签名令牌。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 最多跳过 10000 个结果。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // AIP-160 的 AND 子集。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // create_time 升序或降序，默认降序。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+}
+
+// ListRollupPoliciesResponse 返回当前授权范围内的策略。
+message ListRollupPoliciesResponse {
+  // 当前页。
+  repeated RollupPolicy rollup_policies = 1;
+  // 为空表示最后一页。
+  string next_page_token = 2;
+  // 满足条件的可见总数。
+  int32 total_size = 3;
+}

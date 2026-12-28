@@ -27,10 +27,17 @@ type Value struct {
 type Snapshot struct {
 	Values   map[string]Value
 	Complete bool
+	Proofs   map[string]RuleProof
+	Missing  map[string]string
 }
 
 // Reader 只提供最新值查询。读取不续期，缺失时由上层决定是否补查 TDengine。
-type Reader struct{ client *cache.Client }
+type Reader struct {
+	clock      *proofClock
+	client     *cache.Client
+	epoch      string
+	projection *redis.Script
+}
 
 // NewReader 构造只读查询器。连接由调用方持有并关闭。
 func NewReader(c *cache.Client) *Reader { return &Reader{client: c} }

@@ -75,7 +75,8 @@ func TestLeaderMetrics(t *testing.T) {
 		return got
 	}
 	initial := counts()
-	require.Equal(t, 12, initial["iot_command_failures_total"])
+	require.Equal(t, 14, initial["iot_command_failures_total"])
+	require.Equal(t, 35, initial["iot_command_rule_dispatch_total"])
 	require.Equal(t, 4, initial["iot_command_queue_rebuilds_total"])
 	require.Equal(t, 2, initial["iot_command_publish_failures_total"])
 	require.NotContains(t, initial, "iot_command_overdue")

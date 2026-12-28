@@ -1,0 +1,141 @@
+syntax = "proto3";
+
+package iot.event.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+// RuleExecutionRecorded 是 rule.exec.{tenant} 上一次执行的不可变修订摘要，ce-type 为 iot.rule.execution.recorded.v1。
+// 只用原始消息体计算归档核销摘要。不得包含脚本、输入原文、外部地址、收件人或回证正文。
+message RuleExecutionRecorded {
+  option (buf.validate.message).cel = {
+    id: "rule_execution.count"
+    message: "失败动作数不能超过动作总数"
+    expression: "this.failed_count <= this.action_count"
+  };
+  option (buf.validate.message).cel = {
+    id: "rule_execution.scope"
+    message: "无单设备授权证据的记录必须限制可见性"
+    expression: "this.restricted || (this.device_id != '' && this.source_kind != 7)"
+  };
+  // State 仅记录已结算的执行结论。更正使用更大的 revision。
+  enum State {
+    // 未指定，不合法。
+    STATE_UNSPECIFIED = 0;
+    // 所有要求已达成。
+    STATE_SUCCEEDED = 1;
+    // 全部明确跳过。
+    STATE_SKIPPED = 2;
+    // 部分达成。
+    STATE_PARTIAL = 3;
+    // 无分支达成且结论确定。
+    STATE_FAILED = 4;
+    // 无法确认影响结论的处置结果。
+    STATE_UNKNOWN = 5;
+    // 授权失效或执行前被停用。
+    STATE_CANCELED = 6;
+  }
+  // SourceKind 是触发执行的原始输入类别。
+  enum SourceKind {
+    // 未指定，不合法。
+    SOURCE_KIND_UNSPECIFIED = 0;
+    // 设备属性。
+    SOURCE_KIND_PROPERTY = 1;
+    // 设备事件。
+    SOURCE_KIND_EVENT = 2;
+    // 连接变化。
+    SOURCE_KIND_STATUS = 3;
+    // 自定义 Topic。
+    SOURCE_KIND_RAW = 4;
+    // 指令首次终态。
+    SOURCE_KIND_COMMAND = 5;
+    // 告警实例变化。
+    SOURCE_KIND_ALARM = 6;
+    // 平台安全样本。
+    SOURCE_KIND_SECURITY = 7;
+    // 计划发生。
+    SOURCE_KIND_CRON = 8;
+    // 手工执行。
+    SOURCE_KIND_MANUAL = 9;
+    // 已签名的触发请求。
+    SOURCE_KIND_WEBHOOK = 10;
+    // 周期聚合。
+    SOURCE_KIND_AGGREGATE = 11;
+    // 固定版本的场景调用。
+    SOURCE_KIND_SCENE = 12;
+    // 等待到期复核。
+    SOURCE_KIND_TIMER = 13;
+    // 已授权的历史重算。
+    SOURCE_KIND_RECOMPUTE = 14;
+  }
+  // 规则所属租户，须匹配 subject 与 ce-tenant。
+  string tenant_id = 1 [(buf.validate.field).string.uuid = true];
+  // 规则 ID。
+  string rule_id = 2 [(buf.validate.field).string.uuid = true];
+  // 此修订的记录 ID，同时为 outbox ID 和 ce-id。
+  string record_id = 3 [(buf.validate.field).string.uuid = true];
+  // 记录时刻，与 ce-time 取同一 UTC 毫秒。
+  google.protobuf.Timestamp record_time = 4 [(buf.validate.field).required = true];
+  // 执行 ID，跨修订不变。
+  string execution_id = 5 [(buf.validate.field).string.uuid = true];
+  // 求值时采用的绑定。
+  string binding_id = 6 [(buf.validate.field).string.uuid = true];
+  // 执行引用的不可变版本。
+  string version_id = 7 [(buf.validate.field).string.uuid = true];
+  // 此执行的单调修订。
+  int64 revision = 8 [(buf.validate.field).int64.gt = 0];
+  // 执行结论。
+  State state = 9 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 触发执行的真实输入 ID。
+  string input_mid = 10 [(buf.validate.field).string.uuid = true];
+  // 原始根 ID。
+  string root_mid = 11 [(buf.validate.field).string.uuid = true];
+  // 直接前因，根节点允许缺席。
+  string causation_mid = 12 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 真实级联跳数。
+  int32 hop = 13 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 8
+  }];
+  // 输入类别。
+  SourceKind source_kind = 14 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 执行耗时。
+  google.protobuf.Duration duration = 15 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration.gte = {}
+  ];
+  // 动作总数。
+  int64 action_count = 16 [(buf.validate.field).int64.gte = 0];
+  // 其中失败的动作数。
+  int64 failed_count = 17 [(buf.validate.field).int64.gte = 0];
+  // 涉及多对象、平台或单设备授权证据不足，要求 ALL 并由 rule 再核授权。
+  bool restricted = 18;
+  // 仅单一明确设备时携带。
+  string device_id = 19 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 仅单一明确动作时携带。
+  string action_id = 20 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 需要说明的失败节点 ID。
+  string node_id = 21 [(buf.validate.field).string.max_bytes = 64];
+  // 不含业务原文的标准原因码。
+  string reason = 22 [(buf.validate.field).string.pattern = "^([A-Z][A-Z0-9_]{0,63})?$"];
+}

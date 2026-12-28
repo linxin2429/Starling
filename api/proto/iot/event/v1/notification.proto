@@ -1,0 +1,128 @@
+syntax = "proto3";
+
+package iot.event.v1;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+
+// NotificationVariable 是路由批准的有类型模板参数，编码后每项最多 256 字节，不得携带联系方式。
+message NotificationVariable {
+  // 参数键。按 UTF-8 字节升序、无重复。
+  string key = 1 [(buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"];
+  // 路由修订声明的参数类型，禁止隐式转换或回退默认值。
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    // 获准枚举名。
+    string enum_value = 2 [(buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }];
+    // 有符号整数，保留完整精度。
+    int64 integer_value = 3;
+    // 已脱敏业务标识。
+    string id_value = 4 [(buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }];
+    // UTC 时间，保留纳秒精度。
+    // (-- api-linter: core::0142::time-field-names=disabled
+    //     aip.dev/not-precedent: 内部模板参数 oneof 的成员统一使用 _value，和其他类型并列。 --)
+    google.protobuf.Timestamp time_value = 5;
+  }
+}
+
+// NotificationRequested 由 rule 或 alarm 通过 outbox 发布到 notify.{tenant}.request。
+// ce-type 为 iot.notify.notification.requested.v1，消息体不超过 8 KiB。除传输 mid 外按 notify-request-v1 计算授权摘要。
+message NotificationRequested {
+  option (buf.validate.message).cel = {
+    id: "notification.expiry"
+    message: "投递期限须在 1 分钟至 24 小时内"
+    expression: "this.expires_at - this.occurred_at >= duration('60s') && this.expires_at - this.occurred_at <= duration('86400s')"
+  };
+  // 来源 outbox ID，重投时不变。
+  string mid = 1 [(buf.validate.field).string.uuid = true];
+  // 与 subject 和 ce-tenant 一致的租户 ID。
+  string tenant_id = 2 [(buf.validate.field).string.uuid = true];
+  // 来源业务事务分配的逻辑通知 ID。
+  string notification_id = 3 [(buf.validate.field).string.uuid = true];
+  // 业务来源，须与已认证的发布方一致。
+  NotificationSource source = 4 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 请求派生自此已提交动作，每个动作只对应一件通知。
+  string action_id = 5 [(buf.validate.field).string.uuid = true];
+  // 只含脱敏稳定编号和受控类型的业务键。
+  string business_key = 6 [(buf.validate.field).string = {
+    min_len: 1
+    max_bytes: 128
+  }];
+  // 已批准的通知路由。
+  string route_id = 7 [(buf.validate.field).string.uuid = true];
+  // 具体路由修订，禁止按最新版本重算。
+  int64 route_revision = 8 [(buf.validate.field).int64.gt = 0];
+  // 资格生效时刻，对齐 ce-time 的 UTC 毫秒。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 内部通知请求沿用共享契约的业务时间字段，按 notify-request-v1 编码。 --)
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 内部通知请求沿用共享契约的业务时间字段，按 notify-request-v1 编码。 --)
+  google.protobuf.Timestamp occurred_at = 9 [(buf.validate.field).required = true];
+  // 新尝试的最晚发送时刻。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 内部通知请求沿用共享契约的业务时间字段，按 notify-request-v1 编码。 --)
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 内部通知请求沿用共享契约的业务时间字段，按 notify-request-v1 编码。 --)
+  google.protobuf.Timestamp expires_at = 10 [(buf.validate.field).required = true];
+  // 仅含指定修订已批准的模板参数，按键排序。
+  repeated NotificationVariable variables = 11;
+  // 链路起点。
+  string root_mid = 12 [(buf.validate.field).string.uuid = true];
+  // 直接前因。
+  string causation_mid = 13 [(buf.validate.field).string.uuid = true];
+  // 级联跳数。技术重投不递增。
+  int32 hop = 14 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 8
+  }];
+}
+
+// InboxUpdate 是 rt.{tenant}.inbox 上的站内信提示，仅向同租户本人推送，正文从服务补读。
+// ce-type 为 iot.notify.inbox.updated.v1。
+message InboxUpdate {
+  // Change 是站内信变化类型。
+  enum Change {
+    // 未指定，不合法。
+    CHANGE_UNSPECIFIED = 0;
+    // 新增。
+    CHANGE_CREATED = 1;
+    // 标为已读。
+    CHANGE_READ = 2;
+    // 已删除。
+    CHANGE_DELETED = 3;
+  }
+  // 站内信所属租户，不向客户端回显。
+  string tenant_id = 1 [(buf.validate.field).string.uuid = true];
+  // 收件用户，不向客户端回显。
+  string user_id = 2 [(buf.validate.field).string.uuid = true];
+  // 站内信 ID。
+  string inbox_id = 3 [(buf.validate.field).string.uuid = true];
+  // 站内信修订，按 ID 递增。
+  int64 revision = 4 [(buf.validate.field).int64.gt = 0];
+  // 提示的变化类型。
+  Change change = 5 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 变更发生时间。
+  google.protobuf.Timestamp update_time = 6 [(buf.validate.field).required = true];
+}
+
+// NotificationSource 是有权向 notify 发出通知请求的业务来源。编号同时用于 notify-request-v1 摘要。
+enum NotificationSource {
+  // 未指定，不合法。
+  NOTIFICATION_SOURCE_UNSPECIFIED = 0;
+  // 已提交的规则动作。
+  NOTIFICATION_SOURCE_RULE = 1;
+  // 已提交的告警处置动作或汇总。
+  NOTIFICATION_SOURCE_ALARM = 2;
+}

@@ -25,7 +25,7 @@ func TestPGConfig(t *testing.T) {
 		assert.Contains(t, c.DSN, "/iot_"+svc+"?")
 		assert.NotContains(t, c.DSN, pw)
 		n := 4
-		if svc == "pki" {
+		if svc == "pki" || svc == "data" {
 			n++
 		}
 		assert.Len(t, valid.roles(svc), n)
@@ -81,4 +81,26 @@ func TestPGErrors(t *testing.T) {
 	err := Init(ctx, Config{DSN: "postgres://operator@localhost/postgres?sslmode=disable", Password: marker}, "pki", false)
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), marker)
+}
+
+func TestP3Roles(t *testing.T) {
+	t.Parallel()
+	c := Config{DSN: "postgres://operator@pg/postgres?sslmode=verify-full", Password: rand.Text(), SinkPassword: rand.Text()}
+	for _, bad := range []string{"", "app", "confirmed", "-bad", "group_1", "A", "x;revoke", strings.Repeat("a", 32)} {
+		c.SinkGroup = bad
+		_, err := c.validate("rule", false)
+		require.ErrorContains(t, err, "sink_group")
+	}
+	c.SinkGroup = "group-1"
+	require.Error(t, c.validateRoles("device", false))
+	require.NoError(t, c.validateRoles("rule", true))
+	require.Equal(t, "sink_group_1", c.roles("rule")[4].suffix)
+	require.ErrorContains(t, c.ValidateFiles(func(k string) bool { return k != "SINK_PASSWORD_FILE" }), "SINK_PASSWORD_FILE")
+	c.WriterPassword, c.SinkPassword, c.SinkGroup = c.Password, "", ""
+	require.Error(t, c.validateRoles("data", true))
+	require.Error(t, c.validateRoles("rule", false))
+	c.WriterPassword = rand.Text()
+	require.NoError(t, c.validateRoles("data", true))
+	require.Equal(t, "writer_app", c.roles("data")[4].suffix)
+	require.ErrorContains(t, c.ValidateFiles(func(k string) bool { return k != "WRITER_PASSWORD_FILE" }), "WRITER_PASSWORD_FILE")
 }

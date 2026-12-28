@@ -14,6 +14,10 @@
 
 > **P3 增量设计。** 分组、属性、设备范围与授权复核见 [P3 接入设计](p3-integration.md) §4。Q4、D-N-8、D-N-25、D-N-28 的交付范围见[需求追溯](p3.md#4-需求追溯)。
 
+[0248](../0248-p3-scope.md) 在租户事务中最后锁定 `device_scope_clock`。设备、分组和静态关系的每次实际变化都写入 `device_scope_change`，并在同一事务登记失效提示。广播允许丢失和乱序。rule 通过 [目录客户端](../../pkg/deviceclient/rule_scope.go) 先读三段快照，再追赶完整事务。签名游标从首次签发起最多使用 15 分钟，翻页不续期。水位回退、序号断裂或起点过旧都要求重建目录。
+
+`scope.change_retention` 默认 168 小时，配置不可低于该值。清理按租户逐批处理，每批最多 500 个连续序号。领导者 `security-sample.device` 在 UTC 分钟结束 30 秒后采集 MQTT 窗口，每五分钟还核实设备用量与 `quota.devices_per_tenant`。原始窗口保留至少 7 天，规范样本保留至少 30 天。`device_security_source` 按租户和启动实例保留未确认退场的最近窗口终点。只在显式退场且连续 5 个完整零桶得到验证时撤销参与记录。漏报及首次重入不能推导恢复。未确认退场的失联实例持续标记覆盖不完整，须核实原实例确已停止并对账，不能直接用另一实例的低值覆盖。通过 `iot_device_security_windows_total` 的 `complete`、`incomplete` 区分完整和缺失窗口，结合 `audit.device.security.collected` 核查失败轮次。
+
 ## 1. 背景
 
 - **业务场景**：设备是产品的实例。租户在某个产品下登记设备（`deviceName` 在产品内唯一），平台为每台设备生成 `deviceSecret`；设备用它签名连接平台（协议 §2.4）。用户在控制台按产品、标签、状态等条件检索设备，把设备组织成静态或动态分组，用于批量运维与 Job 目标；产线批量登记设备时用 CSV 导入，运营人员导出设备清单。device 管理这些注册信息、凭证、标签与分组，并把设备的认证上下文、在线状态与「条件 → 设备集合」提供给 connector、processor、data、command、ota（总体设计 §2、§6）。
@@ -538,7 +542,7 @@ sequenceDiagram
   end
   S->>S: 生成 deviceId（UUIDv7）与 deviceSecret
   S->>K: 事务外加密 deviceSecret（AAD 绑定租户、表、列、设备 ID）
-  S->>D: InTx(tenant)：INSERT device_product_state … ON CONFLICT DO NOTHING，再 SELECT … FOR SHARE
+  S->>D: InTx(tenant)：取共享排队锁，INSERT device_product_state … ON CONFLICT DO NOTHING，再 SELECT … FOR SHARE
   alt 已有墓碑
     S-->>G: DEVICE_PRODUCT_NOT_FOUND（回滚）
   end
@@ -556,17 +560,17 @@ sequenceDiagram
   G-->>C: 200（apigw 不保存响应体，同键重试返回 409）
 ```
 
-- **加锁顺序**（全部写事务统一）：产品状态行 → 设备行（多台时按 id 升序）→ 分组行（多个时按 id 升序）→ 分组成员行与连接状态行 → 租户用量行（最后）。各事务按此顺序：
+- **加锁顺序**（全部写事务统一）：产品排队锁与产品状态行 → 设备行（多台时按 id 升序）→ 分组行（多个时按 id 升序）→ 分组成员行与连接状态行 → 租户用量行 → 规则范围时钟行（最后）。各事务按此顺序：
 
   | 事务 | 加锁步骤 |
   |---|---|
-  | 建设备、批量创建、导入的一步 | 产品状态行 `FOR SHARE` → 插入设备 → 用量行 |
-  | 删除设备（用户删除；`device-dom-product` 每批按设备 id 排序） | （产品清理时先取产品状态行 `FOR UPDATE`）→ 设备行 `FOR UPDATE` → 查出该设备所在的静态分组，按 id 排序后对分组行 `FOR UPDATE`（跳过已删除的分组；`device-dom-product` 对整批设备所在的全部分组一次排序加锁，再逐台删除，批次之间不因分组顺序互等）→ 删除成员行、各分组 `member_count` 减去对应行数 → 删除连接状态行 → 用量行 |
+  | 建设备、批量创建、导入的一步 | 产品排队锁（共享）→ 产品状态行 `FOR SHARE` → 插入设备 → 用量行 → 规则范围时钟行 |
+  | 删除设备（用户删除；`device-dom-product` 每批按设备 id 排序） | （产品清理时先取产品排队锁（独占）与产品状态行 `FOR UPDATE`）→ 设备行 `FOR UPDATE` → 查出该设备所在的静态分组，按 id 排序后对分组行 `FOR UPDATE`（跳过已删除的分组；`device-dom-product` 对整批设备所在的全部分组一次排序加锁，再逐台删除，批次之间不因分组顺序互等）→ 删除成员行、各分组 `member_count` 减去对应行数 → 删除连接状态行 → 用量行 → 规则范围时钟行 |
   | 分组成员增删 | 设备行按 id 排序 `FOR KEY SHARE`（加锁后复核未删除）→ 分组行 `FOR UPDATE` → 成员行 → 分组的 `member_count` |
   | 删除分组 | 分组行 `FOR UPDATE` → 分批删除成员行 → 用量行（分组数 − 1） |
   | 状态事件（第 6.6 节） | 设备行 `FOR KEY SHARE`（加锁后复核未删除）→ 连接状态行 UPSERT → 需要时更新设备行的激活时间 |
 
-  建设备对产品状态行只持共享锁，多个建设备事务互不阻塞；`FOR KEY SHARE` 与更新激活时间、分组成员增删互不阻塞，只与删除设备的 `FOR UPDATE` 串行化，因此成员增删与状态事件不会给已删除的设备留下成员行或连接状态行；用量行在事务最后更新，持锁最短。所有事务都按同一方向取锁，不形成环（PG-44）。
+  建设备对产品状态行只持共享锁，多个建设备事务互不阻塞。产品排队锁是按租户与产品取键的事务级 advisory lock，按到达顺序授予：建设备等待用量行时仍持有共享锁，只靠行锁时持续重叠的 `FOR SHARE` 会让写墓碑一直等待；有了排队锁，墓碑事务开始等待后，新的建设备事务排在它之后。`FOR KEY SHARE` 与更新激活时间、分组成员增删互不阻塞，只与删除设备的 `FOR UPDATE` 串行化，因此成员增删与状态事件不会给已删除的设备留下成员行或连接状态行；用量行与规则范围时钟行在事务末尾更新，持锁最短。所有事务都按同一方向取锁，不形成环（PG-44）。
 - 产品存在性在事务前经缓存判断（快速失败），产品删除与建设备的竞态由墓碑行在事务内串行化（第 6.5 节），不依赖缓存。
 - 同名冲突用 `ON CONFLICT … DO NOTHING`（重复部分唯一索引的谓词，PG-33），不产生使事务中止的 23505。
 
@@ -675,7 +679,7 @@ sequenceDiagram
   else product 不可用
     H->>H: Retry（NAK 退避重投）
   else 两次都 PRODUCT_NOT_FOUND
-    H->>D: InTx(tenant)：INSERT device_product_state … ON CONFLICT DO NOTHING；SELECT … FOR UPDATE
+    H->>D: InTx(tenant)：取独占排队锁，INSERT device_product_state … ON CONFLICT DO NOTHING；SELECT … FOR UPDATE
     H->>D: 墓碑为空时写 tombstone_time = now、product_delete_time = ce-time 限定到 [now − 24h, now]（已有墓碑保持不变）
     H->>D: 取 created_at > product_delete_time − 5min 且未删除的设备，按 id 排序最多 500 台；整批设备所在的分组按 id 排序 FOR UPDATE；逐台软删除（同第 6.4 节，含分组成员与连接状态）、用量 − n、事件与审计（system:device）
     D-->>H: 提交

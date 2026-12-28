@@ -18,20 +18,22 @@ type Job func(ctx context.Context, index int, pending Pending) error
 
 // Executor 对单副本内的所有查询共用每租户的并发预算。超时的名额由后台协程在驱动退出后归还。
 type Executor struct {
-	limit, parallel int
-	breaker         *Breaker
-	abandoned       func(int)
-	mu              sync.Mutex // 保护 used 和 closed。
-	used            map[uuid.UUID]int
-	closed          bool
-	wg              sync.WaitGroup
+	limit, parallel    int
+	breaker            *Breaker
+	abandoned          func(int)
+	mu                 sync.Mutex // 保护 used 和 closed。
+	used               map[uuid.UUID]int
+	classes            map[workKey]int
+	background, checks int
+	closed             bool
+	wg                 sync.WaitGroup
 }
 
 // NewExecutor 建立查询预算。调用方在服务停止时调用 Close。
 func NewExecutor(limit, parallel int, breaker *Breaker, abandoned func(int)) *Executor {
 	return &Executor{
 		limit: limit, parallel: parallel, breaker: breaker,
-		abandoned: abandoned, used: make(map[uuid.UUID]int),
+		abandoned: abandoned, used: make(map[uuid.UUID]int), classes: make(map[workKey]int),
 	}
 }
 
@@ -44,23 +46,33 @@ func (e *Executor) Close() {
 }
 
 // reserve 返回可以同时执行的语句数，每条语句占用 cost 个名额。
-func (e *Executor) reserve(tenant uuid.UUID, count, cost int) (int, error) {
+func (e *Executor) reserve(key workKey, count, cost int) (int, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.closed || tenant == uuid.Nil {
+	tenant := key.tenant
+	if e.closed || tenant == uuid.Nil || key.class > ArchiveCheck {
 		return 0, biz.ErrUnavailable
 	}
 	n := min(min(e.limit-e.used[tenant], e.parallel)/cost, count)
+	if key.class != Interactive {
+		n = min(n, 12-e.background, key.class.limit()-e.classes[key])
+		if key.class == ArchiveCheck {
+			n = min(n, 4-e.checks)
+		}
+	}
 	if n <= 0 {
 		return 0, biz.ErrRateLimited
 	}
+	e.adjust(key, n)
 	e.used[tenant] += n * cost
 	e.wg.Add(n)
 	return n, nil
 }
 
-func (e *Executor) release(tenant uuid.UUID, cost int) {
+func (e *Executor) release(key workKey, cost int) {
+	tenant := key.tenant
 	e.mu.Lock()
+	e.adjust(key, -1)
 	e.used[tenant] -= cost
 	if e.used[tenant] == 0 {
 		delete(e.used, tenant)
@@ -69,10 +81,10 @@ func (e *Executor) release(tenant uuid.UUID, cost int) {
 	e.wg.Done()
 }
 
-func (e *Executor) deferRelease(tenant uuid.UUID, cost int, done <-chan struct{}) {
+func (e *Executor) deferRelease(key workKey, cost int, done <-chan struct{}) {
 	select {
 	case <-done:
-		e.release(tenant, cost)
+		e.release(key, cost)
 	default:
 		if e.abandoned != nil {
 			e.abandoned(1)
@@ -83,7 +95,7 @@ func (e *Executor) deferRelease(tenant uuid.UUID, cost int, done <-chan struct{}
 			if e.abandoned != nil {
 				e.abandoned(-1)
 			}
-			e.release(tenant, cost)
+			e.release(key, cost)
 		}()
 	}
 }
@@ -103,7 +115,8 @@ func (e *Executor) RunCost(ctx context.Context, tenant uuid.UUID, count, cost in
 		return errs
 	}
 	cost = min(cost, e.parallel)
-	n, err := e.reserve(tenant, count, cost)
+	key := workKey{tenant: tenant, class: WorkloadFrom(ctx)}
+	n, err := e.reserve(key, count, cost)
 	if err != nil {
 		for i := range errs {
 			errs[i] = err
@@ -123,11 +136,11 @@ func (e *Executor) RunCost(ctx context.Context, tenant uuid.UUID, count, cost in
 				var done <-chan struct{}
 				errs[i] = e.run(ctx, i, job, func(ch <-chan struct{}) { done = ch })
 				if done != nil {
-					e.deferRelease(tenant, cost, done)
+					e.deferRelease(key, cost, done)
 					return
 				}
 			}
-			e.release(tenant, cost)
+			e.release(key, cost)
 		})
 	}
 	workers.Wait()

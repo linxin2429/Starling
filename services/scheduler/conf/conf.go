@@ -4,7 +4,6 @@ package conf
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"time"
 
@@ -29,6 +28,18 @@ const (
 	PermSchedule = "scheduler:timer:schedule"
 	// PermCancel 是批量取消权限。
 	PermCancel = "scheduler:timer:cancel"
+	// PermReadTimer 是一次性等待核对权限。
+	PermReadTimer = "scheduler:timer:read"
+	// PermUpsertCron 是启用与换版权限。
+	PermUpsertCron = "scheduler:cron:upsert"
+	// PermDisableCron 是条件停用权限。
+	PermDisableCron = "scheduler:cron:disable"
+	// PermReadCron 是读取定义与终态流水权限。
+	PermReadCron = "scheduler:cron:read"
+	// CronBatch 为每批待发计划数上限。
+	CronBatch = 32
+	// CronConcurrency 限制每副本同时发布的周期批次。
+	CronConcurrency = 2
 	// CacheTimeout 限制索引与名单单次读写时间，索引不可用时由 PostgreSQL 扫描兜底。
 	CacheTimeout = 50 * time.Millisecond
 )
@@ -49,11 +60,21 @@ type Config struct {
 	} `koanf:"internal"`
 	Quota struct {
 		PendingPerTenant int64 `koanf:"pending_per_tenant"`
+		CronPerTenant    int64 `koanf:"cron_per_tenant"`
 	} `koanf:"quota"`
 	Register struct {
 		TenantParallelism int `koanf:"tenant_parallelism"`
 	} `koanf:"register"`
 	Dispatch DispatchConfig `koanf:"dispatch"`
+	Cron     struct {
+		Enabled              bool  `koanf:"enabled"`
+		SystemChecksEnabled  bool  `koanf:"system_checks_enabled"`
+		SystemChecksRevision int64 `koanf:"system_checks_revision"`
+	} `koanf:"cron"`
+	Pagination struct {
+		Key         string `koanf:"key" secret:"optional,min=32"`
+		PreviousKey string `koanf:"previous_key" secret:"optional,min=32"`
+	} `koanf:"pagination"`
 }
 
 // PrincipalTokenConfig 将验签公钥与签发服务绑定，scheduler 本身不持有签名私钥。
@@ -91,6 +112,8 @@ func DefaultConfig() Config {
 		"command":   {PermSchedule, PermCancel},
 	}
 	c.Quota.PendingPerTenant = 1_000_000
+	c.Quota.CronPerTenant = 1000
+	c.Cron.SystemChecksRevision = 1
 	c.Register.TenantParallelism = 8
 	return c
 }
@@ -130,10 +153,18 @@ func (pt PrincipalTokenConfig) validate() error {
 
 func (c Config) validateCallers() error {
 	pt := c.PrincipalToken
-	pattern := regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+	// 配置只能收紧每个登记方的权限。停用业务准入不撤销核对、停用或旧计划投递能力。
+	allowed := map[string][]string{
+		"processor": {PermSchedule, PermCancel},
+		"command":   {PermSchedule, PermCancel},
+		"rule":      {PermSchedule, PermCancel, PermReadTimer, PermUpsertCron, PermDisableCron, PermReadCron},
+		"alarm":     {PermSchedule, PermCancel, PermReadTimer},
+		"data":      {PermUpsertCron, PermDisableCron, PermReadCron},
+	}
+	needsKey := c.Cron.Enabled
 	services := make(map[string]bool, len(pt.Keys))
 	for _, key := range pt.Keys {
-		if !pattern.MatchString(key.Service) || !slices.Equal(key.PrincipalTypes, []string{"service"}) {
+		if allowed[key.Service] == nil || !slices.Equal(key.PrincipalTypes, []string{"service"}) {
 			return errors.New("principal_token.keys 必须绑定合法签发者且只允许 service 主体")
 		}
 		services[key.Service] = true
@@ -143,26 +174,49 @@ func (c Config) validateCallers() error {
 			return fmt.Errorf("internal.callers 的服务 %q 缺少可信签发公钥或使用保留名称", svc)
 		}
 		for _, perm := range perms {
-			if perm != PermSchedule && perm != PermCancel {
-				return fmt.Errorf("internal.callers.%s 只能逐项授权登记或取消", svc)
+			if !slices.Contains(allowed[svc], perm) {
+				return fmt.Errorf("internal.callers.%s 不允许权限 %q", svc, perm)
 			}
+			needsKey = needsKey || perm == PermReadCron
 		}
+	}
+	return c.validatePagination(needsKey)
+}
+
+func (c Config) validatePagination(needsKey bool) error {
+	if (needsKey || c.Pagination.Key != "") && len(c.Pagination.Key) < 32 {
+		return errors.New("周期计划启用或对账时 pagination.key 至少 32 字节")
+	}
+	if old := c.Pagination.PreviousKey; old != "" && (len(old) < 32 || c.Pagination.Key == "") {
+		return errors.New("轮换时 pagination.previous_key 至少 32 字节且必须有当前密钥")
 	}
 	return nil
 }
 
 func (c Config) validateLimits() error {
 	var errs []error
+	if c.Cron.SystemChecksRevision <= 0 {
+		errs = append(errs, errors.New("cron.system_checks_revision 必须为正数"))
+	}
+	if n := c.Quota.CronPerTenant; n < 1 || n > 1_000_000 {
+		errs = append(errs, errors.New("quota.cron_per_tenant 取值 1～1000000"))
+	}
 	if n := c.Quota.PendingPerTenant; n < 1 || n > 3_000_000 {
 		errs = append(errs, errors.New("quota.pending_per_tenant 取值 1～3000000"))
 	}
 	if n := c.Register.TenantParallelism; n < 1 || n > 16 || n > int(c.DB.MaxConns)/2 {
 		errs = append(errs, errors.New("register.tenant_parallelism 取值 1～16，最多使用一半的应用连接池"))
 	}
+	return errors.Join(append(errs, c.validateDispatch())...)
+}
+
+func (c Config) validateDispatch() error {
+	var errs []error
 	d := c.Dispatch
 	if d.BatchSize < 1 || d.BatchSize > 1000 || d.Concurrency < 1 ||
-		d.Concurrency > c.NATS.AsyncMaxPending/d.BatchSize {
-		errs = append(errs, errors.New("dispatch.batch_size 须为 1～1000，并发页的消息总量不能超过 nats.async_max_pending"))
+		c.NATS.AsyncMaxPending < CronBatch*CronConcurrency ||
+		d.Concurrency > (c.NATS.AsyncMaxPending-CronBatch*CronConcurrency)/d.BatchSize {
+		errs = append(errs, errors.New("dispatch.batch_size 须为 1～1000，并发页的消息总量加上周期投递名额不能超过 nats.async_max_pending"))
 	}
 	if d.PublishTimeout <= 0 || d.PublishTimeout >= c.Leader.TTL {
 		errs = append(errs, errors.New("dispatch.publish_timeout 须为正且小于 leader.ttl"))

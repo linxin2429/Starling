@@ -1,0 +1,440 @@
+syntax = "proto3";
+
+package iot.notify.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/field_mask.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/event/v1/notification.proto";
+import "iot/notify/v1/resources.proto";
+import "iot/notify/v1/types.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Notify API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// TemplateService 仅供直接登录、具有全租户数据范围的用户管理模板。
+service TemplateService {
+  // CreateTemplate 新建模板草稿。
+  rpc CreateTemplate(CreateTemplateRequest) returns (Template) {
+    option (google.api.http) = {
+      post: "/api/v1/notificationTemplates"
+      body: "template"
+    };
+    option (google.api.method_signature) = "template";
+    option (iot.common.v1.auth) = {
+      permission: "notify:template:create"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // GetTemplate 获取模板，未指定修订时返回当前版本。
+  rpc GetTemplate(GetTemplateRequest) returns (Template) {
+    option (google.api.http) = {get: "/api/v1/{name=notificationTemplates/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "notify:template:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListTemplates 列出受权模板。可按 display_name、state 过滤。
+  rpc ListTemplates(ListTemplatesRequest) returns (ListTemplatesResponse) {
+    option (google.api.http) = {get: "/api/v1/notificationTemplates"};
+    option (iot.common.v1.auth) = {
+      permission: "notify:template:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateTemplate 编辑模板，已生效配置另建草稿。
+  rpc UpdateTemplate(UpdateTemplateRequest) returns (Template) {
+    option (google.api.http) = {
+      patch: "/api/v1/{template.name=notificationTemplates/*}"
+      body: "template"
+    };
+    option (google.api.method_signature) = "template,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "notify:template:update"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // DeleteTemplate 退役无引用的模板，返回墓碑。
+  rpc DeleteTemplate(DeleteTemplateRequest) returns (Template) {
+    option (google.api.http) = {delete: "/api/v1/{name=notificationTemplates/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "notify:template:delete"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // SubmitTemplate 校验并冻结模板的候选内容，返回候选摘要。
+  rpc SubmitTemplate(SubmitTemplateRequest) returns (Template) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationTemplates/*}:submit"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:template:submit"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // PublishTemplate 核对候选摘要与批准人，发布独立修订。
+  rpc PublishTemplate(PublishTemplateRequest) returns (Template) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationTemplates/*}:publish"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:template:publish"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // RejectTemplate 驳回待审模板并保留脱敏原因。
+  rpc RejectTemplate(RejectTemplateRequest) returns (Template) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationTemplates/*}:reject"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:template:reject"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // DisableTemplate 停用模板，已撤销的修订无法恢复。
+  rpc DisableTemplate(DisableTemplateRequest) returns (Template) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationTemplates/*}:disable"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:template:disable"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // PreviewTemplate 使用给定样例预览当前模板，不解析真实收件人或发信。
+  rpc PreviewTemplate(PreviewTemplateRequest) returns (PreviewTemplateResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationTemplates/*}:preview"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:template:read"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// CreateTemplateRequest 新建模板草稿。
+message CreateTemplateRequest {
+  // 待创建的模板。
+  Template template = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// GetTemplateRequest 获取模板，未指定修订时返回当前版本。
+// (-- api-linter: core::0131::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 支持按修订回读已发布的快照，不将修订拼接进资源名。 --)
+message GetTemplateRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationTemplates/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Template"
+  ];
+  // 可选已发布修订。
+  int64 revision = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+}
+
+// ListTemplatesRequest 分页查询模板。
+message ListTemplatesRequest {
+  // 单页数量，默认 50，最多 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页的令牌，使用时不可改变过滤和排序。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 额外跳过的数量。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤表达式，可用字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 排序，默认 create_time desc, name desc。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// ListTemplatesResponse 模板查询结果。
+message ListTemplatesResponse {
+  // 当前页的模板。
+  repeated Template templates = 1;
+  // 下一页令牌，末页为空。
+  string next_page_token = 2;
+  // 符合过滤条件的总条数。
+  int32 total_size = 3;
+}
+
+// UpdateTemplateRequest 编辑模板，已生效配置另建草稿。
+message UpdateTemplateRequest {
+  // 含资源名和 etag 的变更。
+  Template template = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 可更新字段掩码，* 替换所有可编辑字段。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DeleteTemplateRequest 退役无引用的模板，返回墓碑。
+message DeleteTemplateRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationTemplates/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Template"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// SubmitTemplateRequest 校验并冻结模板的候选内容，返回候选摘要。
+message SubmitTemplateRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationTemplates/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Template"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// PublishTemplateRequest 核对候选摘要与批准人，发布独立修订。
+message PublishTemplateRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationTemplates/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Template"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 提交审批时获得的候选内容摘要。
+  bytes candidate_digest = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// RejectTemplateRequest 驳回待审模板并保留脱敏原因。
+message RejectTemplateRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationTemplates/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Template"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 提交审批时获得的候选内容摘要。
+  bytes candidate_digest = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32
+  ];
+  // 受控原因码，禁止输入敏感信息。
+  string reason = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Z][A-Z0-9_]{0,63}$"
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// DisableTemplateRequest 停用模板，已撤销的修订无法恢复。
+message DisableTemplateRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationTemplates/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Template"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 指定修订，零表示停用全部。
+  int64 revision = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// PreviewTemplateRequest 使用给定样例预览当前模板，不解析真实收件人或发信。
+message PreviewTemplateRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationTemplates/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Template"
+  ];
+  // 要预览的渠道。
+  ChannelType channel_type = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 模拟语言偏好。
+  string locale = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 63
+  ];
+  // 模拟时区，默认 UTC。
+  string time_zone = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+  // 样例参数。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 预览和正式投递共享一份受限变量定义，防止引入类型歧义。 --)
+  repeated iot.event.v1.NotificationVariable variables = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 16
+  ];
+  // 合并预览成员数，零表示普通投递。
+  int32 member_count = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 50
+    }
+  ];
+}
+
+// PreviewTemplateResponse 一次只读预览的结果。
+message PreviewTemplateResponse {
+  // 实际使用的语言。
+  string locale = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 预览标题。
+  string title = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 预览正文。
+  string body = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 缺少的变量名。
+  repeated string missing_keys = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+}

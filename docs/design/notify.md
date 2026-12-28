@@ -9,7 +9,7 @@
 | 日期 | 2026-12-27 |
 | 实施阶段 | P3 规则、告警、通知 |
 | 关联 ADR | [ADR-0008 提交点与幂等](../adr/0008-storage-commit-points-and-idempotency.md)、[ADR-0027 内部主体](../adr/0027-internal-principal-token-keys.md)、[ADR-0041 状态条件更新](../adr/0041-state-conditional-update-idempotency.md)、[ADR-0050 告警、通知与转发](../adr/0050-p3-signals-and-delivery.md)、[ADR-0052 授权与隔离](../adr/0052-p3-access-and-isolation.md) |
-| 关联改动记录 | [0239 P3 详细设计](../0239-p3-detailed-design.md) |
+| 关联改动记录 | [0239 P3 详细设计](../0239-p3-detailed-design.md)、[0254 通知路由与实际交付](../0254-p3-notify.md) |
 | 上游设计 | [总体设计](../architecture/platform-design.md) §5、§6、§10、§11，[P3 入口](p3.md)、[共享契约](p3-contracts.md)、[规则](rule.md)、[告警](alarm.md)、[配套服务](p3-integration.md)、[P3 验收](p3-acceptance.md) |
 
 ## 1. 背景
@@ -147,7 +147,7 @@ flowchart TB
 
 - 只识别 `{{name}}`，名称匹配 `[a-z][a-z0-9_]{0,31}`。按 UTF-8 单遍扫描，`{{{{` 和 `}}}}` 分别产生字面量双左、双右花括号。孤立定界符、字段路径、函数、表达式、循环、条件、模板引用和无效 UTF-8 直接拒绝。替换结果永不二次求值，符合 [SEC-64](../standards/security.md)。
 - 每个模板最多 8 种语言、16 个变量、64 个占位符，标题最多 256 字节、正文最多 8 KiB、所有语言及渠道定义序列化后共 64 KiB。声明中固定必填性、类型、长度、枚举、可选默认值和允许来源。缺必填值、未声明变量、重复键、类型错或越界均失败，错误精确到语言、槽位和字符位置，隐藏变量原文。
-- 语言标签用规范化 BCP 47，依次取本人或联系人的首选完整标签、主语言、路由默认、模板默认。端点以路由默认起算。某一级缺该渠道的完整变体就整体回退。标题、正文、摘要、服务商模板 ID 和参数顺序一起选择。时间用接收人时区，枚举来自固定翻译表。数值按确定的十进制格式输出，不读取进程 locale。
+- 语言标签用规范化 BCP 47，依次取本人或联系人的首选完整标签、主语言、路由默认、模板默认。端点以路由默认起算。某一级缺该渠道的完整变体就整体回退。标题、正文、摘要、服务商模板 ID 和参数顺序一起选择。时间用接收人时区。文本和厂商参数按最终选定的变体语言翻译已批准的事件枚举。内置中英文词表覆盖触发、处置、恢复、开关与上下线，缺少对应译文时显示经审批的枚举代码。Webhook 的结构化事件类型仍为机器可读的原始代码。数值按确定的十进制格式输出，不读取进程 locale。
 - 发布时校验变量最大展开尺寸和各语言必需参数。发送时再次按实际协议编码后的字节数检查。只支持纯文本，邮件主题禁止换行，JSON 使用结构化编码，不拼接原始 JSON，不接受群提醒标签、`@all` 或链接标记。短信、语音只允许已审核模板与显式参数位置。超过限制拒发，不静默截断。附录 B 给出示例。
 - `PreviewTemplate` 只接受明确提供的样例，用注入时钟展示回退、缺值、渠道限制和摘要。没有真实身份展开、数据库业务写入、DNS、NATS、定时器、计费和发信。rule 试跑使用固定快照和虚拟回执，连连接测试也不得调用。
 
@@ -226,7 +226,7 @@ sequenceDiagram
 ```
 
 1. `notify-send` 在 `pkg/mq` 校验后核对租户、主题、生产者声明、消息大小、字段和因果边界。一个租户事务内 `inbox.MarkTx(ctx,tx,"notify-send",mid)`、写 `notification_intake` 和 `notify_work`，三者同成同败。重复 mid 核对已有摘要，无匹配或内容冲突记安全事件。网络 I/O 不进入这段事务。
-2. `notify.*.request` 被两个生产者共用，`ce-source` 只能帮助路由。首次解析及每批实际发送前均用 `CheckNotificationAuthorization` 回源。来源按原意图核实授权三项代次及每个相关对象从意图形成至今的原成员段未间断，离开再加入不能恢复旧资格。按[接入设计](p3-integration.md)核对设备主库水位与连续目录，落后、断页、超前均需重查。alarm 对设备告警还须调用 `rule.CheckManagedObjects` 核对原对象，不以当前在组替代原段连续。汇总通知中任一项失效即拒绝整份请求，无法核实则暂停。来源与摘要匹配后才在 `notification_identity` 上占用业务唯一键。候选按 mid 暂存，不让伪造的另一 mid 抢占真正的 `notification_id`。伪造同一 mid 导致冲突时冻结该候选，隔离发布凭据后由受审计的修复命令用原服务持久意图核对并替换未验证候选，保留原 inbox 和安全流水。已发出的记录禁止覆盖。
+2. `notify.*.request` 被两个生产者共用，`ce-source` 只能帮助路由。首次解析及每批实际发送前均用 `CheckNotificationAuthorization` 回源。来源按原意图核实授权三项代次及每个相关对象从意图形成至今的原成员段未间断，离开再加入不能恢复旧资格。按[接入设计](p3-integration.md)核对设备主库水位与连续目录，落后、断页、超前均需重查。alarm 对设备告警还须调用 `rule.CheckManagedObjects` 核对原对象，不以当前在组替代原段连续。汇总通知中任一项失效即拒绝整份请求，无法核实则暂停。来源与摘要匹配后才在 `notification_identity` 上占用业务唯一键。候选按 mid 暂存，不让伪造的另一 mid 抢占真正的 `notification_id`。伪造同一 mid 导致冲突时冻结该候选，隔离发布凭据后由受审计的修复命令用原服务持久意图核对并替换未验证候选，保留原 inbox 和安全流水。已发出的记录禁止覆盖。恢复材料、双签工单、权限、幂等和审计见[通知候选修复手册](../ops/notify-repair.md)。
 3. 来源身份或意图不匹配只隔离和告警。已匹配但撤销授权、已过期、路由停用等形成确定的拒绝结论。RPC 暂不可用保留待办。首次验证成功前不得用外来请求的 `notification_id` 对外报告失败。若超过有效期仍不能验证，只保留隔离记录供原服务反查及处置。
 4. 解析和重验均在事务外执行。带着最早到期的授权证明进入锁内，检查修订、代次和发送条件未变才提交。处理超过有效期则丢弃临时材料，重新验证。每个未发送的请求在 `expires_at` 到达时收尾，已获许可的请求仍可接收结果。
 5. 结果事务更新目标、聚合修订和需要发布的完整快照。回执与消费重投不触发新的发送。发送方保留同一 `notification_id` 和 `action_id` 查询并核实缺口，不能仅因未看到 DOMAIN 回流就新建动作。
@@ -245,6 +245,8 @@ sequenceDiagram
 
 单次 `iam.ResolveNotificationRecipients` 在同一读快照内合并最多 64 个选择器。值班组返回的用户 ID 以去重后的小批直接用户选择器补查，每批最多 64 人。角色或部门查询整体超过 500 名匹配用户时直接失败。跨批结果中同一用户版本不一致则重新解析。解析完整后再检查总目标上限，超限时整份请求 `FAILED/RECIPIENT_LIMIT`，不发送已展开部分。对账时用 `only_user_ids` 取交集，仍先核对原组规模。按分支申请最少字段，站内信不取电话邮箱。
 
+本地一次读取候选对应的偏好、地址证明和拒收状态。普通权限检查每批至多 100 项，本人证明按 IAM 独立用途逐人核对。每个待办最多并发 8 次独立核对。若待冻结目标的回源许可剩余不足 500 毫秒，提交前重新核对原意图和归并依据。合并派发逐项核对来源，相同收件和审批依据只在本轮复核中复用。涉及值班组时逐条按原发生时刻复核，空班次也保留排班修订。锁定租户代次和预算行后重新检查时钟与许可，写入后提交前再次复核。超期或撤销使入箱、预算、目标和结果一起回滚。
+
 每个分支记录 `selector_index` 到收件人的匹配依据及每个空选择器的原因。用户电话和邮箱首次接收业务通知前须完成 §6.1 的本人验证并明确订阅。初始只开站内信。开启订阅和每次业务外发前按当前用户修订与地址指纹核对证明，任一变化均须重新验证。手机号以 E.164 存在加密材料中，P3 短信和语音开通范围限定大陆 `+86` 移动号码。邮箱只允许单个无显示名的地址，域名规范化为小写 ASCII，本地部分保留原样。无效地址不猜测修正。
 
 在同一请求内按 `渠道类别 + 目的指纹` 去重，手机、邮件、群端点用租户域分离 HMAC，站内信用 `user_id`。同一号码的两家短信供应商属于同一类别。重复命中同一配置合并依据，互相冲突的模板、账号或地址归属标为 `AMBIGUOUS_TARGET`，禁止自动择一。另设租户内目的地址拒收表，用户退订与外部联系人撤回同意均可阻断相同目的地址的发送。解除须重新验证地址所有权和同意。空组、空班次按每个未命中的必选分支记一个失败占位，`reason` 区分 `NO_RECIPIENT` 与 `NO_ON_CALL`。已有成员全部退订则为 `SUPPRESSED`。不会产生空集送达。
@@ -259,7 +261,7 @@ sequenceDiagram
 2. 个人总开关、分类、渠道和地址拒收只要有一项拒绝就抑制。值班人员同样适用。路由限制发送时段，用户的免打扰表可以再缩短该时段。机器人和 Webhook 用路由时段，外部联系人另有本人的接收时段。
 3. 时区使用 IANA 名称，仅支持自然周按分钟配置。每人最多 14 段，区间左闭右开，跨午夜拆到次日，起止相等拒绝。直接将 UTC 候选时刻投影到本地周分钟判定。若当前分钟可发，使用当前瞬间。否则从下一个 UTC 整分钟开始逐分钟找所有约束都允许的首个时刻。最多前看至 `expires_at`，即不超过 1,440 个候选分钟。春季跳时不补不存在的分钟，秋季两次同名分钟都服从同一禁发规则。持有同一目标只可能放行一次。
 4. 无可用时刻记 `SUPPRESSED/QUIET_UNTIL_EXPIRED`。有可用时刻则将 `due_at` 更新为该时刻，不消耗尝试和配额。免打扰变化由到期复核兜底。新一轮放行仍为同一人，不能重新轮值。
-5. 合并默认关闭，可配 5～300 秒。先满足免打扰，再从首个可发送时刻对齐 UTC 固定区间 `[floor(t/W)×W, start+W)`。不同租户、来源、路由修订、分支、渠道与凭据主体、收件及授权依据、模板修订、语言、时区、业务类别、等级和事件类型分桶。业务键中的**归并范围**由已审批路由在有限字段中选择，触发和恢复不得同桶。摘要只允许件数、首末时间和固定详情列表入口。不把所有原值拼成长文本。
+5. 合并默认关闭，可配 5～300 秒。先满足免打扰，再从首个可发送时刻对齐 UTC 固定区间 `[floor(t/W)×W, start+W)`。不同租户、来源、路由修订、分支、渠道与凭据主体、收件及授权依据、模板修订、语言、时区、业务类别、等级和事件类型分桶。归并范围由已审批路由修订与来源核实的规则或策略 ID 共同限定。单次动作的唯一业务键不参与分桶。普通触发、升级和恢复分桶，风暴汇总直接执行单次投递。摘要只允许件数、首末时间和固定详情列表入口。不把所有原值拼成长文本。
 6. 锁定桶并追加唯一成员，达到 50 个或到末端时封口。封口后的同窗数据用递增桶序号。若等待至封口将到期，走即时单发。封口后先逐成员重验，剔除失效者并结算原因，再冻结成员集合、内容摘要和 `dispatch_id`。空桶没有物理发送。并发迟到者发现桶已封必须重算，禁止修改已授出的材料。
 7. 冻结后每次重试仍核对全部成员。任一成员撤权或到期使原摘要不再合法，原摘要不再外发，其余成员记录 `GROUP_INVALIDATED`。显式补偿只允许单成员发送，已合并的失败项必须由来源按新意图重新审批，避免一方补偿带动其他业务。A1 风暴汇总关闭二次合并。
 
@@ -368,7 +370,7 @@ sequenceDiagram
 
 **查证与重试使用不同工作项。** 每次按待核验的原物理发送尝试、账号身份和稳定流水查证。`OutId`、邮件 `Message-ID`、`SessionContext` 仅供关联，不能据此假设服务商提供幂等。短信的查证时间按发送后 30 秒、2 分钟、10 分钟、1 小时、6 小时、24 小时，语音从 5 分钟开始，再用 10 分钟以后的档位。Webhook 签收可先在 5 秒查一次，再沿用短信档位。24 小时内的相邻查询加 0～10% 随机延迟，裁剪至 24 小时边界。日期查询按服务商约定的时区编码，跨午夜同时探测相邻候选发送日，仍须精确匹配唯一流水。无流水且无法安全查询的未知结果禁止按近似时间和号码认领。
 
-回证身份来自受控 HTTPS 连接与固定厂商 API，不能由北向用户填入。出站进程严格解析原始响应，回传匹配字段、响应状态与去敏摘要。API 再核对原租户、渠道修订、账号主体、提供商流水、目的指纹、操作和尝试。Webhook 签收由 API 以独立密钥二次核验。接收端自签声明与厂商查询响应分开标注证据类型。相同证据重复忽略，较低阶段或旧尝试不能反向覆盖成功，终局证据冲突转争议并告警，保留所有证据，人工只能标注核查结论。无供应商回调 HTTP 路由。
+回证身份来自受控 HTTPS 连接与固定厂商 API，不能由北向用户填入。出站进程严格解析原始响应，回传匹配字段、响应状态与去敏摘要。API 再核对原租户、渠道修订、账号主体、提供商流水、目的指纹、操作和尝试。Webhook 签收由 API 以独立密钥二次核验。接收端自签声明与厂商查询响应分开标注证据类型。相同证据重复忽略，较低阶段或旧尝试不能反向覆盖成功，终局证据冲突转争议并告警，保留所有证据，人工只能标注核查结论。已送达项保留成功结论和原时刻，尝试的证据类型与业务投递原因显示 `DISPUTED`，聚合修订同步提升，禁止自动或人工补发。无供应商回调 HTTP 路由。
 
 | 情况 | 目标处理 | 是否重新发送 |
 |---|---|---|
@@ -755,7 +757,9 @@ erDiagram
 ### 8.4 租户隔离与巡检
 
 - 所有租户表和月分区均 `ENABLE` 与 `FORCE ROW LEVEL SECURITY`，使用 PG-22、PG-23 的 `current_setting('app.tenant_id')::uuid` 读写条件。`notify_app` 非 owner，任何查询均显式带租户条件，在 `pkg/db` 租户事务中执行。业务表无平台级免 RLS 例外。禁止直接给应用账号访问子分区的额外权限。
-- `notify_platform` 只由 `notify-reconcile` 使用。只授予分片扫描需要的 `tenant_id,id,shard,due_at,state,lease_until,kind,turn` 和候选时间、键列的只读权限。每个业务租户首次进入时创建一份常驻 `notify_due` 巡检键，作为枚举租户的索引。每一租约周期记录开始、结束、持有实例、范围、计数和异常。跨租户只找候选，实际领取、清理、出站授权和结果写入全部切回 `notify_app` 的 `WithTenant` 事务。
+- 仅 `notify-api` 持有 `notify_platform`。平台连接通过 `db.AsPlatform` 在只读事务中访问 `notify_due` 与 `notify_dispatch_due`，两表均只授予 `tenant_id,id,shard,due_at,turn` 五列。每个业务租户首次进入时创建一份常驻 `notify_due` 巡检键。实际领取、清理、入箱、授权和结果写入均切回 `notify_app` 的 `WithTenant` 事务。
+- 根据 [PG-28](../standards/database-postgresql.md) 逐实例登记候选扫描。持续运行的本地工作领取 `due_work`、派发与回证领取 `dispatch_due`、跨副本提示接续 `dispatch_pickup` 各有独立轮次，沿用派发快照的 15 秒执行周期汇总。工作租约在确定租户后才取得，各副本独立运行。派发完整快照 `dispatch_snapshot`、每日孤儿检查 `due_orphans` 和每小时的业务统计 `due_metrics` 各自逐次审计，后两项仍由现有巡检主租约调度。
+- 每轮先经 `notify_app` 在平台租户写入审计 outbox，提交后才能读取候选。按 `audit.notify.scan.<范围>` 查询审计，用 `scans/<round_id>` 关联开始和结束事件。记录系统主体、实例、范围、起止时刻、扫描页数、空页数、候选条数、失败次数及脱敏原因，空轮也有结果。候选条数按每次读取的行数累加，不等于独立租户数、领取成功数或投递量。结束审计写失败时保留原轮次，在重试成功前禁止该范围的下一轮读取。组件退场后在应用池关闭前补记未完成轮次。突然退出留下的孤立开始事件须人工核对，不将缺失结果推定为成功。
 - [调度设计](p3-scheduler.md)按 UTC 02:15 触发 `timer.notify.orphan_check`。`notify-timer` 只登记平台租户的按日幂等批次。启动和每小时核对最近应完成日，漏日合并为一次全量检查并记录日期缺口。逐租户按 500 行一页续跑，核对版本引用、接收人证明、目标映射、计数和未结尝试。发现孤儿隔离、计指标、告警和人工复核，禁止自动删除。
 - 全部分区维护、运行表清理、DEK 重加密和业务补救分开授予身份。`notify_migrator` 只用于迁移和分区维护。敏感列为 `*_cipher bytea` 并有 `key_version integer` 或按列独立版本。[数据库规范](../standards/database-postgresql.md) PG-63～66 适用。不引入 TDengine 表、Valkey 键、S3 对象或跨库查询。
 
@@ -844,7 +848,7 @@ erDiagram
 | `iam.BatchCheckGrants` | 租户内去重后每批 ≤100 份。普通检查按 §5.2，仅本人挑战允许 §6.1 的空权限码检查。仅首次授权可省略 `expected_epochs`，续租及操作前逐项提交已冻结的三个正代次。内部码 `iam:grant:batchCheck` | 1 秒，启用状态、三项授权代次、范围、任何一项许可或响应顺序不符均不得发放 |
 | `iam.ResolveNotificationRecipients` | 按 §6.3 的 `selectors,requested_fields,only_user_ids`，返回租户状态及去重的 `user_id,revision,matched_selector_indexes` 和最少地址。内部码 `iam:notificationRecipient:resolve` | 1 秒，超限失败，临时错误退避。禁止共享联系人明文缓存 |
 | `alarm.ResolveOnCall` | `tenant_id,on_call_group_id,at`，返回 `user_ids,schedule_revision` | 1 秒，空组与无法获取分开处理 |
-| `rule.CheckNotificationAuthorization`、`alarm.CheckNotificationAuthorization` | `tenant_id,notification_id,action_id,route_id,route_revision,request_digest`。在所属服务核对来源意图、三项授权代次及原成员段连续性。返回 `authorized,valid_until`，不匹配按未找到处理 | 1 秒，匹配但失权抑制，身份或摘要冲突隔离。只复核原意图，禁止回调触发新动作 |
+| `rule.CheckNotificationAuthorization`、`alarm.CheckNotificationAuthorization` | `tenant_id,notification_id,action_id,route_id,route_revision,request_digest`。在所属服务核对来源意图、三项授权代次及原成员段连续性。返回 `authorized,valid_until,event_type,merge_scope,storm,original_mid`，不匹配按未找到处理 | 1 秒，匹配但失权抑制，身份或摘要冲突隔离。只复核原意图，禁止回调触发新动作 |
 
 ### 9.5 错误和兼容
 
@@ -862,6 +866,10 @@ erDiagram
 
 `iot.notify.v1` 为新包，跨服务方法、push 枚举及帧均为兼容新增。`buf breaking` 对 main 和合并后的 P2 基线分别执行，服务端先升级，客户端仅在能力可见后启用。未识别状态保守显示为待核查，禁止映射为成功或重发。
 
+先在 rule 与 alarm 部署支持完整授权响应的服务端，再运行通知库前滚迁移，最后发布 notify-api 和独立出口。rule 返回 `RULE`、规则 ID 及 `storm=false`。alarm 返回 `TRIGGER`、`ESCALATE` 或 `RECOVERY`，归并范围为策略 ID，风暴汇总返回 `storm=true`。授权成功时须提供策略或规则 ID 和原始消息 ID，均为规范小写 UUIDv7。旧端缺少必要字段、事件类型无效或许可过期时，未到期工作暂缓并重核。确认摘要或消息 ID 不匹配时隔离候选，不占用业务身份。已匹配而明确失权时，记录来源撤销。已绑定记录仍须按原审批修订确认分类，无法确认时不允许管理查询，安全告警查询附加 `alarm:security:read`。
+
+早期试装环境应先停止旧版 notify-api 接管和服务个人公告读取，再部署新版本。旧预约由启动及每小时巡检恢复生效待办，到点取得新许可并冻结实际受众之前不会展示。若旧记录没有可信归并依据，保留原有结果及证据，不再给旧批次发放新的发送许可。
+
 ## 10. 事件
 
 ### 10.1 流与身份
@@ -875,7 +883,7 @@ erDiagram
 | 提示 | core，`rt.{tenant}.inbox` | `iot.notify.inbox.updated.v1`，`iot.event.v1.InboxUpdate` | push 每个活跃租户的 core 订阅，允许错过，客户端从持久库恢复 |
 | 失效 | core，`dom.iam.permission.changed`、`dom.iam.token.revoked`、`dom.iam.tenant.disabled` | 复用 iam 的 `DomainEvent` 与已登记载荷 | 每个 API 副本用 `pkg/mq/broadcast` 清缓存，断线、慢消费或版本冲突清空未消费许可 |
 
-主题用 `pkg/mq` 构造，租户 token 为 32 位小写紧凑 UUID，消息体与 `ce-tenant` 为标准 UUID 字符串。JetStream 通过包内发布器和 outbox 注入 CloudEvents、`traceparent`、`Nats-Msg-Id=ce-id`，`ce-source` 取 `/iot/rule`、`/iot/alarm` 或 `/iot/notify`。事件、动作、通知 ID 都是独立 UUIDv7。重发复用各自原始 ID，禁止用来源 `root_mid` 给多份通知去重。`notify.{tenant}.request` 的尾段固定为 request，渠道在业务路由中确定。
+主题用 `pkg/mq` 构造，租户 token 为 32 位小写紧凑 UUID，消息体与 `ce-tenant` 为标准 UUID 字符串。JetStream 通过包内发布器和 outbox 注入 CloudEvents、`traceparent`、`Nats-Msg-Id=ce-id`，`ce-source` 取 `/iot/rule`、`/iot/alarm` 或 `/iot/notify`。各 ID 采用 UUIDv7，业务通知 ID 与动作 ID、请求 mid 分离。rule 的动作 ID 同时作为该动作的请求 mid 与业务键，alarm 为动作和请求分别生成 ID。重发复用各自原始 ID，禁止用来源 `root_mid` 给多份通知去重。`notify.{tenant}.request` 的尾段固定为 request，渠道在业务路由中确定。
 
 ### 10.2 请求与结果字段
 
@@ -907,30 +915,33 @@ erDiagram
 
 - `NOTIFY` 沿用 WorkQueue、file、24 小时、DiscardNew、去重 10 分钟。`notify-send` 为 pull durable、AckExplicit、BatchSize 32、Concurrency 8、AckWait 30 秒、处理 5 秒、MaxDeliver 5、MaxAckPending 1,024。`TIMERS` 沿用已有流。`notify-timer` 的批量和并发均 1，AckWait 30 秒、处理 10 秒、MaxDeliver 5，MaxAckPending 32。只接受真实平台租户、`owner=notify`、`kind=key=orphan_check`、`version=YYYYMMDD` 数值、计划日 UTC 02:15 和空 payload。
 - 事件类型未知按 MQ-51 计数后确认。已知类型解码错误、缺必要字段和路由身份错误经 `mq.Permanent` 转 DLQ，成功后 Term。业务拒绝写持久结果。暂时故障按 MQ-49 退避，PG 整体失效立即暂停拉取并维持已拉取项续期。禁止将外部故障转化为总线反复重投。
-- Outbox 使用 `pkg/leader` 按租约选主、栅栏校验和 200 毫秒轮询。每条发布等待 PubAck 后标记已发布。无发布确认时保持原 mid。超限或永久错误隔离，通过 `outbox.Requeue` 恢复原行。源服务 60 秒未见结果先查原 outbox 和 `GetNotificationResult`，再按原始意图核查。去重窗内重投会被 JetStream 吸收，不能仅凭重复 PubAck 结案。
+- Outbox 使用 `pkg/leader` 按租约选主、栅栏校验和 200 毫秒轮询。每条发布等待 PubAck 后标记已发布。无发布确认时保持原 mid。超限或永久错误隔离，通过 `outbox.Requeue` 恢复原行。源服务 60 秒未见结果先查原 outbox 和 `GetNotificationResult`，再按原始意图核查。去重窗内重投会被 JetStream 吸收，不能仅凭重复 PubAck 结案。已确认发布且满足[传输补偿条件](p3-contracts.md#91-先分类再处理)时，只允许原服务以 `Iot-Replay: n` 和 `Nats-Msg-Id=<mid>-r<n>` 补投。n 为无前导零的正整数，`ce-id`、业务时间与原载荷保持不变。通知按首发 mid 接管、去重并回源核验。含死信头、补偿编号不一致或巡检重放的消息直接拒绝。
 - 只允许 rule 与 alarm 发布 `notify.*.request`。notify 的工作负载用户只拥有上述 durable、通知结果、本人提示、审计、必要的 `dlq.notify.>`、对应 KV 选主键和回包权限。禁止管理其他流、消费他服务队列或发布 `dom.rule.>` 和 `dom.alarm.>`。`notify-egress` 没有 NATS 用户。data-api 可以脱敏查看和审计处置，禁止直接重放通知与巡检任务。
 - 结果事件属于 Limits 流，过保留期或容量压力可能出现缺口。来源按本地未收敛意图调用查询补齐。人工重试必须通过 §9.4，禁止将新 `mid`、新 `request_id` 或手工 NATS 发布作为补发办法。完整边界见[共享契约](p3-contracts.md)。
 
 ## 11. 配置
 
-配置从 `configs/notify.yaml`、`services/notify/conf` 与环境前缀 `IOT_NOTIFY_` 读取。以下为规划起点，`Validate()` 拒绝未知值、冲突模式、无界参数、超出平台上限的租户配置和多挂的高权限凭据。
+控制面使用 [notify.yaml](../../configs/notify.yaml)，出口使用 [notify-egress.yaml](../../configs/notify-egress.yaml)。[配置定义](../../services/notify/conf/conf.go)与环境前缀 `IOT_NOTIFY_` 共同确定运行参数。下表以反引号标出配置键。路由时限和合并策略由已审批业务修订决定。平台约束在服务内固定，调用方不能用环境变量放宽。
 
 | 配置组 | 初值与范围 | 验证依据 |
 |---|---|---|
 | `units` | 只取 `api` 或 `egress`，不可同时运行 | API 装载内网资源。egress 仅装载出站策略与本机身份 |
 | `app.shutdown` | `drain_delay=5s`，`timeout=30s`，容器宽限 45 秒 | 停止发放许可先于断开报告入口 |
-| `db`、`db_platform`、`db_dek` | 每 API 副本连接上限分别 24、2、2，事务池 | PgBouncer 保留实际账号，独立 DEK 连接避免业务事务内借池等待 |
+| `db`、`db_platform`、`dek_db` | 每 API 副本连接上限分别 24、2、2，事务池 | PgBouncer 保留实际账号，独立 DEK 连接避免业务事务内借池等待 |
 | `iam.target,alarm.target,rule.target,notify.target` | 内网固定 gRPC 服务和 §9.4 截止时间 | 前三项仅 api，最后一项仅 egress，禁止租户改写 |
 | `internal.callers`、`principal_token`、`service_token` | §9.4 逐方法登记，固定身份、kid 和受众 | 未登记、受众错、伪服务、公私钥不符均拒绝 |
-| `grant.renew_interval,grant.max_age,grant.dispatch_ttl` | 授权续租间隔 2 秒，最长有效 5 秒，派发许可最多 1 秒 | 续租间隔短于有效期。失效事件、断线或进程重启立即清空内存许可，出站前强复验 |
-| `worker.shards,poll_interval,lease_timeout` | 32 分片、100 毫秒轮询、30 秒工作租约。单次最多 64 行 | 以租户 ID 稳定哈希分配分片。`notify-reconcile` 选主时持有者按分片租约轮询，不用主表全扫 |
-| `worker.max_pending_per_tenant,max_pending_per_channel` | 租户待发上限 10,000 个目标，单渠道 2,000 个 | 解析完成预留容量，超量确认可用分支与本分支拒绝原因。未知只读查证另计 |
-| `delivery.max_age,auto_attempts,manual_attempts` | 1 小时，含首次 4 次，显式 2 次 | 租户只能收紧重试次数，过期上限 24 小时。N1 配为 1 次和 0 次 |
-| `delivery.max_targets,merge_limit,merge_window` | 500 个目标、50 个成员、默认关闭 | 开启时 5～300 秒，模板必须有摘要变体 |
-| `egress.timeout,dial_timeout,tls_handshake_timeout,response_header_timeout` | 8 秒、2 秒、2 秒、3 秒，受总期限约束 | 许可仅允许在强复验后 1 秒内开始写出。禁止因连接长而延长许可 |
-| `egress.max_redirects,proxy_url,max_response_bytes` | 0、空、65,536，签收体另限 16,384 | 协议、主机、端口及策略版本必须受控，禁用通用代理 |
-| `egress.send_slots,query_slots,probe_slots` | 每副本 32、8、2 个槽 | 八类外发各保留 4 个发送槽，查询与测试独立。租户每副本最多 8 个发送槽、同目的最多 2 个 |
-| `retention.records,retention.inbox,retention.receipt_reconcile` | 2,160 小时、2,160 小时、72 小时 | 存储记录与本人视图分别为 90 天，实际发送后第 71 小时最后查证，第 72 小时清除材料。低于幂等、重放或者审计要求时拒绝启动 |
+| `rollout.internal`、`rollout.external` | 默认均关闭，按逗号分隔租户 UUID | 外发须是内部名单的子集。预发及生产禁止通配。已发生尝试的只读查证和报账在回退后继续 |
+| `pii_hmac_key`、`pii_hmac_previous_key` | 控制面必配当前激活密钥，轮换时同时挂载旧密钥 | 每把至少 32 字节，与分页签名分离。冷启动验证激活代次，轮换成功后移除旧密钥，见 §14.2 |
+| 授权时限 | 每次操作重新强核，最长有效 5 秒，派发许可最多 1 秒 | 授权失效即停止使用，出站前强复验，订阅断线期间不得继续沿用旧许可 |
+| `worker.parallel`、`worker.batch`、`worker.poll` | 默认 8 个并发、每轮 32 项、间隔 100 毫秒 | 最多 32 个并发、每轮 64 项，每租户至多 16 项。32 个稳定分片，租约 30 秒，按候选租户领取 |
+| 待发容量 | 租户待发上限 10,000 个目标，单渠道 2,000 个 | 解析完成预留容量，超量确认可用分支与本分支拒绝原因。未知只读查证另计 |
+| `delivery.auto_attempts`、`delivery.manual_attempts` | 含首次 4 次，显式 2 次 | 仅能收紧。N1 配为 1 次和 0 次。路由的最大发送期限默认 1 小时，上限 24 小时 |
+| 目标上限与路由合并策略 | 500 个目标、50 个成员、默认关闭 | 开启时 5～300 秒，模板必须有摘要变体 |
+| `egress.enabled_channels`、`egress.targets`、`egress.policy_revision` | 默认不开放任何渠道和目的 | 仅出口加载。启用协议前先核对精确域名、端口、网络范围和正数策略修订 |
+| `egress.timeout`、`egress.dial_timeout`、`egress.tls_handshake_timeout`、`egress.response_header_timeout` | 8 秒、2 秒、2 秒、3 秒，受总期限约束 | 许可仅允许在强复验后 1 秒内开始写出。禁止因连接长而延长许可 |
+| `egress.max_redirects`、`egress.proxy_url`、`egress.max_response_bytes` | 0、空、65,536，签收体另限 16,384 | 协议、主机、端口及策略版本必须受控，禁用通用代理 |
+| `egress.send_slots`、`egress.query_slots`、`egress.probe_slots` | 每副本 32、8、2 个槽 | 八类外发各保留 4 个发送槽，查询与测试独立。租户每副本最多 8 个发送槽、同目的最多 2 个 |
+| 记录、站内信与查证保留期 | 2,160 小时、2,160 小时、72 小时 | 存储记录与本人视图分别为 90 天，实际发送后第 71 小时最后查证，第 72 小时清除材料。低于幂等、重放或者审计要求时拒绝启动 |
 
 额度由平台设置上界，租户配置只能下调。以下是每租户集群总预算的初值，提供商合同、审批额度与平台限额取更小值。每次按注入时钟取得的 UTC 日及滑动窗口计量，跨日不重置在途数。
 
@@ -972,7 +983,7 @@ erDiagram
 | 外发并发 | 两个副本各 32 个槽，平均耗时假设 500 毫秒 | 理论总上限 128 次/秒，50% 余量后按 64 次/秒规划。同一类仅 8 个槽，保守 8 次/秒。还要取账号与终端限额最小值 |
 | 极端批量 | 1 个请求最多 500 个目标，最多 3,000 次发送许可 | 成本按每个目标计。不允许在热路径上展开 500 倍。预留不足时在该分支拒绝，不能借用其他租户配额 |
 
-M1 固定两个 API 和两个 egress 副本，API 每副本请求 2 核、2 GiB，上限 4 核、4 GiB，按 KEDA 统一扩至 8 个。egress 每副本请求 1 核、512 MiB，上限 2 核、1 GiB，按健康目标积压和 CPU 70% 扩至 16 个。API 两副本共 56 个 PG 客户端，最高 224 个，迁移及滚动余量另计。32 分片使 8 个副本均可领取。单分片内按活跃租户轮转，每轮每租户最多 16 条，不用全局按时间取首 64 条后再截断。按租户维护下一到期摘要，分片索引定位候选租户，再按租户局部索引取工作。慢租户不会让其他租户一直排在扫描页之外。
+M1 固定两个 API 和两个 egress 副本，API 每副本请求 2 核、2 GiB，上限 4 核、4 GiB，按 KEDA 统一扩至 8 个。egress 每副本请求 1 核、512 MiB，上限 2 核、1 GiB，按健康目标积压和 CPU 70% 扩至 16 个。API 两副本共 56 个 PG 客户端，最高 224 个，迁移及滚动余量另计。32 个稳定分片供各副本共同领取。每租户维护下一到期摘要，先按上轮领取时刻、到期时间和分片取活跃租户，再按租户局部索引取工作，每轮每租户最多 16 条。业务工作按代次租约和行锁互斥，巡检与 outbox 共用主租约。
 
 ## 13. 可靠性
 
@@ -996,6 +1007,8 @@ M1 固定两个 API 和两个 egress 副本，API 每副本请求 2 核、2 GiB�
 ### 13.2 隔离和熔断
 
 发送并发、查询并发、连接测试并发互不借用。按租户、账号、渠道、端点和凭据代次维护错误窗口，单个端点不会打开整类渠道的熔断。5 次连续传输故障，或 60 秒内至少 20 个样本且其中一半为传输或服务故障，打开 30 秒。配额等待不计服务失效。认证、端点身份错误与出口策略拒绝需要人工修复，直接停用相应修订。查询异常只暂停查证。
+
+本地解析、投递与定时公告待办用 `notify_work.blocked_by` 记录受阻的 IAM、RULE、ALARM 或 KMS。在同一租户下，每个受阻依赖最多留一个按 `probe_at` 提前复核的待办。该待办仍执行完整核验。成功复核在本次事务中按相同依赖唤醒最多 500 个未领取的待办，并更新租户最早到期时间。没有新请求时，每秒可重新领取一个探测待办。
 
 依赖恢复按首次健康检查或半开探测成功计时。1 秒内唤醒因此阻塞的工作项，重新计算许可、到期、免打扰和额度。独立的提供商退避时间仍然有效，恢复不会把暂时不可发送的工作强制提前。
 
@@ -1111,37 +1124,42 @@ SIGTERM 先停止派发新许可、停止拉取并摘除就绪。API 保持处�
 ```text
 services/notify/
   cmd/notify/main.go
-  conf/config.go
+  conf/
+    conf.go  validate.go  egress.go
   server/
-    server.go
-    api.go
-    egress.go
-    migrate.go
+    server.go  wire.go  infra.go  inputs.go  worker.go
+    dispatch.go  egress.go  migrate.go  repair.go  tracing.go
   internal/
+    mapping/  observe/
     service/
-      channel.go  contact.go  template.go  route.go
-      notification.go  inbox.go  announcement.go  preference.go
-      internal.go  dispatch.go  consumer.go  timer.go  worker.go
+      channel.go  contact.go  template.go  route.go  reading.go
+      notification.go  announcement.go  preference.go
+      internal.go  consumer.go  repair.go
+      dispatch/
+        server.go  worker.go  slots.go
     biz/
-      model.go  port.go  policy.go  permission.go
-      template.go  resolve.go  preference.go  merge.go
-      deliver.go  reduce.go  retry.go  receipt.go
-      inbox.go  announcement.go  reconcile.go
+      core.go  model.go  policy.go  catalog.go  grant.go
+      template.go  resolve.go  plan.go  recheck.go  verification.go
+      work.go  delivery.go  deliver.go  hooks.go  result.go
+      personal.go  announcement.go  announcement_schedule.go  repair.go
+      dispatch/
+        protocol.go  port.go  progress.go  limits.go  material.go
     data/
-      store.go  transactor.go  claim.go  budget.go
-      snapshot.go  credential.go  outbox.go  archive.go
-      iam.go  alarm.go  rule.go  metrics.go
+      store.go  configuration.go  recipients.go  authority.go  repair.go
+      intake.go  work.go  dependency.go  batch.go  event.go  reconcile.go
+      privacy.go  denial.go  metrics.go  sli.go  inbox.go  announcements.go
+      dispatch/
+        worker.go  arm.go  queue.go  schedule.go  report.go  evidence.go
       adapter/
-        smtp.go  aliyun_sms.go  tencent_sms.go  aliyun_voice.go
-        dingtalk.go  feishu.go  wecom.go  webhook.go
+        smtp.go  aliyun.go  tencent.go  robot.go  webhook.go
       migrations/
-        embed.go
+        migrations.go  *.sql
 ```
 
 | 边界 | 主要接口与约束 |
 |---|---|
 | `service` | 将 proto、CloudEvents 转领域对象，读取可信主体与租户，调用用例并在边界记录一次错误。后台组件通过 errgroup 跟随应用退出 |
-| `biz` | 持有 `Transactor,RouteRepository,RecipientResolver,GrantChecker,SourceAuthorizer,DeliveryStore,QuotaStore,Adapter,ReceiptVerifier` 等接口。`Adapter.Send` 只给一次调用，`Adapter.Query` 仅查证。结果用确定未发送、确定拒绝、已受理、已送达、结果未知表达，禁止把普通 error 推断为未发送 |
+| `biz` | 持有 `Repository`、`Authority`、`GrantLease`、`dispatch.Queue`、`dispatch.Hooks`、`dispatch.Ledger` 等接口。一次材料仅供一个批准的操作，`QUERY` 仅查证。结果用确定未发送、确定拒绝、已受理、已送达、结果未知表达，禁止把普通 error 推断为未发送 |
 | `data` | 实现仓储、工作租约、IAM、alarm、rule、凭据与外部适配器。HTTP、TCP、SQL、NATS、proto 映射和 SDK 依赖不进 biz |
 | `server` | 按 `units` 构造依赖。开发也不允许两个模式并存。所有拨号器、时钟、队列容量、密钥提供者和策略可注入 |
 | 共享边界 | `api/proto/iot/notify/v1/`、`api/proto/iot/event/v1/` 与 `pkg/notifyclient` 保存最小共用契约、规范化摘要编码和测试向量。不得把 notify 仓储、模板执行或厂商 SDK 提取到其他服务 |
@@ -1173,7 +1191,7 @@ services/notify/
 3. **N1 真实送达**按[独立验收矩阵](p3-acceptance.md)分别给九个渠道准备受控收件端、审批和实际计费上限。每个渠道发 3 个不同且不可预测的受控业务标记，其中至少一条真实 rule 动作和一条真实 alarm 动作。每个标记在源动作提交后 10 分钟内于预期终端恰好出现一次。短信、语音还须在首次发送 24 小时内匹配正向厂商回证。最后一次发送后观察 24 小时，重复、错收、意外费用为零。可核对的结果为 9 组各 3/3，共 27 份。缺账户、设备、批准或有效证据登记为未验，既不虚报成功，也不用实际收件人进行容错试验。
 4. **状态与隔离**用协议桩把一项固定在 `UNKNOWN`，另一项明确拒绝，第三项成功。并发请求补偿同一修订，只有确定失败项多出一次物理尝试。再将一个慢租户的额度和执行槽用尽，按 M1 健康对照核对其余渠道的成功率与延迟。依赖恢复后，仍符合发送条件的任务 99% 在 5 秒内开始执行。
 5. **收件人与内容**同时用用户、角色、部门、当班人命中同一账号，确认为一个目标。10 个同窗请求合成一份摘要，关闭合并后 10 份。换班、跨午夜、退订、撤权、过期、切换两种语言与一种回退、地址重复、同址拒收、公告撤回均单独留测试结果。
-6. **故障演练**覆盖 §13 全部提交窗口、重复报告与争议证据、NATS 慢消费、密钥服务失败、月底迁移缺分区、分片租约争用和 PITR。只读记录关联 `root_mid → action_id → notification_id → delivery_id → dispatch_id → attempt_id` 以及去敏收件证据，测试报告禁止包含地址、录音、完整正文、Webhook 令牌和验证码。
+6. **故障演练**覆盖 §13 全部提交窗口、重复报告与争议证据、NATS 慢消费、密钥服务失败、月底迁移缺分区、租户轮转与工作租约争用和 PITR。只读记录关联 `root_mid → action_id → notification_id → delivery_id → dispatch_id → attempt_id` 以及去敏收件证据，测试报告禁止包含地址、录音、完整正文、Webhook 令牌和验证码。
 
 **发送与查证分期演练。** 固定通知发生于 `2026-01-01T00:00:00Z`，物理发送于当天 00:30 UTC 开始并获受理，01:00 禁止继续发送。以协议桩和可控时钟运行，关闭测试抖动，逐次断言只有一次 SEND，每个 QUERY 均在本批强复核开始后 1 秒内写出。
 
@@ -1205,19 +1223,19 @@ services/notify/
 
 ## 19. 实现任务拆分
 
-每行在实施时独立建立改动记录，提交前按仓库门禁验证。任务编号是开发依赖，对应工作尚未实施。
+下表按开发依赖列出交付和验收范围。协议、共享库与服务实现见 [0244](../0244-p3-contracts.md)、[0245](../0245-p3-platform.md) 和 [0254](../0254-p3-notify.md)。渠道放行仍须独立核验 §17.2 的实际证据。
 
 | 编号与主题 | 前置 | 主要路径与交付 | 验收 |
 |---|---|---|---|
 | NT-1 契约与身份 | P3 授权、接管和回执语义冻结 | `api/proto/iot/{notify,event,iam,alarm,rule,push}/v1`、`pkg/notifyclient`、`services/iam/internal/data/catalog`。生成代码、OpenAPI、reason、跨服务摘要样本 | `make generate`、`make lint-breaking`、权限清单及新旧事件互读，拒绝同动作变参数 |
 | NT-2 模块与数据库 | NT-1 | `services/notify/{cmd,conf,server,internal/data/migrations}`、`go.work`、模块检查与 compose 建库。公共表、RLS、角色、月分区、唯一键和巡检入口 | 两租户全表隔离、缺租户、跨月并发及分区裁剪。平台账号最少授权 |
-| NT-3 模板与配置 | NT-2 | `internal/biz/{template,policy,permission}.go`、管理面 handler、仓储、审计和密钥版本 | 语法 fuzz、双人审批、退役修订、凭据轮换、预览无副作用 |
-| NT-4 意图接管与来源核验 | NT-1、NT-2、rule 与 alarm 权威接口 | `internal/service/{consumer,internal}.go`、`internal/data/{outbox,claim}.go`、`pkg/mq`、iotctl 与 NATS ACL | 提交前后退出、伪造和重复请求、流满背压、过期及缺口补查 |
-| NT-5 解析与发送策略 | NT-3、NT-4、IAM 与值班快照 | `internal/biz/{resolve,preference,merge,retry}.go`、`internal/data/{iam,alarm,rule,budget}.go` | 重叠接收人、空组、扩群、换号、DST、合并封口与预算并发均符合 §6 |
+| NT-3 模板与配置 | NT-2 | `internal/biz/{template,policy,catalog,grant}.go`、管理面 handler、仓储、审计和密钥版本 | 语法 fuzz、双人审批、退役修订、凭据轮换、预览无副作用 |
+| NT-4 意图接管与来源核验 | NT-1、NT-2、rule 与 alarm 权威接口 | `internal/service/{consumer,internal}.go`、`internal/data/{event,work,intake}.go`、`pkg/mq`、iotctl 与 NATS ACL | 提交前后退出、伪造和重复请求、流满背压、过期及缺口补查 |
+| NT-5 解析与发送策略 | NT-3、NT-4、IAM 与值班快照 | `internal/biz/{resolve,personal,plan,result}.go`、`internal/data/{authority,recipients,batch}.go` | 重叠接收人、空组、扩群、换号、DST、合并封口与预算并发均符合 §6 |
 | NT-6 站内信与公告 | NT-5、push PS-N-2 | `internal/{biz,service,data}`、`services/push`、`services/apigw` | 本人可见、首读与标读分离、撤回、断线补查。冷柜双设备链路通过 |
 | NT-7 出口安全与许可 | NT-2、NT-4、出口清单 | `pkg/egress`、`internal/{service/dispatch,data/adapter}`、两个独立 server 单元与 NetworkPolicy | 权限负例、实际拨号、重绑定、代理与重定向、租约过期、报告丢失以及无明文泄漏 |
-| NT-8 协议与查证 | NT-5、NT-7 | 八个外部适配器、`internal/biz/{deliver,receipt,reduce}.go`、联系人持有证明与测试入口 | §6.6 每个厂商协议正反样本、查证冲突及费用上限。SDK 依赖和许可证检查 |
-| NT-9 结果闭环与恢复 | NT-4、NT-6、NT-8 | `internal/biz/reconcile.go`、来源重试、定时巡检与手工修复命令 | 只补偿确定未受理项，过期、失权、跨月、PITR 和巡检漏日均有可核对结论 |
+| NT-8 协议与查证 | NT-5、NT-7 | 八个外部适配器、`internal/biz/{deliver,hooks,delivery}.go`、`internal/data/dispatch`、联系人持有证明与测试入口 | §6.6 每个厂商协议正反样本、查证冲突及费用上限。SDK 依赖和许可证检查 |
+| NT-9 结果闭环与恢复 | NT-4、NT-6、NT-8 | `internal/data/reconcile.go`、来源重试、定时巡检与手工修复命令 | 只补偿确定未受理项，过期、失权、跨月、PITR 和巡检漏日均有可核对结论 |
 | NT-10 部署与观测 | NT-6、NT-8、NT-9 | `deploy/compose`、`deploy/helm/starling`、`deploy/observability`、`docs/ops/runbooks/notify`、`configs/notify.yaml` | 双模式配置校验、`helm template`、`promtool test rules`、SLO 与回滚演练 |
 | NT-11 联调验收 | NT-10、P3 验收环境 | `test/{e2e,integration,load,chaos}`、按 [验收文档](p3-acceptance.md) 归档脱敏报告 | M1、A1、N1 及网络防护全部通过。任何未验渠道不可放行 |
 

@@ -474,6 +474,8 @@ func TestMetrics(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m, err := NewMetrics(reg)
 	require.NoError(t, err)
+	require.Equal(t, 8, testutil.CollectAndCount(m.blocked), "初始应同时暴露所有拒绝原因的零值")
+	require.Zero(t, testutil.ToFloat64(m.blocked.WithLabelValues("address")))
 	_, err = NewMetrics(reg)
 	require.Error(t, err)
 

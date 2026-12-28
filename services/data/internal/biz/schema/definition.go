@@ -15,13 +15,18 @@ import (
 
 // 超级表名和固定表子表前缀均由服务控制。
 const (
-	TraceDatabase = "iot_trace"
-	Extension     = "prop_ext"
-	Events        = "event"
-	Status        = "status_log"
-	Commands      = "cmd_log"
-	Messages      = "msg_log"
-	Connections   = "conn_log"
+	TraceDatabase  = "iot_trace"
+	OpsDatabase    = "iot_ops"
+	RollupDatabase = "iot_rollup"
+	RuleExec       = "rule_exec"
+	RollupHour     = "rollup_1h"
+	RollupDay      = "rollup_1d"
+	Extension      = "prop_ext"
+	Events         = "event"
+	Status         = "status_log"
+	Commands       = "cmd_log"
+	Messages       = "msg_log"
+	Connections    = "conn_log"
 )
 
 // Column 保存平台类型名、可变宽度、复合主键标记与来源版本。
@@ -44,15 +49,42 @@ func (c Column) SQL() string {
 func col(name, kind string) Column       { return Column{Name: name, Kind: kind} }
 func text(name string, width int) Column { return Column{Name: name, Kind: "VARCHAR", Width: width} }
 
-// Tags 返回每个超级表的固定有序标签。
+// Tags 返回设备超级表的固定有序标签。
 func Tags() []Column {
 	return []Column{text("tenant_id", 32), text("product_id", 32), text("device_id", 32)}
+}
+
+// Target 唯一标识一次登记或补偿的对象，固定超级表的 Product 为空。
+type Target struct {
+	Database, Stable string
+	Product          Key
+}
+
+// Tags 返回目标超级表的有序标签，执行归档按规则建子表。
+func (t Target) Tags() []Column {
+	if t.Stable == RuleExec {
+		return []Column{text("tenant_id", 32), text("rule_id", 32)}
+	}
+	return Tags()
 }
 
 // Fixed 返回固定超级表的目标列，未知的超级表返回 nil。
 func Fixed(stable string) []Column {
 	base := []Column{col("ts", "TIMESTAMP"), {Name: "mid", Kind: "VARCHAR", Width: 32, PrimaryKey: true}}
 	switch stable {
+	case RuleExec:
+		return append(base, text("execution_id", 32), text("binding_id", 32), text("version_id", 32),
+			text("input_mid", 32), text("root_mid", 32), text("causation_mid", 32), text("device_id", 32),
+			text("action_id", 32), col("revision", "BIGINT"), col("hop", "INT"), text("state",
+				32), text("source_kind", 32),
+			col("duration_ms", "BIGINT"), col("action_count", "BIGINT"), col("failed_count", "BIGINT"),
+			col("restricted", "BOOL"), text("node_id", 64), text("reason", 64), text("wire_digest", 64))
+	case RollupHour, RollupDay:
+		return append(base, text("generation_id", 32), text("property_path", 129), col("value_type", "INT"),
+			col("sample_count", "BIGINT"), col("value_sum", "DOUBLE"), col("first_ts", "TIMESTAMP"),
+			col("last_ts", "TIMESTAMP"), col("min_i", "BIGINT"), col("max_i", "BIGINT"), col("first_i", "BIGINT"),
+			col("last_i", "BIGINT"), col("min_f", "DOUBLE"), col("max_f", "DOUBLE"), col("first_f", "DOUBLE"),
+			col("last_f", "DOUBLE"))
 	case Extension:
 		return append(base, text("prop_id", 64), text("value", 16384))
 	case Events:
@@ -106,12 +138,6 @@ func ProductColumns(cols []tsl.Column) []Column {
 	return out
 }
 
-// Target 唯一标识一次登记或补偿的对象，固定超级表的 Product 为空。
-type Target struct {
-	Database, Stable string
-	Product          Key
-}
-
 // ProductTable 仅按不可变产品 ID 构造超级表名。
 func ProductTable(database string, key Key) Target {
 	return Target{Database: database, Stable: "prop_" + idgen.Compact(key.ProductID), Product: key}
@@ -119,7 +145,7 @@ func ProductTable(database string, key Key) Target {
 
 // Validate 在执行 DDL 前把待处理的登记与库清单和固定表名核对。
 func (t Target) Validate(devices []string) error {
-	if t.Database == TraceDatabase && t.Product == (Key{}) && (t.Stable == Messages || t.Stable == Connections) {
+	if t.Product == (Key{}) && slices.Contains(fixedTargets(), t) {
 		return nil
 	}
 	if !slices.Contains(devices, t.Database) {
@@ -128,7 +154,8 @@ func (t Target) Validate(devices []string) error {
 	if t.Product == (Key{}) && slices.Contains([]string{Extension, Events, Status, Commands}, t.Stable) {
 		return nil
 	}
-	if t.Product.TenantID != uuid.Nil && t.Product.ProductID != uuid.Nil && t == ProductTable(t.Database, t.Product) {
+	if t.Product.TenantID != uuid.Nil && t.Product.ProductID != uuid.Nil &&
+		(t == ProductTable(t.Database, t.Product) || t == MirrorTable(t.Database, t.Product)) {
 		return nil
 	}
 	return ErrInvalidSchema

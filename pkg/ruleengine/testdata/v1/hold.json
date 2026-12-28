@@ -1,0 +1,116 @@
+{
+  "Encoding": "rstate/1",
+  "Base": "2026-02-03T14:00:00Z",
+  "Definition": {
+    "FormatVersion": 1,
+    "EntryID": "monitor",
+    "Trigger": {"Kind":"PROPERTY", "Primary":"temp", "Fields":["temp"]},
+    "Reads": [{"Alias":"t", "Path":"temp", "Kind":"POINT", "Type":"DOUBLE", "Unit":"℃"}],
+    "Nodes": [
+      {"ID":"monitor", "Version":1, "Window":{
+        "Kind":"HOLD", "Enter":"obs.t >= 8.0", "Exit":"obs.t <= 3.0",
+        "EnterFor":10000, "ExitFor":10000, "MaxGap":20000,
+        "OnEnter":"hot", "OnExit":"cool"
+      }},
+      {"ID":"hot", "Version":1, "Action":{"Kind":"MANAGED_SIGNAL","Signal":"RAISE"}},
+      {"ID":"cool", "Version":1, "Action":{"Kind":"MANAGED_SIGNAL","Signal":"CLEAR"}}
+    ]
+  },
+  "Cases": [
+    {
+      "ID":1, "Name":"v8_integer_boundary", "InitialRevision":9007199254740991,
+      "Commits":[
+        {"Now":1000, "Sample":1000, "Temp":11,
+          "Want":{"Revision":9007199254740992,"Generation":1,"Fire":11000,"Timer":"REGISTER",
+            "Watermark":1000,"Deadline":11000,"First":1,"Last":1,"Count":1,"Eval":["TRUE","FALSE"]}},
+        {"Now":5000, "Sample":5000, "Temp":10,
+          "Want":{"Revision":9007199254740993,"Generation":1,"Fire":11000,
+            "Watermark":5000,"Deadline":11000,"First":1,"Last":2,"Count":2,"Eval":["TRUE","FALSE"]}},
+        {"Now":11000, "Fire":11000, "Generation":1,
+          "Want":{"Revision":9007199254740994,"Generation":1,"Watermark":11000,"First":1,"Last":2,"Count":2,
+            "Active":true,"SignalAt":11000,"Signal":"RAISE"}},
+        {"Now":11000, "Fire":11000, "Generation":1,
+          "Want":{"Unchanged":true,"Reason":"STALE_TIMER"}},
+        {"Now":14000, "Sample":14000, "Temp":1,
+          "Want":{"Revision":9007199254740995,"Generation":2,"Fire":24000,"Timer":"REGISTER",
+            "Watermark":14000,"Deadline":24000,"First":5,"Last":5,"Count":1,"Eval":["FALSE","TRUE"],
+            "Active":true,"Recovering":true,"SignalAt":11000}},
+        {"Now":24000, "Fire":24000, "Generation":2,
+          "Want":{"Revision":9007199254740996,"Generation":2,"Watermark":24000,"First":5,"Last":5,"Count":1,
+            "SignalAt":24000,"Signal":"CLEAR"}}
+      ]
+    },
+    {
+      "ID":2, "Name":"v10_equal_cutoff", "Lateness":5000,
+      "Commits":[
+        {"Now":1000,"Sample":1000,"Temp":9,
+          "Want":{"Revision":1,"Generation":1,"Fire":6000,"Timer":"REGISTER","Queue":[1]}},
+        {"Now":16000,"Sample":9000,"Temp":2,
+          "Want":{"Revision":2,"Generation":1,"Fire":6000,"Queue":[1,2]}},
+        {"Now":16000,"Fire":6000,"Generation":1,
+          "Want":{"Revision":3,"Generation":2,"Fire":14000,"Timer":"REGISTER","Queue":[2],
+            "Watermark":1000,"Deadline":11000,"First":1,"Last":1,"Count":1,"Eval":["TRUE","FALSE"]}},
+        {"Now":16000,"Fire":14000,"Generation":2,
+          "Want":{"Revision":4,"Generation":2,"Watermark":9000,"Eval":["FALSE","TRUE"]}},
+        {"Now":17000,"Fire":6000,"Generation":1,
+          "Want":{"Unchanged":true,"Reason":"STALE_TIMER"}}
+      ]
+    },
+    {
+      "ID":3,"Name":"v10_late_after_backlog","Lateness":5000,
+      "Commits":[
+        {"Now":1000,"Sample":1000,"Temp":9,
+          "Want":{"Revision":1,"Generation":1,"Fire":6000,"Timer":"REGISTER","Queue":[1]}},
+        {"Now":16001,"Sample":9000,"Temp":2,
+          "Want":{"Revision":2,"Generation":1,"Fire":6000,"Queue":[1,2]}},
+        {"Now":16001,"Fire":6000,"Generation":1,
+          "Want":{"Revision":3,"Generation":2,"Fire":14000,"Timer":"REGISTER","Queue":[2],
+            "Watermark":1000,"Deadline":11000,"First":1,"Last":1,"Count":1,"Eval":["TRUE","FALSE"]}},
+        {"Now":16001,"Fire":14000,"Generation":2,
+          "Want":{"Revision":4,"Generation":3,"Fire":16000,"Timer":"REGISTER",
+            "Watermark":1000,"Deadline":11000,"First":1,"Last":1,"Count":1,"Reason":"LATE"}},
+        {"Now":16001,"Fire":16000,"Generation":3,
+          "Want":{"Revision":5,"Generation":3,"Watermark":11000,"First":1,"Last":1,"Count":1,
+            "Active":true,"SignalAt":11000,"Signal":"RAISE"}},
+        {"Now":17000,"Sample":11000,"Temp":1,
+          "Want":{"Unchanged":true,"Reason":"LATE"}}
+      ]
+    },
+    {
+      "ID":4,"Name":"v5_conflicting_samples","Lateness":5000,
+      "Commits":[
+        {"Now":1000,"Sample":1000,"Temp":9,
+          "Want":{"Revision":1,"Generation":1,"Fire":6000,"Timer":"REGISTER","Queue":[1]}},
+        {"Now":1200,"Sample":1000,"Temp":1,
+          "Want":{"Revision":2,"Generation":1,"Fire":6000,"Queue":[1,2]}},
+        {"Now":6000,"Fire":6000,"Generation":1,
+          "Want":{"Revision":3,"Generation":1,"Watermark":1000,"Reason":"CONFLICT","Eval":["UNKNOWN","UNKNOWN"]}}
+      ]
+    },
+    {
+      "ID":5,"Name":"v5_cancel_and_filter",
+      "Commits":[
+        {"Now":1000,"Sample":1000,"Temp":9,
+          "Want":{"Revision":1,"Generation":1,"Fire":11000,"Timer":"REGISTER",
+            "Watermark":1000,"Deadline":11000,"First":1,"Last":1,"Count":1,"Eval":["TRUE","FALSE"]}},
+        {"Now":2000,"Sample":2000,"Temp":0,"Simulated":true,"Want":{"Ignore":true}},
+        {"Now":2100,"Sample":2000,"Temp":0,"Backfill":true,"Want":{"Ignore":true}},
+        {"Now":3000,"Sample":3000,"Temp":4,
+          "Want":{"Revision":2,"Generation":1,"Timer":"CANCEL","Watermark":3000,"Eval":["FALSE","FALSE"]}},
+        {"Now":11000,"Fire":11000,"Generation":1,"Want":{"Unchanged":true,"Reason":"STALE_TIMER"}}
+      ]
+    },
+    {
+      "ID":6,"Name":"v11_independent_recovery","PossiblyActive":true,
+      "Commits":[
+        {"Now":100,"Sample":-1,"Temp":1,"Want":{"Unchanged":true,"Reason":"BEFORE_STATE_EPOCH"}},
+        {"Now":1000,"Sample":1000,"Temp":3,
+          "Want":{"Revision":1,"Generation":1,"Fire":11000,"Timer":"REGISTER","Possible":true,"Recovering":true,
+            "Watermark":1000,"Deadline":11000,"First":2,"Last":2,"Count":1,"Eval":["FALSE","TRUE"]}},
+        {"Now":11000,"Fire":11000,"Generation":1,
+          "Want":{"Revision":2,"Generation":1,"Watermark":11000,"First":2,"Last":2,"Count":1,
+            "SignalAt":11000,"Signal":"CLEAR"}}
+      ]
+    }
+  ]
+}

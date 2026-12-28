@@ -4,9 +4,34 @@
 
 本文列出平台全部错误原因（reason），由 `make proto` 从 proto 描述集生成；`make lint-proto` 与 `make check-generated` 会校验 reason 全局唯一、本文与 proto 一致。错误模型、HTTP 映射与新增 reason 的流程见 [错误码规范](../standards/error-codes.md)。
 
-- 错误枚举 14 个，reason 148 个。
+- 错误枚举 18 个，reason 207 个。
 - reason 在全平台唯一（ERR-02）；`CANCELED`、`UNKNOWN` 由 `pkg/errorx` 保留，不得在 proto 中定义。
 - 「HTTP 状态」为北向 REST 返回的状态码：默认由错误类别决定（`errorx.Code.HTTPStatus`），标注 `http_status` 的 reason 使用固定状态码。
+
+## iot.alarm.v1
+
+### AlarmErrorReason
+
+- 定义：`iot/alarm/v1/errors.proto` 中的 `iot.alarm.v1.AlarmErrorReason`
+- 默认类别：`FAILED_PRECONDITION`
+- 说明：AlarmErrorReason 定义告警域的错误原因。跨租户、不可见和不存在返回相同原因。
+
+| reason | 类别 | HTTP 状态 | 说明 |
+|---|---|---|---|
+| `ALARM_NOT_FOUND` | `NOT_FOUND` | 404 | 告警资源未找到。 |
+| `ALARM_POLICY_NOT_FOUND` | `NOT_FOUND` | 404 | 策略未找到。 |
+| `ALARM_EXPORT_TASK_NOT_FOUND` | `NOT_FOUND` | 404 | 导出任务未找到。 |
+| `ALARM_POLICY_INVALID` | `INVALID_ARGUMENT` | 400 | 策略不合法，metadata 指出字段名。 |
+| `ALARM_OVERRIDE_INVALID` | `INVALID_ARGUMENT` | 400 | 稀疏覆盖不合法。 |
+| `ALARM_SCHEDULE_INVALID` | `INVALID_ARGUMENT` | 400 | 排班或时间范围不合法。 |
+| `ALARM_CHANGE_RANGE_INVALID` | `OUT_OF_RANGE` | 400 | 告警变化区间已过期或倒置，metadata 提供 earliest\_seq 和 last\_seq。 |
+| `ALARM_SIGNAL_CONFLICT` | `ALREADY_EXISTS` | 409 | 同一动作内容不符，或同一序号出现冲突动作。 |
+| `ALARM_STATE_INVALID` | `FAILED_PRECONDITION` | 400 | 当前状态禁止此操作。 |
+| `ALARM_REVISION_IN_USE` | `FAILED_PRECONDITION` | 400 | 修订仍被引用或正在交接。 |
+| `ALARM_ROUTE_DISABLED` | `FAILED_PRECONDITION` | 400 | 引用的路由未启用、版本不符或尚未获批。 |
+| `ALARM_HISTORY_UNAVAILABLE` | `FAILED_PRECONDITION` | 400 | 历史未保留或证据不完整。 |
+| `ALARM_EXPORT_LIMIT_EXCEEDED` | `FAILED_PRECONDITION` | 400 | 导出超过行数或活动任务限制。 |
+| `ALARM_EXPORT_FILE_UNAVAILABLE` | `FAILED_PRECONDITION` | 400 | 文件尚不可用、已过期或无法核实摘要。 |
 
 ## iot.apigw.v1
 
@@ -69,6 +94,8 @@
 | `COMMAND_DELIVERY_UNKNOWN` | `FAILED_PRECONDITION` | 400 | 投递结果未知，且距首次下发已超过设备的下行去重窗口（设备协议 §4.9，10 分钟），不再补发，设备可能已执行。只出现在指令记录中。metadata：无。 |
 | `COMMAND_SUPERSEDED` | `FAILED_PRECONDITION` | 400 | 属性设置在写出前已被同一设备更晚创建、且含相同属性的设置取代，不再写出。多出现在指令记录中；首次下发等待期间被取代时，SetDeviceProperties 也返回本原因。metadata：command。 |
 | `COMMAND_ATTEMPTS_EXHAUSTED` | `FAILED_PRECONDITION` | 400 | 请求路径未能完成首次下发，后台重新投递达到次数上限。只出现在指令记录中。metadata：无。 |
+| `COMMAND_RULE_AUTHORIZATION_REVOKED` | `FAILED_PRECONDITION` | 400 | 已确定未写出，规则授权、成员身份、设备资格或原目标风险清单已失效。 |
+| `COMMAND_RULE_TARGET_UNSAFE` | `FAILED_PRECONDITION` | 400 | 规则目标缺少对应产品、版本或幂等证据的审核项，禁止下发。 |
 
 ## iot.common.v1
 
@@ -131,6 +158,15 @@
 | `DLQ_MESSAGE_NOT_REPLAYABLE` | `FAILED_PRECONDITION` | 400 | 死信不允许重放。metadata：rule：consumer\_unregistered（来源消费者不在重放登记表中）、subject\_mismatch（原 subject 不在该消费者的过滤范围内）、subject\_denied（原 subject 不可重放，如 task.> 与 core 广播）、headers\_invalid（ce-id、ce-type、ce-source、Iot-Dlq-Subject、Iot-Dlq-Consumer 缺失或格式非法，或 Iot-Dlq-Consumer 与来源消费者不符）。 |
 | `DLQ_REPLAY_TASK_NOT_FOUND` | `NOT_FOUND` | 404 | 批量重放任务不存在。metadata：dlq\_replay\_task。 |
 | `DLQ_REPLAY_TASK_FINISHED` | `FAILED_PRECONDITION` | 400 | 任务已成功或已失败，不能取消。metadata：state。 |
+| `DATA_EXPORT_TASK_NOT_FOUND` | `NOT_FOUND` | 404 | 导出任务不存在或不可见。 |
+| `DATA_EXPORT_TASK_FINISHED` | `FAILED_PRECONDITION` | 400 | 导出任务已经结束。 |
+| `DATA_EXPORT_FILE_UNAVAILABLE` | `FAILED_PRECONDITION` | 400 | 导出文件未就绪或已过期。 |
+| `DATA_EXPORT_LIMIT_EXCEEDED` | `RESOURCE_EXHAUSTED` | 429 | 导出超过行数、单元格、字节或检查点限制。 |
+| `DATA_COVERAGE_INCOMPLETE` | `FAILED_PRECONDITION` | 400 | 该时间段内缺少可信的完整数据。 |
+| `DATA_ROSTER_BUDGET_EXCEEDED` | `RESOURCE_EXHAUSTED` | 429 | 查询所需的汇总名册超过预算，请缩短时间范围。 |
+| `DATA_INGEST_PENDING` | `UNAVAILABLE` | 503 | 数据尚未处理完毕，请在原读取轮次稍后重试。 |
+| `DATA_ROLLUP_POLICY_NOT_FOUND` | `NOT_FOUND` | 404 | 汇总策略不存在或不可见。 |
+| `DATA_ROLLUP_POLICY_EXISTS` | `ALREADY_EXISTS` | 409 | 该产品已有汇总策略。 |
 
 ## iot.device.v1
 
@@ -158,6 +194,9 @@
 | `DEVICE_IMPORT_FILE_INVALID` | `INVALID_ARGUMENT` | 400 | 导入文件不合法：上传对象不存在、不是由调用方签发的上传地址上传或超过大小上限，或文件整体不合法（表头缺少 deviceName 或含未知列、编码错误、行数超过上限、单行过长）。创建任务时（对象不存在、超过大小）或任务首步（文件内容）返回，后者记入任务的 error。metadata：rule（upload\_not\_found、too\_large、header、encoding、too\_many\_rows、line\_too\_long）、row（可空）。 |
 | `DEVICE_EXPORT_LIMIT_EXCEEDED` | `FAILED_PRECONDITION` | 400 | 导出的设备数超过上限，任务失败（记入任务的 error），应缩小过滤条件后重新导出。metadata：limit。 |
 | `DEVICE_TASK_FILE_UNAVAILABLE` | `FAILED_PRECONDITION` | 400 | 任务的结果文件不可下载。metadata：file（failures、result、devices）、rule：not\_ready（任务尚未结束，稍后再试）、absent（任务已结束但没有该文件：导入没有对应的行或终态路径不生成文件，导出未成功）、expired（已按生命周期过期）。 |
+| `DEVICE_RULE_SCOPE_GAP` | `FAILED_PRECONDITION` | 400 | 规则范围增量超过保留水位、版本回退或事务分量不连续。重新建立基线，隔离不能证明的历史输入。 |
+| `DEVICE_ORG_TREE_CHANGED` | `FAILED_PRECONDITION` | 400 | 当前组织树与请求预期的版本不同，调用方须重新取得授权快照。 |
+| `DEVICE_SECURITY_WINDOW_CLOSED` | `FAILED_PRECONDITION` | 400 | 上报时已经超过分钟桶的封口时间，不再修改最终样本。 |
 
 ## iot.iam.v1
 
@@ -206,6 +245,28 @@
 | `APP_DISABLED` | `FAILED_PRECONDITION` | 400 | 应用已禁用，不能创建或轮换访问密钥。metadata：app\_id。 |
 | `ACCESS_KEY_NOT_FOUND` | `NOT_FOUND` | 404 | 访问密钥不存在、已禁用或已过期（内部查询统一返回本原因，apigw 再映射为 SIGNATURE\_INVALID）。metadata：无。 |
 | `ACCESS_KEY_LIMIT_EXCEEDED` | `FAILED_PRECONDITION` | 400 | 应用的有效访问密钥已达上限（2 个，用于轮换过渡）。metadata：limit。 |
+
+## iot.notify.v1
+
+### NotifyErrorReason
+
+- 定义：`iot/notify/v1/errors.proto` 中的 `iot.notify.v1.NotifyErrorReason`
+- 默认类别：`FAILED_PRECONDITION`
+- 说明：NotifyErrorReason 是 notify.iot 的领域错误。异步投递结论通过结果资源表达。
+
+| reason | 类别 | HTTP 状态 | 说明 |
+|---|---|---|---|
+| `NOTIFY_RESOURCE_NOT_FOUND` | `NOT_FOUND` | 404 | 资源不存在或当前主体不可见。 |
+| `NOTIFY_RESULT_NOT_FOUND` | `NOT_FOUND` | 404 | 原来源和动作未找到可核实的结果。 |
+| `NOTIFY_TEMPLATE_INVALID` | `INVALID_ARGUMENT` | 400 | 模板或变量不符合声明。 |
+| `NOTIFY_SELECTOR_INVALID` | `INVALID_ARGUMENT` | 400 | 接收人选择不符合渠道或范围约束。 |
+| `NOTIFY_NAME_DUPLICATED` | `ALREADY_EXISTS` | 409 | 同租户内已存在同名资源。 |
+| `NOTIFY_APPROVAL_REQUIRED` | `FAILED_PRECONDITION` | 400 | 未获得对应内容的有效批准。 |
+| `NOTIFY_VERSION_DISABLED` | `FAILED_PRECONDITION` | 400 | 依赖的确切版本不可用。 |
+| `NOTIFY_RECEIPT_UNSUPPORTED` | `FAILED_PRECONDITION` | 400 | 指定渠道不支持要求的确认方式。 |
+| `NOTIFY_RETRY_FORBIDDEN` | `FAILED_PRECONDITION` | 400 | 没有可安全补偿的失败目标。 |
+| `NOTIFY_TARGET_UNVERIFIED` | `FAILED_PRECONDITION` | 400 | 地址所有权或同意尚未核实。 |
+| `NOTIFY_EGRESS_DENIED` | `PERMISSION_DENIED` | 403 | 不符合允许的出站身份、端点或一次性许可约束。 |
 
 ## iot.pki.v1
 
@@ -284,6 +345,45 @@
 | `PUSH_SESSION_MISMATCH` | `FAILED_PRECONDITION` | 400 | 连接内提交的新访问令牌有效，但用户、租户或登录会话与建立连接时的令牌不同。连接随即关闭，客户端用新令牌建立新连接。metadata：claim（不一致的声明名：sub、tid 或 sid）。 |
 | `PUSH_CONSUMER_TOO_SLOW` | `RESOURCE_EXHAUSTED` | 429 | 客户端接收过慢：从第一次丢弃推送起，发送队列在规定时间内一直没有排空。连接随即关闭，客户端应减少订阅或改善网络后退避重连，并在重连后重新读取最新值。写出仍然受阻时本错误无法送达，客户端只看到连接中断。metadata：retry\_after\_ms。 |
 
+## iot.rule.v1
+
+### RuleErrorReason
+
+- 定义：`iot/rule/v1/errors.proto` 中的 `iot.rule.v1.RuleErrorReason`
+- 默认类别：`FAILED_PRECONDITION`
+- 说明：RuleErrorReason 是规则、执行与托管订阅的稳定错误原因，域为 rule.iot。未知交付、等待和证据不完整属于业务状态，通过资源修订返回。
+
+| reason | 类别 | HTTP 状态 | 说明 |
+|---|---|---|---|
+| `RULE_DEFINITION_INVALID` | `INVALID_ARGUMENT` | 400 | 定义不合法，metadata 标明可见的节点和字段路径。 |
+| `RULE_CYCLE` | `INVALID_ARGUMENT` | 400 | 图内或版本间存在依赖环。 |
+| `RULE_BUDGET_EXCEEDED` | `INVALID_ARGUMENT` | 400 | 编译、模拟或展开超出硬上限。 |
+| `RULE_NOT_FOUND` | `NOT_FOUND` | 404 | 规则、关联资源不存在或不可见。 |
+| `RULE_EXECUTION_NOT_FOUND` | `NOT_FOUND` | 404 | 执行不存在或不可见。 |
+| `RULE_ACTION_NOT_FOUND` | `NOT_FOUND` | 404 | 动作不存在或不可见。 |
+| `RULE_REFERENCE_IN_USE` | `FAILED_PRECONDITION` | 400 | 已启用或仍被其他发布引用。 |
+| `RULE_MANAGED` | `FAILED_PRECONDITION` | 400 | 告警策略托管的规则只允许经策略入口维护。 |
+| `RULE_SCOPE_INCOMPLETE` | `FAILED_PRECONDITION` | 400 | 成员段、物模型、授权范围或目录未覆盖本次判定。 |
+| `RULE_RETRY_UNSAFE` | `FAILED_PRECONDITION` | 400 | 目标可能已经执行，拒绝未核实的再次派发。 |
+| `RULE_SUBSCRIPTION_RANGE_INVALID` | `INVALID_ARGUMENT` | 400 | 消费范围或游标不合法。 |
+| `RULE_SUBSCRIPTION_QUOTA` | `RESOURCE_EXHAUSTED` | 429 | 订阅或租约预算已耗尽。 |
+| `RULE_GROUP_PAUSED` | `FAILED_PRECONDITION` | 400 | 消费组暂停或当前授权不可用。 |
+| `RULE_DISPATCH_UNAVAILABLE` | `UNAVAILABLE` | 503 | 对应分发通道不可用，须保留待接管记录。 |
+
+### SinkErrorReason
+
+- 定义：`iot/rule/v1/sink_errors.proto` 中的 `iot.rule.v1.SinkErrorReason`
+- 默认类别：`FAILED_PRECONDITION`
+- 说明：SinkErrorReason 定义转发控制面特有的错误。协议确认与结果未知用投递状态表达。
+
+| reason | 类别 | HTTP 状态 | 说明 |
+|---|---|---|---|
+| `RULE_SINK_ENDPOINT_INVALID` | `INVALID_ARGUMENT` | 400 | 地址、资源、授权组合或映射不符合受控端点要求。 |
+| `RULE_SINK_TEST_REQUIRED` | `FAILED_PRECONDITION` | 400 | 需要对同一修订、凭据与策略完成新的连接测试。 |
+| `RULE_SINK_QUOTA` | `RESOURCE_EXHAUSTED` | 429 | 目标、测试或未结投递超过限额。 |
+| `RULE_SINK_STATE_INVALID` | `FAILED_PRECONDITION` | 400 | 按当前修订、租约或验证证据不允许执行该操作。 |
+| `RULE_SINK_UNVERIFIED` | `FAILED_PRECONDITION` | 400 | 适配器或授权的外部资源未完成验收，禁止发布、试连和实际写出。 |
+
 ## iot.scheduler.v1
 
 ### SchedulerErrorReason
@@ -294,6 +394,7 @@
 
 | reason | 类别 | HTTP 状态 | 说明 |
 |---|---|---|---|
+| `CRON_REVISION_CONFLICT` | `ABORTED` | 409 | 同一周期修订内容冲突，或更高修订的启用时刻未严格前进。metadata 包含 current\_revision，核实后用新修订更正。 |
 
 ## iot.script.v1
 

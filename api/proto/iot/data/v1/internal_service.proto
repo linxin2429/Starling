@@ -1,0 +1,393 @@
+syntax = "proto3";
+
+package iot.data.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/data/v1/property_service.proto";
+import "iot/data/v1/types.proto";
+import "iot/device/v1/types.proto";
+import "iot/event/v1/rule_execution.proto";
+
+// InternalService 仅供 rule 服务通过绑定到签名密钥的服务主体调用。
+// 调用者从已验证的规则绑定、持久授权或核销事实确定租户，不转发用户令牌。
+service InternalService {
+  // QueryRuleAggregate 查询指定计划窗内有来源证明的数值，按设备原序返回。
+  // 首次受理锁定上行截点。等待凭证或分片时返回 DATA_INGEST_PENDING，重试沿用 read_id。
+  // 缺口、跨代或不完整窗口返回 DATA_COVERAGE_INCOMPLETE，禁止把错误当作零样本。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 仅限内部调用，不提供 HTTP 映射。 --)
+  rpc QueryRuleAggregate(QueryRuleAggregateRequest) returns (QueryRuleAggregateResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "data:property:aggregate"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ListRuleExecutionRecords 按记录时间与 ID 倒序列出经当前范围过滤的归档修订。
+  // 每页至多扫描十批候选，空页也可能有后续。rule 须再核验原始对象和安全权限。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不暴露 HTTP 路由。 --)
+  rpc ListRuleExecutionRecords(ListRuleExecutionRecordsRequest) returns (ListRuleExecutionRecordsResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "data:ruleExecution:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // BatchCheckRuleExecutionRecords 在两秒内核对同一 UTC 日的原始字节摘要。
+  // 只按请求位置返回核销状态，无权获得任何正文、授权快照或服务端摘要。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部核销，不暴露 HTTP 路由。 --)
+  rpc BatchCheckRuleExecutionRecords(BatchCheckRuleExecutionRecordsRequest) returns (BatchCheckRuleExecutionRecordsResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "data:ruleExecution:batchCheck"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+}
+
+// QueryRuleAggregateRequest 将同一轮所有批次与原计划点、版本、授权、读取前缀绑定。
+message QueryRuleAggregateRequest {
+  // 规则所属租户 UUID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 绑定 UUID。
+  string binding_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 规则发布版本 UUID。
+  string version_id = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原计划发生记录 UUID。
+  string occurrence_id = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 整轮唯一 UUIDv7，更正使用新 ID。
+  string read_id = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+  ];
+  // 更正读取时取首次受理时刻后的第一个可信截点，不重新执行动作。
+  bool correction = 6 [(google.api.field_behavior) = OPTIONAL];
+  // 复核授权后传入的设备范围。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 授权范围必须与 device.ResolveDeviceTargets 完全一致。 --)
+  iot.device.v1.TargetScope scope = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 同一次复核得到的组织树版本。
+  int64 expected_org_tree_version = 8 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 产品 UUID。
+  string product_id = 9 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 规则发布时固化的模型版本。
+  int64 expected_model_version = 10 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 明确、互异且真实可见的同产品设备 UUID。
+  repeated string device_ids = 11 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+  // 数值属性或数值字段的逻辑路径。
+  string property_path = 12 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      max_len: 129
+      pattern: "^[A-Za-z][A-Za-z0-9_]*(:[A-Za-z][A-Za-z0-9_]*)?([.][A-Za-z][A-Za-z0-9_]*)?$"
+    }
+  ];
+  // 仅 AVG、MIN、MAX、SUM、COUNT、FIRST、LAST。
+  // (-- api-linter: core::0140::reserved-words=disabled
+  //     aip.dev/not-precedent: 遵循内部周期规则的既定参数名，仅服务间使用。 --)
+  AggregateFunction function = 13 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      in: [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ]
+    }
+  ];
+  // 窗口起点，含，精确到秒。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 沿用周期规则的 window_start 与 window_end 参数，区分计划窗口和读取时刻。 --)
+  google.protobuf.Timestamp window_start = 14 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 窗口终点，不含，精确到秒，不得晚于请求时刻。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 沿用周期规则的 window_start 与 window_end 参数，区分计划窗口和读取时刻。 --)
+  google.protobuf.Timestamp window_end = 15 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 同一批重试沿用的 UUIDv4。省略时按整轮 ID 和规范参数识别。
+  string request_id = 16 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  option (buf.validate.message).cel = {
+    id: "rule_window"
+    message: "窗口要求整秒且长度在 1 秒到 31 天内"
+    expression: "!has(this.window_start) || !has(this.window_end) || (this.window_start.getMilliseconds() == 0 && this.window_end.getMilliseconds() == 0 && this.window_end > this.window_start && this.window_end - this.window_start <= duration('744h'))"
+  };
+}
+
+// QueryRuleAggregateResponse 一个完整窗的统计量，没有部分结果。
+message QueryRuleAggregateResponse {
+  // 原计划发生 ID。
+  string occurrence_id = 1;
+  // 读取轮次。
+  string read_id = 2;
+  // UTC 原窗口起点。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 沿用周期规则的 window_start 与 window_end 参数，区分计划窗口和读取时刻。 --)
+  google.protobuf.Timestamp window_start = 3;
+  // UTC 原窗口终点。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 沿用周期规则的 window_start 与 window_end 参数，区分计划窗口和读取时刻。 --)
+  google.protobuf.Timestamp window_end = 4;
+  // 查询完成时刻。
+  google.protobuf.Timestamp query_time = 5;
+  // 与 device_ids 同序，一台设备一项。
+  repeated RuleAggregateResult results = 6;
+}
+
+// RuleAggregateResult 仅对合格采样按列同毫秒去重后的统计量。
+message RuleAggregateResult {
+  // 原设备 ID。
+  string device_id = 1;
+  // 无样本时只有 COUNT 返回整数零。
+  PropertyValue value = 2;
+  // 本列有效样本数。
+  int64 sample_count = 3;
+  // 证据质量。
+  RuleAggregateQuality quality = 4;
+}
+
+// ListRuleExecutionRecordsRequest 查同一规则在半开时间区间内的已归档摘要。
+// (-- api-linter: core::0132::request-required-fields=disabled
+//     api-linter: core::0132::request-parent-required=disabled
+//     api-linter: core::0132::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 仅供服务主体使用，必须显式声明租户、已授权的规则与范围和 TD-40 必备的时间窗。 --)
+message ListRuleExecutionRecordsRequest {
+  // 事实所属租户 UUID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 已获授权的规则 UUID。
+  string rule_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 当前可见范围。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 授权范围必须与 device.ResolveDeviceTargets 完全一致。 --)
+  iot.device.v1.TargetScope scope = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 复核时的组织树版本。
+  int64 expected_org_tree_version = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 包含起点，精确到毫秒。
+  google.protobuf.Timestamp start_time = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 不含终点，精确到毫秒。
+  google.protobuf.Timestamp end_time = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 只匹配此输入。
+  string input_mid = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 只匹配此因果根。
+  string root_mid = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 只匹配此版本。
+  string version_id = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 只匹配此执行。
+  string execution_id = 10 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 页长默认 50，最大 100。
+  int32 page_size = 11 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页返回的签名游标。
+  string page_token = 12 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  option (buf.validate.message).cel = {
+    id: "archive_range"
+    message: "时间范围必须为正且不超过 31 天"
+    expression: "!has(this.start_time) || !has(this.end_time) || (this.end_time > this.start_time && this.end_time - this.start_time <= duration('744h'))"
+  };
+}
+
+// ListRuleExecutionRecordsResponse 只返回当前可见的记录，不给出未过滤总数。
+// (-- api-linter: core::0132::response-unknown-fields=disabled
+//     aip.dev/not-precedent: 内部归档复用原始事件契约，不暴露直接可寻址的北向资源。 --)
+message ListRuleExecutionRecordsResponse {
+  // 按记录时间、记录 ID 倒序排列的不可变修订。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 直接返回原执行事件契约，避免修订语义漂移。 --)
+  repeated iot.event.v1.RuleExecutionRecorded records = 1;
+  // 为空表示已检查完所有候选项。
+  string next_page_token = 2;
+}
+
+// BatchCheckRuleExecutionRecordsRequest 核对一个租户、一条规则在同一 UTC 日内的摘要。
+message BatchCheckRuleExecutionRecordsRequest {
+  // 原始记录的租户 UUID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原始记录的规则 UUID。
+  string rule_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 记录与批内标识均不得重复。
+  repeated RuleExecutionCheck records = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+    }
+  ];
+  // 本次只读请求的 UUIDv4，不缓存核销结果。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// RuleExecutionCheck 核对原始记录的主键与原始消息体摘要。
+message RuleExecutionCheck {
+  // 批内相关标识，不入时序库。
+  // (-- api-linter: core::0141::forbidden-types=disabled
+  //     aip.dev/not-precedent: 按共享契约 §3.4 使用 uint32 相关标识，取值限定在 1～100。 --)
+  uint32 check_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).uint32 = {
+      gte: 1
+      lte: 100
+    }
+  ];
+  // 原记录时刻，精确到毫秒。
+  google.protobuf.Timestamp record_time = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 原始记录 UUID。
+  string record_id = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原始 protobuf 字节 SHA-256 的小写十六进制编码。
+  string expected_digest = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-f0-9]{64}$"
+  ];
+}
+
+// BatchCheckRuleExecutionRecordsResponse 接收方须先核对完整批次的项数与标识。
+message BatchCheckRuleExecutionRecordsResponse {
+  // 与输入严格同序且一一对应。
+  repeated RuleExecutionCheckResult results = 1;
+}
+
+// RuleExecutionCheckResult 核销时禁止返回原始摘要内容。
+message RuleExecutionCheckResult {
+  // 原样回显的批内标识。
+  // (-- api-linter: core::0141::forbidden-types=disabled
+  //     aip.dev/not-precedent: 按共享契约 §3.4 使用 uint32 相关标识，取值限定在 1～100。 --)
+  uint32 check_id = 1;
+  // 只在 MATCH 时允许核销。
+  ArchiveStatus status = 2;
+}
+
+// ArchiveStatus 描述原记录在持久存储中的核对结果。
+// (-- api-linter: core::0216::synonyms=disabled
+//     aip.dev/not-precedent: 这是只读核对的证据状态，并非持久资源生命周期。 --)
+enum ArchiveStatus {
+  // 无效值。
+  ARCHIVE_STATUS_UNSPECIFIED = 0;
+  // 记录时间、ID 和原文摘要均匹配。
+  ARCHIVE_STATUS_MATCH = 1;
+  // 可信保留范围内已经完整查询且没有此条记录。
+  ARCHIVE_STATUS_MISSING = 2;
+  // 同一 ID 出现不同时间或不同摘要。
+  ARCHIVE_STATUS_CONFLICT = 3;
+  // 截断、超时、超过保留期或不能证明表和路由完好。
+  ARCHIVE_STATUS_UNKNOWN = 4;
+}
+
+// RuleAggregateQuality 周期聚合的质量，缺证时整个调用失败。
+enum RuleAggregateQuality {
+  // 未指定。
+  RULE_AGGREGATE_QUALITY_UNSPECIFIED = 0;
+  // 存在真实样本。
+  RULE_AGGREGATE_QUALITY_OK = 1;
+  // 已证明整窗内无合格样本，禁止据此恢复告警。
+  RULE_AGGREGATE_QUALITY_EMPTY = 2;
+}

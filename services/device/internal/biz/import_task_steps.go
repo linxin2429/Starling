@@ -258,6 +258,9 @@ func (uc *TaskUsecase) recordCreated(ctx context.Context, tenantID uuid.UUID, ac
 	if len(created) == 0 {
 		return nil
 	}
+	if err := recordDevices(ctx, uc.d.Journal, tenantID, created, true); err != nil {
+		return err
+	}
 	by := actor.actor()
 	events := make([]Event, 0, len(created))
 	entries := make([]AuditEntry, 0, len(created))

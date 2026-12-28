@@ -152,6 +152,10 @@ func (c *Client) ResetCircuit(tenantID, productID uuid.UUID, version int64) {
 }
 
 func (s *circuits) logFor(name string, ref ScriptRef) *slog.Logger {
+	if ref.rule.RuleID != uuid.Nil {
+		return s.logger.With("tenant_id", ref.TenantID.String(), "rule_id", ref.rule.RuleID.String(),
+			"version_id", ref.rule.VersionID.String(), "node_id", ref.rule.NodeID, "pool", name)
+	}
 	return s.logger.With("tenant_id", ref.TenantID.String(), "product_id", ref.ProductID.String(),
 		"script_version", ref.Version, "pool", name)
 }

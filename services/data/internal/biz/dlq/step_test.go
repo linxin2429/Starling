@@ -127,6 +127,12 @@ func TestBatchRejectedAndRecovery(t *testing.T) {
 	require.Equal(t, int64(23), p.Result.Rejected)
 	require.Equal(t, int64(1), p.Result.Skipped)
 	require.Len(t, f.rows, 23)
+	require.Len(t, f.audits, 23)
+	require.Equal(t, &task.Params.Creator, f.audits[0].Creator)
+	require.Equal(t, biz.ErrDLQMessageNotReplayable.Reason(), f.audits[0].ErrorReason)
+	f.auditFailure = 24
+	_, err = uc.Prepare(ctx, task)
+	require.ErrorIs(t, err, biz.ErrUnavailable)
 	require.Empty(t, p.Audits)
 }
 
@@ -149,6 +155,9 @@ func TestBatchUnavailable(t *testing.T) {
 	f.publishErr = context.DeadlineExceeded
 	_, err = uc.Prepare(ctx, task)
 	require.ErrorIs(t, err, biz.ErrUnavailable)
+	require.Len(t, f.audits, 1)
+	require.Equal(t, "replay_failed", f.audits[0].Action)
+	require.Equal(t, &task.Params.Creator, f.audits[0].Creator)
 	f.publishErr = nil
 	f.rows[1].ReplayCount = 4
 	p, err = uc.Prepare(ctx, task)
@@ -159,4 +168,33 @@ func TestBatchUnavailable(t *testing.T) {
 	_, err = uc.Prepare(ctx, task)
 	require.ErrorIs(t, err, biz.ErrUnavailable)
 	require.Len(t, f.rows, 2)
+}
+
+func TestBatchVerificationFailure(t *testing.T) {
+	uc, f := setup(1)
+	ctx := caller(t)
+	task, err := uc.CreateTask(ctx, testConsumer, nil)
+	require.NoError(t, err)
+	f.rows[1].VerificationErr = biz.ErrUnavailable
+	_, err = uc.Prepare(ctx, task)
+	require.ErrorIs(t, err, biz.ErrUnavailable)
+	require.Empty(t, f.published)
+	require.Empty(t, f.audits)
+	f.rows[1].VerificationErr = nil
+	p, err := uc.Prepare(ctx, task)
+	require.NoError(t, err)
+	task.Checkpoint = p.Checkpoint
+	f.rows[1].VerificationErr = biz.ErrUnavailable
+	_, err = uc.Prepare(ctx, task)
+	require.ErrorIs(t, err, biz.ErrUnavailable)
+	require.Empty(t, f.published)
+	require.Len(t, f.audits, 1)
+	require.Equal(t, "replay_failed", f.audits[0].Action)
+	require.Equal(t, biz.ErrUnavailable.Reason(), f.audits[0].ErrorReason)
+	require.Equal(t, []Replay{{Sequence: 1, N: 1}}, task.Checkpoint.Planned)
+	f.rows[1].VerificationErr = nil
+	p, err = uc.Prepare(ctx, task)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), p.Result.Replayed)
+	require.Empty(t, p.Result.RejectedMessages)
 }

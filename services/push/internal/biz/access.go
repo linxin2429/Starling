@@ -21,6 +21,14 @@ func (i Identity) checkVersion() bool {
 	return !i.Principal.PlatformAdmin && len(i.Principal.Roles) > 0
 }
 
+// WS/SSE 只接受直接登录的 USER，索引与授权主体须指向同一租户、同一用户。
+func (i Identity) directUser() bool {
+	p := i.Principal
+	return p != nil && p.Type == principal.TypeUser && p.HomeTenantID == "" &&
+		i.UserID != uuid.Nil() && i.TenantID != uuid.Nil() &&
+		p.ID == i.UserID.String() && p.TenantID == i.TenantID.String()
+}
+
 func (i Identity) mismatch(fresh Identity) error {
 	switch {
 	case i.UserID != fresh.UserID:
@@ -77,21 +85,11 @@ const (
 	Import TaskKind = 1 << iota
 	Export
 	Replay
+	DataExport
+	AlarmExport
+	RuleRecompute
+	RulePublish
 )
-
-// LookupTask 对登记的服务和任务种类进行精确匹配。
-func LookupTask(service, kind string) TaskKind {
-	switch {
-	case service == "device" && kind == "import":
-		return Import
-	case service == "device" && kind == "export":
-		return Export
-	case service == "data" && kind == "dlq_replay":
-		return Replay
-	default:
-		return 0
-	}
-}
 
 const (
 	propertyCode = "data:property:read"
@@ -100,23 +98,82 @@ const (
 	importCode   = "device:deviceImportTask:read"
 	exportCode   = "device:deviceExportTask:read"
 	replayCode   = "data:dlqReplayTask:read"
+	alarmCode    = "alarm:alarm:read"
+	securityCode = "alarm:security:read"
 )
 
-// PermissionCodes 返回资源所属服务公开读接口的权限码。
+type taskRule struct {
+	kind                                       TaskKind
+	service, operation, collection, permission string
+}
+
+// 服务、种类、集合和权限必须来自同一条登记，避免用导出权限读取规则发布任务。
+func taskRules() [7]taskRule {
+	return [...]taskRule{
+		{Import, "device", "import", "deviceImportTasks", importCode},
+		{Export, "device", "export", "deviceExportTasks", exportCode},
+		{Replay, "data", "dlq_replay", "dlqReplayTasks", replayCode},
+		{DataExport, "data", "export", "dataExportTasks", "data:dataExportTask:read"},
+		{AlarmExport, "alarm", "export", "alarmExportTasks", "alarm:alarmExportTask:read"},
+		{RuleRecompute, "rule", "recompute", "ruleRecomputeTasks", "rule:recomputeTask:read"},
+		{RulePublish, "rule", "publish", "rulePublishTasks", "rule:publishTask:read"},
+	}
+}
+
+// LookupTask 对登记的服务和任务种类进行精确匹配。
+func LookupTask(service, kind string) TaskKind {
+	for _, rule := range taskRules() {
+		if rule.service == service && rule.operation == kind {
+			return rule.kind
+		}
+	}
+	return 0
+}
+
+// Collection 返回任务种类对应的唯一资源集合名。
+func (k TaskKind) Collection() string {
+	for _, rule := range taskRules() {
+		if rule.kind == k {
+			return rule.collection
+		}
+	}
+	return ""
+}
+
+// OwnerOnly 标记只对直接发起任务的登录用户可见的提示（ADR-0052）。
+func (k TaskKind) OwnerOnly() bool {
+	return k == RulePublish || k == RuleRecompute
+}
+
+// PermissionCodes 返回订阅所需的资源读权限，包括平台告警的额外安全权限。
 func PermissionCodes() []string {
-	return []string{propertyCode, statusCode, commandCode, importCode, exportCode, replayCode}
+	rules := taskRules()
+	codes := make([]string, 0, 5+len(rules))
+	codes = append(codes, propertyCode, statusCode, commandCode, alarmCode, securityCode)
+	for _, rule := range rules {
+		codes = append(codes, rule.permission)
+	}
+	return codes
 }
 
 type grants struct {
 	types Kind
 	tasks TaskKind
 	owner string
+	all   bool
 }
 
 func authorized(i Identity, codes map[string]bool) grants {
+	if !i.directUser() {
+		return grants{}
+	}
 	p := i.Principal
 	may := func(code string) bool { return p.PlatformAdmin || codes[code] }
-	var g grants
+	g := grants{
+		types: Inbox,
+		owner: "user:" + p.ID,
+		all:   p.PlatformAdmin || p.DataScope == principal.ScopeAll,
+	}
 	if may(propertyCode) {
 		g.types |= Property
 	}
@@ -126,24 +183,23 @@ func authorized(i Identity, codes map[string]bool) grants {
 	if may(commandCode) {
 		g.types |= Command
 	}
-	if may(importCode) {
-		g.tasks |= Import
+	if may(alarmCode) {
+		g.types |= Alarm
+		if g.all && may(securityCode) {
+			g.types |= PlatformAlarm
+		}
 	}
-	if may(exportCode) {
-		g.tasks |= Export
-	}
-	if may(replayCode) {
-		g.tasks |= Replay
+	for _, rule := range taskRules() {
+		if may(rule.permission) {
+			g.tasks |= rule.kind
+		}
 	}
 	if g.tasks != 0 {
 		g.types |= Task
-	}
-	if !p.PlatformAdmin && p.DataScope != principal.ScopeAll {
-		g.owner = "user:" + p.ID
 	}
 	return g
 }
 
 func (g grants) mayRead(kind TaskKind, creator string) bool {
-	return g.tasks&kind != 0 && (g.owner == "" || g.owner == creator)
+	return g.tasks&kind != 0 && (g.owner == creator || g.all && !kind.OwnerOnly())
 }

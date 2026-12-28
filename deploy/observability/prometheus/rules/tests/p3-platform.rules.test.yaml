@@ -1,0 +1,315 @@
+# P3 固定序列测试，按服务、等级、路由及实际告警条数断言。
+rule_files:
+  - ../mq.rules.yaml
+  - ../infra.rules.yaml
+evaluation_interval: 15s
+fuzzy_compare: true
+
+tests:
+  - name: 按 IOT 账号 leader 逐流采集，暂停不抑制满盘，滚动 SUB 除外
+    interval: 15s
+    input_series:
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="RULE_EXEC"}'
+        values: '1100x20'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="RULE_EXEC"}'
+        values: '1100x20'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="RULE_EXEC"}'
+        values: '1x20'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="RULE_EXEC"}'
+        values: '1x20'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="INGEST_RECEIPTS"}'
+        values: '1100x20'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="INGEST_RECEIPTS"}'
+        values: '1100x20'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="INGEST_RECEIPTS"}'
+        values: '1x20'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="INGEST_RECEIPTS"}'
+        values: '1x20'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="SINK_x"}'
+        values: '1100x20'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="SINK_x"}'
+        values: '1100x20'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="SINK_x"}'
+        values: '1x20'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="SINK_x"}'
+        values: '1x20'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="SUB"}'
+        values: '1100x20'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="SUB"}'
+        values: '1100x20'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="SUB"}'
+        values: '1x20'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="SUB"}'
+        values: '1x20'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="NOTIFY"}'
+        values: '1100x20'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="NOTIFY"}'
+        values: '1100x20'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="NOTIFY"}'
+        values: '1x20'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="NOTIFY"}'
+        values: '1x20'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="PROC_GUARD"}'
+        values: '1100x20'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="PROC_GUARD"}'
+        values: '1100x20'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="PROC_GUARD"}'
+        values: '1x20'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="PROC_GUARD"}'
+        values: '1x20'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="PROC_PLAN_0"}'
+        values: '1100x20'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="PROC_PLAN_0"}'
+        values: '1100x20'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="PROC_PLAN_0"}'
+        values: '1x20'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="PROC_PLAN_0"}'
+        values: '1x20'
+      - series: 'jetstream_stream_first_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="SUB"}'
+        values: '1+1x20'
+      - series: 'iot_mq_consumer_stream_paused{stream="NOTIFY",consumer="notify-send"}'
+        values: '1x20'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotMqDeliveryCapacityExhausted|IotMqEvidenceBufferLow|IotMqSinkBufferLow"})'
+        eval_time: 15s
+        exp_samples:
+          - labels: '{alertname="IotMqDeliveryCapacityExhausted",service="mq",severity="critical"}'
+            value: 6
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotMqDeliveryCapacityExhausted|IotMqEvidenceBufferLow|IotMqSinkBufferLow"})'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: '{alertname="IotMqDeliveryCapacityExhausted",service="mq",severity="critical"}'
+            value: 6
+          - labels: '{alertname="IotMqEvidenceBufferLow",service="mq",severity="warning"}'
+            value: 2
+          - labels: '{alertname="IotMqSinkBufferLow",service="mq",severity="warning"}'
+            value: 1
+      - expr: 'count(stream:iot_mq_limit_bytes:max)'
+        eval_time: 1m
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'max(stream:iot_mq_first_sequence:max{stream_name="SUB"})'
+        eval_time: 1m
+        exp_samples:
+          - labels: '{}'
+            value: 5
+
+  - name: 只抑制同流同 durable 的全暂停，乱序确认可排除无确认告警
+    interval: 15s
+    input_series:
+      - series: 'jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_0",consumer_name="rule-events"}'
+        values: '1+1x48'
+      - series: 'jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_0",consumer_name="rule-events"}'
+        values: '1x48'
+      - series: 'jetstream_consumer_ack_floor_consumer_seq{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_0",consumer_name="rule-events"}'
+        values: '0x48'
+      - series: 'iot_mq_consumer_stream_paused{instance="a",consumer="rule-events",stream="EVENTS_0"}'
+        values: '1x48'
+      - series: 'jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_1",consumer_name="rule-events"}'
+        values: '1+1x48'
+      - series: 'jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_1",consumer_name="rule-events"}'
+        values: '1x48'
+      - series: 'jetstream_consumer_ack_floor_consumer_seq{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_1",consumer_name="rule-events"}'
+        values: '0x48'
+      - series: 'iot_mq_consumer_stream_paused{instance="a",consumer="rule-events",stream="EVENTS_1"}'
+        values: '1x48'
+      - series: 'jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_2",consumer_name="rule-events"}'
+        values: '1+1x48'
+      - series: 'jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_2",consumer_name="rule-events"}'
+        values: '1x48'
+      - series: 'jetstream_consumer_ack_floor_consumer_seq{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_2",consumer_name="rule-events"}'
+        values: '0x48'
+      - series: 'iot_mq_consumer_stream_paused{instance="a",consumer="rule-events",stream="EVENTS_2"}'
+        values: '1x48'
+      - series: 'iot_mq_consumer_stream_paused{instance="b",consumer="rule-events",stream="EVENTS_1"}'
+        values: '0x48'
+      - series: 'iot_mq_consumer_stream_paused{instance="c",consumer="rule-events",stream="EVENTS_2"}'
+        values: '0x48'
+      - series: 'iot_mq_consumer_paused{instance="a",consumer="rule-events"}'
+        values: '1x48'
+      - series: 'jetstream_consumer_last_ack_seconds{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_2",consumer_name="rule-events"}'
+        values: '1x48'
+    promql_expr_test:
+      - expr: 'count by (stream_name) (ALERTS{alertstate="firing",alertname="IotMqConsumerBacklogGrowing"})'
+        eval_time: 11m
+        exp_samples:
+          - labels: '{stream_name="EVENTS_1"}'
+            value: 1
+          - labels: '{stream_name="EVENTS_2"}'
+            value: 1
+      - expr: 'count by (stream_name) (ALERTS{alertstate="firing",alertname="IotMqConsumerNoAck"})'
+        eval_time: 11m
+        exp_samples:
+          - labels: '{stream_name="EVENTS_1"}'
+            value: 1
+
+  - name: 全部消费进程离线即便积压为零也要发现，各必需流分别检测缺采集
+    interval: 15s
+    input_series:
+      - series: 'jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_0",consumer_name="rule-events"}'
+        values: '0x20'
+      - series: 'jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_0",consumer_name="rule-events"}'
+        values: '0x20'
+      - series: 'iot_mq_consumer_stream_paused{instance="a",consumer="rule-events",stream="EVENTS_0"}'
+        values: '_x12 1x9'
+      - series: 'up{service="alarm"}'
+        values: '1x24'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="UPLINK_0"}'
+        values: '100x20'
+      - series: 'up{service="rule-sink-default"}'
+        values: '1x24'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="RULE_EXEC"}'
+        values: '_x12 100x9'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="NOTIFY"}'
+        values: '_x12 100x9'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="SUB"}'
+        values: '_x12 100x9'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="PROC_GUARD"}'
+        values: '_x12 100x9'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="INGEST_RECEIPTS"}'
+        values: '_x12 100x9'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="PROC_PLAN_0"}'
+        values: '_x12 100x9'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="SINK_default"}'
+        values: '_x12 100x9'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotMqPipelineConsumerAbsent|IotMqPipelineStreamMissing"})'
+        eval_time: 1m45s
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotMqPipelineConsumerAbsent|IotMqPipelineStreamMissing"})'
+        eval_time: 2m15s
+        exp_samples:
+          - labels: '{alertname="IotMqPipelineConsumerAbsent",service="mq",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotMqPipelineStreamMissing",service="mq",severity="critical"}'
+            value: 7
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotMqPipelineConsumerAbsent|IotMqPipelineStreamMissing"})'
+        eval_time: 4m
+        exp_samples: []
+
+  - name: 流存在但 durable 缺失，逐分区和按组核对，同流其他消费者无法掩盖丢失
+    interval: 15s
+    input_series:
+      - series: 'up{service="alarm"}'
+        values: '1x24'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="EVENTS_3"}'
+        values: '100x24'
+      - series: 'jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_3",consumer_name="data-writer-tdengine"}'
+        values: '0x24'
+      - series: 'jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_3",consumer_name="data-writer-tdengine"}'
+        values: '0x24'
+      - series: 'jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_3",consumer_name="rule-eval"}'
+        values: '_x12 0x12'
+      - series: 'jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_3",consumer_name="rule-eval"}'
+        values: '_x12 0x12'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="SINK_lab-3"}'
+        values: '100x24'
+      - series: 'jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="SINK_lab-3",consumer_name="rule-sink-lab-3"}'
+        values: '_x12 0x12'
+      - series: 'jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="SINK_lab-3",consumer_name="rule-sink-lab-3"}'
+        values: '_x12 0x12'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="NOTIFY"}'
+        values: '100x24'
+      - series: 'jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="NOTIFY",consumer_name="notify-send"}'
+        values: '_x12 0x12'
+      - series: 'jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="NOTIFY",consumer_name="notify-send"}'
+        values: '_x12 0x12'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotMqPipelineDurableMissing"})'
+        eval_time: 1m45s
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotMqPipelineDurableMissing"})'
+        eval_time: 2m15s
+        exp_samples:
+          - labels: '{alertname="IotMqPipelineDurableMissing",service="mq",severity="critical"}'
+            value: 3
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotMqPipelineDurableMissing"})'
+        eval_time: 4m
+        exp_samples: []
+
+  - name: 真实就绪、探针时刻和抓取齐全才计在线，分别判断连接、选主和出站策略
+    interval: 15s
+    input_series:
+      - series: 'stream:iot_mq_limit_bytes:max{stream_name="RULE_EXEC"}'
+        values: '1x36'
+      - series: 'stream:iot_mq_limit_bytes:max{stream_name="SINK_default"}'
+        values: '1x36'
+      - series: 'iot_egress_blocked_total{service="notify-egress",reason="port"}'
+        values: '0x4 1x40'
+      - series: 'iot_egress_blocked_total{service="rule-sink-default",reason="port"}'
+        values: '0x4 1x40'
+      - series: 'iot_mq_connected{service="notify-api"}'
+        values: '1x4 0x9 1x60'
+      - series: 'iot_leader_is_leader{service="notify-api",election="relay.notify"}'
+        values: '1x4 0x9 1x60'
+      - series: 'up{service="rule-eval",job="rule-eval",instance="a"}'
+        values: '1x36'
+      - series: 'iot_app_ready{service="rule-eval",job="rule-eval",instance="a"}'
+        values: '1x36'
+      - series: 'iot_app_readiness_timestamp_seconds{service="rule-eval",job="rule-eval",instance="a"}'
+        values: '0+15x36'
+      - series: 'up{service="notify-api",job="notify-api",instance="a"}'
+        values: '1x36'
+      - series: 'iot_app_ready{service="notify-api",job="notify-api",instance="a"}'
+        values: '1x36'
+      - series: 'iot_app_readiness_timestamp_seconds{service="notify-api",job="notify-api",instance="a"}'
+        values: '0+15x36'
+      - series: 'up{service="notify-egress",job="notify-egress",instance="a"}'
+        values: '1x36'
+      - series: 'iot_app_ready{service="notify-egress",job="notify-egress",instance="a"}'
+        values: '1x36'
+      - series: 'iot_app_readiness_timestamp_seconds{service="notify-egress",job="notify-egress",instance="a"}'
+        values: '0x14 225+15x22'
+      - series: 'up{service="alarm",job="alarm",instance="a"}'
+        values: '1x36'
+      - series: 'iot_app_ready{service="alarm",job="alarm",instance="a"}'
+        values: '0x14 1x22'
+      - series: 'iot_app_readiness_timestamp_seconds{service="alarm",job="alarm",instance="a"}'
+        values: '0+15x36'
+      - series: 'up{service="script",job="script",instance="a",workload="script-r0"}'
+        values: '1x36'
+      - series: 'iot_app_ready{service="script",job="script",instance="a",workload="script-r0"}'
+        values: '1x36'
+      - series: 'iot_app_readiness_timestamp_seconds{service="script",job="script",instance="a",workload="script-r0"}'
+        values: '0+15x36'
+      - series: 'up{service="rule-sink-default",job="rule-sink-default",instance="a"}'
+        values: '1x36'
+      - series: 'iot_app_ready{service="rule-sink-default",job="rule-sink-default",instance="a"}'
+        values: '1x36'
+      - series: 'iot_app_readiness_timestamp_seconds{service="rule-sink-default",job="rule-sink-default",instance="a"}'
+        values: '0+15x36'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotInfraEgressDenied|IotInfraP3UnitUnavailable|IotMqPipelineDisconnected|IotMqPipelineLeaseInvalid"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotInfraEgressDenied|IotInfraP3UnitUnavailable|IotMqPipelineDisconnected|IotMqPipelineLeaseInvalid"})'
+        eval_time: 2m15s
+        exp_samples:
+          - labels: '{alertname="IotInfraP3UnitUnavailable",service="infra",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotInfraEgressDenied",service="infra",severity="warning",team="security"}'
+            value: 1
+          - labels: '{alertname="IotMqPipelineDisconnected",service="mq",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotMqPipelineLeaseInvalid",service="mq",severity="critical"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotInfraEgressDenied|IotInfraP3UnitUnavailable|IotMqPipelineDisconnected|IotMqPipelineLeaseInvalid"})'
+        eval_time: 3m15s
+        exp_samples:
+          - labels: '{alertname="IotInfraP3UnitUnavailable",service="infra",severity="critical"}'
+            value: 2
+          - labels: '{alertname="IotInfraEgressDenied",service="infra",severity="warning",team="security"}'
+            value: 1
+          - labels: '{alertname="IotMqPipelineDisconnected",service="mq",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotMqPipelineLeaseInvalid",service="mq",severity="critical"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotInfraEgressDenied|IotInfraP3UnitUnavailable|IotMqPipelineDisconnected|IotMqPipelineLeaseInvalid"})'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{alertname="IotInfraEgressDenied",service="infra",severity="warning",team="security"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotInfraEgressDenied|IotInfraP3UnitUnavailable|IotMqPipelineDisconnected|IotMqPipelineLeaseInvalid"})'
+        eval_time: 7m
+        exp_samples: []

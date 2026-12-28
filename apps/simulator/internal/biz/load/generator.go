@@ -25,6 +25,8 @@ const (
 // Message 保存生成一条报文所需的最小信息，批量组的序号和时间由首行加偏移得到。
 type Message struct {
 	Kind                      Kind
+	PlannedMS                 int64
+	Temperature               float64
 	Timestamp                 int64
 	Seq, EventNo              int64
 	Width, Properties, Events int
@@ -129,6 +131,18 @@ func (g *Generator) category() Kind {
 		return Batch
 	default:
 		return Reply
+	}
+}
+
+// Scheduled 使用统一的计划发送时刻生成双属性行，排队或迟发不能改变采样时刻。
+func (g *Generator) Scheduled(offset time.Duration, plannedMS, nowMS int64) Message {
+	if g.group.Profile != "json2" {
+		return g.Next(offset, nowMS)
+	}
+	g.seq++
+	return Message{
+		Kind: Property, PlannedMS: plannedMS, Timestamp: plannedMS - scenario.SampleLeadMS,
+		Seq: g.seq, Temperature: *g.group.Temperature, Width: 2, Properties: 1,
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,18 +17,22 @@ import (
 
 // 标准 stream 名称（分区流为 <前缀>_<p>，SINK 为 SINK_<分组>）。
 const (
-	StreamUplink      = "UPLINK"
-	StreamEvents      = "EVENTS"
-	StreamTrace       = "TRACE"
-	StreamDomain      = "DOMAIN"
-	StreamTasks       = "TASKS"
-	StreamTimers      = "TIMERS"
-	StreamScriptRetry = "SCRIPT_RETRY"
-	StreamNotify      = "NOTIFY"
-	StreamAudit       = "AUDIT"
-	StreamSink        = "SINK"
-	StreamSub         = "SUB"
-	StreamDLQ         = "DLQ"
+	StreamUplink         = "UPLINK"
+	StreamEvents         = "EVENTS"
+	StreamTrace          = "TRACE"
+	StreamDomain         = "DOMAIN"
+	StreamTasks          = "TASKS"
+	StreamTimers         = "TIMERS"
+	StreamScriptRetry    = "SCRIPT_RETRY"
+	StreamNotify         = "NOTIFY"
+	StreamRuleExec       = "RULE_EXEC"
+	StreamIngestReceipts = "INGEST_RECEIPTS"
+	StreamProcPlan       = "PROC_PLAN"
+	StreamProcGuard      = "PROC_GUARD"
+	StreamAudit          = "AUDIT"
+	StreamSink           = "SINK"
+	StreamSub            = "SUB"
+	StreamDLQ            = "DLQ"
 )
 
 // 标准 stream 参数（MQ-06 表）。
@@ -38,7 +43,8 @@ const (
 	internalDuplicates           = 10 * time.Minute
 	weekMaxAge                   = 7 * day
 	dlqMaxAge                    = 14 * day
-	DefaultSinkMaxMsgsPerSubject = 100_000
+	DefaultSinkMaxMsgsPerSubject = 2048
+	DefaultSubMaxMsgsPerSubject  = 1_000_000
 	DefaultSubMaxAge             = 3 * day
 	DefaultSinkMaxAge            = 3 * day
 )
@@ -171,15 +177,13 @@ func AuditStream(o StreamOptions) jetstream.StreamConfig {
 }
 
 // SinkStream 返回 SINK_{group}：WorkQueue，按「租户 × 目标」限制积压（MaxMsgsPerSubject + DiscardNewPerSubject，MQ-09），
-// 去重窗口 2m。tenants 为该分组包含的租户，为空表示承接全部租户（sink.>，仅用于单分组部署）。
+// 去重窗口 2m。必须显式绑定该分组的租户，空名单不能用于建流。
 func SinkStream(group string, tenants []uuid.UUID, maxMsgsPerSubject int64, o StreamOptions) jetstream.StreamConfig {
-	subjects := []string{"sink.>"}
-	if len(tenants) > 0 {
-		subjects = make([]string, 0, len(tenants))
-		for _, t := range tenants {
-			subjects = append(subjects, "sink."+idgen.Compact(t)+".>")
-		}
+	subjects := make([]string, 0, len(tenants))
+	for _, t := range tenants {
+		subjects = append(subjects, "sink."+idgen.Compact(t)+".>")
 	}
+	slices.Sort(subjects)
 	if maxMsgsPerSubject <= 0 {
 		maxMsgsPerSubject = DefaultSinkMaxMsgsPerSubject
 	}
@@ -196,7 +200,8 @@ func SubStream(o StreamOptions) jetstream.StreamConfig {
 	return o.apply(jetstream.StreamConfig{
 		Name: StreamSub, Description: "托管订阅队列",
 		Subjects: []string{"sub.>"}, Retention: jetstream.LimitsPolicy,
-		MaxAge: DefaultSubMaxAge, Discard: jetstream.DiscardOld, Duplicates: dataDuplicates,
+		MaxMsgsPerSubject: DefaultSubMaxMsgsPerSubject,
+		MaxAge:            DefaultSubMaxAge, Discard: jetstream.DiscardOld, Duplicates: dataDuplicates,
 	})
 }
 
@@ -209,24 +214,26 @@ func DLQStream(o StreamOptions) jetstream.StreamConfig {
 	})
 }
 
-// StandardStreams 返回设计文档 §5.4 的全部标准 stream：UPLINK / EVENTS / TRACE 各 partitions 个分区，
-// 以及 DOMAIN、TASKS、TIMERS、SCRIPT_RETRY、NOTIFY、AUDIT、SUB、DLQ 和默认分组 SINK_default（sink.>）。
-// 按租户拆分 SINK 分组时，用 SinkStream 构造各分组并替换默认分组。
+// StandardStreams 返回不依赖来源代次和租户清单的标准流。
+// PROC_PLAN、PROC_GUARD 和 SINK 必须按部署时的显式清单另行构造。
 func StandardStreams(partitions int, o StreamOptions) []jetstream.StreamConfig {
 	partitions = max(partitions, 1)
-	out := make([]jetstream.StreamConfig, 0, 3*partitions+9)
+	out := make([]jetstream.StreamConfig, 0, 3*partitions+10)
 	for p := range partitions {
 		out = append(out, UplinkStream(p, o), EventsStream(p, o), TraceStream(p, o))
 	}
 	return append(out,
 		DomainStream(o), TasksStream(o), TimerStream(o), ScriptRetryStream(o), NotifyStream(o), AuditStream(o),
-		SinkStream("default", nil, 0, o), SubStream(o), DLQStream(o),
+		SubStream(o), RuleExecStream(o), IngestReceiptsStream(o), DLQStream(o),
 	)
 }
 
 // CheckStreamUpdate 只读检查目标流是否可安全地按计划设置容量（MQ-10）。
 // 新流可以创建。既有流允许从无限容量迁入或扩容，但不能淘汰存量消息或降低已有上限。
 func CheckStreamUpdate(ctx context.Context, js jetstream.JetStream, want jetstream.StreamConfig) error {
+	if err := validateDeploymentStream(&want); err != nil {
+		return err
+	}
 	s, err := js.Stream(ctx, want.Name)
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
 		return nil
@@ -234,11 +241,30 @@ func CheckStreamUpdate(ctx context.Context, js jetstream.JetStream, want jetstre
 	if err != nil {
 		return fmt.Errorf("mq: 读取 stream %s: %w", want.Name, err)
 	}
-	info := s.CachedInfo()
+	return checkUpdateLimits(s.CachedInfo(), &want)
+}
+
+func checkUpdateLimits(info *jetstream.StreamInfo, want *jetstream.StreamConfig) error {
 	got := &info.Config
 	switch {
 	case got.Storage != want.Storage || got.Retention != want.Retention:
 		return fmt.Errorf("%w: stream %s 存储类型或保留策略不兼容", ErrStreamMismatch, want.Name)
+	case isConditional(want.Name) && streamDiff(want, got) != "":
+		return fmt.Errorf("%w: %s 禁止原地变更来源代或条件存储语义", ErrStreamMismatch, want.Name)
+	case got.Replicas > max(want.Replicas, 1):
+		return fmt.Errorf("%w: %s 不能原地减少副本", ErrStreamMismatch, want.Name)
+	case wouldDropSubjects(got.Subjects, want.Subjects):
+		return fmt.Errorf("%w: %s 禁止移除已有 subject", ErrStreamMismatch, want.Name)
+	}
+	return checkMessageLimits(info, want)
+}
+
+func checkMessageLimits(info *jetstream.StreamInfo, want *jetstream.StreamConfig) error {
+	got := &info.Config
+	lower := got.MaxMsgsPerSubject > want.MaxMsgsPerSubject || (got.MaxMsgsPerSubject <= 0 && info.State.Msgs > 0)
+	switch {
+	case want.MaxMsgsPerSubject > 0 && lower:
+		return fmt.Errorf("%w: %s 禁止缩小每个 subject 的条数上限", ErrStreamMismatch, want.Name)
 	case want.MaxBytes > 0 && info.State.Bytes > uint64(want.MaxBytes):
 		return fmt.Errorf("%w: stream %s 已用 %d 字节，超过目标 MaxBytes=%d",
 			ErrStreamMismatch, want.Name, info.State.Bytes, want.MaxBytes)
@@ -295,7 +321,7 @@ func VerifyStreams(ctx context.Context, js jetstream.JetStream, cfgs ...jetstrea
 // streamDiff 返回关键参数的差异描述；无差异返回空串。
 func streamDiff(want, got *jetstream.StreamConfig) string {
 	switch {
-	case !slices.Equal(want.Subjects, got.Subjects):
+	case !sameSubjects(want.Subjects, got.Subjects):
 		return fmt.Sprintf("subjects 期望 %v，实际 %v", want.Subjects, got.Subjects)
 	case want.Retention != got.Retention:
 		return fmt.Sprintf("retention 期望 %s，实际 %s", want.Retention, got.Retention)
@@ -307,6 +333,56 @@ func streamDiff(want, got *jetstream.StreamConfig) string {
 		return fmt.Sprintf("max_age 期望 %s，实际 %s", want.MaxAge, got.MaxAge)
 	case want.Duplicates != got.Duplicates:
 		return fmt.Sprintf("duplicates 期望 %s，实际 %s", want.Duplicates, got.Duplicates)
+	case max(want.MaxMsgsPerSubject, 0) != max(got.MaxMsgsPerSubject, 0) ||
+		want.DiscardNewPerSubject != got.DiscardNewPerSubject:
+		return "单 subject 上限或淘汰策略不符"
+	case want.DenyDelete != got.DenyDelete || want.DenyPurge != got.DenyPurge || want.AllowDirect != got.AllowDirect:
+		return "删除、清理或直接读取策略不符"
+	default:
+		return deliveryDiff(want, got)
+	}
+}
+
+func isConditional(name string) bool {
+	return name == StreamProcGuard || strings.HasPrefix(name, StreamProcPlan+"_")
+}
+
+func sameSubjects(a, b []string) bool {
+	if slices.Equal(a, b) {
+		return true
+	}
+	if len(a) != len(b) {
+		return false
+	}
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+}
+
+func wouldDropSubjects(current, next []string) bool {
+	if sameSubjects(current, next) {
+		return false
+	}
+	keep := make(map[string]struct{}, len(next))
+	for _, s := range next {
+		keep[s] = struct{}{}
+	}
+	for _, s := range current {
+		if _, ok := keep[s]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// deliveryDiff 同时约束技术流和业务流。以免发布确认成功而消息被改写、转发或提前淘汰。
+func deliveryDiff(want, got *jetstream.StreamConfig) string {
+	switch {
+	case got.Mirror != nil || len(got.Sources) > 0 || got.SubjectTransform != nil || got.RePublish != nil:
+		return "存在未登记的来源、路由变换或转发"
+	case got.NoAck != want.NoAck || got.Sealed || got.AllowRollup || got.AllowMsgTTL ||
+		got.AllowMsgCounter || got.AllowMsgSchedules || got.SubjectDeleteMarkerTTL > 0:
+		return "确认、淘汰或写入策略不符"
+	case max(want.MaxMsgs, 0) != max(got.MaxMsgs, 0) || max(want.MaxMsgSize, 0) != max(got.MaxMsgSize, 0):
+		return "消息数量或单条大小限制不符"
 	default:
 		return ""
 	}

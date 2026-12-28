@@ -1,0 +1,671 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Alarm API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "AlarmTemplateService",
+      "description": "AlarmTemplateService 管理产品告警模板。仅直接租户用户且数据范围为全部时可用，跨租户资源不可见。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/alarmTemplates": {
+      "get": {
+        "summary": "ListAlarmTemplates 分页查询产品告警模板。按 display_name 精确匹配或前缀筛选，支持 create_time、update_time 排序。",
+        "operationId": "AlarmTemplateService_ListAlarmTemplates",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.ListAlarmTemplatesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20，上限 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "前页令牌，绑定租户、主体、范围和过滤条件。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过条数，上限 10000。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤，支持文档所列字段的 AND 子集。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序字段与可选的 desc 后缀，默认按创建时间降序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AlarmTemplateService"
+        ]
+      },
+      "post": {
+        "summary": "CreateAlarmTemplate 创建产品告警模板，名称与完整定义必填。",
+        "operationId": "AlarmTemplateService_CreateAlarmTemplate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.AlarmTemplate"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "alarmTemplate",
+            "description": "新建的产品告警模板。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.AlarmTemplate"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID，使用 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AlarmTemplateService"
+        ]
+      }
+    },
+    "/api/v1/alarmTemplates/{alarmTemplate}": {
+      "get": {
+        "summary": "GetAlarmTemplate 查看产品告警模板。",
+        "operationId": "AlarmTemplateService_GetAlarmTemplate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.AlarmTemplate"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "alarmTemplate",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AlarmTemplateService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteAlarmTemplate 删除未被引用的产品告警模板，保留历史修订。",
+        "operationId": "AlarmTemplateService_DeleteAlarmTemplate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "alarmTemplate",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "乐观锁标记，修改时须匹配。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AlarmTemplateService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateAlarmTemplate 修改产品告警模板，必须携带 etag 与 update_mask。全量替换使用星号。",
+        "operationId": "AlarmTemplateService_UpdateAlarmTemplate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.AlarmTemplate"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "alarmTemplate",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "alarmTemplate",
+            "description": "更新的产品告警模板，name 和 etag 必填。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "displayName": {
+                  "type": "string",
+                  "title": "名称，创建时必填，最长 128 字符。"
+                },
+                "spec": {
+                  "$ref": "#/definitions/iot.alarm.v1.AlarmPolicySpec",
+                  "title": "受控判定、产品与默认参数，不得指定某台设备。"
+                },
+                "overridable": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "允许覆盖的参数字段名集合，未声明的覆盖在发布时拒绝。"
+                },
+                "revision": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "最新发布修订，零表示尚未发布。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时刻。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "变更时刻。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "乐观锁标记，修改时须匹配。"
+                }
+              },
+              "title": "更新的产品告警模板，name 和 etag 必填。",
+              "required": [
+                "displayName"
+              ]
+            }
+          },
+          {
+            "name": "updateMask",
+            "description": "受控字段路径，不能修改输出字段。",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AlarmTemplateService"
+        ]
+      }
+    },
+    "/api/v1/alarmTemplates/{alarmTemplate}:publish": {
+      "post": {
+        "summary": "PublishAlarmTemplate 发布产品模板的不可变修订，后续编辑不改变已发布版本。",
+        "operationId": "AlarmTemplateService_PublishAlarmTemplate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.AlarmTemplate"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "alarmTemplate",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.AlarmTemplateService.PublishAlarmTemplateBody"
+            }
+          }
+        ],
+        "tags": [
+          "AlarmTemplateService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.alarm.v1.AlarmAggregate": {
+      "type": "object",
+      "properties": {
+        "operation": {
+          "type": "string",
+          "title": "受限运算符。"
+        },
+        "window": {
+          "type": "string",
+          "title": "窗口长度。"
+        },
+        "expression": {
+          "type": "string",
+          "title": "五字段日历表达式。"
+        },
+        "timeZone": {
+          "type": "string",
+          "title": "IANA 时区。"
+        },
+        "tzdbVersion": {
+          "type": "string",
+          "title": "固定的时区数据库版本。"
+        },
+        "minSamples": {
+          "type": "string",
+          "format": "int64",
+          "title": "周期聚合最少有效样本数，空窗或不足此值均为未知。"
+        }
+      },
+      "title": "AlarmAggregate 按计划时刻取已结束的合格窗口。",
+      "required": [
+        "operation",
+        "window",
+        "expression",
+        "timeZone",
+        "minSamples"
+      ]
+    },
+    "iot.alarm.v1.AlarmKind": {
+      "type": "string",
+      "enum": [
+        "ALARM_KIND_UNSPECIFIED",
+        "ALARM_KIND_THRESHOLD",
+        "ALARM_KIND_EVENT",
+        "ALARM_KIND_OFFLINE_DURATION",
+        "ALARM_KIND_MISSING_POINT",
+        "ALARM_KIND_AGGREGATE",
+        "ALARM_KIND_SCENE",
+        "ALARM_KIND_PLATFORM"
+      ],
+      "default": "ALARM_KIND_UNSPECIFIED",
+      "description": "- ALARM_KIND_UNSPECIFIED: 未指定，发布时拒绝。\n - ALARM_KIND_THRESHOLD: 带迟滞的阈值。\n - ALARM_KIND_EVENT: 物模型事件。\n - ALARM_KIND_OFFLINE_DURATION: 防抖后的持续离线。\n - ALARM_KIND_MISSING_POINT: 单个测点超过上报间隔。\n - ALARM_KIND_AGGREGATE: 已完成的周期聚合窗口。\n - ALARM_KIND_SCENE: 场景直接下发信号，不创建托管判定。\n - ALARM_KIND_PLATFORM: 租户内的安全样本。",
+      "title": "AlarmKind 控制托管运行时可以使用的证据来源。"
+    },
+    "iot.alarm.v1.AlarmOverride": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "title": "显式设备 UUID。"
+        },
+        "parameters": {
+          "$ref": "#/definitions/iot.alarm.v1.AlarmParameters",
+          "title": "覆盖字段。"
+        }
+      },
+      "title": "AlarmOverride 每台设备只存差异；批量更新时缺省 parameters 表示删除。",
+      "required": [
+        "deviceId"
+      ]
+    },
+    "iot.alarm.v1.AlarmParameters": {
+      "type": "object",
+      "properties": {
+        "threshold": {
+          "type": "number",
+          "format": "double",
+          "title": "触发阈值，等于边界时成立。"
+        },
+        "clearThreshold": {
+          "type": "number",
+          "format": "double",
+          "title": "恢复阈值，等于边界时成立。"
+        },
+        "raiseAfter": {
+          "type": "string",
+          "title": "触发持续时长，缺报策略表示有效报告的最大间隔。"
+        },
+        "clearAfter": {
+          "type": "string",
+          "title": "连续恢复时长。"
+        },
+        "maxGap": {
+          "type": "string",
+          "title": "连续观测的最大间隔。"
+        },
+        "lateness": {
+          "type": "string",
+          "title": "乱序预算。"
+        },
+        "firstGrace": {
+          "type": "string",
+          "title": "首报宽限。"
+        },
+        "repeatAfter": {
+          "type": "string",
+          "title": "重复计数间隔，缺省只在异常入态触发。"
+        }
+      },
+      "title": "AlarmParameters 可按设备覆盖的参数。未给出的字段从产品策略、继而从模板继承。"
+    },
+    "iot.alarm.v1.AlarmPlatform": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "title": "来源服务，限 iam、device、pki。"
+        },
+        "kind": {
+          "type": "string",
+          "title": "样本类型。"
+        },
+        "scope": {
+          "type": "string",
+          "title": "来源范围。"
+        },
+        "subjectId": {
+          "type": "string",
+          "title": "租户或证书 UUID。策略模板不填，由实际样本给出。"
+        }
+      },
+      "title": "AlarmPlatform 只能引用已登记的平台安全来源。",
+      "required": [
+        "source",
+        "kind",
+        "scope"
+      ]
+    },
+    "iot.alarm.v1.AlarmPolicySpec": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/iot.alarm.v1.AlarmKind",
+          "title": "受控判定类别。"
+        },
+        "productId": {
+          "type": "string",
+          "title": "产品 ID。不指定设备或组时作用于本产品。"
+        },
+        "modelVersion": {
+          "type": "string",
+          "format": "int64",
+          "title": "固化的物模型版本。"
+        },
+        "deviceIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "显式设备，不能与分组并存。"
+        },
+        "groupId": {
+          "type": "string",
+          "title": "静态或动态组。"
+        },
+        "identifier": {
+          "type": "string",
+          "title": "测点标识或触发事件标识。"
+        },
+        "unit": {
+          "type": "string",
+          "title": "触发测点单位。"
+        },
+        "low": {
+          "type": "boolean",
+          "title": "低值异常。缺省为高值异常。"
+        },
+        "clearEvent": {
+          "type": "string",
+          "title": "事件型策略的退出事件。"
+        },
+        "parameters": {
+          "$ref": "#/definitions/iot.alarm.v1.AlarmParameters",
+          "title": "产品级具体判定参数。"
+        },
+        "overrides": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.alarm.v1.AlarmOverride"
+          },
+          "title": "仅覆盖已声明的设备差异。"
+        },
+        "platform": {
+          "$ref": "#/definitions/iot.alarm.v1.AlarmPlatform",
+          "title": "平台安全来源，不与设备字段并存。"
+        },
+        "dedupDimensions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.alarm.v1.DedupDimension"
+          },
+          "title": "去重维度，定义信号中各值的类型与次序。"
+        },
+        "allowedSignals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/iot.alarm.v1.SignalKind"
+          },
+          "title": "场景允许的信号。"
+        },
+        "aggregate": {
+          "$ref": "#/definitions/iot.alarm.v1.AlarmAggregate",
+          "title": "周期聚合的运算与计划。"
+        },
+        "eventParameters": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "事件参数的类型化相等条件，值使用规范十进制、布尔字面量或枚举。"
+        }
+      },
+      "title": "AlarmPolicySpec 仅包含托管判定所需的数据，不允许附加动作、脚本或通知联系人。",
+      "required": [
+        "kind"
+      ]
+    },
+    "iot.alarm.v1.AlarmTemplate": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 alarmTemplates/{alarm_template}，ID 为 UUIDv7。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "名称，创建时必填，最长 128 字符。"
+        },
+        "spec": {
+          "$ref": "#/definitions/iot.alarm.v1.AlarmPolicySpec",
+          "title": "受控判定、产品与默认参数，不得指定某台设备。"
+        },
+        "overridable": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "允许覆盖的参数字段名集合，未声明的覆盖在发布时拒绝。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "最新发布修订，零表示尚未发布。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时刻。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "变更时刻。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记，修改时须匹配。"
+        }
+      },
+      "title": "AlarmTemplate 租户内的产品告警模板。",
+      "required": [
+        "displayName"
+      ]
+    },
+    "iot.alarm.v1.AlarmTemplateService.PublishAlarmTemplateBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "待修改资源的当前版本。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID，使用 UUIDv4。"
+        }
+      },
+      "title": "PublishAlarmTemplateRequest 发布产品模板。",
+      "required": [
+        "etag"
+      ]
+    },
+    "iot.alarm.v1.DedupDimension": {
+      "type": "object",
+      "properties": {
+        "identifier": {
+          "type": "string",
+          "title": "维度标识。"
+        },
+        "type": {
+          "type": "string",
+          "title": "ENUM、BOOL 或 INT。"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "ENUM 的全部合法值。"
+        },
+        "minimum": {
+          "type": "string",
+          "format": "int64",
+          "title": "INT 的闭区间下界。"
+        },
+        "maximum": {
+          "type": "string",
+          "format": "int64",
+          "title": "INT 的闭区间上界。"
+        },
+        "constant": {
+          "type": "string",
+          "title": "有状态条件必须指定常量。事件和场景可从命中记录提取。"
+        }
+      },
+      "title": "DedupDimension 定义有界的去重字段。各维组合总数不得超过 64。",
+      "required": [
+        "identifier",
+        "type"
+      ]
+    },
+    "iot.alarm.v1.ListAlarmTemplatesResponse": {
+      "type": "object",
+      "properties": {
+        "alarmTemplates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.alarm.v1.AlarmTemplate"
+          },
+          "title": "本页产品告警模板。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，空表示结束。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "过滤后的总数。"
+        }
+      },
+      "title": "ListAlarmTemplatesResponse 产品告警模板列表。"
+    },
+    "iot.alarm.v1.SignalKind": {
+      "type": "string",
+      "enum": [
+        "SIGNAL_KIND_UNSPECIFIED",
+        "SIGNAL_KIND_RAISE",
+        "SIGNAL_KIND_CLEAR"
+      ],
+      "default": "SIGNAL_KIND_UNSPECIFIED",
+      "description": "- SIGNAL_KIND_UNSPECIFIED: 未指定。\n - SIGNAL_KIND_RAISE: 触发或累计。\n - SIGNAL_KIND_CLEAR: 解除。",
+      "title": "SignalKind 仅允许明确的异常与恢复。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

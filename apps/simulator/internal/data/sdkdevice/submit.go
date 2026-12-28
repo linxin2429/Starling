@@ -176,6 +176,9 @@ func (d *driver) rawReply(_ context.Context, b []byte) {
 // SDK 在入队前已完成编码。字典按列数复用，序号与所有列的值每次都重写。
 func (d *driver) reportProperties(ctx context.Context, m load.Message, stamp, done device.ReportOption,
 ) (*device.Receipt, error) {
+	if m.PlannedMS != 0 {
+		return d.client.ReportProperties(ctx, properties(m, 0), stamp, done)
+	}
 	pool := &d.factory.properties[m.Width]
 	cached, _ := pool.Get().(*device.Properties)
 	if cached == nil {

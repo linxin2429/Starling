@@ -10,7 +10,7 @@ podSelector:
 {{- define "starling.internal" -}}
 podSelector:
   matchLabels:
-    {{- include "starling.selector" (dict "root" .root "name" .name "role" "serve") | nindent 4 }}
+    {{- include "starling.podSelector" (dict "root" .root "name" .name "role" "serve") | nindent 4 }}
 {{- end -}}
 
 {{- define "starling.dns" -}}
@@ -49,8 +49,12 @@ podSelector:
     "processor"   (list "valkey")
     "command"     (list "pool" "postgres" "valkey")
     "scheduler"   (list "pool" "valkey")
-    "data-api"    (list "pool" "valkey" "tdengineReader")
-    "data-writer" (list "pool" "valkey" "tdengineWriter")
+    "data-api"    (list "pool" "valkey" "tdengineReader" "s3")
+    "data-writer" (list "pool" "valkey" "tdengineWriter" "s3")
+    "rule-eval"   (list "pool" "transit" "valkey")
+    "rule-sink"   (list "pool")
+    "alarm"       (list "pool" "transit" "s3")
+    "notify-api"  (list "pool" "transit")
     "push"        (list) }}
 {{- range $name := include "starling.names" . | fromJsonArray }}
 {{- $ctx := dict "root" $ "name" $name "role" $role }}
@@ -64,7 +68,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      {{- include "starling.selector" $ctx | nindent 6 }}
+      {{- include "starling.podSelector" $ctx | nindent 6 }}
   policyTypes: [Ingress, Egress]
   {{- if $access }}
   ingress: []
@@ -73,7 +77,7 @@ spec:
     - from:
         - {{ include "starling.peer" $peers.prometheus | nindent 10 | trim }}
       ports: [{port: 9090, protocol: TCP}]
-    {{- if has $name (list "apigw" "push") }}
+    {{- if or (has $name (list "apigw" "push")) (and (eq $name "rule-eval") $.Values.ingress.enabled $.Values.ingress.ruleSubscriptions) }}
     - from:
         - {{ include "starling.peer" $peers.gateway | nindent 10 | trim }}
       ports: [{port: 8080, protocol: TCP}]
@@ -98,10 +102,10 @@ spec:
     {{- include "starling.dns" $peers.dns | nindent 4 }}
     {{- $endpoints := list "postgres" }}
     {{- if not $access }}
-      {{- if hasPrefix "script-" $name }}
+      {{- if or (hasPrefix "script-" $name) (eq $name "notify-egress") }}
         {{- $endpoints = list "otel" }}
       {{- else }}
-        {{- $endpoints = concat (list "otel" "nats") (get $deps $name) }}
+        {{- $endpoints = concat (list "otel" "nats") (get $deps (include "starling.resourceKey" $name)) }}
       {{- end }}
     {{- end }}
     {{- range $endpoints }}
@@ -111,6 +115,12 @@ spec:
       ports: [{port: {{ $peer.port }}, protocol: TCP}]
     {{- end }}
     {{- if not $access }}
+    {{- range $pair := get $.Values.egress.destinations $name | default list }}
+    - to:
+        - ipBlock:
+            cidr: {{ $pair.cidr | quote }}
+      ports: [{port: {{ $pair.port }}, protocol: TCP}]
+    {{- end }}
     {{- range $dest := get $calls $name }}
     - to:
         - {{ include "starling.internal" (dict "root" $ "name" $dest) | nindent 10 | trim }}

@@ -1,0 +1,21 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "iot/data/v1/internal_service.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "InternalService",
+      "description": "InternalService 仅供 rule 服务通过绑定到签名密钥的服务主体调用。\n调用者从已验证的规则绑定、持久授权或核销事实确定租户，不转发用户令牌。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {},
+  "definitions": {}
+}

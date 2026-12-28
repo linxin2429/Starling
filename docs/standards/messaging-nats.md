@@ -653,6 +653,7 @@ processor: {
 | `iot_mq_replayed_messages_total` | counter | `consumer` | 首次投递的、带 `Iot-Replay` 头的消息数；启动时预置 0。按 consumer 与 `iot_data_dlq_replay_published_total` 比较（各脚本池的 `processor-script-{pool}` 合并为 `processor-script`），超出时触发 `IotDataReplayUnaccounted` |
 | `iot_mq_consumer_ensure_errors_total` | counter | `consumer` | durable 确保（查询 stream 或 durable、缺口回调、创建或更新）失败次数，失败后退避重试 |
 | `iot_mq_consumer_paused` | gauge | `consumer` | 消费者因熔断经 `Consumer.Pause()` 暂停拉取（1 为暂停，作用于该 consumer 的全部 stream；P2 数据面共享契约 §16.1） |
+| `iot_mq_consumer_stream_paused` | gauge | `stream, consumer` | 按物理流区分同名消费者的拉取暂停状态。启动时为 0，暂停为 1，恢复为 0。沿用原 durable 汇总指标 |
 | `iot_mq_publish_duration_seconds` | histogram | `stream` | 发布到收到 PubAck 的耗时 |
 | `iot_mq_publish_errors_total` | counter | `stream`、`kind` | 发布失败次数 |
 | `iot_mq_outbox_pending_records` | gauge | `svc` | 未发布的 outbox 记录数（不含被隔离的记录） |

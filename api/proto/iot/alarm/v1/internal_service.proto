@@ -1,0 +1,331 @@
+syntax = "proto3";
+
+package iot.alarm.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/alarm/v1/types.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/event/v1/domain_event.proto";
+
+// InternalService 只接受 rule 和 notify 的服务身份，并按方法校验签发者。
+service InternalService {
+  // ApplySignal rule 提交一条已持久化的信号，按动作 ID、业务序号和请求 ID 分别去重。只接收来自 rule 的原始意图，最大 16 KiB，返还 BUFFERED 时由 GetSignalResult 核对。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部服务仅对签名调用者开放，无北向 HTTP 路径。 --)
+  rpc ApplySignal(ApplySignalRequest) returns (ApplySignalResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "alarm:signal:apply"
+      audit: true
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // GetSignalResult rule 查询原动作已提交的处置结果，未接管时返回未找到。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0131::method-signature=disabled
+  //     api-linter: core::0131::response-message-name=disabled
+  //     aip.dev/not-precedent: 签名服务按原始动作或修订核对处置，无北向资源映射。 --)
+  rpc GetSignalResult(GetSignalResultRequest) returns (GetSignalResultResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "alarm:signal:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ListInstanceChanges rule 读取同租户的原始事件。首次 through_seq 为零时固定当前末号，按连续序号升序，不能跨越保留下界。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部服务仅对签名调用者开放，无北向 HTTP 路径。 --)
+  rpc ListInstanceChanges(ListInstanceChangesRequest) returns (ListInstanceChangesResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "alarm:instanceChange:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // GetSignalTarget rule 查询当前可被场景引用的信号目标及其去重字段，未激活和非 SCENE 一律拒绝。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0131::method-signature=disabled
+  //     api-linter: core::0131::response-message-name=disabled
+  //     aip.dev/not-precedent: 签名服务按原始动作或修订核对处置，无北向资源映射。 --)
+  rpc GetSignalTarget(GetSignalTargetRequest) returns (GetSignalTargetResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "alarm:signalTarget:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ResolveOnCall notify 按原发生时刻和当时的生效修订解析值班用户。空集合表示确实缺岗。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部服务仅对签名调用者开放，无北向 HTTP 路径。 --)
+  rpc ResolveOnCall(ResolveOnCallRequest) returns (ResolveOnCallResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "alarm:onCallGroup:resolve"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // CheckNotificationAuthorization notify 在派发前核实原始请求与所有成员。授权最长 5 秒，实际发送还受 1 秒强复核上限约束。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部服务仅对签名调用者开放，无北向 HTTP 路径。 --)
+  rpc CheckNotificationAuthorization(CheckNotificationAuthorizationRequest) returns (CheckNotificationAuthorizationResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "alarm:notification:check"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+}
+
+// ApplySignalRequest rule 提交一条已持久化的信号，按动作 ID、业务序号和请求 ID 分别去重的请求。
+message ApplySignalRequest {
+  // 目标租户，仅作为 RLS 作用域。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4
+  ];
+  // 待接管的信号，内含证据上限 4 KiB。
+  AlarmSignal signal = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// ApplySignalResponse 返回rule 提交一条已持久化的信号，按动作 ID、业务序号和请求 ID 分别去重的结果。
+message ApplySignalResponse {
+  // 当前接管结论。
+  SignalOutcome outcome = 1;
+  // 关联实例 ID，尚无实例时为空。
+  string alarm_id = 2;
+  // 处置原因码。
+  string reason = 3;
+  // 已完成的连续号上界。
+  int64 current_seq = 4;
+  // 实例控制修订。
+  int64 revision = 5;
+  // 是否需要人工复核。
+  bool review_required = 6;
+}
+
+// GetSignalResultRequest rule 查询原动作已提交的处置结果，未接管时返回未找到的请求。
+// (-- api-linter: core::0131::request-name-required=disabled
+//     api-linter: core::0131::request-required-fields=disabled
+//     api-linter: core::0131::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 内部复合键使用独立的租户及动作或策略标识，不引用北向资源名。 --)
+message GetSignalResultRequest {
+  // 目标租户，仅作为 RLS 作用域。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原始动作 ID。
+  string action_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+}
+
+// GetSignalResultResponse 返回rule 查询原动作已提交的处置结果，未接管时返回未找到的结果。
+message GetSignalResultResponse {
+  // 当前接管结论。
+  SignalOutcome outcome = 1;
+  // 关联实例 ID，尚无实例时为空。
+  string alarm_id = 2;
+  // 处置原因码。
+  string reason = 3;
+  // 已完成的连续号上界。
+  int64 current_seq = 4;
+  // 实例控制修订。
+  int64 revision = 5;
+  // 是否需要人工复核。
+  bool review_required = 6;
+}
+
+// ListInstanceChangesRequest rule 读取同租户的原始事件的请求。
+// (-- api-linter: core::0132::request-parent-required=disabled
+//     api-linter: core::0132::request-required-fields=disabled
+//     api-linter: core::0132::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 按服务身份和租户顺序号范围核对事件，无北向父资源。 --)
+message ListInstanceChangesRequest {
+  // 目标租户，仅作为 RLS 作用域。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 独占下界。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 独占起点沿用跨服务共享契约的连续号名称。 --)
+  int64 after_seq = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 包含的上界，首次为零时由服务端选取。
+  int64 through_seq = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 每页条数，零值默认 100。
+  int32 page_size = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 256
+    }
+  ];
+  // 前一页返回的令牌。
+  string page_token = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 4096
+    }
+  ];
+}
+
+// ListInstanceChangesResponse 返回rule 读取同租户的原始事件的结果。
+// (-- api-linter: core::0132::response-unknown-fields=disabled
+//     aip.dev/not-precedent: 必须附加连续号边界才能检测保留缺口。 --)
+message ListInstanceChangesResponse {
+  // 不超过 1 MiB 的原始变化事件。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 补读同一原始事件，避免二次编码引入歧义。 --)
+  repeated iot.event.v1.DomainEvent changes = 1;
+  // 最早可读号。
+  int64 earliest_seq = 2;
+  // 当前末号。
+  int64 last_seq = 3;
+  // 固定上界。
+  int64 through_seq = 4;
+  // 下一页令牌，空表示结束。
+  string next_page_token = 5;
+}
+
+// GetSignalTargetRequest rule 查询当前可被场景引用的信号目标及其去重字段，未激活和非 SCENE 一律拒绝的请求。
+// (-- api-linter: core::0131::request-name-required=disabled
+//     api-linter: core::0131::request-required-fields=disabled
+//     api-linter: core::0131::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 内部复合键使用独立的租户及动作或策略标识，不引用北向资源名。 --)
+message GetSignalTargetRequest {
+  // 目标租户，仅作为 RLS 作用域。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 策略 UUID。
+  string policy_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 策略修订。
+  int64 revision = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+}
+
+// GetSignalTargetResponse 返回rule 查询当前可被场景引用的信号目标及其去重字段，未激活和非 SCENE 一律拒绝的结果。
+message GetSignalTargetResponse {
+  // 产品 UUID。
+  string product_id = 1;
+  // 固定设备集合。
+  repeated string device_ids = 2;
+  // 可发送的信号。
+  repeated SignalKind allowed_signals = 3;
+  // 去重维度。
+  repeated DedupDimension dedup_dimensions = 4;
+}
+
+// ResolveOnCallRequest notify 按原发生时刻和当时的生效修订解析值班用户的请求。
+message ResolveOnCallRequest {
+  // 目标租户，仅作为 RLS 作用域。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 值班组 ID。
+  string on_call_group_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 通知的原始发生时刻。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 使用共享排班协议定义的原始发生时刻。 --)
+  google.protobuf.Timestamp at = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// ResolveOnCallResponse 返回notify 按原发生时刻和当时的生效修订解析值班用户的结果。
+message ResolveOnCallResponse {
+  // 最多 500 个去重并排序的用户 UUID。
+  repeated string user_ids = 1;
+  // 当时生效的排班修订。
+  int64 schedule_revision = 2;
+}
+
+// CheckNotificationAuthorizationRequest notify 在派发前核实原始请求与所有成员的请求。
+message CheckNotificationAuthorizationRequest {
+  // 目标租户，仅作为 RLS 作用域。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 通知 ID。
+  string notification_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原始动作 ID。
+  string action_id = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 通知路由 ID。
+  string route_id = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 路由版本。
+  int64 route_revision = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 按 notify-request-v1 规范计算的 SHA-256。
+  bytes request_digest = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32
+  ];
+}
+
+// CheckNotificationAuthorizationResponse 返回notify 在派发前核实原始请求与所有成员的结果。
+message CheckNotificationAuthorizationResponse {
+  // 允许按原意图派发。
+  bool authorized = 1;
+  // 本次判定失效时间。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 沿用派发授权协议的通用截止字段。 --)
+  google.protobuf.Timestamp valid_until = 2;
+  // 仅获准时返回，按原始处置阶段固定为 TRIGGER、ESCALATE 或 RECOVERY。
+  string event_type = 3;
+  // 仅获准时返回，归并范围使用原始告警策略 UUID。
+  string merge_scope = 4;
+  // 该请求已经参加告警风暴处理，禁止下游再次合并。
+  bool storm = 5;
+  // 发布事务持久化的原始通知 mid，仅授权核实成功时可见。
+  string original_mid = 6;
+}

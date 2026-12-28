@@ -20,16 +20,19 @@ require (
 	github.com/linxin2429/Starling/pkg v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/protocol v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/sdk/device-go v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/services/alarm v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/apigw v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/command v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/connector v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/data v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/device v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/iam v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/services/notify v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/pki v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/processor v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/product v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/push v0.0.0-00010101000000-000000000000
+	github.com/linxin2429/Starling/services/rule v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/scheduler v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/services/script v0.0.0-00010101000000-000000000000
 	github.com/moby/moby/api v1.56.1
@@ -49,6 +52,7 @@ require (
 	github.com/testcontainers/testcontainers-go/modules/nats v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/valkey v0.45.0
+	go.etcd.io/bbolt v1.5.1
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
@@ -56,6 +60,7 @@ require (
 	golang.org/x/sync v0.25.0
 	golang.org/x/text v0.44.0
 	golang.org/x/time v0.16.0
+	google.golang.org/genproto/googleapis/api v0.0.0-20261104224025-d1e00e9f33ab
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
 )
@@ -66,6 +71,7 @@ require (
 	cel.dev/cel-go v0.32.0 // indirect
 	cel.dev/expr v0.25.3 // indirect
 	dario.cat/mergo v1.0.2 // indirect
+	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20261006220739-8c912ac31dd4 // indirect
 	github.com/Microsoft/go-winio v0.6.3 // indirect
 	github.com/antithesishq/antithesis-sdk-go v0.8.0-default-no-op // indirect
@@ -95,11 +101,13 @@ require (
 	github.com/docker/go-units v0.5.0 // indirect
 	github.com/dsnet/golib/memfile v1.0.0 // indirect
 	github.com/ebitengine/purego v0.10.1 // indirect
+	github.com/expr-lang/expr v1.18.2 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/fsnotify/fsnotify v1.9.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect
+	github.com/go-sql-driver/mysql v1.10.1 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/gobwas/httphead v0.1.0 // indirect
 	github.com/gobwas/ws v1.5.0 // indirect
@@ -157,10 +165,11 @@ require (
 	github.com/sirupsen/logrus v1.10.2 // indirect
 	github.com/sony/gobreaker/v2 v2.4.0 // indirect
 	github.com/spf13/cobra v1.10.2 // indirect
-	github.com/spf13/pflag v1.0.9 // indirect
+	github.com/spf13/pflag v1.0.10 // indirect
 	github.com/swaggest/swgui v1.8.9 // indirect
 	github.com/tklauser/go-sysconf v0.4.0 // indirect
 	github.com/tklauser/numcpus v0.12.0 // indirect
+	github.com/twmb/franz-go/pkg/kmsg v1.15.3 // indirect
 	github.com/vearutop/statigz v1.4.0 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
 	github.com/yuin/gopher-lua v1.1.1 // indirect
@@ -180,7 +189,6 @@ require (
 	golang.org/x/image v0.47.0 // indirect
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
-	google.golang.org/genproto/googleapis/api v0.0.0-20261104224025-d1e00e9f33ab // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261104224025-d1e00e9f33ab // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	gorm.io/driver/postgres v1.6.3 // indirect
@@ -193,16 +201,19 @@ replace (
 	github.com/linxin2429/Starling/pkg => ../pkg
 	github.com/linxin2429/Starling/protocol => ../protocol
 	github.com/linxin2429/Starling/sdk/device-go => ../sdk/device-go
+	github.com/linxin2429/Starling/services/alarm => ../services/alarm
 	github.com/linxin2429/Starling/services/apigw => ../services/apigw
 	github.com/linxin2429/Starling/services/command => ../services/command
 	github.com/linxin2429/Starling/services/connector => ../services/connector
 	github.com/linxin2429/Starling/services/data => ../services/data
 	github.com/linxin2429/Starling/services/device => ../services/device
 	github.com/linxin2429/Starling/services/iam => ../services/iam
+	github.com/linxin2429/Starling/services/notify => ../services/notify
 	github.com/linxin2429/Starling/services/pki => ../services/pki
 	github.com/linxin2429/Starling/services/processor => ../services/processor
 	github.com/linxin2429/Starling/services/product => ../services/product
 	github.com/linxin2429/Starling/services/push => ../services/push
+	github.com/linxin2429/Starling/services/rule => ../services/rule
 	github.com/linxin2429/Starling/services/scheduler => ../services/scheduler
 	github.com/linxin2429/Starling/services/script => ../services/script
 	github.com/mochi-mqtt/server/v2 => ../third_party/mochi-mqtt

@@ -85,6 +85,12 @@ oss:
 # 内部接口按 internal.callers 逐方法放行，设备认证上下文只授予 connector
 principal_token:
   keys:
+    ruledev1:
+      service: rule
+      principal_types: [service]
+    alarmdev1:
+      service: alarm
+      principal_types: [service]
     apigwdev1:
       service: apigw
       principal_types: [user, app, service]

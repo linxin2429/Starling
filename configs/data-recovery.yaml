@@ -1,0 +1,18 @@
+# data ingest-recovery inspect / apply 的独立配置。只供获批的一次性离线作业。
+# 本地口令以 IOT_DATA_MIGRATE__PASSWORD_FILE 和 IOT_DATA_RECOVERY__NATS__PASSWORD_FILE 注入。
+# 生产使用经过审批的连接参数和短期凭据，参见 docs/design/p3-ingest-recovery.md。
+app:
+  env: dev
+migrate:
+  dsn: postgres://data_migrator@postgres:5432/iot_data?sslmode=disable
+recovery:
+  # 在受控副本登记至少两名审批人，键为 UUIDv7，值为独立 Ed25519 原始公钥的标准 Base64。
+  # 空表默认拒绝。物模型恢复所需的附加授权按恢复方案单独提供。
+  approvers: {}
+  baseline_path: /var/lib/starling/ingest/baseline.json
+  script_pools: [p0, p1]
+  replicas: 1
+  nats:
+    servers: ["nats://nats:4222"]
+    user: ingest-recovery
+    partitions: 8

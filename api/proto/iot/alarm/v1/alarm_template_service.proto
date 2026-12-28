@@ -1,0 +1,298 @@
+syntax = "proto3";
+
+package iot.alarm.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/alarm/v1/types.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Alarm API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// AlarmTemplateService 管理产品告警模板。仅直接租户用户且数据范围为全部时可用，跨租户资源不可见。
+service AlarmTemplateService {
+  // GetAlarmTemplate 查看产品告警模板。
+  rpc GetAlarmTemplate(GetAlarmTemplateRequest) returns (AlarmTemplate) {
+    option (google.api.http) = {get: "/api/v1/{name=alarmTemplates/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmTemplate:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListAlarmTemplates 分页查询产品告警模板。按 display_name 精确匹配或前缀筛选，支持 create_time、update_time 排序。
+  rpc ListAlarmTemplates(ListAlarmTemplatesRequest) returns (ListAlarmTemplatesResponse) {
+    option (google.api.http) = {get: "/api/v1/alarmTemplates"};
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmTemplate:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // CreateAlarmTemplate 创建产品告警模板，名称与完整定义必填。
+  rpc CreateAlarmTemplate(CreateAlarmTemplateRequest) returns (AlarmTemplate) {
+    option (google.api.http) = {
+      post: "/api/v1/alarmTemplates"
+      body: "alarm_template"
+    };
+    option (google.api.method_signature) = "alarm_template";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmTemplate:create"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateAlarmTemplate 修改产品告警模板，必须携带 etag 与 update_mask。全量替换使用星号。
+  rpc UpdateAlarmTemplate(UpdateAlarmTemplateRequest) returns (AlarmTemplate) {
+    option (google.api.http) = {
+      patch: "/api/v1/{alarm_template.name=alarmTemplates/*}"
+      body: "alarm_template"
+    };
+    option (google.api.method_signature) = "alarm_template,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmTemplate:update"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DeleteAlarmTemplate 删除未被引用的产品告警模板，保留历史修订。
+  rpc DeleteAlarmTemplate(DeleteAlarmTemplateRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=alarmTemplates/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmTemplate:delete"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // PublishAlarmTemplate 发布产品模板的不可变修订，后续编辑不改变已发布版本。
+  rpc PublishAlarmTemplate(PublishAlarmTemplateRequest) returns (AlarmTemplate) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=alarmTemplates/*}:publish"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmTemplate:publish"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// AlarmTemplate 租户内的产品告警模板。
+message AlarmTemplate {
+  option (google.api.resource) = {
+    type: "alarm.iot/AlarmTemplate"
+    pattern: "alarmTemplates/{alarm_template}"
+    singular: "alarmTemplate"
+    plural: "alarmTemplates"
+  };
+  // 资源名，格式 alarmTemplates/{alarm_template}，ID 为 UUIDv7。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 名称，创建时必填，最长 128 字符。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 受控判定、产品与默认参数，不得指定某台设备。
+  AlarmPolicySpec spec = 3 [(google.api.field_behavior) = OPTIONAL];
+  // 允许覆盖的参数字段名集合，未声明的覆盖在发布时拒绝。
+  repeated string overridable = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 8
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_len: 64
+        }
+      }
+    }
+  ];
+  // 最新发布修订，零表示尚未发布。
+  int64 revision = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时刻。
+  google.protobuf.Timestamp create_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 变更时刻。
+  google.protobuf.Timestamp update_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观锁标记，修改时须匹配。
+  string etag = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// GetAlarmTemplateRequest 查看产品告警模板的请求。
+message GetAlarmTemplateRequest {
+  // 资源名，格式 alarmTemplates/{alarm_template}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmTemplates/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmTemplate"
+  ];
+}
+
+// ListAlarmTemplatesRequest 分页查询产品告警模板的请求。
+message ListAlarmTemplatesRequest {
+  // 每页条数，默认 20，上限 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 前页令牌，绑定租户、主体、范围和过滤条件。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 4096
+    }
+  ];
+  // 跳过条数，上限 10000。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤，支持文档所列字段的 AND 子集。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 排序字段与可选的 desc 后缀，默认按创建时间降序。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 128
+    }
+  ];
+}
+
+// ListAlarmTemplatesResponse 产品告警模板列表。
+message ListAlarmTemplatesResponse {
+  // 本页产品告警模板。
+  repeated AlarmTemplate alarm_templates = 1;
+  // 下一页令牌，空表示结束。
+  string next_page_token = 2;
+  // 过滤后的总数。
+  int32 total_size = 3;
+}
+
+// CreateAlarmTemplateRequest 创建产品告警模板，名称与完整定义必填的请求。
+message CreateAlarmTemplateRequest {
+  // 新建的产品告警模板。
+  AlarmTemplate alarm_template = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// UpdateAlarmTemplateRequest 修改产品告警模板，必须携带 etag 与 update_mask的请求。
+message UpdateAlarmTemplateRequest {
+  // 更新的产品告警模板，name 和 etag 必填。
+  AlarmTemplate alarm_template = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 受控字段路径，不能修改输出字段。
+  // (-- api-linter: core::0134::update-mask-optional-behavior=disabled
+  //     aip.dev/not-precedent: 告警配置包含实际设备动作和通知对象，按安全约定要求显式声明更新范围。 --)
+  google.protobuf.FieldMask update_mask = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// DeleteAlarmTemplateRequest 删除未被引用的产品告警模板，保留历史修订的请求。
+message DeleteAlarmTemplateRequest {
+  // 资源名，格式 alarmTemplates/{alarm_template}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmTemplates/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmTemplate"
+  ];
+  // 乐观锁标记，修改时须匹配。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// PublishAlarmTemplateRequest 发布产品模板。
+message PublishAlarmTemplateRequest {
+  // 资源名，格式 alarmTemplates/{alarm_template}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmTemplates/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmTemplate"
+  ];
+  // 待修改资源的当前版本。
+  string etag = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}

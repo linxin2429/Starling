@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -39,6 +40,21 @@ type StepContext interface {
 	Finish(to State, err error) error
 }
 
+// AdvanceAt 推进检查点并限定下一步的最早投递时刻，用于等待业务条件而不占用消费者、消耗重投次数。
+// 零时刻与 StepContext.Advance 相同。自定义 StepContext 若不提供延迟推进能力，拒绝提前发送。
+func AdvanceAt(sc StepContext, checkpoint, result json.RawMessage, progressPercent int, at time.Time) error {
+	if at.IsZero() {
+		return sc.Advance(checkpoint, result, progressPercent)
+	}
+	delayed, ok := sc.(interface {
+		AdvanceAt(json.RawMessage, json.RawMessage, int, time.Time) error
+	})
+	if !ok {
+		return fmt.Errorf("%w: 当前步骤不支持延迟推进", ErrInvalidTask)
+	}
+	return delayed.AdvanceAt(checkpoint, result, progressPercent, at)
+}
+
 // outcomeKind 是步骤结果的种类。
 type outcomeKind int
 
@@ -57,6 +73,7 @@ type stepContext struct {
 	checkpoint json.RawMessage
 	result     json.RawMessage
 	progress   int
+	notBefore  time.Time
 	to         State
 	err        error
 }
@@ -95,6 +112,15 @@ func (c *stepContext) Advance(checkpoint, result json.RawMessage, progressPercen
 		return err
 	}
 	c.checkpoint, c.result, c.progress = checkpoint, result, progressPercent
+	return nil
+}
+
+func (c *stepContext) AdvanceAt(checkpoint, result json.RawMessage, progressPercent int, at time.Time) error {
+	if err := c.Advance(checkpoint, result, progressPercent); err != nil {
+		return err
+	}
+	// PostgreSQL 时间精度为微秒，向上取整保证不会提前投递。
+	c.notBefore = at.UTC().Add(time.Microsecond - time.Nanosecond).Truncate(time.Microsecond)
 	return nil
 }
 

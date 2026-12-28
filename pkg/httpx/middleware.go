@@ -1,11 +1,13 @@
 package httpx
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"runtime/debug"
 	"slices"
@@ -251,6 +253,13 @@ type metricsOptions struct {
 	// durationRoute 非空时为耗时 histogram 的 route 固定取值（WithDurationRouteWildcard）
 	durationRoute string
 	skipDuration  []string
+	requestGroups map[string]string
+}
+
+// WithRequestRouteGroups 仅将 iot_http_requests_total 的指定路由模板归入固定标签（OBS-12）。
+// 键和值须来自启动时的路由登记。未指定的模板、耗时采样、日志与追踪均维持原行为。
+func WithRequestRouteGroups(groups map[string]string) MetricsOption {
+	return func(o *metricsOptions) { o.requestGroups = maps.Clone(groups) }
 }
 
 // RouteWildcard 是 WithDurationRouteWildcard 时耗时 histogram 的 route 取值。
@@ -259,13 +268,13 @@ const RouteWildcard = "*"
 // WithDurationRouteWildcard 使 iot_http_request_duration_seconds 不按路由区分：route 标签保留、取值固定为
 // RouteWildcard（"*"），序列数只随 method 增长。用于承载大量路由的入口（apigw，G-N-6 方案 b），按 RPC 的延迟由
 // 后端的 grpc_server_handling_seconds 提供。标签名集合与帮助文本不变，因此与按路由取值的入口共用一个 Registry
-// （allinone）时仍能同时注册；iot_http_requests_total 的 route 照常取路由模板。
+// （allinone）时仍能同时注册。请求计数的分组由 WithRequestRouteGroups 独立控制。
 func WithDurationRouteWildcard() MetricsOption {
 	return func(o *metricsOptions) { o.durationRoute = RouteWildcard }
 }
 
 // WithDurationSkipRoutes 跳过指定路由模板的耗时直方图采样。用于耗时由外部设备决定的路由，
-// iot_http_requests_total 仍按真实路由计数。先按完整模板匹配，再应用 WithDurationRouteWildcard。
+// iot_http_requests_total 仍计数。先按完整模板匹配，再应用 WithDurationRouteWildcard。
 func WithDurationSkipRoutes(routes ...string) MetricsOption {
 	return func(o *metricsOptions) { o.skipDuration = slices.Clone(routes) }
 }
@@ -341,7 +350,8 @@ func Metrics(reg prometheus.Registerer, server string, opts ...MetricsOption) (M
 			rec := &statusRecorder{ResponseWriter: w}
 			next.ServeHTTP(rec, r)
 			route, method := routeOf(r), methodLabel(r.Method)
-			metrics.AddCtx(ctx, requests.WithLabelValues(method, route, strconv.Itoa(rec.code())), 1)
+			group := cmp.Or(o.requestGroups[route], route)
+			metrics.AddCtx(ctx, requests.WithLabelValues(method, group, strconv.Itoa(rec.code())), 1)
 			if slices.Contains(o.skipDuration, route) {
 				return
 			}

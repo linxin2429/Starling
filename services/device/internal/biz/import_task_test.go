@@ -213,7 +213,8 @@ func newTaskEnv(t *testing.T) *taskEnv {
 	tx := directTx{mu: &sync.Mutex{}, calls: &e.txCalls}
 	rules := biz.NewDeviceUsecase(biz.DeviceDeps{Products: e.products, Scope: e.scope, Metrics: e.metrics})
 	e.deps = biz.TaskDeps{
-		Tx: tx, Tasks: e.store, Usage: e.usage, DeviceUsage: e.devUsage, Rows: e.rows, Savepoints: e.sp,
+		Journal: &scopeRecorder{},
+		Tx:      tx, Tasks: e.store, Usage: e.usage, DeviceUsage: e.devUsage, Rows: e.rows, Savepoints: e.sp,
 		Objects: e.objects, Exports: e.exports, FilterRefs: e.refs, Devices: e.devices, ProductStates: e.states,
 		Secrets: e.secrets, Events: e.events, Auditor: e.auditor, Scope: e.scope, Clock: e.clock, IDs: &seqIDs{},
 		BatchLimiter: e.batch, Metrics: e.metrics, Rules: rules,

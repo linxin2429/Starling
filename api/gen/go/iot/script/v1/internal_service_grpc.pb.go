@@ -19,10 +19,12 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	InternalService_DecodeRaw_FullMethodName        = "/iot.script.v1.InternalService/DecodeRaw"
-	InternalService_EncodeRaw_FullMethodName        = "/iot.script.v1.InternalService/EncodeRaw"
-	InternalService_TransformPayload_FullMethodName = "/iot.script.v1.InternalService/TransformPayload"
-	InternalService_RunDraftScript_FullMethodName   = "/iot.script.v1.InternalService/RunDraftScript"
+	InternalService_DecodeRaw_FullMethodName          = "/iot.script.v1.InternalService/DecodeRaw"
+	InternalService_EncodeRaw_FullMethodName          = "/iot.script.v1.InternalService/EncodeRaw"
+	InternalService_TransformPayload_FullMethodName   = "/iot.script.v1.InternalService/TransformPayload"
+	InternalService_RunDraftScript_FullMethodName     = "/iot.script.v1.InternalService/RunDraftScript"
+	InternalService_BatchTransformRule_FullMethodName = "/iot.script.v1.InternalService/BatchTransformRule"
+	InternalService_RunDraftRuleScript_FullMethodName = "/iot.script.v1.InternalService/RunDraftRuleScript"
 )
 
 // InternalServiceClient is the client API for InternalService service.
@@ -31,11 +33,11 @@ const (
 //
 // InternalService 是 script-runner（服务模块 services/script）执行租户解析脚本的接口，只供平台内部服务调用（internal: true，
 // 仅 PRINCIPAL_TYPE_SERVICE），不声明 HTTP 映射，apigw 不得注册或转发。调用方以自己的服务身份调用（服务令牌，kid 与服务名绑定，
-// ADR-0027）；script 的 principal_token.keys 登记 processor、command、product 的 kid，并按调用方白名单（internal.callers：
+// ADR-0027）；产品池登记 processor、command、product，规则池仅登记 rule，按调用方白名单（internal.callers：
 // 服务名 → 允许的权限码）逐方法放行，不在白名单内返回 PERMISSION_DENIED。
 // 脚本只在本服务执行（SEC-03）：goja 沙箱在受限的执行子进程中运行（ADR-0042），单次执行 50 ms 后以 Interrupt 中断，原生函数或
 // 编译不返回时在 100 ms 终止子进程；输出不超过 256 KiB，不提供文件、网络、进程与定时器能力。一批输入只能属于同一租户、同一
-// 产品、同一脚本版本（ADR-0012；脚本按产品存储与编号版本）。已发布脚本的源码按（tenant_id, product_id, version）经
+// 产品、同一脚本版本（规则池则是同一发布版本和节点）。产品脚本的源码按（tenant_id, product_id, version）经
 // product.ResolveProductScript 回源并缓存在服务进程，编译结果缓存在执行子进程；版本不可变，缓存不需要失效通知。
 // 隔离：按「租户 × 产品 × 脚本版本」熔断，按租户限制每个副本的并发执行数；部署按租户哈希分为若干池，调用方经
 // pkg/scriptclient 按 fnv1a32(tenant_id) % 共享池数与专属表路由到池，并按 16 条与输入合计 3.5 MiB 切批（ADR-0012 约定 4）。内存超限只使
@@ -83,6 +85,17 @@ type InternalServiceClient interface {
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	RunDraftScript(ctx context.Context, in *RunDraftScriptRequest, opts ...grpc.CallOption) (*RunDraftScriptResponse, error)
+	// BatchTransformRule 在规则专池执行 transform(input)，仅允许 rule 调用，单次超时 2 秒。
+	// 同一不可变节点的输入合计不超过 3.5 MiB。数据必须是 JSON 对象，输出为单个 JSON 对象或数组。引用和源码摘要不符则拒绝。
+	// 可选 request_id 用于关联纯计算，首份可交付结果由规则服务以动作代次持久化。平台过载按租户退避，不使用产品池重试。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅内部调用，不提供北向路由。 --)
+	BatchTransformRule(ctx context.Context, in *BatchTransformRuleRequest, opts ...grpc.CallOption) (*BatchTransformRuleResponse, error)
+	// RunDraftRuleScript 仅允许 rule 在规则专池以单条样例执行未发布的 transform(input)。不回源、不缓存，超时 5 秒。
+	// 编译错误以 STATUS_COMPILE_ERROR 返回，禁止透传源码、输入和脚本异常文本。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅内部调用，不提供北向路由。 --)
+	RunDraftRuleScript(ctx context.Context, in *RunDraftRuleScriptRequest, opts ...grpc.CallOption) (*RunDraftRuleScriptResponse, error)
 }
 
 type internalServiceClient struct {
@@ -133,17 +146,37 @@ func (c *internalServiceClient) RunDraftScript(ctx context.Context, in *RunDraft
 	return out, nil
 }
 
+func (c *internalServiceClient) BatchTransformRule(ctx context.Context, in *BatchTransformRuleRequest, opts ...grpc.CallOption) (*BatchTransformRuleResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BatchTransformRuleResponse)
+	err := c.cc.Invoke(ctx, InternalService_BatchTransformRule_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) RunDraftRuleScript(ctx context.Context, in *RunDraftRuleScriptRequest, opts ...grpc.CallOption) (*RunDraftRuleScriptResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RunDraftRuleScriptResponse)
+	err := c.cc.Invoke(ctx, InternalService_RunDraftRuleScript_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // InternalServiceServer is the server API for InternalService service.
 // All implementations must embed UnimplementedInternalServiceServer
 // for forward compatibility.
 //
 // InternalService 是 script-runner（服务模块 services/script）执行租户解析脚本的接口，只供平台内部服务调用（internal: true，
 // 仅 PRINCIPAL_TYPE_SERVICE），不声明 HTTP 映射，apigw 不得注册或转发。调用方以自己的服务身份调用（服务令牌，kid 与服务名绑定，
-// ADR-0027）；script 的 principal_token.keys 登记 processor、command、product 的 kid，并按调用方白名单（internal.callers：
+// ADR-0027）；产品池登记 processor、command、product，规则池仅登记 rule，按调用方白名单（internal.callers：
 // 服务名 → 允许的权限码）逐方法放行，不在白名单内返回 PERMISSION_DENIED。
 // 脚本只在本服务执行（SEC-03）：goja 沙箱在受限的执行子进程中运行（ADR-0042），单次执行 50 ms 后以 Interrupt 中断，原生函数或
 // 编译不返回时在 100 ms 终止子进程；输出不超过 256 KiB，不提供文件、网络、进程与定时器能力。一批输入只能属于同一租户、同一
-// 产品、同一脚本版本（ADR-0012；脚本按产品存储与编号版本）。已发布脚本的源码按（tenant_id, product_id, version）经
+// 产品、同一脚本版本（规则池则是同一发布版本和节点）。产品脚本的源码按（tenant_id, product_id, version）经
 // product.ResolveProductScript 回源并缓存在服务进程，编译结果缓存在执行子进程；版本不可变，缓存不需要失效通知。
 // 隔离：按「租户 × 产品 × 脚本版本」熔断，按租户限制每个副本的并发执行数；部署按租户哈希分为若干池，调用方经
 // pkg/scriptclient 按 fnv1a32(tenant_id) % 共享池数与专属表路由到池，并按 16 条与输入合计 3.5 MiB 切批（ADR-0012 约定 4）。内存超限只使
@@ -191,6 +224,17 @@ type InternalServiceServer interface {
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	RunDraftScript(context.Context, *RunDraftScriptRequest) (*RunDraftScriptResponse, error)
+	// BatchTransformRule 在规则专池执行 transform(input)，仅允许 rule 调用，单次超时 2 秒。
+	// 同一不可变节点的输入合计不超过 3.5 MiB。数据必须是 JSON 对象，输出为单个 JSON 对象或数组。引用和源码摘要不符则拒绝。
+	// 可选 request_id 用于关联纯计算，首份可交付结果由规则服务以动作代次持久化。平台过载按租户退避，不使用产品池重试。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅内部调用，不提供北向路由。 --)
+	BatchTransformRule(context.Context, *BatchTransformRuleRequest) (*BatchTransformRuleResponse, error)
+	// RunDraftRuleScript 仅允许 rule 在规则专池以单条样例执行未发布的 transform(input)。不回源、不缓存，超时 5 秒。
+	// 编译错误以 STATUS_COMPILE_ERROR 返回，禁止透传源码、输入和脚本异常文本。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅内部调用，不提供北向路由。 --)
+	RunDraftRuleScript(context.Context, *RunDraftRuleScriptRequest) (*RunDraftRuleScriptResponse, error)
 	mustEmbedUnimplementedInternalServiceServer()
 }
 
@@ -212,6 +256,12 @@ func (UnimplementedInternalServiceServer) TransformPayload(context.Context, *Tra
 }
 func (UnimplementedInternalServiceServer) RunDraftScript(context.Context, *RunDraftScriptRequest) (*RunDraftScriptResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RunDraftScript not implemented")
+}
+func (UnimplementedInternalServiceServer) BatchTransformRule(context.Context, *BatchTransformRuleRequest) (*BatchTransformRuleResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchTransformRule not implemented")
+}
+func (UnimplementedInternalServiceServer) RunDraftRuleScript(context.Context, *RunDraftRuleScriptRequest) (*RunDraftRuleScriptResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RunDraftRuleScript not implemented")
 }
 func (UnimplementedInternalServiceServer) mustEmbedUnimplementedInternalServiceServer() {}
 func (UnimplementedInternalServiceServer) testEmbeddedByValue()                         {}
@@ -306,6 +356,42 @@ func _InternalService_RunDraftScript_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _InternalService_BatchTransformRule_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BatchTransformRuleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).BatchTransformRule(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_BatchTransformRule_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).BatchTransformRule(ctx, req.(*BatchTransformRuleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_RunDraftRuleScript_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RunDraftRuleScriptRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).RunDraftRuleScript(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_RunDraftRuleScript_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).RunDraftRuleScript(ctx, req.(*RunDraftRuleScriptRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // InternalService_ServiceDesc is the grpc.ServiceDesc for InternalService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -328,6 +414,14 @@ var InternalService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RunDraftScript",
 			Handler:    _InternalService_RunDraftScript_Handler,
+		},
+		{
+			MethodName: "BatchTransformRule",
+			Handler:    _InternalService_BatchTransformRule_Handler,
+		},
+		{
+			MethodName: "RunDraftRuleScript",
+			Handler:    _InternalService_RunDraftRuleScript_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

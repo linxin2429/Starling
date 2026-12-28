@@ -52,8 +52,8 @@ type loadService struct {
 	Ports       []string
 	Environment map[string]string
 	Command     []string
-	Volumes     []string
-	// 其他服务可能使用简写 extends 和 !reset null。只对目标服务解析展开格式。
+	// 其他服务可能使用映射挂载、简写 extends 和 !reset null。仅对被核对的服务解析相应格式。
+	Volumes   yaml.Node
 	Extends   yaml.Node
 	DependsOn yaml.Node `yaml:"depends_on"`
 }
@@ -75,8 +75,14 @@ func TestClusterNATSMonitoring(t *testing.T) {
 	base := loadServices(t, filepath.Join(deploy, "compose", "docker-compose.yaml"))
 	load := loadServices(t, filepath.Join(deploy, "compose", "docker-compose.load.yaml"))
 	const mount = "../observability/prometheus/load-nats.yaml:/etc/prometheus/load-nats.yaml:ro"
-	require.NotContains(t, base["prometheus"].Volumes, mount)
-	require.Contains(t, load["prometheus"].Volumes, mount)
+	mounts := func(service loadService) []string {
+		t.Helper()
+		var items []string
+		require.NoError(t, service.Volumes.Decode(&items))
+		return items
+	}
+	require.NotContains(t, mounts(base["prometheus"]), mount)
+	require.Contains(t, mounts(load["prometheus"]), mount)
 	for _, suffix := range []string{"", "-2", "-3"} {
 		node, exporter := "nats"+suffix, "nats-exporter"+suffix
 		svc := load[exporter]
@@ -239,6 +245,11 @@ func installEnvironment(t *testing.T, dir string) string {
 	path := filepath.Join(dir, "test", "load", "pipeline", "environment.sh")
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	require.NoError(t, privateWrite(path, content))
+	check := filepath.Join("deploy", "compose", "check-ports.sh")
+	content, err = os.ReadFile(filepath.Join("..", "..", "..", check))
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, filepath.Dir(check)), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, check), content, 0o700))
 	return path
 }
 
@@ -252,6 +263,7 @@ func TestEnvironmentStreamRecovery(t *testing.T) {
 		retry       bool
 	}{
 		{"empty", empty, false},
+		{"port-conflict", empty, false},
 		{"recovered", existing, false},
 		{"metadata", strings.Replace(empty, `"nats"`, `""`, 1), true},
 		{"incomplete", strings.Replace(empty, `"streams":0`, `"streams":1`, 1), true},
@@ -272,6 +284,9 @@ case "$1 $2" in
  *) exit 2 ;;
 esac
 case "$*" in
+ *" config --no-env-resolution --format json")
+   echo ports >>log
+   printf '{"services":{"nats":{"ports":[{"published":"4222"}]},"rule-eval":{"ports":[{"host_ip":"127.0.0.1","published":"%s"}]}}}\n' "$PORT" ;;
  *" config --services") printf '%s\n' nats nats-2 nats-3 nats-init ;;
  *" up -d --wait --wait-timeout 60 nats nats-2 nats-3") echo cluster >>log ;;
  *" exec -T nats wget "*"jsz?streams=true")
@@ -288,12 +303,24 @@ esac
 			}
 			cmd := exec.CommandContext(t.Context(), "bash", script, "up")
 			cmd.Dir = dir
+			port := "18080"
+			if tc.name == "port-conflict" {
+				port = "4222"
+			}
 			cmd.Env = []string{
 				"PATH=" + dir + ":/usr/bin:/bin", "IOT_LOAD_PROJECT=starling-load-check",
 				"IOT_LOAD_GATEWAY=127.0.0.1", "DOCKER_HOST=unix:///nonexistent",
-				"IOT_LOAD_TIMEOUT=60", "IOT_LOAD_INIT_SERVICES=", "FIRST=" + tc.first, "READY=" + existing,
+				"IOT_LOAD_TIMEOUT=60", "IOT_LOAD_INIT_SERVICES=", "FIRST=" + tc.first, "READY=" + existing, "PORT=" + port,
 			}
 			out, err := cmd.CombinedOutput()
+			if tc.name == "port-conflict" {
+				require.Error(t, err)
+				require.Contains(t, string(out), "宿主端口冲突")
+				log, err := os.ReadFile(filepath.Join(dir, "log"))
+				require.NoError(t, err)
+				require.Equal(t, "ports\n", string(log), "冲突时不得启动任何服务")
+				return
+			}
 			require.NoError(t, err, string(out))
 			log, err := os.ReadFile(filepath.Join(dir, "log"))
 			require.NoError(t, err)
@@ -301,7 +328,7 @@ esac
 			if tc.retry {
 				probes += "probe\n"
 			}
-			require.Equal(t, "cluster\n"+probes+"init\ngrant\n", string(log))
+			require.Equal(t, "ports\ncluster\n"+probes+"init\ngrant\n", string(log))
 		})
 	}
 }

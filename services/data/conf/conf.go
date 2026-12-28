@@ -18,6 +18,8 @@ import (
 	"github.com/linxin2429/Starling/pkg/leader"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
+	"github.com/linxin2429/Starling/pkg/oss"
+	"github.com/linxin2429/Starling/pkg/rollout"
 	"github.com/linxin2429/Starling/pkg/tdx"
 )
 
@@ -34,6 +36,7 @@ const (
 type Config struct {
 	Units          []string             `koanf:"units"`
 	App            app.Config           `koanf:"app"`
+	Rollout        rollout.Config       `koanf:"rollout"`
 	GRPC           grpcx.ServerConfig   `koanf:"grpc"`
 	DB             db.Config            `koanf:"db"`
 	DBPlatform     db.Config            `koanf:"db_platform"`
@@ -53,6 +56,11 @@ type Config struct {
 	IAM            grpcx.ClientConfig   `koanf:"iam"`
 	Product        grpcx.ClientConfig   `koanf:"product"`
 	Device         grpcx.ClientConfig   `koanf:"device"`
+	Scheduler      grpcx.ClientConfig   `koanf:"scheduler"`
+	OSS            oss.Config           `koanf:"oss"`
+	Internal       InternalConfig       `koanf:"internal"`
+	Export         ExportConfig         `koanf:"export"`
+	Rollup         RollupConfig         `koanf:"rollup"`
 	PrincipalToken PrincipalTokenConfig `koanf:"principal_token"`
 	ServiceToken   ServiceTokenConfig   `koanf:"service_token"`
 	Pagination     PaginationConfig     `koanf:"pagination"`
@@ -75,6 +83,7 @@ type BreakerConfig struct {
 
 // WriterConfig 为批量写入、核对指令、等待结构补偿的预算和依赖熔断参数。
 type WriterConfig struct {
+	Ingest             IngestConfig  `koanf:"ingest"`
 	BatchTimeout       time.Duration `koanf:"batch_timeout"`
 	SchemaWait         time.Duration `koanf:"schema_wait"`
 	CmdlogBatchTimeout time.Duration `koanf:"cmdlog_batch_timeout"`
@@ -90,6 +99,7 @@ type SchemaConfig struct {
 
 // LatestConfig 是最新值写入与异步回填参数。
 type LatestConfig struct {
+	ProofEpoch          string        `koanf:"proof_epoch"`
 	BackfillConcurrency int           `koanf:"backfill_concurrency"`
 	BackfillQueue       int           `koanf:"backfill_queue"`
 	BackfillWait        time.Duration `koanf:"backfill_wait"`
@@ -131,7 +141,7 @@ type PaginationConfig struct {
 	PreviousKey string `koanf:"previous_key" secret:"optional,min=32"`
 }
 
-// PrincipalTokenConfig 仅允许网关签发的主体令牌。
+// PrincipalTokenConfig 绑定网关用户和应用令牌与 rule 服务身份。
 type PrincipalTokenConfig struct {
 	authn.PrincipalTokenConfig `koanf:",squash"`
 	Keys                       map[string]authn.VerifierKeyConfig `koanf:"keys"`
@@ -158,11 +168,12 @@ func DefaultConfig() Config {
 		DB: db.DefaultConfig(Name), DBPlatform: db.DefaultConfig(Name + "-platform"),
 		Migrate: MigrateConfig{
 			Config:  db.DefaultMigrateConfig(Name),
-			AppRole: "data_app", PlatformRole: "data_platform",
+			AppRole: "data_app", PlatformRole: "data_platform", WriterRole: "data_writer_app",
 		},
 		NATS: mq.DefaultConfig(), Cache: cache.DefaultConfig(Name),
 		TDengine: TDengineConfig{Config: tdx.DefaultConfig(), Breaker: breaker},
 		Writer: WriterConfig{
+			Ingest:       IngestConfig{PlanMaintainerNATS: mq.DefaultConfig()},
 			BatchTimeout: 10 * time.Second, SchemaWait: 5 * time.Second,
 			CmdlogBatchTimeout: 8 * time.Second, CmdlogReadTimeout: 3 * time.Second,
 			ProductBreaker: breaker, SchemaBreaker: breaker,
@@ -185,9 +196,21 @@ func DefaultConfig() Config {
 		},
 		DLQ: DLQConfig{ReplayStepSize: 100, MaxActiveTasks: 3},
 		IAM: grpcx.DefaultClientConfig("dns:///iam:9000"), Product: grpcx.DefaultClientConfig("dns:///product:9000"),
-		Device:         grpcx.DefaultClientConfig("dns:///device:9000"),
+		Device:    grpcx.DefaultClientConfig("dns:///device:9000"),
+		OSS:       oss.DefaultConfig(),
+		Scheduler: grpcx.DefaultClientConfig("dns:///scheduler:9000"),
+		Internal: InternalConfig{Callers: map[string][]string{
+			"rule": {"data:property:aggregate", "data:ruleExecution:read", "data:ruleExecution:batchCheck"},
+		}},
+		Export: ExportConfig{
+			MaxActiveTasks: 2, MaxDailyTasks: 10, Concurrency: 2, DownloadTTL: 5 * time.Minute,
+		},
+		Rollup: RollupConfig{
+			MaxPolicies: 100, MaxSeries: 100000, DispatchInterval: 5 * time.Second, WriteInterval: 10 * time.Second,
+		},
 		PrincipalToken: PrincipalTokenConfig{PrincipalTokenConfig: authn.DefaultPrincipalTokenConfig()},
 	}
+	c.Scheduler.Timeout = 2 * time.Second
 	c.App.Shutdown.Timeout = 45 * time.Second
 	c.DB.MaxConns = 10
 	c.DBPlatform.MaxConns, c.DBPlatform.AllowPlatform = 2, true
@@ -232,8 +255,8 @@ func (c *Config) ReaderConfig() tdx.Config {
 // Validate 核对服务身份、凭据隔离与各阶段时间预算。
 func (c *Config) Validate() error {
 	errs := []error{
-		c.App.Validate(), c.DB.Validate(), c.NATS.Validate(), c.Leader.Validate(),
-		c.Cache.Validate(), c.TDConfig().Validate(), c.validateUnits(), c.validateTokens(),
+		c.App.Validate(), c.Rollout.Validate(c.App.Env), c.DB.Validate(), c.NATS.Validate(), c.Leader.Validate(),
+		c.Cache.Validate(), c.TDConfig().Validate(), c.validateAnalytics(), c.validateUnits(), c.validateTokens(),
 	}
 	if c.DB.AllowPlatform {
 		errs = append(errs, errors.New("db 不得启用平台模式"))
@@ -313,8 +336,14 @@ func (c *Config) validateTokens() error {
 		return nil
 	}
 	for _, kc := range pt.Keys {
-		if kc.Service != "apigw" {
-			return errors.New("principal_token.keys 仅允许 apigw 签发")
+		switch kc.Service {
+		case "apigw":
+		case "rule":
+			if !slices.Equal(kc.PrincipalTypes, []string{"service"}) {
+				return errors.New("rule 只能签发 service 令牌")
+			}
+		default:
+			return errors.New("principal_token.keys 仅允许 apigw 和 rule 签发")
 		}
 	}
 	if _, _, err := authn.NewVerifierKeys(pt.Keys); err != nil {
@@ -345,7 +374,7 @@ func (s ServiceTokenConfig) KeySet() (*authn.KeySet, error) {
 
 func (c *Config) validateWriter() error {
 	w := c.Writer
-	errs := []error{c.Outbox.Validate(), w.validateTimeouts()}
+	errs := []error{c.Outbox.Validate(), w.validateTimeouts(), w.Ingest.validate(c.Latest.ProofEpoch, c.IsProd())}
 	for name, b := range map[string]BreakerConfig{
 		"tdengine.breaker": c.TDengine.Breaker, "writer.product_breaker": w.ProductBreaker,
 		"writer.schema_breaker": w.SchemaBreaker, "latest.breaker": c.Latest.Breaker,

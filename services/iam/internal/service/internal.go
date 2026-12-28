@@ -23,7 +23,12 @@ type InternalService struct {
 	tenants     *biz.TenantUsecase
 	tenantPager *pagination.Pager
 	// accessKeys 供 ResolveAccessKey 使用（SetAccessKeys 设置）。
-	accessKeys *biz.AccessKeyResolver
+	accessKeys     *biz.AccessKeyResolver
+	grants         *biz.GrantReviewer
+	grantSlots     chan struct{}
+	grantMetrics   GrantMetrics
+	recipients     *biz.RecipientResolver
+	recipientSlots chan struct{}
 }
 
 // NewInternalService 创建内部服务。

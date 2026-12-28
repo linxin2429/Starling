@@ -17,7 +17,8 @@ func registerGroup(w *wireCtx) ([]app.Component, error) {
 		return nil, err
 	}
 	uc := biz.NewGroupUsecase(biz.GroupDeps{
-		Tx: w.tx, Auditor: w.auditor, IDs: w.ids, Groups: data.NewGroupRepo(w.data, w.metrics),
+		Journal: w.journal,
+		Tx:      w.tx, Auditor: w.auditor, IDs: w.ids, Groups: data.NewGroupRepo(w.data, w.metrics),
 		Usage: data.NewUsageRepo(w.data, w.metrics), Scope: w.scope, BatchLimiter: w.batch, Metrics: metrics,
 		Quota: biz.GroupQuota{
 			GroupsPerTenant:       w.cfg.Quota.DeviceGroupsPerTenant,

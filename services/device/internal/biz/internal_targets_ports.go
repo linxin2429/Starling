@@ -22,6 +22,15 @@ type DeviceTarget struct {
 	DeviceName string
 	// CreatedAt 为设备的创建时间（DSL 目标与动态分组的键集游标）。
 	CreatedAt time.Time
+	// Disabled 与创建时间、身份一并读取，已禁用的设备不从管理可见范围中过滤。
+	Disabled bool
+	// Connectivity 按需读取，已查明无连接记录时取空对象，未请求时为 nil。
+	Connectivity *Connectivity
+}
+
+// CurrentDepartments 直接查询 iam 主库，禁止使用可能过期的展开缓存。
+type CurrentDepartments interface {
+	ExpandDepartments(ctx context.Context, tenantID string, departmentIDs []string) ([]string, int64, error)
 }
 
 // TargetRepo 是设备集合的范围查询（查询池，语句超时 query.statement_timeout）。条件一律为租户 AND 未删除 AND 数据范围
@@ -36,6 +45,9 @@ type TargetRepo interface {
 		limit int32) ([]DeviceTarget, error)
 	// DevicesByIDs 返回 ids 中存在、未删除且在范围内的设备（设备 ID → 设备）。
 	DevicesByIDs(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID, scope authz.ScopeFilter,
+	) (map[uuid.UUID]DeviceTarget, error)
+	// ConnectedTargets 与 DevicesByIDs 采用相同的对象过滤，并在同一快照读取连接状态。
+	ConnectedTargets(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID, scope authz.ScopeFilter,
 	) (map[uuid.UUID]DeviceTarget, error)
 	// DevicesByNames 返回产品 productID 下 names 中存在、未删除且在范围内的设备（deviceName → 设备）。
 	DevicesByNames(ctx context.Context, tenantID, productID uuid.UUID, names []string, scope authz.ScopeFilter,

@@ -56,8 +56,13 @@ func (s *Session) nextLocked(now time.Time) (item, time.Duration) {
 	if c, ok := s.notificationLocked(now); ok {
 		return s.controlLocked(c), 0
 	}
-	if s.paused == 0 && s.updates.count > 0 {
-		return s.updates.pop(), 0
+	// 与获取写槽共用会话锁，授权更新、撤订和队列取出不会交叉。
+	for s.paused == 0 && s.updates.count > 0 {
+		v := s.updates.pop()
+		if s.mayWriteLocked(v) {
+			return v, 0
+		}
+		s.discard(v, "authorization")
 	}
 	opts := s.hub.opts.Session
 	delay := opts.WSHeartbeat
@@ -134,8 +139,8 @@ func (s *Session) wrote(v item, err error, timedOut bool, now time.Time) {
 	s.writing = false
 	s.cancelWrite = nil
 	close(s.writeDone)
-	s.releaseItem(v)
 	if err != nil {
+		s.discard(v, "transport")
 		s.aborted = s.ending != nil
 		if timedOut {
 			// WebSocket 库在写超时后同时唤醒读协程。若它先返回，客户端断开
@@ -151,6 +156,7 @@ func (s *Session) wrote(v item, err error, timedOut bool, now time.Time) {
 		}
 		return
 	}
+	s.releaseItem(v)
 	s.frames++
 	s.lastWrite = now
 	m := v.msg
@@ -161,6 +167,9 @@ func (s *Session) wrote(v item, err error, timedOut bool, now time.Time) {
 		}
 		took := now.Sub(m.received) - (s.totalPaused(now) - v.paused)
 		s.hub.deps.Metrics.Delivery(m.kind.String(), max(0, took), m.origin)
+		if m.kind.BoundToGrant(m.task) && !m.changed.IsZero() {
+			s.hub.deps.Metrics.UpdateAge(m.kind.String(), max(0, now.Sub(m.changed)), m.origin)
+		}
 	} else if m.Event == "dataLoss" {
 		s.hub.deps.Metrics.Notice(v.cause)
 	}

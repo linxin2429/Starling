@@ -35,11 +35,18 @@ func (e *CompileError) Error() string { return e.Message }
 
 // NotFound 构造含产品和版本信息的脚本不存在错误。
 func (k Key) NotFound() error {
+	if k.IsRule() {
+		return ErrScriptNotFound.WithMetadata("rule_id", k.RuleID.String(),
+			"version", k.VersionID.String(), "node_id", k.NodeID)
+	}
 	return ErrScriptNotFound.WithMetadata("product_id", k.ProductID.String(),
 		"version", strconv.FormatInt(k.Version, 10))
 }
 
 // CompileFailed 构造缺少入口或编译失败的整批错误。
 func (k Key) CompileFailed() error {
+	if k.IsRule() {
+		return ErrCompileFailed.WithMetadata("version", k.VersionID.String(), "node_id", k.NodeID)
+	}
 	return ErrCompileFailed.WithMetadata("version", strconv.FormatInt(k.Version, 10))
 }

@@ -1,0 +1,108 @@
+# P3 业务告警。30 天 SLO 由同目录 notify.slo.rules.yaml 结算。
+groups:
+  - name: iot-notify-p3
+    interval: 15s
+    rules:
+      - alert: IotNotifyOutboxStalled
+        expr: |
+          max(iot_mq_outbox_lag_seconds{svc=~"notify|notify-api"}) > 60
+        labels:
+          severity: critical
+          service: notify
+        annotations:
+          summary: "通知事务消息超过一分钟未发布"
+          description: "通知最老未隔离 outbox 记录已等待 {{ $value | humanizeDuration }}，检查对应 relay 与 PubAck。"
+          runbook_url: "docs/ops/runbooks/notify/iot-notify-outbox-stalled.md"
+
+      - alert: IotNotifyPartitionMissing
+        expr: |
+          min(iot_notify_future_partitions) < 2
+        labels:
+          severity: warning
+          service: notify
+        annotations:
+          summary: "通知库的完整未来月分区不足"
+          description: "通知库各分区表最少仅覆盖 {{ $value }} 个完整未来月。"
+          runbook_url: "docs/ops/runbooks/notify/iot-notify-partition-missing.md"
+
+      - alert: IotNotifyReadyBacklog
+        expr: |
+          max by (kind,channel) (iot_notify_ready_age_seconds) > 30
+        for: 2m
+        labels:
+          severity: warning
+          service: notify
+        annotations:
+          summary: "可调度通知持续积压"
+          description: "{{ $labels.kind }} / {{ $labels.channel }} 最老可执行工作已等待 {{ $value | humanizeDuration }}，连续 2 分钟超过 30 秒。"
+          runbook_url: "docs/ops/runbooks/notify/iot-notify-ready-backlog.md"
+
+      - alert: IotNotifyReceiptUnknown
+        expr: |
+          sum by (channel) (iot_notify_unresolved{reason="unknown"}) > 0
+        for: 10m
+        labels:
+          severity: warning
+          service: notify
+        annotations:
+          summary: "通知存在持续未决的写出结果"
+          description: "{{ $labels.channel }} 的未知存量连续 10 分钟非零，当前合计 {{ $value | humanize }}。用授权查询核对去重后的目标数。"
+          runbook_url: "docs/ops/runbooks/notify/iot-notify-receipt-unknown.md"
+
+      - alert: IotNotifyIntegrityFailure
+        expr: |
+          sum by (stage) (increase(iot_notify_integrity_failures_total[5m])) > 0
+        labels:
+          severity: critical
+          service: notify
+          team: security
+        annotations:
+          summary: "通知意图或投递证据不一致"
+          description: "{{ $labels.stage }} 近 5 分钟新增 {{ $value | humanize }} 次异常，立即停止相关许可。"
+          runbook_url: "docs/ops/runbooks/notify/iot-notify-integrity-failure.md"
+
+      - alert: IotNotifyInternalAccessDenied
+        expr: |
+          sum by (caller,method) (increase(iot_notify_internal_calls_total{result="denied"}[5m])) > 0
+        labels:
+          severity: critical
+          service: notify
+          team: security
+        annotations:
+          summary: "通知内部许可或报告接口出现越权调用"
+          description: "{{ $labels.caller }} 调用 {{ $labels.method }} 近 5 分钟被拒 {{ $value | humanize }} 次。"
+          runbook_url: "docs/ops/runbooks/notify/iot-notify-internal-access-denied.md"
+
+      - alert: IotNotifyInternalCallSurge
+        expr: |
+          sum by (method) (rate(iot_notify_internal_calls_total[5m])) > 100
+          and count by (method) (iot_notify_internal_calls_total offset 65m)
+          and (
+            sum by (method) (rate(iot_notify_internal_calls_total[5m]))
+              > 3 * sum by (method) (rate(iot_notify_internal_calls_total[1h] offset 5m))
+          )
+        for: 5m
+        labels:
+          severity: warning
+          service: notify
+        annotations:
+          summary: "通知内部调用偏离近期基线"
+          description: "{{ $labels.method }} 近 5 分钟 {{ $value | humanize }} 次每秒，持续 5 分钟超过 100 且高于前一小时均值 3 倍。"
+          runbook_url: "docs/ops/runbooks/notify/iot-notify-internal-call-surge.md"
+
+      - alert: IotNotifyRequestLossRisk
+        expr: |
+          sum by (consumer,reason) (increase(iot_mq_dlq_messages_total{consumer=~"notify-.+"}[5m])) > 0
+          or max(iot_mq_outbox_dead_records{svc=~"notify|notify-api"}) > 0
+          or (
+            iot_mq_stream_buffer_seconds{stream="NOTIFY"} < 600
+            and on () (delta(stream:iot_mq_stored_bytes:max{stream_name="NOTIFY"}[2m]) > 0)
+          )
+          or sum by (source) (increase(iot_notify_requests_total{result="quarantined"}[5m])) > 0
+        labels:
+          severity: critical
+          service: notify
+        annotations:
+          summary: "通知请求交接存在丢失风险"
+          description: "新增死信、隔离数量或持续增长的 NOTIFY 剩余秒数为 {{ $value | humanize }}，请先停止新增来源动作。"
+          runbook_url: "docs/ops/runbooks/notify/iot-notify-request-loss-risk.md"

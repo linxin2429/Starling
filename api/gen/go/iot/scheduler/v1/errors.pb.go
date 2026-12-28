@@ -31,15 +31,19 @@ type SchedulerErrorReason int32
 const (
 	// 未指定，禁止使用。
 	SchedulerErrorReason_SCHEDULER_ERROR_REASON_UNSPECIFIED SchedulerErrorReason = 0
+	// 同一周期修订内容冲突，或更高修订的启用时刻未严格前进。metadata 包含 current_revision，核实后用新修订更正。
+	SchedulerErrorReason_SCHEDULER_ERROR_REASON_CRON_REVISION_CONFLICT SchedulerErrorReason = 1
 )
 
 // Enum value maps for SchedulerErrorReason.
 var (
 	SchedulerErrorReason_name = map[int32]string{
 		0: "SCHEDULER_ERROR_REASON_UNSPECIFIED",
+		1: "SCHEDULER_ERROR_REASON_CRON_REVISION_CONFLICT",
 	}
 	SchedulerErrorReason_value = map[string]int32{
-		"SCHEDULER_ERROR_REASON_UNSPECIFIED": 0,
+		"SCHEDULER_ERROR_REASON_UNSPECIFIED":            0,
+		"SCHEDULER_ERROR_REASON_CRON_REVISION_CONFLICT": 1,
 	}
 )
 
@@ -74,9 +78,11 @@ var File_iot_scheduler_v1_errors_proto protoreflect.FileDescriptor
 
 const file_iot_scheduler_v1_errors_proto_rawDesc = "" +
 	"\n" +
-	"\x1diot/scheduler/v1/errors.proto\x12\x10iot.scheduler.v1\x1a\x1fiot/common/v1/annotations.proto*D\n" +
+	"\x1diot/scheduler/v1/errors.proto\x12\x10iot.scheduler.v1\x1a\x1fiot/common/v1/annotations.proto*}\n" +
 	"\x14SchedulerErrorReason\x12&\n" +
-	"\"SCHEDULER_ERROR_REASON_UNSPECIFIED\x10\x00\x1a\x04\xc8\xf3\x18\bB\xcd\x01\n" +
+	"\"SCHEDULER_ERROR_REASON_UNSPECIFIED\x10\x00\x127\n" +
+	"-SCHEDULER_ERROR_REASON_CRON_REVISION_CONFLICT\x10\x01\x1a\x04\xd0\xf3\x18\n" +
+	"\x1a\x04\xc8\xf3\x18\bB\xcd\x01\n" +
 	"\x14com.iot.scheduler.v1B\vErrorsProtoP\x01ZFgithub.com/linxin2429/Starling/api/gen/go/iot/scheduler/v1;schedulerv1\xa2\x02\x03ISX\xaa\x02\x10Iot.Scheduler.V1\xca\x02\x10Iot\\Scheduler\\V1\xe2\x02\x1cIot\\Scheduler\\V1\\GPBMetadata\xea\x02\x12Iot::Scheduler::V1b\x06proto3"
 
 var (

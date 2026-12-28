@@ -26,7 +26,7 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// CommandAuditSummary 是 command 实体 created、canceled 审计的内容。
+// CommandAuditSummary 是 command 实体的创建、取消、规则结算及迟到确认审计摘要。
 type CommandAuditSummary struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 指令资源名。
@@ -46,7 +46,29 @@ type CommandAuditSummary struct {
 	// 报文字节数；透传为编码前的大小。
 	PayloadSize int32 `protobuf:"varint,8,opt,name=payload_size,json=payloadSize,proto3" json:"payload_size,omitempty"`
 	// 写审计时的指令状态。
-	State         Command_State `protobuf:"varint,9,opt,name=state,proto3,enum=iot.command.v1.Command_State" json:"state,omitempty"`
+	State Command_State `protobuf:"varint,9,opt,name=state,proto3,enum=iot.command.v1.Command_State" json:"state,omitempty"`
+	// 仅规则来源填写的原规则标识。
+	RuleId string `protobuf:"bytes,10,opt,name=rule_id,json=ruleId,proto3" json:"rule_id,omitempty"`
+	// 不可变的规则版本标识。
+	VersionId string `protobuf:"bytes,11,opt,name=version_id,json=versionId,proto3" json:"version_id,omitempty"`
+	// 产生指令的业务动作标识。
+	ActionId string `protobuf:"bytes,12,opt,name=action_id,json=actionId,proto3" json:"action_id,omitempty"`
+	// 为规则控制授予权限的直接用户，不代替本次 RPC 的服务身份。
+	AuthorizerId string `protobuf:"bytes,13,opt,name=authorizer_id,json=authorizerId,proto3" json:"authorizer_id,omitempty"`
+	// 原始租户代次。
+	TenantEpoch int64 `protobuf:"varint,14,opt,name=tenant_epoch,json=tenantEpoch,proto3" json:"tenant_epoch,omitempty"`
+	// 原始主体代次。
+	PrincipalEpoch int64 `protobuf:"varint,15,opt,name=principal_epoch,json=principalEpoch,proto3" json:"principal_epoch,omitempty"`
+	// 原始共享授权代次。
+	GrantEpoch int64 `protobuf:"varint,16,opt,name=grant_epoch,json=grantEpoch,proto3" json:"grant_epoch,omitempty"`
+	// 规则命令的写出尝试代次。
+	WriteGeneration int64 `protobuf:"varint,17,opt,name=write_generation,json=writeGeneration,proto3" json:"write_generation,omitempty"`
+	// 当前是否仍有无法确认写出的尝试。
+	DeliveryUnconfirmed bool `protobuf:"varint,18,opt,name=delivery_unconfirmed,json=deliveryUnconfirmed,proto3" json:"delivery_unconfirmed,omitempty"`
+	// 已持久化的业务失败原因，不包含回复内容。
+	ErrorReason string `protobuf:"bytes,19,opt,name=error_reason,json=errorReason,proto3" json:"error_reason,omitempty"`
+	// 审计时的指令修订。
+	Revision      int64 `protobuf:"varint,20,opt,name=revision,proto3" json:"revision,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -142,6 +164,83 @@ func (x *CommandAuditSummary) GetState() Command_State {
 		return x.State
 	}
 	return Command_STATE_UNSPECIFIED
+}
+
+func (x *CommandAuditSummary) GetRuleId() string {
+	if x != nil {
+		return x.RuleId
+	}
+	return ""
+}
+
+func (x *CommandAuditSummary) GetVersionId() string {
+	if x != nil {
+		return x.VersionId
+	}
+	return ""
+}
+
+func (x *CommandAuditSummary) GetActionId() string {
+	if x != nil {
+		return x.ActionId
+	}
+	return ""
+}
+
+func (x *CommandAuditSummary) GetAuthorizerId() string {
+	if x != nil {
+		return x.AuthorizerId
+	}
+	return ""
+}
+
+func (x *CommandAuditSummary) GetTenantEpoch() int64 {
+	if x != nil {
+		return x.TenantEpoch
+	}
+	return 0
+}
+
+func (x *CommandAuditSummary) GetPrincipalEpoch() int64 {
+	if x != nil {
+		return x.PrincipalEpoch
+	}
+	return 0
+}
+
+func (x *CommandAuditSummary) GetGrantEpoch() int64 {
+	if x != nil {
+		return x.GrantEpoch
+	}
+	return 0
+}
+
+func (x *CommandAuditSummary) GetWriteGeneration() int64 {
+	if x != nil {
+		return x.WriteGeneration
+	}
+	return 0
+}
+
+func (x *CommandAuditSummary) GetDeliveryUnconfirmed() bool {
+	if x != nil {
+		return x.DeliveryUnconfirmed
+	}
+	return false
+}
+
+func (x *CommandAuditSummary) GetErrorReason() string {
+	if x != nil {
+		return x.ErrorReason
+	}
+	return ""
+}
+
+func (x *CommandAuditSummary) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
 }
 
 // BroadcastAuditSummary 是 broadcast 实体 created 审计的内容，在汇总完成后写入。
@@ -403,7 +502,7 @@ var File_iot_command_v1_audit_proto protoreflect.FileDescriptor
 
 const file_iot_command_v1_audit_proto_rawDesc = "" +
 	"\n" +
-	"\x1aiot/command/v1/audit.proto\x12\x0eiot.command.v1\x1a\x1fgoogle/api/field_behavior.proto\x1a3iot/command/v1/command_script_circuit_service.proto\x1a$iot/command/v1/command_service.proto\"\xda\x02\n" +
+	"\x1aiot/command/v1/audit.proto\x12\x0eiot.command.v1\x1a\x1fgoogle/api/field_behavior.proto\x1a3iot/command/v1/command_script_circuit_service.proto\x1a$iot/command/v1/command_service.proto\"\xde\x05\n" +
 	"\x13CommandAuditSummary\x12\x18\n" +
 	"\acommand\x18\x01 \x01(\tR\acommand\x12\x16\n" +
 	"\x06device\x18\x02 \x01(\tR\x06device\x120\n" +
@@ -413,7 +512,21 @@ const file_iot_command_v1_audit_proto_rawDesc = "" +
 	"\x05topic\x18\x06 \x01(\tR\x05topic\x12!\n" +
 	"\fproperty_ids\x18\a \x03(\tR\vpropertyIds\x12!\n" +
 	"\fpayload_size\x18\b \x01(\x05R\vpayloadSize\x129\n" +
-	"\x05state\x18\t \x01(\x0e2\x1d.iot.command.v1.Command.StateB\x04\xe2A\x01\x03R\x05state\"\xc2\x02\n" +
+	"\x05state\x18\t \x01(\x0e2\x1d.iot.command.v1.Command.StateB\x04\xe2A\x01\x03R\x05state\x12\x17\n" +
+	"\arule_id\x18\n" +
+	" \x01(\tR\x06ruleId\x12\x1d\n" +
+	"\n" +
+	"version_id\x18\v \x01(\tR\tversionId\x12\x1b\n" +
+	"\taction_id\x18\f \x01(\tR\bactionId\x12#\n" +
+	"\rauthorizer_id\x18\r \x01(\tR\fauthorizerId\x12!\n" +
+	"\ftenant_epoch\x18\x0e \x01(\x03R\vtenantEpoch\x12'\n" +
+	"\x0fprincipal_epoch\x18\x0f \x01(\x03R\x0eprincipalEpoch\x12\x1f\n" +
+	"\vgrant_epoch\x18\x10 \x01(\x03R\n" +
+	"grantEpoch\x12)\n" +
+	"\x10write_generation\x18\x11 \x01(\x03R\x0fwriteGeneration\x121\n" +
+	"\x14delivery_unconfirmed\x18\x12 \x01(\bR\x13deliveryUnconfirmed\x12!\n" +
+	"\ferror_reason\x18\x13 \x01(\tR\verrorReason\x12\x1a\n" +
+	"\brevision\x18\x14 \x01(\x03R\brevision\"\xc2\x02\n" +
 	"\x15BroadcastAuditSummary\x12\x1c\n" +
 	"\tbroadcast\x18\x01 \x01(\tR\tbroadcast\x12\x1f\n" +
 	"\vproduct_key\x18\x02 \x01(\tR\n" +

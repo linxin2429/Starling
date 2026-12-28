@@ -29,4 +29,13 @@ message TimerFired {
   google.protobuf.Timestamp schedule_time = 8 [(buf.validate.field).required = true];
   // 登记方自定义的载荷，scheduler 不解析，原样返回。
   bytes payload = 9 [(buf.validate.field).bytes.max_len = 4096];
+  // cron 的计划修订，非周期定时器不填。
+  int64 cron_revision = 10 [(buf.validate.field).int64.gte = 0];
+  // cron 的发生 ID，与 fire_id 相同。
+  string occurrence_id = 11 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // cron 计划键跨修订的连续流水号，与 version 相同。
+  int64 occurrence_seq = 12 [(buf.validate.field).int64.gte = 0];
 }

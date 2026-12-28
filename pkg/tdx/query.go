@@ -218,24 +218,26 @@ type window struct {
 // Query 是受限查询构造器（TD-40 至 TD-44）：Build 时强制时间范围、tenant_id 与 LIMIT，
 // 分组查询强制 SLIMIT；标识符经校验并加反引号，字面量由构造器生成。
 type Query struct {
-	db, table string
-	selects   []Expr
-	tenantID  string
-	devices   []string
-	from, to  time.Time
-	filters   []filter
-	inFilters []inFilter
-	notNull   [][]string
-	orderKey  *string
-	partition bool
-	bucket    *Expr
-	interval  *window
-	stateCol  string
-	interp    *window
-	cursor    *Cursor
-	order     Order
-	limit     int
-	slimit    int
+	db, table  string
+	selects    []Expr
+	tenantID   string
+	devices    []string
+	from, to   time.Time
+	filters    []filter
+	inFilters  []inFilter
+	notNull    [][]string
+	sourceCuts [][]int64
+	grid       *gridRange
+	orderKey   *string
+	partition  bool
+	bucket     *Expr
+	interval   *window
+	stateCol   string
+	interp     *window
+	cursor     *Cursor
+	order      Order
+	limit      int
+	slimit     int
 }
 
 // NewQuery 创建针对 db.table 的查询；table 为超级表或（已经过 BOLA 校验的设备生成的）子表（TD-42）。
@@ -509,6 +511,14 @@ func (q *Query) validateWindow() error {
 			return err
 		}
 	}
+	return q.validateInterpolation()
+}
+
+func (q *Query) validateInterpolation() error {
+	if g := q.grid; g != nil && (q.interp == nil || g.start.Before(q.from) ||
+		g.last.Before(g.start) || !g.last.Before(q.to)) {
+		return ErrInvalidQuery.WithMessage("插值输出网格必须处于样本时间范围内")
+	}
 	if q.interp != nil && (q.interp.every < time.Millisecond || !fills[q.interp.fill]) {
 		return ErrInvalidQuery.WithMessage("非法的插值参数")
 	}
@@ -622,6 +632,13 @@ func (q *Query) groupConditions() ([]string, error) {
 		}
 		conds = append(conds, "("+strings.Join(tests, " OR ")+")")
 	}
+	for _, cut := range q.sourceCuts {
+		clause, err := sourceClause(cut)
+		if err != nil {
+			return nil, err
+		}
+		conds = append(conds, clause)
+	}
 	return conds, nil
 }
 
@@ -639,7 +656,11 @@ func (q *Query) writeWindow(sb *strings.Builder) {
 	case q.stateCol != "":
 		sb.WriteString(" STATE_WINDOW(" + quoteIdent(q.stateCol) + ")")
 	case q.interp != nil:
-		sb.WriteString(" RANGE(" + timeLiteral(q.from) + ", " + timeLiteral(q.to) + ") EVERY(" +
+		first, last := q.from, q.to
+		if q.grid != nil {
+			first, last = q.grid.start, q.grid.last
+		}
+		sb.WriteString(" RANGE(" + timeLiteral(first) + ", " + timeLiteral(last) + ") EVERY(" +
 			durationLiteral(q.interp.every) + ") FILL(" + string(q.interp.fill) + ")")
 	}
 }

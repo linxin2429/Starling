@@ -93,6 +93,8 @@ flowchart TD
 - 后端不可用：恢复对应容器（`make up`），导出器会自动重试并发送队列中的数据。
 - 数据被拒收：根据 Collector 日志中的错误调整 `deploy/observability/loki/loki.yaml` 的 limits 或修正发送方的时间戳。
 
+即使导出队列正常，也要检查 Tempo 是否因活跃追踪达到上限而丢弃 span。参见 [IotInfraTempoLiveTracesExceeded](iot-infra-tempo-live-traces-exceeded.md)。
+
 ### 6.2 修复
 
 - 配置类问题按正常流程修复：新建改动记录 → 修改 `deploy/**` → `make up && make smoke` → 提交。

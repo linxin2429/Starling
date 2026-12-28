@@ -168,11 +168,7 @@ func validProduct(p *provision.Product) bool {
 			return false
 		}
 	}
-	versionOK := p.ScriptVersion == 0
-	if p.Profile == "raw4" {
-		versionOK = p.ScriptVersion > 0
-	}
-	return versionOK && identity.ValidateProductKey(p.ProductKey) == nil &&
+	return validVersion(p) && identity.ValidateProductKey(p.ProductKey) == nil &&
 		scenario.Width(p.Profile) > 0 && p.DebounceMS >= 0 &&
 		scenario.ValidAlias(p.Tenant) && scenario.ValidName(p.Product) &&
 		(p.Auth == "" || p.Auth == "secret" || p.Auth == "x509")
@@ -325,4 +321,15 @@ func (s *Store) readPairFile(path string) ([]byte, error) {
 	}
 	defer f.Close()
 	return io.ReadAll(io.LimitReader(f, 64<<10))
+}
+
+func validVersion(p *provision.Product) bool {
+	versionOK := p.ScriptVersion == 0
+	if p.Profile == "raw4" {
+		versionOK = p.ScriptVersion > 0
+	}
+	if p.Profile == "json2" {
+		versionOK = versionOK && p.LateThresholdMS == scenario.SampleThreshold.Milliseconds()
+	}
+	return versionOK
 }

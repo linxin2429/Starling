@@ -22,7 +22,7 @@ import (
 	"github.com/linxin2429/Starling/services/pki/internal/biz"
 )
 
-// Store 隔离租户业务池与受限的平台池。只有 CRL 和有效期统计使用后者。
+// Store 隔离租户业务池与受限的平台池。后者供 CRL、有效期统计和安全巡检使用。
 type Store struct {
 	pool, platform *db.DB
 	kms            crypto.KMS
@@ -57,7 +57,21 @@ func (s *Store) InTx(ctx context.Context, tenant uuid.UUID, fn func(context.Cont
 	if tenant == uuid.Nil {
 		return db.ErrInvalidTenant
 	}
-	return db.MapError(s.pool.InTx(db.WithTenant(ctx, tenant.String()), fn))
+	ctx = db.WithTenant(ctx, tenant.String())
+	if _, nested := s.pool.Tx(ctx); nested || s.metrics == nil {
+		return db.MapError(s.pool.InTx(ctx, fn))
+	}
+	// 重试只累计最后一次提交的样本，回滚时放弃整个计数。
+	var counts sampleCounts
+	err := s.pool.InTx(ctx, func(ctx context.Context) error {
+		counts = sampleCounts{}
+		return fn(context.WithValue(ctx, sampleCountsKey{}, &counts))
+	})
+	if err == nil {
+		s.metrics.samples.WithLabelValues("active").Add(float64(counts.active))
+		s.metrics.samples.WithLabelValues("resolved").Add(float64(counts.resolved))
+	}
+	return db.MapError(err)
 }
 
 // InSnapshot 以主库可重复读快照保持总数与分页一致。

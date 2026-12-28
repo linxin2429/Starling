@@ -30,14 +30,18 @@ actions:
 func TestAllSamples(t *testing.T) {
 	paths, err := filepath.Glob("../../../../../configs/simulator/*.yaml")
 	require.NoError(t, err)
-	require.Len(t, paths, 13)
+	require.Len(t, paths, 15)
 	for _, path := range paths {
 		t.Run(filepath.Base(path), func(t *testing.T) {
 			s, err := Read(path)
 			require.NoError(t, err)
 			require.Equal(t, s.Name+".yaml", filepath.Base(path))
 			require.Len(t, s.Digest, 64)
-			require.NoError(t, s.CheckAccess(map[string]string{"load_a": "p", "load_b": "q", "demo": "p", "a": "p", "b": "p", "e": "p", "c": "q", "d": "q"}, false))
+			accounts := map[string]string{"load_a": "p", "load_b": "q", "demo": "p", "a": "p", "b": "p", "e": "p", "c": "q", "d": "q"}
+			for _, letter := range "cdefghij" {
+				accounts["load_"+string(letter)] = "p"
+			}
+			require.NoError(t, s.CheckAccess(accounts, false))
 			if s.Name == "p2-baseline" {
 				require.Equal(t, 100000, s.Count())
 				require.Equal(t, 10000, s.Load.Rate)
@@ -242,6 +246,7 @@ actions:
 
 func FuzzScenario(f *testing.F) {
 	f.Add([]byte(demo))
+	f.Add([]byte(samplingConfig))
 	f.Add([]byte("seed: 1"))
 	f.Add([]byte("actions: [{hold: never}]"))
 	f.Fuzz(func(t *testing.T, data []byte) {

@@ -29,6 +29,8 @@ var errAccessKeyMiss = errors.New("访问密钥未命中")
 // ResolvedAccessKey 是 ResolveAccessKey 的结果（apigw 校验签名并签发应用主体令牌所需的全部信息）。
 type ResolvedAccessKey struct {
 	TenantID uuid.UUID
+	// AccessKeyRef 是本次解析到的密钥行 ID，供后续核对权属和有效期。
+	AccessKeyRef string
 	// App 为应用（显示名、白名单、限流）。
 	App *App
 	// Secret 为 SK 明文（UTF-8 字节）。
@@ -165,7 +167,7 @@ func (r *AccessKeyResolver) resolved(ctx context.Context, st *appState, k *Acces
 		scopes = []string{"*"}
 	}
 	return &ResolvedAccessKey{
-		TenantID: st.app.TenantID, App: st.app, RoleCodes: codes, Scopes: scopes,
+		TenantID: st.app.TenantID, AccessKeyRef: k.ID.String(), App: st.app, RoleCodes: codes, Scopes: scopes,
 		Scope:    r.d.Composer.Compose(ctx, "app:"+st.app.ID.String(), st.scopeInput()),
 		ExpireAt: k.ExpireAt,
 	}

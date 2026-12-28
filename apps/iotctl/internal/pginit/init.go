@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -87,6 +88,11 @@ func prepare(conn *gorm.DB, cfg Config, service string) error {
 		return conflict("已有数据库所有者与 " + owner + " 不符，拒绝接管")
 	}
 	if err := conn.Transaction(func(tx *gorm.DB) error {
+		if service == "rule" {
+			if err := ensureSinkGroup(tx); err != nil {
+				return err
+			}
+		}
 		for _, r := range cfg.roles(service) {
 			if err := ensureRole(tx, service+"_"+r.suffix, r); err != nil {
 				return err
@@ -137,15 +143,26 @@ func grantees(service string) string {
 	if service == "pki" {
 		users += ", pki_importer"
 	}
+	switch service {
+	case "rule":
+		users += ", rule_sink_app"
+	case "data":
+		users += ", data_writer_app"
+	}
 	return users
 }
 
 func ensureRole(tx *gorm.DB, name string, role role) error {
+	isSink := strings.HasPrefix(role.suffix, "sink_")
 	var valid bool
 	res := tx.Raw(`SELECT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole
 		AND NOT rolreplication AND rolbypassrls = ?
-		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member = r.oid)
-		FROM pg_catalog.pg_roles r WHERE rolname = ?`, role.suffix == "platform", name).Scan(&valid)
+		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid AND NOT
+			(? AND pg_catalog.pg_get_userbyid(m.roleid)='rule_sink_app' AND m.inherit_option
+				AND NOT m.admin_option AND NOT m.set_option))
+		AND (NOT ? OR (rolinherit AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.roleid=r.oid)))
+		FROM pg_catalog.pg_roles r WHERE rolname = ?`, role.suffix == "platform", isSink,
+		isSink || role.suffix == "writer_app", name).Scan(&valid)
 	switch {
 	case res.Error != nil:
 		return res.Error
@@ -158,6 +175,12 @@ func ensureRole(tx *gorm.DB, name string, role role) error {
 		}
 	case !valid:
 		return conflict("已有角色 " + name + " 的属性或角色成员关系不符合 PG-03")
+	}
+	if isSink {
+		// 成员继承列权限但不能 SET ROLE 或转授。session_user 始终指向独立组登录名。
+		if err := tx.Exec("GRANT rule_sink_app TO " + name + " WITH INHERIT TRUE, SET FALSE").Error; err != nil {
+			return err
+		}
 	}
 	prefix := "ALTER ROLE " + name + " SET "
 	return statements(tx,
@@ -237,4 +260,33 @@ func statements(conn *gorm.DB, sqls ...string) error {
 		}
 	}
 	return nil
+}
+
+// ensureSinkGroup 仅创建权限容器，不赋予 LOGIN 或任何表级默认权限。已有角色
+// 的属性与成员均需复核，防止将业务列权限交给保留名、其他服务或可转授权的登录。
+func ensureSinkGroup(tx *gorm.DB) error {
+	var valid bool
+	res := tx.Raw(`SELECT NOT r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolcreatedb
+		AND NOT r.rolcreaterole AND NOT r.rolreplication AND NOT r.rolbypassrls
+		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
+		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m
+			JOIN pg_catalog.pg_roles u ON u.oid=m.member WHERE m.roleid=r.oid AND
+			(m.admin_option OR m.set_option OR NOT m.inherit_option OR NOT u.rolcanlogin OR NOT u.rolinherit
+				OR u.rolsuper OR u.rolbypassrls OR u.rolcreaterole OR u.rolcreatedb OR u.rolreplication
+				OR u.rolname='rule_sink_confirmed'
+				OR u.rolname !~ '^rule_sink_[a-z]([a-z0-9_]{0,29}[a-z0-9])?$'
+				OR EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members other
+					WHERE other.roleid=u.oid OR (other.member=u.oid AND other.roleid<>r.oid))))
+		FROM pg_catalog.pg_roles r WHERE r.rolname='rule_sink_app'`).Scan(&valid)
+	switch {
+	case res.Error != nil:
+		return res.Error
+	case res.RowsAffected == 0:
+		return tx.Exec("CREATE ROLE rule_sink_app NOLOGIN NOSUPERUSER NOCREATEDB " +
+			"NOCREATEROLE NOREPLICATION NOBYPASSRLS").Error
+	case !valid:
+		return conflict("已有 rule_sink_app 必须是无特权、仅授权给合法转发登录的 NOLOGIN 角色")
+	default:
+		return nil
+	}
 }

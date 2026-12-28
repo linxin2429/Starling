@@ -1,0 +1,28 @@
+# 转发进程只连接本组数据库、NATS 和求值进程的单次授权接口。
+app:
+  env: dev
+  telemetry:
+    enabled: true
+    endpoint: otel-collector:4317
+    insecure: true
+    sample_ratio: 1
+  shutdown:
+    drain_delay: 1s
+    timeout: 45s
+db:
+  dsn: postgres://rule_sink_default@postgres:5432/iot_rule?sslmode=disable
+  max_conns: 8
+nats:
+  servers: ["nats://nats:4222"]
+  user: rule-sink-default
+service_token:
+  active: rulesinkdev1
+rule:
+  target: dns:///rule-eval:9000
+  timeout: 1s
+sink:
+  group: default
+  # 租户来自与 iotctl、NATS 同一份受控清单。开发环境不向外转发。
+  route_revision: 1
+  policy_revision: 1
+  endpoints: []

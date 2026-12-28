@@ -70,7 +70,10 @@ func TestDefaultsAndValid(t *testing.T) {
 	assert.Equal(t, []string{PermResolveProductConfig, PermVerifyProductSecret}, d.Internal.Callers["device"])
 	assert.Equal(t, []string{PermResolveProductConfig, PermResolveThingModel, PermResolveStorageSchema},
 		d.Internal.Callers["data"])
-	assert.Len(t, d.Internal.Callers, 6)
+	assert.Len(t, d.Internal.Callers, 8)
+	for _, svc := range []string{"rule", "alarm"} {
+		assert.Equal(t, []string{PermResolveProductConfig, PermResolveThingModel}, d.Internal.Callers[svc])
+	}
 	assert.Equal(t, []string{PermResolveProductScript}, d.Internal.Callers["script"])
 	assert.Equal(t, 500, d.Quota.ScriptVersionsPerProduct)
 	assert.Equal(t, d.RateLimit.TSLCompute, d.RateLimit.ScriptDraft)
@@ -111,6 +114,7 @@ func TestValidateErrors(t *testing.T) {
 		{"verify_secret_to_non_device", func(c *Config) {
 			c.Internal.Callers["data"] = []string{PermVerifyProductSecret}
 		}},
+		{"schema_not_rule", func(c *Config) { c.Internal.Callers["rule"] = []string{PermResolveStorageSchema} }},
 		{"script_not_processor", func(c *Config) { c.Internal.Callers["processor"] = []string{PermResolveProductScript} }},
 		{"missing_pools", func(c *Config) { c.Script.Pools = nil }},
 		{"empty_pools", func(c *Config) { clear(c.Script.Pools) }},
@@ -252,7 +256,7 @@ func composeEnviron(t *testing.T) map[string]string {
 	files["SERVICE_TOKEN__KEYS__PRODUCTDEV1__PRIVATE_KEY"] = string(priv)
 	for _, kid := range []string{
 		"APIGWDEV1", "DEVICEDEV1", "DATADEV1",
-		"SCRIPTDEV1", "CONNECTORDEV1", "PROCESSORDEV1", "COMMANDDEV1",
+		"SCRIPTDEV1", "CONNECTORDEV1", "PROCESSORDEV1", "COMMANDDEV1", "RULEDEV1", "ALARMDEV1",
 	} {
 		sk, err := authn.GenerateSigningKey()
 		require.NoError(t, err)
@@ -280,8 +284,8 @@ func TestComposeConfigAndDevSecretsRejectedInProd(t *testing.T) {
 	require.ErrorContains(t, err, "预发布环境密钥检查未通过")
 	assert.Contains(t, err.Error(), "nats.password")
 	assert.NotEmpty(t, cfg.ServiceToken.Keys[cfg.ServiceToken.Active].PrivateKey)
-	require.Len(t, cfg.PrincipalToken.Keys, 7)
-	for _, svc := range []string{"script", "connector", "processor", "command", "data", "device"} {
+	require.Len(t, cfg.PrincipalToken.Keys, 9)
+	for _, svc := range []string{"script", "connector", "processor", "command", "data", "device", "rule", "alarm"} {
 		key := cfg.PrincipalToken.Keys[svc+"dev1"]
 		assert.Equal(t, svc, key.Service)
 		assert.Equal(t, []string{"service"}, key.PrincipalTypes)

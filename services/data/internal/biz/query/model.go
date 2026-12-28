@@ -33,17 +33,23 @@ type Store interface {
 	Logs(ctx context.Context, r LogRead, pending Pending) ([]Entry, error)
 }
 
+// AggregateGuard 核对普通聚合涉及的所有路径是否跨越不兼容的语义切点。
+type AggregateGuard interface {
+	CheckAggregate(ctx context.Context, tenant, product uuid.UUID, paths []string, window Range) error
+}
+
 // Service 提供 data-api 的查询用例，所有接口共用可见性和并发预算。
 type Service struct {
-	Clock      clock.Clock
-	Visibility *Visibility
-	Routes     Routes
-	Catalog    Catalog
-	Live       Snapshots
-	Store      Store
-	Executor   *Executor
-	TraceDB    route.Database
-	MaxBytes   int
+	Clock           clock.Clock
+	Visibility      *Visibility
+	Routes          Routes
+	Catalog         Catalog
+	AggregateModels AggregateGuard
+	Live            Snapshots
+	Store           Store
+	Executor        *Executor
+	TraceDB         route.Database
+	MaxBytes        int
 }
 
 // Origin 定位单个租户、设备与档位库。

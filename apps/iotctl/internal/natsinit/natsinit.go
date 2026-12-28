@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/leader"
 	"github.com/linxin2429/Starling/pkg/mq"
 )
@@ -52,6 +53,9 @@ func ValidateReplicas(replicas int) error {
 
 // Plan 是业务流的分区和容量计划。预算按单份副本计算，UPLINK、EVENTS、TRACE 按每个分区配置。
 type Plan struct {
+	Clock               clock.Clock
+	P3                  P3Plan
+	Replicas            int
 	Partitions          int
 	BudgetBytes         int64
 	DomainMaxBytes      int64
@@ -67,6 +71,9 @@ type Plan struct {
 
 // Validate 校验分区和容量，防止漏建状态流、误设无限容量或超额分配。
 func (p Plan) Validate() error {
+	if err := p.validateReplicas(); err != nil {
+		return err
+	}
 	if p.Partitions < 1 || p.Partitions > 1024 {
 		return fmt.Errorf("natsinit: nats.partitions 须在 1～1024 之间，实际 %d", p.Partitions)
 	}
@@ -97,6 +104,16 @@ func (p Plan) Validate() error {
 		}
 		remaining -= limit.bytes * limit.count
 	}
+	extra, err := p.P3.streams(1, p.Partitions)
+	if err != nil {
+		return err
+	}
+	for i := range extra {
+		if extra[i].MaxBytes <= 0 || extra[i].MaxBytes > remaining {
+			return fmt.Errorf("natsinit: %s 容量无效或超出 stream_budget_bytes=%d", extra[i].Name, p.BudgetBytes)
+		}
+		remaining -= extra[i].MaxBytes
+	}
 	return nil
 }
 
@@ -115,7 +132,12 @@ func Streams(replicas int, plan Plan) []jetstream.StreamConfig {
 		streams = append(streams, mq.UplinkStream(p, options(plan.UplinkMaxBytes)),
 			mq.EventsStream(p, options(plan.EventsMaxBytes)), mq.TraceStream(p, options(plan.TraceMaxBytes)))
 	}
-	return streams
+	// Validate 已核对所有容量与身份，非法清单不返回可误用的部分计划。
+	extra, err := plan.P3.streams(replicas, plan.Partitions)
+	if err != nil {
+		return nil
+	}
+	return append(streams, extra...)
 }
 
 // Bucket 返回选主租约 bucket 的配置：名称与 TTL 取 pkg/leader 默认值，只按 replicas 调整副本数。
@@ -129,10 +151,17 @@ func Init(ctx context.Context, js jetstream.JetStream, replicas int, plan Plan) 
 	if err := ValidateReplicas(replicas); err != nil {
 		return nil, err
 	}
+	plan.Replicas = replicas
 	if err := plan.Validate(); err != nil {
 		return nil, err
 	}
 	streams := Streams(replicas, plan)
+	if err := plan.checkNames(ctx, js, streams); err != nil {
+		return nil, err
+	}
+	if err := plan.preflight(ctx, js); err != nil {
+		return nil, err
+	}
 	results := make([]Result, 0, len(streams)+1)
 	// 先完整预检，避免后面的流超限时前面的流或 bucket 已被修改。
 	for i := range streams {
@@ -150,17 +179,27 @@ func Init(ctx context.Context, js jetstream.JetStream, replicas int, plan Plan) 
 	}
 	b := Bucket(replicas)
 	_, err := leader.EnsureBucket(ctx, js, b)
+	if err == nil {
+		err = verifyReplicas(ctx, js, "KV_"+b.Bucket, b.Replicas, false)
+	}
 	results = append(results, Result{Kind: KindKV, Name: b.Bucket, Err: err})
-	return results, joinErrors(results)
+	if err := joinErrors(results); err != nil {
+		return results, err
+	}
+	return results, plan.activate(ctx, js)
 }
 
 // Status 只校验标准 stream 的关键参数与租约 bucket 的 TTL、删除标记设置，不创建也不修改。
-// 副本数不参与比对（与服务启动校验一致）。
+// P3 同时检查部署声明的副本数、来源身份与消费者配置。
 func Status(ctx context.Context, js jetstream.JetStream, plan Plan) ([]Result, error) {
 	if err := plan.Validate(); err != nil {
 		return nil, err
 	}
-	streams := Streams(1, plan)
+	replicas := max(plan.Replicas, 1)
+	streams := Streams(replicas, plan)
+	if err := plan.checkNames(ctx, js, streams); err != nil {
+		return nil, err
+	}
 	results := make([]Result, 0, len(streams)+1)
 	for i := range streams {
 		stream := &streams[i]
@@ -170,10 +209,16 @@ func Status(ctx context.Context, js jetstream.JetStream, plan Plan) ([]Result, e
 		}
 		results = append(results, res)
 	}
-	b := Bucket(1)
+	b := Bucket(replicas)
 	_, err := leader.VerifyBucket(ctx, js, b)
+	if err == nil {
+		err = verifyReplicas(ctx, js, "KV_"+b.Bucket, b.Replicas, true)
+	}
 	results = append(results, Result{Kind: KindKV, Name: b.Bucket, Err: err})
-	return results, joinErrors(results)
+	if err := joinErrors(results); err != nil {
+		return results, err
+	}
+	return results, plan.checkActivation(ctx, js)
 }
 
 // verifyStream 补充部署侧的容量检查。服务启动校验的 mq.VerifyStreams 不比较 MaxBytes。
@@ -184,6 +229,9 @@ func verifyStream(ctx context.Context, js jetstream.JetStream, want *jetstream.S
 	s, err := js.Stream(ctx, want.Name)
 	if err != nil {
 		return fmt.Errorf("natsinit: 读取 %s 容量: %w", want.Name, err)
+	}
+	if err := checkReplicas(s.CachedInfo(), want.Replicas, true); err != nil {
+		return err
 	}
 	if got := s.CachedInfo().Config.MaxBytes; got != want.MaxBytes {
 		return fmt.Errorf("%w: %s MaxBytes 期望 %d，实际 %d", mq.ErrStreamMismatch, want.Name, want.MaxBytes, got)
@@ -199,4 +247,50 @@ func joinErrors(results []Result) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func verifyReplicas(ctx context.Context, js jetstream.JetStream, name string, replicas int, current bool) error {
+	s, err := js.Stream(ctx, name)
+	if err != nil {
+		return fmt.Errorf("natsinit: 核对 %s 副本: %w", name, err)
+	}
+	return checkReplicas(s.CachedInfo(), replicas, current)
+}
+
+// checkReplicas 建流时允许同伴建联，部署状态检查则要求所有跟随者已追上。
+// 单节点没有 Cluster 字段，不能将多节点丢失 leader 的状态视为单节点。
+func checkReplicas(info *jetstream.StreamInfo, want int, current bool) error {
+	if got := info.Config.Replicas; got != want {
+		return fmt.Errorf("%w: %s 副本数期望 %d，实际 %d", mq.ErrStreamMismatch, info.Config.Name, want, got)
+	}
+	if info.State.Lost != nil {
+		return fmt.Errorf("%w: %s 存在丢失位置", mq.ErrStreamMismatch, info.Config.Name)
+	}
+	if !current || want == 1 {
+		return nil
+	}
+	c := info.Cluster
+	if c == nil || c.Leader == "" || c.Desired != nil || len(c.Replicas) != want-1 {
+		return fmt.Errorf("%w: %s 选主或副本配置未收敛", mq.ErrStreamMismatch, info.Config.Name)
+	}
+	seen := map[string]bool{c.Leader: true}
+	for _, peer := range c.Replicas {
+		if peer == nil || peer.Name == "" || seen[peer.Name] || peer.Offline || !peer.Current {
+			return fmt.Errorf("%w: %s 跟随者未同步", mq.ErrStreamMismatch, info.Config.Name)
+		}
+		seen[peer.Name] = true
+	}
+	return nil
+}
+
+func (p Plan) validateReplicas() error {
+	if p.Replicas != 0 {
+		if err := ValidateReplicas(p.Replicas); err != nil {
+			return err
+		}
+		if p.P3.SourceEpoch != "" && p.Replicas != 1 && p.Replicas != 3 {
+			return errors.New("natsinit: P3 仅支持单节点或三副本部署")
+		}
+	}
+	return nil
 }

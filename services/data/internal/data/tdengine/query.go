@@ -23,6 +23,9 @@ import (
 type Queries struct {
 	Reader *tdx.Reader
 	Logger *slog.Logger
+	// Repair 只登记补偿请求，DDL 仍由 schema leader 顺序执行。
+	Repair func(context.Context, schema.Target) (int64, error)
+	target schema.Target
 }
 
 // Latest 复用回填语句及各字段采样时间的合并逻辑。
@@ -67,6 +70,30 @@ func pending(done <-chan struct{}, report query.Pending) {
 	}
 }
 
+// scoped 返回一份带预期超级表的副本，避免并发请求间共享可变状态。
+func (q Queries) scoped(t schema.Target) Queries {
+	q.target = t
+	return q
+}
+
+func (q Queries) schemaFailure(ctx context.Context, err error) error {
+	if err == nil || q.Repair == nil || q.target.Stable == "" || !errors.Is(err, tdx.ErrSchemaMismatch) {
+		return err
+	}
+	call, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	_, queueErr := q.Repair(call, q.target)
+	return errors.Join(err, queueErr)
+}
+
+// 导出从超级表按设备标签读。未建子表自然为空，缺表、缺列不能据此当作无数据。
+func deviceQuery(ctx context.Context, t schema.Target, prefix string, tenant, device uuid.UUID) *tdx.Query {
+	if query.WorkloadFrom(ctx) == query.Export {
+		return tdx.NewQuery(t.Database, t.Stable).Tenant(idgen.Compact(tenant)).Devices(idgen.Compact(device))
+	}
+	return tdx.NewQuery(t.Database, prefix+idgen.Compact(device)).Tenant(idgen.Compact(tenant))
+}
+
 func (q Queries) read[T any](ctx context.Context, stmt *tdx.Query, report query.Pending,
 	scan func(*sql.Rows) (T, error)) (
 	[]T, error,
@@ -74,6 +101,9 @@ func (q Queries) read[T any](ctx context.Context, stmt *tdx.Query, report query.
 	values, done, err := tdx.QueryRows(ctx, q.Reader, stmt, scan)
 	if err != nil {
 		pending(done, report)
+	}
+	if query.WorkloadFrom(ctx) == query.Export {
+		return values, q.schemaFailure(ctx, err)
 	}
 	if errors.Is(err, tdx.ErrTableNotFound) {
 		return nil, nil

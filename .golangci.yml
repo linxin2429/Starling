@@ -217,6 +217,8 @@ linters:
               desc: "[LAY-22] biz 层禁止依赖 pkg/latest，请定义最新值读写端口"
             - pkg: github.com/linxin2429/Starling/pkg/scriptclient
               desc: "[LAY-22] biz 层禁止依赖 pkg/scriptclient，请在 data 层实现外部服务端口"
+            - pkg: github.com/linxin2429/Starling/pkg/notifyclient
+              desc: "[LAY-22] biz 层禁止依赖 pkg/notifyclient，请在 data 层实现通知服务端口"
         script-engine:
           list-mode: lax
           files:

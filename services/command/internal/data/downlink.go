@@ -50,7 +50,12 @@ func (d *Downlink) Send(ctx context.Context, s biz.Session, c biz.Command, until
 			return biz.Outcome{Result: biz.Unknown, RetryOnce: errors.Is(err, downlink.ErrAckTimeout)}
 		}
 	}
-	return acknowledge(ack)
+	out := acknowledge(ack)
+	// 通用 ERROR 未明确证明写入前拒绝。规则路径不能按 P2 的临时故障自动重发。
+	if c.Rule != nil && out.Result == biz.Transient {
+		out.Result = biz.Unknown
+	}
+	return out
 }
 
 func acknowledge(ack *eventv1.DeliveryAck) biz.Outcome {

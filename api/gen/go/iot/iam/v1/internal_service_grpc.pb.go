@@ -19,10 +19,12 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	InternalService_ResolveRolePermissions_FullMethodName = "/iot.iam.v1.InternalService/ResolveRolePermissions"
-	InternalService_ExpandDepartments_FullMethodName      = "/iot.iam.v1.InternalService/ExpandDepartments"
-	InternalService_ResolveAccessKey_FullMethodName       = "/iot.iam.v1.InternalService/ResolveAccessKey"
-	InternalService_ListTenantStates_FullMethodName       = "/iot.iam.v1.InternalService/ListTenantStates"
+	InternalService_BatchCheckGrants_FullMethodName              = "/iot.iam.v1.InternalService/BatchCheckGrants"
+	InternalService_ResolveNotificationRecipients_FullMethodName = "/iot.iam.v1.InternalService/ResolveNotificationRecipients"
+	InternalService_ResolveRolePermissions_FullMethodName        = "/iot.iam.v1.InternalService/ResolveRolePermissions"
+	InternalService_ExpandDepartments_FullMethodName             = "/iot.iam.v1.InternalService/ExpandDepartments"
+	InternalService_ResolveAccessKey_FullMethodName              = "/iot.iam.v1.InternalService/ResolveAccessKey"
+	InternalService_ListTenantStates_FullMethodName              = "/iot.iam.v1.InternalService/ListTenantStates"
 )
 
 // InternalServiceClient is the client API for InternalService service.
@@ -30,7 +32,7 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
 // InternalService 是只供平台内部服务调用的接口（internal: true，仅 PRINCIPAL_TYPE_SERVICE），不声明 HTTP 映射，
-// apigw 不得注册或转发。调用方必须在本地缓存结果（见各方法注释），不得在热路径上无缓存地同步调用（LAY-43）。
+// apigw 不得注册或转发。调用方按各方法的注释决定缓存或强复核，不得在热路径上无缓存地同步调用（LAY-43）。
 // 调用身份（ADR-0027）：调用方一律以自己的服务身份调用，即使处于用户请求的处理链路中也要丢弃上游主体令牌
 // （pkg/iamclient 的客户端已内置）；服务令牌的签名密钥按服务独立分配 kid，验签时 kid 与服务名绑定。
 // iam 的内部令牌受众为 iot-internal-iam（iam 专用），受众为 iot-internal 的令牌（包括 grpcx 透传的上游用户令牌）一律被拒。
@@ -38,6 +40,17 @@ const (
 // 租户 ID 由调用方从它正在处理的主体或消息中取出后传入；除 ListTenantStates（平台级租户状态列表）外，
 // iam 只按传入租户读取，不做跨租户扫描。
 type InternalServiceClient interface {
+	// BatchCheckGrants 在主库同一快照核验一批长效授权，供 rule、alarm、notify、command、data 调用。
+	// 续租与派发须传原始三代次，真实派发从本次核验发起时算起至多一秒有效，不使用幂等缓存。
+	// 仅 notify 可单独核验直接 USER 本人的地址验证资格，结果不得用于业务操作。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+	BatchCheckGrants(ctx context.Context, in *BatchCheckGrantsRequest, opts ...grpc.CallOption) (*BatchCheckGrantsResponse, error)
+	// ResolveNotificationRecipients 仅供 notify 内侧工作进程按本次发送所需字段解析收件人。
+	// 不缓存联系方式。每次访问都审计业务引用、选择器种类、人数与结果，不记录联系方式。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+	ResolveNotificationRecipients(ctx context.Context, in *ResolveNotificationRecipientsRequest, opts ...grpc.CallOption) (*ResolveNotificationRecipientsResponse, error)
 	// ResolveRolePermissions 返回租户内某个角色的权限模式与租户当前权限版本，实现 pkg/authz.RoleProvider。
 	// 内置角色与自定义角色一样从库中读取（内置角色的权限由平台目录同步任务写入，见设计文档第 5.3 节）。
 	// 权限与版本在同一个只读快照（REPEATABLE READ，主库）中读出，保证不会出现「旧权限 + 新版本」。
@@ -81,6 +94,26 @@ type internalServiceClient struct {
 
 func NewInternalServiceClient(cc grpc.ClientConnInterface) InternalServiceClient {
 	return &internalServiceClient{cc}
+}
+
+func (c *internalServiceClient) BatchCheckGrants(ctx context.Context, in *BatchCheckGrantsRequest, opts ...grpc.CallOption) (*BatchCheckGrantsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BatchCheckGrantsResponse)
+	err := c.cc.Invoke(ctx, InternalService_BatchCheckGrants_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) ResolveNotificationRecipients(ctx context.Context, in *ResolveNotificationRecipientsRequest, opts ...grpc.CallOption) (*ResolveNotificationRecipientsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResolveNotificationRecipientsResponse)
+	err := c.cc.Invoke(ctx, InternalService_ResolveNotificationRecipients_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *internalServiceClient) ResolveRolePermissions(ctx context.Context, in *ResolveRolePermissionsRequest, opts ...grpc.CallOption) (*ResolveRolePermissionsResponse, error) {
@@ -128,7 +161,7 @@ func (c *internalServiceClient) ListTenantStates(ctx context.Context, in *ListTe
 // for forward compatibility.
 //
 // InternalService 是只供平台内部服务调用的接口（internal: true，仅 PRINCIPAL_TYPE_SERVICE），不声明 HTTP 映射，
-// apigw 不得注册或转发。调用方必须在本地缓存结果（见各方法注释），不得在热路径上无缓存地同步调用（LAY-43）。
+// apigw 不得注册或转发。调用方按各方法的注释决定缓存或强复核，不得在热路径上无缓存地同步调用（LAY-43）。
 // 调用身份（ADR-0027）：调用方一律以自己的服务身份调用，即使处于用户请求的处理链路中也要丢弃上游主体令牌
 // （pkg/iamclient 的客户端已内置）；服务令牌的签名密钥按服务独立分配 kid，验签时 kid 与服务名绑定。
 // iam 的内部令牌受众为 iot-internal-iam（iam 专用），受众为 iot-internal 的令牌（包括 grpcx 透传的上游用户令牌）一律被拒。
@@ -136,6 +169,17 @@ func (c *internalServiceClient) ListTenantStates(ctx context.Context, in *ListTe
 // 租户 ID 由调用方从它正在处理的主体或消息中取出后传入；除 ListTenantStates（平台级租户状态列表）外，
 // iam 只按传入租户读取，不做跨租户扫描。
 type InternalServiceServer interface {
+	// BatchCheckGrants 在主库同一快照核验一批长效授权，供 rule、alarm、notify、command、data 调用。
+	// 续租与派发须传原始三代次，真实派发从本次核验发起时算起至多一秒有效，不使用幂等缓存。
+	// 仅 notify 可单独核验直接 USER 本人的地址验证资格，结果不得用于业务操作。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+	BatchCheckGrants(context.Context, *BatchCheckGrantsRequest) (*BatchCheckGrantsResponse, error)
+	// ResolveNotificationRecipients 仅供 notify 内侧工作进程按本次发送所需字段解析收件人。
+	// 不缓存联系方式。每次访问都审计业务引用、选择器种类、人数与结果，不记录联系方式。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+	ResolveNotificationRecipients(context.Context, *ResolveNotificationRecipientsRequest) (*ResolveNotificationRecipientsResponse, error)
 	// ResolveRolePermissions 返回租户内某个角色的权限模式与租户当前权限版本，实现 pkg/authz.RoleProvider。
 	// 内置角色与自定义角色一样从库中读取（内置角色的权限由平台目录同步任务写入，见设计文档第 5.3 节）。
 	// 权限与版本在同一个只读快照（REPEATABLE READ，主库）中读出，保证不会出现「旧权限 + 新版本」。
@@ -181,6 +225,12 @@ type InternalServiceServer interface {
 // pointer dereference when methods are called.
 type UnimplementedInternalServiceServer struct{}
 
+func (UnimplementedInternalServiceServer) BatchCheckGrants(context.Context, *BatchCheckGrantsRequest) (*BatchCheckGrantsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchCheckGrants not implemented")
+}
+func (UnimplementedInternalServiceServer) ResolveNotificationRecipients(context.Context, *ResolveNotificationRecipientsRequest) (*ResolveNotificationRecipientsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolveNotificationRecipients not implemented")
+}
 func (UnimplementedInternalServiceServer) ResolveRolePermissions(context.Context, *ResolveRolePermissionsRequest) (*ResolveRolePermissionsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveRolePermissions not implemented")
 }
@@ -212,6 +262,42 @@ func RegisterInternalServiceServer(s grpc.ServiceRegistrar, srv InternalServiceS
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&InternalService_ServiceDesc, srv)
+}
+
+func _InternalService_BatchCheckGrants_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BatchCheckGrantsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).BatchCheckGrants(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_BatchCheckGrants_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).BatchCheckGrants(ctx, req.(*BatchCheckGrantsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_ResolveNotificationRecipients_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolveNotificationRecipientsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ResolveNotificationRecipients(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ResolveNotificationRecipients_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ResolveNotificationRecipients(ctx, req.(*ResolveNotificationRecipientsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _InternalService_ResolveRolePermissions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -293,6 +379,14 @@ var InternalService_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "iot.iam.v1.InternalService",
 	HandlerType: (*InternalServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "BatchCheckGrants",
+			Handler:    _InternalService_BatchCheckGrants_Handler,
+		},
+		{
+			MethodName: "ResolveNotificationRecipients",
+			Handler:    _InternalService_ResolveNotificationRecipients_Handler,
+		},
 		{
 			MethodName: "ResolveRolePermissions",
 			Handler:    _InternalService_ResolveRolePermissions_Handler,

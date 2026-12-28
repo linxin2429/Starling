@@ -19,6 +19,15 @@ func TestErrorsMatchProto(t *testing.T) {
 		biz.ErrDeviceNotFound, biz.ErrPropertyNotFound, biz.ErrAggregationUnsupported,
 		biz.ErrQueryRangeExceeded, biz.ErrQueryPointsExceeded, biz.ErrResponseSizeExceeded, biz.ErrMessageTraceNotFound,
 		biz.ErrDLQMessageNotFound, biz.ErrDLQMessageNotReplayable, biz.ErrDLQReplayTaskNotFound, biz.ErrDLQReplayTaskFinished,
+		biz.ErrExportTaskNotFound,
+		biz.ErrExportTaskFinished,
+		biz.ErrExportFileUnavailable,
+		biz.ErrExportLimitExceeded,
+		biz.ErrCoverageIncomplete,
+		biz.ErrRosterBudgetExceeded,
+		biz.ErrIngestPending,
+		biz.ErrRollupPolicyNotFound,
+		biz.ErrRollupPolicyExists,
 	}
 	require.Len(t, englishMessages, len(domain))
 	require.Len(t, domain, len(datav1.DataErrorReason_name)-1)

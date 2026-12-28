@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"uuid"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -19,6 +20,7 @@ import (
 	datav1 "github.com/linxin2429/Starling/api/gen/go/iot/data/v1"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/test/internal/p3check"
 )
 
 type duplicate struct {
@@ -65,90 +67,69 @@ func (d *durable) accepts(stream, subject string) bool {
 	}))
 }
 
-// SIM-6 覆盖 UPLINK、EVENTS、TIMERS 的全部业务消费者。缺失分区或错误过滤器都会使本轮无效。
-func replaySubjects(stream string) map[string][]string {
-	prefix, _, _ := strings.Cut(stream, "_")
-	switch prefix {
-	case mq.StreamUplink:
-		return map[string][]string{"processor-uplink": {"iot.up.>"}}
-	case mq.StreamEvents:
-		return map[string][]string{
-			"command-reply":      {mq.EventTypeFilter(mq.EventTypeReply)},
-			"command-delivery":   {mq.EventTypeFilter(mq.EventTypeDelivery)},
-			"command-status":     {mq.EventTypeFilter(mq.EventTypeStatus)},
-			"device-status":      {mq.EventTypeFilter(mq.EventTypeStatus)},
-			"data-writer-cmdlog": {mq.EventTypeFilter(mq.EventTypeCmd)},
-			"data-writer-latest": {mq.EventTypeFilter(mq.EventTypeProp)},
-			"data-writer-tdengine": {
-				mq.EventTypeFilter(mq.EventTypeProp), mq.EventTypeFilter(mq.EventTypeEvent),
-				mq.EventTypeFilter(mq.EventTypeStatus),
-			},
-		}
-	case mq.StreamTimers:
-		return map[string][]string{
-			"command-timer":   {mq.TimerSubject("command", ">")},
-			"processor-timer": {mq.TimerSubject("processor", ">")},
-		}
-	default:
-		return nil
+// SIM-6 在原设备输入和定时器上核对每项登记。P3 的业务定时器独立验收，
+// 禁止采集平台巡检、处理凭证、通知和转发动作充当重放样本。
+func replayPlan() map[string]map[string]p3check.Consumer {
+	all := p3check.Consumers(partitions, nil, nil)
+	replay := map[string]map[string]p3check.Consumer{mq.StreamTimers: all[mq.StreamTimers]}
+	for _, name := range slices.Concat(mq.UplinkStreamNames(partitions), mq.EventsStreamNames(partitions)) {
+		replay[name] = all[name]
 	}
-}
-
-func inspectTarget(stream string, cfg jetstream.ConsumerConfig, expected map[string][]string) error {
-	want, ok := expected[cfg.Durable]
-	if !ok {
-		return invalid("%s 存在未登记的重投目标 %s", stream, cfg.Durable)
-	}
-	got := slices.Clone(cfg.FilterSubjects)
-	if cfg.FilterSubject != "" {
-		got = append(got, cfg.FilterSubject)
-	}
-	want = slices.Clone(want)
-	slices.Sort(got)
-	slices.Sort(want)
-	if cfg.AckPolicy != jetstream.AckExplicitPolicy || !slices.Equal(got, want) {
-		return invalid("%s/%s 的确认策略或过滤条件与登记不符", stream, cfg.Durable)
-	}
-	return nil
+	return replay
 }
 
 func (b bus) consumers(ctx context.Context) ([]*durable, error) {
-	group := map[string]*durable{}
-	streams := slices.Concat(mq.UplinkStreamNames(partitions), mq.EventsStreamNames(partitions),
-		[]string{mq.StreamTimers})
-	for _, name := range streams {
-		stream, err := b.js.Stream(ctx, name)
-		if err != nil {
-			return nil, err
+	plan := replayPlan()
+	if err := p3check.VerifyConsumers(ctx, b.js, plan); err != nil {
+		if errors.Is(err, p3check.ErrConsumerDrift) {
+			return nil, invalid("%v", err)
 		}
-		expected := replaySubjects(name)
-		consumers := stream.ListConsumers(ctx)
-		for info := range consumers.Info() {
-			cfg := info.Config
-			if cfg.Durable == "" {
+		return nil, err
+	}
+	group := map[string]*durable{}
+	for name, consumers := range plan {
+		for consumer, spec := range consumers {
+			if name == mq.StreamTimers && consumer != "processor-timer" && consumer != "command-timer" {
 				continue
 			}
-			if err := inspectTarget(name, cfg, expected); err != nil {
-				return nil, err
-			}
-			d := group[cfg.Durable]
+			d := group[consumer]
 			if d == nil {
-				d = &durable{name: cfg.Durable, filters: map[string][]string{}}
-				group[d.name] = d
+				d = &durable{name: consumer, filters: map[string][]string{}}
+				group[consumer] = d
 			}
-			d.filters[name] = expected[d.name]
-			delete(expected, d.name)
-		}
-		if err := consumers.Err(); err != nil {
-			return nil, err
-		}
-		if len(expected) > 0 {
-			return nil, invalid("%s 缺少消费者 %v", name, slices.Sorted(maps.Keys(expected)))
+			d.filters[name] = spec.Filters
 		}
 	}
 	out := slices.Collect(maps.Values(group))
 	slices.SortFunc(out, func(a, b *durable) int { return strings.Compare(a.name, b.name) })
 	return out, nil
+}
+
+// 只对原场景支持的设备类别和一次性业务定时器注入重复消息，不能因消费者扩大过滤就放开其他路由。
+func duplicateAllowed(subject string) bool {
+	switch subject {
+	case "timer.processor.debounce", "timer.command.expire", "timer.command.rrpc", "timer.command.retry",
+		"timer.command.resend":
+		return true
+	}
+	if matches(subject, "iot.up.*") {
+		return true
+	}
+	return eventAllowed(subject, true)
+}
+
+func eventAllowed(subject string, all bool) bool {
+	fields := strings.Split(subject, ".")
+	if len(fields) != 6 || fields[0] != "iot" || fields[1] != "evt" {
+		return false
+	}
+	switch fields[3] {
+	case mq.EventTypeProp, mq.EventTypeStatus, mq.EventTypeEvent:
+		return true
+	case mq.EventTypeCmd, mq.EventTypeReply, mq.EventTypeDelivery, mq.EventTypeRaw:
+		return all
+	}
+	return false
 }
 
 // 每种事件抽取 1%，保留低频的状态、计时器与指令类型参与重放的机会。
@@ -157,7 +138,8 @@ func sampler(pending chan<- duplicate, clk clock.Clock, until time.Time, dropped
 	seen := map[string]uint64{}
 	return func(m *nats.Msg) {
 		id := m.Header.Get(mq.HeaderMsgID)
-		if id == "" || strings.HasSuffix(id, "-dup") || m.Header.Get(mq.HeaderReplay) != "" {
+		if id == "" || strings.HasSuffix(id, "-dup") ||
+			m.Header.Get(mq.HeaderReplay) != "" || !duplicateAllowed(m.Subject) {
 			return
 		}
 		at := clk.Now()
@@ -194,7 +176,8 @@ func retain(msg *nats.Msg, ack *jetstream.PubAck, targets []*durable) {
 			d.last = map[string]uint64{}
 		}
 		d.last[ack.Stream] = max(d.last[ack.Stream], ack.Sequence)
-		if len(d.candidates) >= 100 {
+		// TD 写者须观察完整前缀，但只能用原三类事件发起补偿。
+		if len(d.candidates) >= 100 || d.name == tdWriter && !eventAllowed(msg.Subject, false) {
 			continue
 		}
 		if best == nil || len(d.candidates) < len(best.candidates) {
@@ -272,6 +255,13 @@ func (s source) verify(m *nats.Msg, name string) error {
 	if m.Header.Get(mq.HeaderReplay) != "1" || m.Header.Get(mq.HeaderMsgID) != id+"-r1" ||
 		m.Subject != s.msg.Subject || !bytes.Equal(m.Data, s.msg.Data) {
 		return failed("%s 重放后消息标识、主题或正文不符", name)
+	}
+	if partition, ok := strings.CutPrefix(s.stream, mq.StreamUplink+"_"); ok {
+		epoch, err := uuid.Parse(m.Header.Get("Iot-Source-Epoch"))
+		if err != nil || epoch[6]>>4 != 7 || m.Header.Get("Iot-Source-Partition") != partition ||
+			m.Header.Get("Iot-Source-Sequence") != strconv.FormatUint(s.seq, 10) {
+			return failed("%s 重放丢失原始上行的代次、分区或序号", name)
+		}
 	}
 	for _, key := range []string{mq.HeaderID, mq.HeaderSource, mq.HeaderTenant, mq.HeaderType, mq.HeaderTime} {
 		if !slices.Equal(m.Header[key], s.msg.Header[key]) {

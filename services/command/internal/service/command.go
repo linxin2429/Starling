@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	commandv1 "github.com/linxin2429/Starling/api/gen/go/iot/command/v1"
 	"github.com/linxin2429/Starling/pkg/aip"
@@ -21,6 +22,7 @@ import (
 
 // Service 实现指令、广播和人工干预接口。
 type Service struct {
+	commandv1.UnimplementedInternalServiceServer
 	commandv1.UnimplementedCommandServiceServer
 	commandv1.UnimplementedBroadcastServiceServer
 	commandv1.UnimplementedCommandScriptCircuitServiceServer
@@ -79,7 +81,17 @@ func (s *Service) send(ctx context.Context, msg targeted, method string, in biz.
 // SetDeviceProperties 设置一个或多个可写属性。
 func (s *Service) SetDeviceProperties(ctx context.Context, req *commandv1.SetDevicePropertiesRequest,
 ) (*commandv1.Command, error) {
-	fields := req.GetProperties().GetFields()
+	props, err := setProperties(req.GetProperties())
+	if err != nil {
+		return nil, err
+	}
+	return s.send(ctx, req, "SetDeviceProperties", biz.Input{
+		Kind: biz.Set, Properties: props, TTL: req.GetTtl().AsDuration(),
+	})
+}
+
+func setProperties(properties *structpb.Struct) (map[string]jsontext.Value, error) {
+	fields := properties.GetFields()
 	props := make(map[string]jsontext.Value, len(fields))
 	for k, v := range fields {
 		raw, err := protojson.Marshal(v)
@@ -88,9 +100,7 @@ func (s *Service) SetDeviceProperties(ctx context.Context, req *commandv1.SetDev
 		}
 		props[k] = raw
 	}
-	return s.send(ctx, req, "SetDeviceProperties", biz.Input{
-		Kind: biz.Set, Properties: props, TTL: req.GetTtl().AsDuration(),
-	})
+	return props, nil
 }
 
 // FetchDeviceProperties 等待设备的属性获取应答。
@@ -104,18 +114,26 @@ func (s *Service) FetchDeviceProperties(ctx context.Context, req *commandv1.Fetc
 // InvokeDeviceService 的调用模式由发布的物模型决定。
 func (s *Service) InvokeDeviceService(ctx context.Context, req *commandv1.InvokeDeviceServiceRequest,
 ) (*commandv1.Command, error) {
-	params := []byte("{}")
-	if req.GetParams() != nil {
-		raw, err := protojson.Marshal(req.GetParams())
-		if err != nil {
-			return nil, errorx.InvalidField("params", "服务参数无效").WithCause(err)
-		}
-		params = raw
+	params, err := invokeParams(req.GetParams())
+	if err != nil {
+		return nil, err
 	}
 	return s.send(ctx, req, "InvokeDeviceService", biz.Input{
 		Kind: biz.Invoke, ServiceID: req.GetServiceId(), Params: params,
 		Timeout: req.GetTimeout().AsDuration(), TTL: req.GetTtl().AsDuration(),
 	})
+}
+
+func invokeParams(input *structpb.Struct) ([]byte, error) {
+	params := []byte("{}")
+	if input != nil {
+		raw, err := protojson.Marshal(input)
+		if err != nil {
+			return nil, errorx.InvalidField("params", "服务参数无效").WithCause(err)
+		}
+		params = raw
+	}
+	return params, nil
 }
 
 // SendDeviceMessage 发送自定义报文，保留 QoS 未指定和显式指定 0 的区别。

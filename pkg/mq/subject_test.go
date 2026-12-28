@@ -154,3 +154,18 @@ func TestStreamFamily(t *testing.T) {
 		assert.Equal(t, want, streamFamily(subject), subject)
 	}
 }
+
+func TestP3ConsumerFilters(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ got, want string }{
+		{NotifyRequestFilter(), "notify.*.request"},
+		{EventsFilter(), "iot.evt.*.>"},
+		{RuleExecFilter(), "rule.exec.*"},
+		{IngestReceiptFilter(), "ingest.receipt.*"},
+		{SinkFilter(), "sink.>"},
+		{SubFilter(), "sub.>"},
+	} {
+		require.Equal(t, tc.want, tc.got)
+		require.NoError(t, ValidateFilter(tc.got))
+	}
+}

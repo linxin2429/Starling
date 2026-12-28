@@ -18,13 +18,14 @@ import (
 )
 
 type stream struct {
-	conn *mq.Conn
-	pub  *mq.Publisher
+	conn  *mq.Conn
+	pub   *mq.Publisher
+	rules ReplayOptions
 }
 
 // NewStream 只允许按死信流序号访问和按原 subject 重放。
-func NewStream(conn *mq.Conn, pub *mq.Publisher) dlq.Stream {
-	return &stream{conn: conn, pub: pub}
+func NewStream(conn *mq.Conn, pub *mq.Publisher, rules ReplayOptions) dlq.Stream {
+	return &stream{conn: conn, pub: pub, rules: rules}
 }
 
 func filter(c dlq.Consumer) string {
@@ -58,11 +59,13 @@ func parseSubject(subject string) (dlq.Consumer, bool) {
 }
 
 func (s *stream) Get(ctx context.Context, seq uint64) (*dlq.Message, error) {
-	return read(s.conn.DLQGet(ctx, seq))
+	m, err := read(s.conn.DLQGet(ctx, seq))
+	return s.inspect(ctx, m, err)
 }
 
 func (s *stream) Next(ctx context.Context, c dlq.Consumer, from uint64) (*dlq.Message, error) {
-	return read(s.conn.DLQNext(ctx, from, filter(c)))
+	m, err := read(s.conn.DLQNext(ctx, from, filter(c)))
+	return s.inspect(ctx, m, err)
 }
 
 func (s *stream) Delete(ctx context.Context, seq uint64) error {
@@ -122,7 +125,7 @@ func parseHeaders(msg *dlq.Message, h nats.Header) {
 	}
 	if values, present := h[mq.HeaderReplay]; present {
 		n, parseErr := strconv.ParseUint(h.Get(mq.HeaderReplay), 10, 31)
-		if parseErr != nil || len(values) != 1 {
+		if parseErr != nil || n == 0 || len(values) != 1 || strconv.FormatUint(n, 10) != h.Get(mq.HeaderReplay) {
 			msg.InvalidHeaders = true
 		} else {
 			msg.ReplayCount = int32(n)
@@ -139,7 +142,8 @@ func field(raw string) string {
 func replayMsg(m *dlq.Message, n int32) *nats.Msg {
 	h := nats.Header(maps.Clone(m.Headers))
 	for k := range h {
-		if strings.HasPrefix(k, "Iot-Dlq-") || strings.HasPrefix(k, "Nats-") {
+		lower := strings.ToLower(k)
+		if strings.HasPrefix(lower, "iot-dlq-") || strings.HasPrefix(lower, "nats-") {
 			delete(h, k)
 		}
 	}
@@ -156,12 +160,4 @@ func replayMsg(m *dlq.Message, n int32) *nats.Msg {
 		h.Set(mq.HeaderContentType, mq.ContentTypeProto)
 	}
 	return &nats.Msg{Subject: m.Subject, Header: h, Data: m.Body}
-}
-
-func (s *stream) Publish(ctx context.Context, m *dlq.Message, n int32) (bool, error) {
-	ack, err := s.pub.PublishMsg(ctx, replayMsg(m, n))
-	if errors.Is(err, nats.ErrTimeout) {
-		return false, biz.ErrTimeout.WithCause(err)
-	}
-	return ack.Duplicate, err
 }

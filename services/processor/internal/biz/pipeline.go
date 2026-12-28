@@ -30,6 +30,7 @@ type Dependencies struct {
 	Timers    Timers
 	Sessions  Sessions
 	Window    DedupWindow
+	Ingest    Ingest
 	Publisher Publisher
 	Notify    Notifier
 	Metrics   Metrics
@@ -69,6 +70,9 @@ type work struct {
 	err                        error
 	deferred                   bool
 	pool, deferReason, warning string
+	session                    PlanSession
+	selected                   *Decision
+	progress                   Completion
 }
 
 func (w *work) active() bool {
@@ -115,6 +119,10 @@ func (p *Pipeline) HandleBatch(ctx context.Context, envs []Envelope) []Result {
 		}
 	}
 	lagging := age > 0 && p.load.observe(age, start)
+	if p.Ingest != nil {
+		defer releaseBatch(jobs)
+		p.openBatch(ctx, jobs)
+	}
 	p.resolve(ctx, jobs)
 	groups := make(map[uuid.UUID][]*work)
 	for i := range jobs {
@@ -155,6 +163,10 @@ func (p *Pipeline) processGroups(ctx context.Context, groups map[uuid.UUID][]*wo
 
 func (p *Pipeline) process(ctx context.Context, jobs []*work, scripted, lagging bool) {
 	defer recoverJobs(jobs)
+	if p.Ingest != nil {
+		p.ingest(ctx, jobs, scripted, lagging)
+		return
+	}
 	if scripted {
 		p.runScripts(ctx, jobs, false, lagging)
 	}

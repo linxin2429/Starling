@@ -49,6 +49,26 @@ func TestModels(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestDoubleSampleModel(t *testing.T) {
+	doc, err := assets.Model("json2")
+	require.NoError(t, err)
+	model, err := tsl.Parse(doc)
+	require.NoError(t, err)
+	require.Len(t, model.Properties, 2)
+	require.Equal(t, "seq", model.Properties[0].Identifier)
+	require.Equal(t, tsl.TypeLong, model.Properties[0].DataType.Type)
+	require.Equal(t, "temp", model.Properties[1].Identifier)
+	require.Equal(t, tsl.TypeDouble, model.Properties[1].DataType.Type)
+	require.Equal(t, "℃", model.Properties[1].DataType.Float.Unit)
+	require.Len(t, model.Events, 20)
+	require.Empty(t, model.Services)
+	plan, err := (*tsl.Ledger)(nil).Plan(model, tsl.PlanOptions{})
+	require.NoError(t, err)
+	require.Empty(t, plan.Errors())
+	_, err = tsl.Compile(model)
+	require.NoError(t, err)
+}
+
 func TestVectors(t *testing.T) {
 	seen := map[string]bool{}
 	for _, v := range assets.Vectors() {

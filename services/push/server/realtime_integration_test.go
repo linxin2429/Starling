@@ -440,10 +440,15 @@ func (i *environment) revoke(t *testing.T, c authn.UserClaims, age time.Duration
 
 func (r *replica) sse(t *testing.T, token string) *bufio.Reader {
 	t.Helper()
+	return r.sseFor(t, token, `{"subscriptions":[{"subscriptionId":"one","types":["UPDATE_TYPE_TASK"]}]}`)
+}
+
+func (r *replica) sseFor(t *testing.T, token, body string) *bufio.Reader {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+r.h.HTTPAddr()+service.SSEPath,
-		strings.NewReader(`{"subscriptions":[{"subscriptionId":"one","types":["UPDATE_TYPE_TASK"]}]}`))
+		strings.NewReader(body))
 	require.NoError(t, err)
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := http.DefaultClient.Do(req)
@@ -456,6 +461,7 @@ func (r *replica) sse(t *testing.T, token string) *bufio.Reader {
 func TestRealtime(t *testing.T) {
 	i := setup(t)
 	t.Run("两副本接收与对象权限变更", i.checkFanout)
+	t.Run("告警与个人提示跨用户隔离", i.checkHints)
 	t.Run("吊销与授权版本提升", i.checkRevocation)
 	t.Run("租户停用", i.checkDisable)
 	t.Run("断开恢复与到期兜底", i.checkReconnect)

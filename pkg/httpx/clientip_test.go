@@ -64,6 +64,42 @@ func TestParseTrustedProxies(t *testing.T) {
 	assert.Error(t, err, "缺少前缀长度")
 }
 
+func TestClientHTTPS(t *testing.T) {
+	t.Parallel()
+	const trustedPeer, direct = "10.1.1.1:443", "192.0.2.1:1234"
+	proxies := mustProxies(t, "10.0.0.0/8")
+	for _, tc := range []struct {
+		name, peer, scheme string
+		proto              []string
+		want               bool
+	}{
+		{"直连 TLS", direct, "https", nil, true},
+		{"直连明文", direct, "http", nil, false},
+		{"忽略客户端伪造", direct, "http", []string{"https"}, false},
+		{"无法识别的对端", "bufconn", "http", []string{"https"}, false},
+		{"可信代理终止 TLS", trustedPeer, "http", []string{"https"}, true},
+		{"可信代理缺少外部协议", trustedPeer, "https", nil, false},
+		{"拒绝代理间 TLS 冒充", trustedPeer, "https", []string{"http"}, false},
+		{"拒绝拼接值", trustedPeer, "http", []string{"https,http"}, false},
+		{"拒绝重复头", trustedPeer, "https", []string{"https", "http"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.scheme+"://test/", http.NoBody)
+			r.RemoteAddr = tc.peer
+			for _, proto := range tc.proto {
+				r.Header.Add("X-Forwarded-Proto", proto)
+			}
+			assert.Equal(t, tc.want, IsHTTPS(r, proxies))
+			assert.False(t, ClientHTTPSFrom(r.Context()))
+			h := ClientIP(proxies)(http.HandlerFunc(func(_ http.ResponseWriter, got *http.Request) {
+				assert.Equal(t, tc.want, ClientHTTPSFrom(got.Context()))
+				assert.Empty(t, got.Header.Values("X-Forwarded-Proto"))
+			}))
+			h.ServeHTTP(httptest.NewRecorder(), r)
+		})
+	}
+}
+
 func TestSanitizeUserAgent(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "curl/8.0", sanitizeUserAgent("curl/8.0"))

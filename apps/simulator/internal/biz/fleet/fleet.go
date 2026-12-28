@@ -91,7 +91,17 @@ func New(sc *scenario.Scenario, c *provision.Catalog, p Params) (*Runner, error)
 	r.Manifest = ledger.Run{
 		ID: p.ID, Version: p.Version, Host: p.Host, Shard: p.Shard.String(), Scenario: sc.Name, Digest: sc.Digest,
 		StartMS: p.Start.UnixMilli(), EndMS: phases[len(phases)-1].EndMS, Phases: phases,
-		ExpectDisconnect: sc.ExpectServerDisconnect,
+		ExpectDisconnect: sc.ExpectServerDisconnect, Sampling: r.schedule.Plan,
+	}
+	if plan := r.Manifest.Sampling; plan != nil {
+		for i := range plan.Lanes {
+			lane := &plan.Lanes[i]
+			product := c.Find(lane.Key)
+			if product == nil {
+				return nil, errors.New("双属性计划缺少产品凭据")
+			}
+			lane.TenantID, lane.ProductID = product.TenantID, product.ProductID
+		}
 	}
 	names := make([]string, len(sc.Groups))
 	for i := range sc.Groups {
@@ -127,6 +137,9 @@ func New(sc *scenario.Scenario, c *provision.Catalog, p Params) (*Runner, error)
 		}
 		group := &r.Manifest.Products[k]
 		group.Devices = append(group.Devices, cred.DeviceID)
+		if r.Manifest.Sampling != nil {
+			group.Slots = append(group.Slots, r.schedule.Slots[i])
+		}
 		r.initSlot(i, d, product, cred, group.NeedsExt)
 		i++
 	}
@@ -151,6 +164,13 @@ func (r *Runner) Execute(ctx context.Context, deps Setup) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	workers, life := errgroup.WithContext(ctx)
+	if r.Manifest.Sampling != nil {
+		workers.Go(func() error {
+			r.Manifest.Clock = dispatch.ObserveClock(life, deps.Clock)
+			r.Stats.Check("clock_continuity", r.Manifest.ValidClock())
+			return nil
+		})
+	}
 	reports := make([]context.Context, len(r.slots))
 	// SDK 为每条排队消息注册取消回调。按设备分散注册与注销，避免全体设备
 	// 在同一个父上下文的子项表中竞争，特别是大量离线积压重新发出时。
@@ -224,7 +244,11 @@ func (r *Runner) startCommands(ctx context.Context, workers *errgroup.Group) *di
 		}
 	}
 	workers.Go(func() error {
-		r.Stats.Check("clock", dispatch.Clocks(ctx, targets, r.deps.API, r.deps.Clock))
+		check := dispatch.Clocks
+		if r.Manifest.Sampling != nil {
+			check = dispatch.SampleClocks
+		}
+		r.Stats.Check("clock", check(ctx, targets, r.deps.API, r.deps.Clock))
 		return nil
 	})
 	return dispatch.New(r.sc, targets, r.deps.API, r.deps.Clock, func(phase int, c ledger.Command) {

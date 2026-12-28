@@ -92,6 +92,9 @@ func TestAppUpdateFields(t *testing.T) {
 			t.Parallel()
 			e := newAppEnv(t)
 			ctx := e.admin()
+			if tc.in.Scopes != nil {
+				e.expectLockTenant()
+			}
 			if tc.setup != nil {
 				tc.setup(e)
 			} else {
@@ -123,6 +126,7 @@ func TestAppUpdateNoChange(t *testing.T) {
 	e := newAppEnv(t)
 	ctx := e.admin()
 	a := appWith(appApp(), func(x *biz.App) { x.RateLimit = &biz.AppRateLimit{RPS: 5} })
+	e.expectLockTenant()
 	e.expectBefore(a, []*biz.Role{lowRole()}, appUser(appOwnerID, userDeptA))
 	v, err := e.uc.Update(ctx, biz.AppUpdate{
 		ID: appID, DisplayName: appPtr(a.DisplayName), Description: appPtr(a.Description), Scopes: &[]string{},
@@ -332,6 +336,9 @@ func TestAppUpdateRejections(t *testing.T) {
 			ctx := e.admin()
 			if tc.caller != nil {
 				ctx = tc.caller(e)
+			}
+			if tc.in.Scopes != nil {
+				e.expectLockTenant()
 			}
 			tc.setup(e)
 			in := tc.in

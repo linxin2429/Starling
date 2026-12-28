@@ -1,0 +1,696 @@
+syntax = "proto3";
+package iot.rule.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+
+// RuleSink 是一个受控外部目标。修改只产生新草稿，旧投递始终沿用原修订。
+message RuleSink {
+  option (google.api.resource) = {
+    type: "rule.iot/RuleSink"
+    pattern: "ruleSinks/{rule_sink}"
+    singular: "ruleSink"
+    plural: "ruleSinks"
+  };
+  // State 表示管理生命周期，连接故障单独反映在 circuit 中。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 尚未发布。
+    STATE_DRAFT = 1;
+    // 已发布但停用。
+    STATE_DISABLED = 2;
+    // 已启用。
+    STATE_ACTIVE = 3;
+  }
+  // 资源名，格式为 ruleSinks/{rule_sink}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 租户内唯一的显示名。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 候选配置。没有草稿时为已发布配置，不含凭据。
+  SinkDestination destination = 3 [(google.api.field_behavior) = REQUIRED];
+  // 管理状态。
+  State state = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 编辑修订。
+  int64 revision = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已发布修订，0 表示没有。
+  int64 active_revision = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 草稿修订，0 表示没有。
+  int64 draft_revision = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前使用的凭据代次，0 表示没有。
+  int64 active_credential_version = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近登记的凭据代次，0 表示没有。
+  int64 latest_credential_version = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近激活凭据的时刻。
+  google.protobuf.Timestamp credential_rotation_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 独立的断路器健康状态。
+  SinkCircuit circuit = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近编辑时间。
+  google.protobuf.Timestamp update_time = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 并发控制标记。
+  string etag = 14 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// SinkDestination 描述已审批的端点和字段映射。不接受连接串、脚本、任意查询或驱动参数。
+message SinkDestination {
+  // DeliveryOrder 限定目标顺序。
+  enum DeliveryOrder {
+    // 未指定。
+    DELIVERY_ORDER_UNSPECIFIED = 0;
+    // 允许并发。
+    DELIVERY_ORDER_CONCURRENT = 1;
+    // 所有前序动作确定终结后才允许写出。
+    DELIVERY_ORDER_SERIAL = 2;
+  }
+  // DedupMode 是接收者已验证的业务去重能力。
+  enum DedupMode {
+    // 未指定。
+    DEDUP_MODE_UNSPECIFIED = 0;
+    // 不持久去重。
+    DEDUP_MODE_NONE = 1;
+    // 按业务标识与内容摘要持久去重。
+    DEDUP_MODE_RECEIVER = 2;
+    // 按原键条件写，冲突核对内容。
+    DEDUP_MODE_CONDITIONAL = 3;
+  }
+  // 平台清单中的精确小写 ASCII 主机名。
+  string host = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 3
+      max_len: 253
+    }
+  ];
+  // 协议登记的端口，禁止明文回退。
+  int32 port = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 65535
+    }
+  ];
+  // TLS 策略名，缺省为 system。
+  string tls_profile = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 不可动态切换的协议和资源。
+  oneof protocol {
+    option (buf.validate.oneof).required = true;
+    // 使用 HTTPS POST 的 Webhook。
+    SinkWebhook webhook = 4;
+    // Kafka 主题。
+    SinkKafka kafka = 5;
+    // RabbitMQ 交换机。
+    SinkRabbit rabbit = 6;
+    // MQTT 5 主题。
+    SinkMqtt mqtt = 7;
+    // 外部 JetStream 流。
+    SinkNats nats = 8;
+    // Redis 键前缀。
+    SinkRedis redis = 9;
+    // PostgreSQL 预建表。
+    SinkTable postgresql = 10;
+    // MySQL 预建表。
+    SinkTable mysql = 11;
+    // 外部 TDengine 子表。
+    SinkTable tdengine = 12;
+    // ClickHouse 表。
+    SinkTable clickhouse = 13;
+    // Elasticsearch 物理索引。
+    SinkSearch elasticsearch = 14;
+    // InfluxDB v2 测点。
+    SinkInflux influx = 15;
+    // S3 对象。
+    SinkArchive archive = 16;
+  }
+  // 消息结构版本。
+  int64 schema_revision = 17 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 顺序约束，缺省允许并发。
+  DeliveryOrder delivery_order = 18 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 单批条数上限，缺省为 1，适配器可进一步收紧。
+  int32 batch_size = 19 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 64
+    }
+  ];
+  // 等待成批时长上限。
+  google.protobuf.Duration batch_wait = 20 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {}
+      lte: {nanos: 10000000}
+    }
+  ];
+  // 请求总时限，缺省为 5 秒。
+  google.protobuf.Duration request_timeout = 21 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gt: {}
+      lte: {seconds: 5}
+    }
+  ];
+  // 每秒投递条数，缺省为 25。
+  int32 rate_limit = 22 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 25
+    }
+  ];
+  // 在途批数上限，串行目标不得超过 1。
+  int32 max_inflight = 23 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 8
+    }
+  ];
+  // 去重能力，缺省不重试不明结果。
+  DedupMode dedup_mode = 24 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 可验证的去重期限，重试不明结果时至少为 30 天。
+  google.protobuf.Duration dedup_retention = 25 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {}
+      lte: {seconds: 31536000}
+    }
+  ];
+  // 平台核验记录标识，声明业务去重时必填。
+  string verification_id = 26 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 明确列出的获准字段。
+  repeated SinkProjection projection = 27 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 64
+    }
+  ];
+}
+
+// SinkWebhook 固定请求路径，禁止查询参数、重定向与模板路径。
+message SinkWebhook {
+  // 以斜线开头的路径。
+  string path = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 512
+    }
+  ];
+}
+
+// SinkKafka 固定主题，只允许双向 TLS。
+message SinkKafka {
+  // 已登记的主题。
+  string topic = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 249
+    }
+  ];
+  // 除主端点外的核准代理主机。
+  repeated string brokers = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 7
+      unique: true
+      items: {
+        string: {
+          min_len: 3
+          max_len: 253
+        }
+      }
+    }
+  ];
+}
+
+// SinkRabbit 使用 AMQP 0-9-1 的持久消息、强制路由和发布确认。
+message SinkRabbit {
+  // 虚拟主机。
+  string vhost = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 交换机。
+  string exchange = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 路由键。
+  string routing_key = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+}
+
+// SinkMqtt 仅允许 QoS 1，禁止保留和自动重连。
+message SinkMqtt {
+  // 不含系统前缀及通配符的主题。
+  string topic = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 512
+    }
+  ];
+}
+
+// SinkNats 只允许外部专用 JetStream 账号。
+message SinkNats {
+  // 预期确认的流名。
+  string stream = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 非系统主题。
+  string subject = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 256
+    }
+  ];
+}
+
+// SinkRedis 按业务键做条件写。
+message SinkRedis {
+  // 外部目标专属键前缀。
+  string prefix = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+}
+
+// SinkTable 仅引用接收者预建且符合协议列和主键要求的固定表。
+message SinkTable {
+  // 数据库名。
+  string database = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z_][A-Za-z0-9_]{0,62}$"
+  ];
+  // 表名。
+  string table = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z_][A-Za-z0-9_]{0,62}$"
+  ];
+}
+
+// SinkSearch 仅引用物理索引。
+message SinkSearch {
+  // 索引名，禁止别名和通配符。
+  string index = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z0-9][a-z0-9._-]{0,127}$"
+  ];
+}
+
+// SinkInflux 写入目标独占序列。
+message SinkInflux {
+  // 组织。
+  string org = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 存储桶。
+  string bucket = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 测量名。
+  string measurement = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+}
+
+// SinkArchive 使用固定区域及路径风格的 S3 目标。
+message SinkArchive {
+  // 固定区域。
+  string region = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 64
+    }
+  ];
+  // 存储桶。
+  string bucket = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 3
+      max_len: 63
+    }
+  ];
+  // 归档路径前缀。
+  string prefix = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 256
+    }
+  ];
+  // 只读试连对象键。
+  string probe_key = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 256
+    }
+  ];
+}
+
+// SinkProjection 限定从已获准源字段到目标字段的映射。
+message SinkProjection {
+  // ScalarType 是冻结后的标量类型，不自动转换或截断。
+  enum ScalarType {
+    // 未指定。
+    SCALAR_TYPE_UNSPECIFIED = 0;
+    // 布尔值。
+    SCALAR_TYPE_BOOL = 1;
+    // 有符号 64 位整数。
+    SCALAR_TYPE_INT64 = 2;
+    // 有限双精度数。
+    SCALAR_TYPE_DOUBLE = 3;
+    // UTF-8 字符串。
+    SCALAR_TYPE_STRING = 4;
+    // 标准 Base64 编码字节。
+    SCALAR_TYPE_BYTES = 5;
+  }
+  // MissingPolicy 规定缺少源字段时的处置。
+  enum MissingPolicy {
+    // 未指定。
+    MISSING_POLICY_UNSPECIFIED = 0;
+    // 拒绝本动作。
+    MISSING_POLICY_REJECT = 1;
+    // 忽略该字段。
+    MISSING_POLICY_OMIT = 2;
+    // 使用类型匹配的常量。
+    MISSING_POLICY_DEFAULT = 3;
+  }
+  // 从源对象根开始的字段路径。
+  string source_path = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 256
+    }
+  ];
+  // 输出字段名，不得覆盖标识和签名。
+  string output_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z_][A-Za-z0-9_]{0,62}$"
+  ];
+  // 输出标量类型。
+  ScalarType scalar_type = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 允许的小数位数，未提供则不限。
+  optional int32 precision = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 15
+    }
+  ];
+  // 单位标注。
+  string unit = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 32
+  ];
+  // 缺值策略，缺省拒绝。
+  MissingPolicy missing_policy = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 仅供 DEFAULT 使用的 JSON 标量常量。
+  string default_json = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+}
+
+// SinkCredential 是仅可写入的目标专属认证材料。缺少认证分支时只使用签名。
+message SinkCredential {
+  // 独占的 HMAC-SHA256 签名密钥。
+  bytes signing_key = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = INPUT_ONLY,
+    (buf.validate.field).bytes = {
+      min_len: 32
+      max_len: 128
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 协议允许的认证组合，禁止跨类型套用。
+  oneof authentication {
+    // 固定用户与口令。
+    SinkAccount account = 2 [
+      (google.api.field_behavior) = INPUT_ONLY,
+      (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+    ];
+    // Webhook、Elasticsearch 或 InfluxDB 令牌。
+    string token = 3 [
+      (google.api.field_behavior) = INPUT_ONLY,
+      (buf.validate.field).string = {
+        min_len: 1
+        max_len: 4096
+      },
+      (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+    ];
+    // Kafka 客户端身份。
+    SinkCertificate certificate = 4 [
+      (google.api.field_behavior) = INPUT_ONLY,
+      (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+    ];
+    // S3 静态身份。
+    SinkAccount access_key = 5 [
+      (google.api.field_behavior) = INPUT_ONLY,
+      (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+    ];
+  }
+}
+
+// SinkAccount 是固定账号或对象存储密钥对。
+message SinkAccount {
+  // 用户名或访问密钥 ID。
+  string login = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = INPUT_ONLY,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 256
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 口令或访问密钥秘密部分。
+  bytes secret = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = INPUT_ONLY,
+    (buf.validate.field).bytes = {
+      min_len: 1
+      max_len: 4096
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+}
+
+// SinkCertificate 是客户端证书与私钥，不接受自带服务端信任根。
+message SinkCertificate {
+  // 客户端 PEM 证书链。
+  bytes chain = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = INPUT_ONLY,
+    (buf.validate.field).bytes = {
+      min_len: 1
+      max_len: 16384
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 客户端 PEM 私钥。
+  bytes private_key = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = INPUT_ONLY,
+    (buf.validate.field).bytes = {
+      min_len: 1
+      max_len: 8192
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+}
+
+// AuthorizeSinkAttemptRequest 仅凭当前租约换取一次许可，禁止提交临时地址或凭据标识。
+message AuthorizeSinkAttemptRequest {
+  // 必须与已认证上下文一致的租户。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 必须与受信签发者标识一致的组。
+  string group = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$"
+  ];
+  // 当前在途记录。
+  oneof work {
+    option (buf.validate.oneof).required = true;
+    // 投递 ID。
+    string delivery_id = 3 [(buf.validate.field).string.uuid = true];
+    // 独立测试 ID。
+    string test_id = 4 [(buf.validate.field).string.uuid = true];
+  }
+  // 领取时递增的代次。
+  int64 lease_generation = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 尝试 ID。
+  string attempt_id = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 一次领取的请求键，同号重复无法再次取得秘密。
+  string request_id = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// AuthorizeSinkAttemptResponse 是单次尝试的最少授权材料，禁止持久化、缓存和日志记录。
+message AuthorizeSinkAttemptResponse {
+  // Purpose 来自持久化的尝试记录，不能由工作进程自行选择。
+  enum Purpose {
+    // 未指定。
+    PURPOSE_UNSPECIFIED = 0;
+    // 正式发送。
+    PURPOSE_SEND = 1;
+    // 只读试连。
+    PURPOSE_PROBE = 2;
+    // 按原键只读核对。
+    PURPOSE_QUERY = 3;
+  }
+  // 本次用途。
+  Purpose purpose = 1;
+  // 目标 ID。
+  string target_id = 2;
+  // 目标业务修订。
+  int64 target_revision = 3;
+  // 出站策略修订。
+  int64 policy_revision = 4;
+  // 业务动作 ID，试连时使用测试 ID。
+  string action_id = 5;
+  // 最迟为授权强复核开始后一秒的许可期限。
+  google.protobuf.Timestamp permit_expire_time = 6;
+  // 不含可重放秘密的授权摘要。
+  bytes authorization_digest = 7;
+  // 当前凭据代次。
+  int64 credential_version = 8;
+  // 已冻结的终端。
+  SinkDestination destination = 9 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 本次需按请求重新签名的 HTTPS 凭据。与 transport_identity 互斥。
+  SinkCredential credential = 10 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 仅正式发送返回原始业务内容。
+  bytes payload = 11 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 原始业务内容摘要，核对时不附原文。
+  bytes payload_digest = 12;
+  // 原始业务内容长度。
+  int32 payload_size_bytes = 13;
+  // 归档键所用事件时刻。
+  google.protobuf.Timestamp event_time = 14;
+  // 由服务端分配并冻结的写入时间，适用于目标独占序列。
+  google.protobuf.Timestamp write_time = 15;
+  // 随原始内容冻结的存储型签名。
+  string signature = 16 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 发送、试连或核对本身的业务期限。
+  google.protobuf.Timestamp deadline_time = 17;
+  // 仅 Kafka 正式发送时返回按租户、目标及原始授权对象隔离的固定分区键。
+  bytes partition_key = 18 [
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).bytes.len = 32,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 存储型签名已冻结，传输身份仅包含协议认证所需的材料。
+  SinkTransportIdentity transport_identity = 19 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+}
+
+// SinkTransportIdentity 用于只需要冻结签名的传输，禁止下发平台 HMAC 密钥。
+message SinkTransportIdentity {
+  // 每次仅允许一种与目标协议相匹配的身份。
+  oneof authentication {
+    option (buf.validate.oneof).required = true;
+    // 固定用户和口令。
+    SinkAccount account = 1 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+    // Kafka 客户端身份。
+    SinkCertificate certificate = 2 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+    // S3 静态身份。
+    SinkAccount access_key = 3 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  }
+}
+
+// SinkCircuit 表示目标健康状态。
+enum SinkCircuit {
+  // 未指定。
+  SINK_CIRCUIT_UNSPECIFIED = 0;
+  // 正常。
+  SINK_CIRCUIT_CLOSED = 1;
+  // 冷却中。
+  SINK_CIRCUIT_OPEN = 2;
+  // 仅允许单次探测。
+  SINK_CIRCUIT_HALF_OPEN = 3;
+  // 认证、证书或策略故障，需人工修复。
+  SINK_CIRCUIT_BLOCKED = 4;
+}

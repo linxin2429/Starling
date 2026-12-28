@@ -30,7 +30,24 @@ func TestPostgres(t *testing.T) {
 		name string
 		run  func(*testing.T, *testutil.DB)
 	}{
-		{"migration", testMigration}, {"route", testRoute}, {"registry", testRegistry}, {"request", testRequest},
+		{"bootstrap", testBootstrap},
+		{"retain", testRetain},
+		{"backlog", testBacklog},
+		{"fill", testFill},
+		{"outage", testOutage},
+		{"orphan", testOrphan},
+		{"retire", testRetire},
+		{"budget", testRetireBudget},
+		{"replay", testReplayRetirement},
+		{"proof", testCheckpointProof},
+		{"round", testRound},
+		{"round_faults", testRoundFaults},
+		{"coverage", testCoverage},
+		{"ingest", testIngest},
+		{"migration", testMigration},
+		{"route", testRoute},
+		{"registry", testRegistry},
+		{"request", testRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := testutil.NewDB(t, server, clock.Real())

@@ -35,6 +35,8 @@ message PropertyPoint {
   // 取值时间（设备时间，经时间戳校验）：取属性 time，缺省为报文 ts。get_reply 派生的 PROPERTY（含 down_raw_reply 解码出的
   // thing.property.get 应答）一律取信封 receive_time，不读取应答中的 ts 或取值里的 time。
   google.protobuf.Timestamp sample_time = 3;
+  // processor 按处理当时的配置判定的实时资格。缺席或 false 都不能用于实时求值、续期或规则聚合。
+  optional bool rule_eligible = 4;
 }
 
 // PropertyReport 是一次属性上报（已通过物模型校验）。
@@ -48,6 +50,17 @@ message PropertyReport {
   repeated string dropped = 2;
   // processor 校验所用的已发布物模型版本（product Q8）；data-writer 在其大于存储 schema 缓存版本时回源 ResolveStorageSchema。
   int64 thing_model_version = 3 [(buf.validate.field).int64.gte = 0];
+  // 首次上行来源的实际 UPLINK 序号，重放或转存不替换。旧消息为 0，并无规则来源证明。
+  int64 source_seq = 4 [(buf.validate.field).int64.gte = 0];
+  // 上行激活代（UUIDv7），不得从当前环境倒推旧消息的代。
+  string source_epoch = 5 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 首次上行分区。0 为有效分区，缺席为来源无法证明。网关拆包沿用原分区。
+  // (-- api-linter: core::0141::forbidden-types=disabled
+  //     aip.dev/not-precedent: 内部流的原分区使用 uint32，与 IngestReceiptBatch 的来源坐标同型，0 有明确存在性。 --)
+  optional uint32 source_partition = 6 [(buf.validate.field).uint32.lt = 1024];
 }
 
 // EventReport 是一次设备事件上报。
@@ -136,6 +149,16 @@ message DeviceEvent {
   bool event_time_corrected = 11;
   // 规则链路跳数，用于防止场景之间循环触发。
   int32 hop = 12;
+  // 根消息 ID，规则来源必填。旧的原始事件缺席时以自身 mid 为根。
+  string root_mid = 13 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 直接前因消息 ID，规则来源必填。
+  string causation_mid = 14 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
   // 事件内容。
   oneof payload {
     // 属性上报。
@@ -272,6 +295,15 @@ message CommandRecord {
   google.protobuf.Timestamp expire_time = 20;
   // 下发尝试次数（含离线补发）。
   int32 attempts = 21 [(buf.validate.field).int32.gte = 0];
+  // 规则发起的原动作 ID，非规则来源不填。终态补记沿用原值。
+  string action_id = 22 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 写出结果是否尚未确认。缺席时没有可信交付证据。
+  optional bool delivery_unconfirmed = 23;
+  // 首次进入终态时的修订，后续补记不改变它。缺席的旧记录不触发独立终态规则。
+  optional int64 terminal_revision = 24 [(buf.validate.field).int64.gt = 0];
 }
 
 // DeviceEventType 是标准化设备事件的类型，同时作为 EVENTS 流主题 iot.evt.{p}.{type}.{tenant}.{pid} 中的 type 段。

@@ -25,7 +25,7 @@ func (q Queries) Properties(ctx context.Context, r query.PropertyRead, p query.P
 	}
 	cols := orderedPropertyColumns(r.Columns)
 	rows, err := q.raw(ctx, r, cols, p)
-	if !errors.Is(err, tdx.ErrColumnNotFound) {
+	if query.WorkloadFrom(ctx) == query.Export || !errors.Is(err, tdx.ErrColumnNotFound) {
 		return rows, q.failure(ctx, err)
 	}
 	known, err := q.actualColumns(ctx, r.Database.Name, r.ProductID, p)
@@ -57,8 +57,8 @@ func orderedPropertyColumns(dir schema.Directory) []propertyColumn {
 
 func (q Queries) raw(ctx context.Context, r query.PropertyRead, cols []propertyColumn, p query.Pending,
 ) ([]query.Record, error) {
-	stmt := tdx.NewQuery(r.Database.Name, "p_"+idgen.Compact(r.DeviceID)).
-		Tenant(idgen.Compact(r.TenantID)).Select(tdx.Col("ts"))
+	t := schema.ProductTable(r.Database.Name, schema.Key{TenantID: r.TenantID, ProductID: r.ProductID})
+	stmt := deviceQuery(ctx, t, "p_", r.TenantID, r.DeviceID).Select(tdx.Col("ts"))
 	names := make([]string, len(cols))
 	for i, c := range cols {
 		names[i] = c.Name
@@ -68,7 +68,7 @@ func (q Queries) raw(ctx context.Context, r query.PropertyRead, cols []propertyC
 	withPage(stmt, r.Page, false)
 	// 扫描回调可能在超时后继续运行，仅访问本次调用的私有状态。
 	used := 0
-	return q.read(ctx, stmt, p, func(rows *sql.Rows) (query.Record, error) {
+	return q.scoped(t).read(ctx, stmt, p, func(rows *sql.Rows) (query.Record, error) {
 		if used >= r.MaxBytes && r.MaxBytes > 0 {
 			return query.Record{More: true}, nil
 		}
@@ -119,11 +119,12 @@ func scanRecord(rows *sql.Rows, cols []propertyColumn) (query.Record, error) {
 }
 
 func (q Queries) extensions(ctx context.Context, r query.PropertyRead, p query.Pending) ([]query.Record, error) {
-	stmt := tdx.NewQuery(r.Database.Name, "px_"+idgen.Compact(r.DeviceID)).
-		Tenant(idgen.Compact(r.TenantID)).Select(tdx.Col("ts"), tdx.Col("mid"), tdx.Col("prop_id"), tdx.Col("value")).
+	t := schema.Target{Database: r.Database.Name, Stable: schema.Extension}
+	stmt := deviceQuery(ctx, t, "px_", r.TenantID, r.DeviceID).
+		Select(tdx.Col("ts"), tdx.Col("mid"), tdx.Col("prop_id"), tdx.Col("value")).
 		WhereIn("prop_id", slices.Sorted(maps.Keys(r.Columns))...)
 	withPage(stmt, r.Page, true)
-	return q.read(ctx, stmt, p, func(rows *sql.Rows) (query.Record, error) {
+	return q.scoped(t).read(ctx, stmt, p, func(rows *sql.Rows) (query.Record, error) {
 		var ts time.Time
 		var mid, id, raw string
 		if err := rows.Scan(&ts, &mid, &id, &raw); err != nil {

@@ -41,7 +41,7 @@ func NewStats(run *Run, groups []string) *Stats {
 			}
 		}
 		s.firstMinute = append(s.firstMinute, len(s.result.Minutes))
-		if p.Measure {
+		if p.Measure || run.Sampling != nil {
 			for at := p.StartMS; at < p.EndMS; at += Window {
 				s.result.Minutes = append(s.result.Minutes, Minute{Phase: p.Name, StartMS: at})
 			}
@@ -80,7 +80,7 @@ func (s *Stats) Skipped() { s.mu.Lock(); s.result.MuteSkipped++; s.mu.Unlock() }
 // Scheduled 累加设备时间片和北向调度的实际与目标数。
 func (s *Stats) Scheduled(phase int, ms int64, target float64, actual int, down float64, issued int) {
 	p := s.run.Phases[phase]
-	if !p.Measure {
+	if !p.Measure && s.run.Sampling == nil {
 		return
 	}
 	ix := s.firstMinute[phase] + int((ms-p.StartMS)/Window)
@@ -88,7 +88,9 @@ func (s *Stats) Scheduled(phase int, ms int64, target float64, actual int, down 
 	defer s.mu.Unlock()
 	m := &s.result.Minutes[ix]
 	m.Target += target
-	m.Actual += actual
+	if s.run.Sampling == nil {
+		m.Actual += actual
+	}
 	m.CommandsTarget += down
 	m.Commands += issued
 }
@@ -118,11 +120,11 @@ func (s *Stats) Command(phase int, c Command) {
 	}
 }
 
-// Complete 按实际写出时刻归入阶段。没有写出记录时按生成阶段记录错误。
+// Complete 双属性上报由计划序号确定阶段。其他上报按实际写出时刻归入阶段。
 func (s *Stats) Complete(group int, d *Device, p *Flight) {
 	d.Finish(p.Message, p.Outcome)
 	phase := p.Phase
-	if ms := p.Outcome.SentMS; ms > 0 {
+	if ms := p.Outcome.SentMS; ms > 0 && p.Message.PlannedMS == 0 {
 		for i, period := range s.run.Phases {
 			if ms >= period.StartMS && ms < period.EndMS {
 				phase = i
@@ -133,6 +135,13 @@ func (s *Stats) Complete(group int, d *Device, p *Flight) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g := &s.result.Groups[phase*s.groups+group]
+	if period := s.run.Phases[phase]; p.Message.PlannedMS != 0 {
+		ms := p.Outcome.SentMS
+		if ms >= period.StartMS && ms < period.EndMS {
+			ix := s.firstMinute[phase] + int((ms-period.StartMS)/Window)
+			s.result.Minutes[ix].Actual++
+		}
+	}
 	request := p.Message.Kind != load.Reply
 	g.observe(p.Outcome, request)
 	s.recordTiming(g, phase, group, p.Outcome, request)
@@ -198,6 +207,9 @@ func (s *Stats) Close() Report {
 	defer s.mu.Unlock()
 	r := &s.result
 	r.Checks["schedule_lag"] = s.lagging*100 <= s.observations
+	if s.run.Sampling != nil {
+		r.Checks["sampling"] = s.observations > 0 && len(s.Samples) > 0 && r.Unassigned == 0
+	}
 	r.Checks["disconnects"] = s.run.ExpectDisconnect || r.Unexpected == 0
 	for _, m := range r.Minutes {
 		if !achieved(m.Actual, m.Target) {

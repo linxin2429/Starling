@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	commandv1 "github.com/linxin2429/Starling/api/gen/go/iot/command/v1"
@@ -92,6 +91,14 @@ type pushPair [2]pushLink
 
 func (p tenantAPI) pushClients(t *testing.T, sub *pushv1.Subscription) pushPair {
 	t.Helper()
+	links := p.startPushClients(t, sub)
+	links.subscribed(t, sub)
+	return links
+}
+
+// startPushClients 允许隔离测试逐项核对部分授权的订阅结果。
+func (p tenantAPI) startPushClients(t *testing.T, sub *pushv1.Subscription) pushPair {
+	t.Helper()
 	endpoint := requireEnv(t, "PUSH_URL")["PUSH_URL"]
 	login := pushclient.NewLogin(strings.TrimPrefix(p.auth["Authorization"], "Bearer "), nil)
 	var links pushPair
@@ -128,7 +135,6 @@ func (p tenantAPI) pushClients(t *testing.T, sub *pushv1.Subscription) pushPair 
 			}
 		})
 	}
-	links.subscribed(t, sub)
 	return links
 }
 
@@ -310,18 +316,22 @@ func TestPushTaskUpdates(t *testing.T) {
 
 	platform := tenantAPI{g: g, auth: g.padm(t)}
 	replayLinks := platform.pushClients(t, sub)
-	_, event, _ := publishInvalidEvent(t, uuid.MustParse(tenant.id))
-	mid := event.ID.String()
-	t.Cleanup(func() { g.cleanupDLQ(t, platform.auth, mid) })
-	msg := g.awaitDLQ(t, platform.auth, mid)
-	var replay datav1.DlqReplayTask
-	platform.call(t, http.MethodPost, "/api/v1/dlqReplayTasks", &datav1.DlqReplayTask{
-		Consumer: msg.GetConsumer(), MessageStartTime: msg.GetCreateTime(),
-	}).decode(t, &replay)
-	replayLinks.task(t, replay.GetName())
-	// 重放不会修复故意截断的消息，等待它再次进入死信队列后清理。
-	requeued := g.awaitDLQ(t, platform.auth, mid)
-	require.EqualValues(t, 1, requeued.GetReplayCount())
+	// 批量重放只选择本轮创建的合法属性死信。截断事件只在最后的独立验收阶段注入。
+	g.replayPropertyDLQ(t, tenant, owner, platform.auth, func(msg *datav1.DlqMessage) {
+		var replay datav1.DlqReplayTask
+		platform.call(t, http.MethodPost, "/api/v1/dlqReplayTasks", &datav1.DlqReplayTask{
+			Consumer: msg.GetConsumer(), MessageStartTime: msg.GetCreateTime(),
+		}).decode(t, &replay)
+		replayLinks.task(t, replay.GetName())
+		var completed datav1.DlqReplayTask
+		platform.call(t, http.MethodGet, "/api/v1/"+replay.GetName(), nil).decode(t, &completed)
+		require.Equal(t, datav1.DlqReplayTask_STATE_SUCCEEDED, completed.GetState())
+		result := completed.GetResult()
+		require.EqualValues(t, 1, result.GetReplayedCount())
+		require.Zero(t, result.GetRejectedCount())
+		require.Zero(t, result.GetUnconfirmedCount())
+		require.Equal(t, result.GetTotalCount(), result.GetReplayedCount()+result.GetSkippedCount())
+	})
 }
 
 func waitPushSession(t *testing.T, ws *pushclient.Socket, state pushv1.SessionStatus_State) {

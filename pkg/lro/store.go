@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"time"
 
 	"github.com/google/uuid"
 	statuspb "google.golang.org/genproto/googleapis/rpc/status"
@@ -39,6 +40,9 @@ type StoreOptions struct {
 	AfterTerminal AfterTerminal
 	// Publisher 在提交后发布实时任务变化。为空时关闭推送。
 	Publisher *mq.Publisher
+	// NotifyTask 在提交后判断是否推送该任务。为空时推送所有已登记的任务。
+	// 回调应只读且无副作用，例如跳过不对用户开放的内部托管任务。
+	NotifyTask func(*Task) bool
 	// Collections 按 kind 登记任务资源名的集合段，例如 import 对应 deviceImportTasks。
 	// 启用推送时，执行者和新建任务都必须有对应的登记。
 	Collections map[string]string
@@ -54,7 +58,7 @@ type StoreOptions struct {
 
 // eventWriter 是 Store 依赖的 outbox 写入能力，*outbox.Writer 满足该接口。
 type eventWriter interface {
-	Add(ctx context.Context, tx *gorm.DB, ev mq.Event) error
+	AddAt(ctx context.Context, tx *gorm.DB, ev mq.Event, at time.Time) error
 }
 
 // Store 是任务表的读写入口，绑定一张任务表与服务的 outbox；两个钩子在构造时注入一次，由 Runner、Cleaner 与
@@ -67,6 +71,7 @@ type Store struct {
 	repo          repo
 	events        eventWriter
 	publisher     *mq.Publisher
+	notifyTask    func(*Task) bool
 	collections   map[string]string
 	onTerminal    OnTerminal
 	afterTerminal AfterTerminal
@@ -98,7 +103,7 @@ func newStore(table string, w eventWriter, r repo, opts StoreOptions) (*Store, e
 		table: table, svc: opts.Service, actor: "system:" + opts.Service, domain: opts.Service + ".iot",
 		repo: r, events: w, onTerminal: opts.OnTerminal, afterTerminal: opts.AfterTerminal,
 		clock: opts.Clock, ids: opts.IDs, metrics: opts.Metrics, logger: opts.Logger,
-		publisher: opts.Publisher, collections: maps.Clone(opts.Collections),
+		publisher: opts.Publisher, notifyTask: opts.NotifyTask, collections: maps.Clone(opts.Collections),
 	}
 	if s.clock == nil {
 		s.clock = clock.Real()
@@ -146,7 +151,7 @@ func (s *Store) Create(ctx context.Context, tx *gorm.DB, t *Task) error {
 	if err := s.repo.insert(ctx, tx, t, now); err != nil {
 		return err
 	}
-	if err := s.schedule(ctx, tx, t); err != nil {
+	if err := s.schedule(ctx, tx, t, time.Time{}); err != nil {
 		return err
 	}
 	metrics.AddCtx(ctx, s.metrics.created.WithLabelValues(s.svc, t.Kind), 1)
@@ -236,13 +241,13 @@ func (s *Store) end(ctx context.Context, tx *gorm.DB, t *Task, to State, st *sta
 }
 
 // schedule 经 outbox 写入执行 t.Step 的步骤消息（与任务行同事务）。
-func (s *Store) schedule(ctx context.Context, tx *gorm.DB, t *Task) error {
-	err := s.events.Add(ctx, tx, mq.Event{
+func (s *Store) schedule(ctx context.Context, tx *gorm.DB, t *Task, at time.Time) error {
+	err := s.events.AddAt(ctx, tx, mq.Event{
 		Subject: mq.TaskSubject(s.svc, t.Kind),
 		Type:    StepEventType(s.svc, t.Kind),
 		Tenant:  t.TenantID,
 		Payload: &eventv1.TaskStep{TenantId: t.TenantID.String(), TaskId: t.ID.String(), Kind: t.Kind, Step: t.Step},
-	})
+	}, at)
 	if err != nil {
 		return fmt.Errorf("lro: 写入任务 %s 第 %d 步的消息: %w", t.ID, t.Step, err)
 	}

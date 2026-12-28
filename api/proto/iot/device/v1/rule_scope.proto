@@ -1,0 +1,316 @@
+syntax = "proto3";
+
+package iot.device.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/device/v1/device_group_service.proto";
+import "iot/device/v1/types.proto";
+
+// RuleScopeDevice 是规则目录所需的稳定投影，禁止扩入凭据、位置和会话明细。
+message RuleScopeDevice {
+  // 设备 ID。批量复核时即使缺失也回显请求 ID。
+  string device_id = 1;
+  // 产品 ID。
+  string product_id = 2;
+  // 产品标识。
+  string product_key = 3;
+  // 设备名称。
+  string device_name = 4;
+  // 昵称。
+  string display_name = 5;
+  // 所属部门 ID，未归属时为空。
+  string department_id = 6;
+  // 标签。
+  map<string, string> tags = 7;
+  // 是否禁用。
+  bool disabled = 8;
+  // 设备修订。
+  int64 revision = 9;
+  // 位于目标租户且未删除。为 false 时除标识外不提供其他数据。
+  bool found = 10;
+  // 仅批量复核按需提供，缺失不能推断离线。
+  DeviceConnectivity connectivity = 11;
+}
+
+// RuleScopeGroup 是静态或动态组投影，不包含展示信息。
+message RuleScopeGroup {
+  // 分组 ID。
+  string group_id = 1;
+  // 分组类型。
+  DeviceGroup.Type type = 2;
+  // 动态组的规范条件，静态组为空。
+  string filter = 3;
+  // 分组定义修订，成员变化不提升该值。
+  int64 revision = 4;
+  // 批量复核时标明是否存在。
+  bool found = 5;
+}
+
+// RuleScopeMember 是一组静态成员关系。
+message RuleScopeMember {
+  // 分组 ID。
+  string group_id = 1;
+  // 设备 ID。
+  string device_id = 2;
+}
+
+// RuleScopeRow 是快照与变更日志共用的一条投影。
+message RuleScopeRow {
+  // 一条记录只属于一个分段。
+  oneof item {
+    // 设备。
+    RuleScopeDevice device = 1;
+    // 分组定义。
+    RuleScopeGroup group = 2;
+    // 静态成员。
+    RuleScopeMember member = 3;
+  }
+}
+
+// RuleScopeChange 描述一项绝对变化。事务可能跨页，按事务收齐后才能应用。
+message RuleScopeChange {
+  // 租户内连续事务序号，从 1 开始。
+  int64 scope_seq = 1;
+  // 事务内连续行号，从 0 开始。
+  int32 ordinal = 2;
+  // 该事务的变更总行数。
+  int32 part_count = 3;
+  // 事务分配序号时的观测时间，不能用作精确生效时间。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 复用范围变化日志字段，观测时刻并非事务生效时间。 --)
+  google.protobuf.Timestamp changed_at = 4;
+  // 前像。新增时缺席。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 目录日志采用与前后像一致的命名。 --)
+  RuleScopeRow before = 5;
+  // 后像。删除时缺席，设备或组墓碑也关闭关联的全部关系。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 目录日志采用与前后像一致的命名。 --)
+  RuleScopeRow after = 6;
+}
+
+// ListRuleScopeRequest 请求目录的一页，跨段沿用签名令牌内的起始水位。
+// (-- api-linter: core::0132::request-parent-required=disabled
+//     api-linter: core::0132::request-required-fields=disabled
+//     api-linter: core::0132::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 内部按租户扫描或按水位追赶，起点由调用方显式提供。 --)
+message ListRuleScopeRequest {
+  // 租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 请求段。首段为 DEVICE。
+  RuleScopeSection section = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 上限依次为 256、500、1000。0 取段上限。
+  int32 page_size = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 1000
+    }
+  ];
+  // 上一页返回的签名令牌，15 分钟内有效。
+  string page_token = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 2048
+  ];
+}
+
+// ListRuleScopeResponse 返回本段的一页，最后一段末页后按 base_seq 追赶。
+// (-- api-linter: core::0132::response-unknown-fields=disabled
+//     aip.dev/not-precedent: 跨段扫描和固定上界追赶须携带事务水位以检测断档。 --)
+message ListRuleScopeResponse {
+  // 本段投影。
+  repeated RuleScopeRow rows = 1;
+  // 下一页令牌，所有段完成时为空。
+  string next_page_token = 2;
+  // 首次扫描设备前的租户水位。
+  int64 base_seq = 3;
+  // 下次请求的段。扫描完全部段后为未指定。
+  RuleScopeSection next_section = 4;
+}
+
+// ListRuleScopeChangesRequest 请求 (after_seq,through_seq] 的一个分页。
+// (-- api-linter: core::0132::request-parent-required=disabled
+//     api-linter: core::0132::request-required-fields=disabled
+//     api-linter: core::0132::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 内部按租户扫描或按水位追赶，起点由调用方显式提供。 --)
+message ListRuleScopeChangesRequest {
+  // 租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 客户端已知的最后一个完整事务。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 与内部追赶契约的左开区间保持一致。 --)
+  int64 after_seq = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 首次为 0 时取主库当前头部。随后固定为该水位，绝不追逐新写入。
+  int64 through_seq = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 每页最多 256 项，0 取上限。
+  int32 page_size = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 256
+    }
+  ];
+  // 上一页的签名令牌。
+  string page_token = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 2048
+  ];
+}
+
+// ListRuleScopeChangesResponse 返回连续增量与水位。
+// (-- api-linter: core::0132::response-unknown-fields=disabled
+//     aip.dev/not-precedent: 跨段扫描和固定上界追赶须携带事务水位以检测断档。 --)
+message ListRuleScopeChangesResponse {
+  // 事务变化，严格按 scope_seq、ordinal 排序。
+  repeated RuleScopeChange changes = 1;
+  // 下一页令牌，空表示已达固定上界。
+  string next_page_token = 2;
+  // 已完整清理的最高事务序号。
+  int64 floor_seq = 3;
+  // 本轮固定上界。
+  int64 through_seq = 4;
+  // 本次读取时的主库头部，可能继续前进。
+  int64 head_seq = 5;
+}
+
+// BatchGetRuleScopeRequest 发起同租户同快照的派发前复核，不供全量同步。
+// (-- api-linter: core::0231::request-parent-field=disabled
+//     api-linter: core::0231::request-names-field=disabled
+//     api-linter: core::0231::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 按租户与设备、组 ID 交叉复核，同一快照查询两类实体及关系。 --)
+message BatchGetRuleScopeRequest {
+  // 租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 设备 ID，不重复。
+  repeated string device_ids = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 256
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+  // 分组 ID，不重复。
+  repeated string group_ids = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 32
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+  // 同时读取已防抖的连接状态。
+  bool include_connectivity = 4 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// BatchGetRuleScopeResponse 中缺失对象保留位置并置 found=false。
+// (-- api-linter: core::0231::response-resource-field=disabled
+//     aip.dev/not-precedent: 主库返回实体投影、关系交集和水位。 --)
+message BatchGetRuleScopeResponse {
+  // 设备投影，顺序同请求。
+  repeated RuleScopeDevice devices = 1;
+  // 分组投影，顺序同请求。
+  repeated RuleScopeGroup groups = 2;
+  // 静态关系位图，顺序同设备。第 i 位对应请求的第 i 个分组，最低位为第 0 个。动态组按 filter 另行求值。
+  // (-- api-linter: core::0141::forbidden-types=disabled
+  //     aip.dev/not-precedent: 内部位图需使用全部 32 位，避免最高位被解释为符号。 --)
+  repeated uint32 membership = 3;
+  // 同一主库快照的水位，禁止据此跳过日志。
+  int64 scope_seq = 4;
+}
+
+// ReportSecurityWindowRequest 由 connector 在封桶时生成，重试时原样提交。
+message ReportSecurityWindowRequest {
+  // 已确认归属的租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // UTC 分钟起点。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 与安全样本的窗口边界名称一致。 --)
+  google.protobuf.Timestamp window_start = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // UTC 分钟终点，恰为起点后一分钟。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 与安全样本的窗口边界名称一致。 --)
+  google.protobuf.Timestamp window_end = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // connector 单次启动的唯一 ID。
+  string boot_id = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 已知归属的 MQTT 认证失败数。
+  int64 auth_failures = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 已认证后 30 秒内的异常断开数。
+  int64 short_sessions = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 节点确认本桶覆盖完整。
+  bool complete = 7 [(google.api.field_behavior) = OPTIONAL];
+  // 封桶时固定的 UUIDv4。
+  string request_id = 8 [
+    (google.api.field_info).format = UUID4,
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 本次启动实例没有活跃会话，且此桶是连续第五个无活动的完整零桶。再次活动时须重建基线。
+  bool retired = 9 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// ReportSecurityWindowResponse 表示该窗口已由权威库接管。
+message ReportSecurityWindowResponse {
+  // 已存在同一份不可变上报，未重复计数。
+  bool duplicate = 1;
+}
+
+// RuleScopeSection 是规则目录扫描的固定顺序。只有设备段的首个请求无需令牌。
+enum RuleScopeSection {
+  // 未指定。
+  RULE_SCOPE_SECTION_UNSPECIFIED = 0;
+  // 未删除设备。
+  RULE_SCOPE_SECTION_DEVICE = 1;
+  // 未删除分组。
+  RULE_SCOPE_SECTION_GROUP = 2;
+  // 静态成员关系。
+  RULE_SCOPE_SECTION_MEMBER = 3;
+}

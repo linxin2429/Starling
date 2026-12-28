@@ -63,6 +63,7 @@ COMPOSE_SECRET_VARS := \
 	pg_platform_password=IOT_PG_PLATFORM_PASSWORD \
 	pg_migrator_password=IOT_PG_MIGRATOR_PASSWORD \
 	valkey_connector_password=IOT_VALKEY_CONNECTOR_PASSWORD \
+	valkey_rule_password=IOT_VALKEY_RULE_PASSWORD \
 	valkey_command_password=IOT_VALKEY_COMMAND_PASSWORD \
 	valkey_scheduler_password=IOT_VALKEY_SCHEDULER_PASSWORD \
 	valkey_data_writer_password=IOT_VALKEY_DATA_WRITER_PASSWORD \
@@ -88,27 +89,26 @@ COMPOSE_SECRET_VARS := \
 	s3_device_secret_key=IOT_S3_DEVICE_SECRET_KEY
 # 本地 Ed25519 密钥对（$(COMPOSE_SECRETS)/keys/<kid>.key / .pub，由 iotctl jwt keypair 生成，已存在则跳过）：
 # iamdev1 为用户令牌签名密钥。服务只挂载自己的签名私钥和可信签发方公钥；e2e 用相应私钥模拟下游调用。
-COMPOSE_KEY_IDS := iamdev1 apigwdev1 productdev1 devicedev1 pkidev1 datadev1 connectordev1 processordev1 commanddev1 scriptdev1 pushdev1
+COMPOSE_KEY_IDS := iamdev1 apigwdev1 productdev1 devicedev1 pkidev1 datadev1 connectordev1 processordev1 commanddev1 scriptdev1 pushdev1 \
+	ruledev1 rulesinkdev1 alarmdev1 notifydev1 notifyegressdev1 scriptr0dev1
 COMPOSE     := docker compose --project-directory $(COMPOSE_DIR) -f $(COMPOSE_DIR)/docker-compose.yaml --env-file $(COMPOSE_ENV)
 # 覆盖全部 profile，用于 down / ps / logs / clean-data
 COMPOSE_ALL := $(COMPOSE) --profile infra --profile observability --profile demo --profile tools
 # demo profile 中由本仓库构建的镜像（scripts/docker-build.sh 的目标名），镜像标签取 compose 项目名
-DEMO_IMAGES := obsdemo iam device product pki apigw iotctl scheduler script processor command data connector push
+DEMO_IMAGES := obsdemo iam device product pki apigw iotctl scheduler script processor command data connector push rule alarm notify
 # make up 等待全部服务 healthy 的超时（秒）
 UP_TIMEOUT  ?= 300
-# 不被任何服务依赖的一次性初始化服务：docker compose up --wait 会把它们的「已退出」视为失败，因此先等待常驻服务
-# healthy，再用 run 逐个执行。被常驻服务以 service_completed_successfully 依赖的一次性服务（nats-init、iam-migrate、
-# iam-bootstrap、device-migrate、product-migrate、pki-pg-init、pki-migrate、pki-ca-init）由 up --wait 按依赖顺序执行并等待成功退出，不放在这里
-# 只有 infra 单独运行时需要另起 tdengine-init。全栈由 tdengine-db-init 等待它。
-COMPOSE_INIT_SERVICES := s3-init
-compose_jobs = $(COMPOSE_INIT_SERVICES) $(if $(findstring --profile demo,$(1)),,tdengine-init)
+# 全栈由服务直接等待初始化成功。仅单独运行 infra 时，依赖服务没有启用，
+# 需在健康检查后通过 run 执行，否则 up --wait 会把退出的一次性作业视为故障。
+compose_jobs = $(if $(findstring --profile demo,$(1)),,s3-init tdengine-init)
 
 # compose_up 启动指定 profile（$(1)）的常驻服务并等待 healthy，然后执行其中的初始化服务（失败即中止）
 define compose_up
-	@services=$$($(COMPOSE) $(1) config --services | grep -vxF $(foreach s,$(call compose_jobs,$(1)),-e $(s))); \
+	@$(COMPOSE) $(1) config --no-env-resolution --format json | $(COMPOSE_DIR)/check-ports.sh
+	@services=$$($(COMPOSE) $(1) config --services | grep -vxF -e '' $(foreach s,$(call compose_jobs,$(1)),-e $(s))); \
 	echo ">> 启动并等待 healthy：$$(echo $$services)"; \
 	$(COMPOSE) $(1) up -d --wait --wait-timeout $(UP_TIMEOUT) $$services
-	@for s in $$($(COMPOSE) $(1) config --services | grep -xF $(foreach s,$(call compose_jobs,$(1)),-e $(s))); do \
+	@for s in $$($(COMPOSE) $(1) config --services | grep -xF -e '' $(foreach s,$(call compose_jobs,$(1)),-e $(s))); do \
 		echo ">> 初始化：$$s"; $(COMPOSE) $(1) run --rm --no-TTY $$s; done
 endef
 
@@ -268,6 +268,7 @@ lint-ci: tools ## GitHub Actions 工作流检查（actionlint；安装了 shellc
 
 .PHONY: lint-helm
 lint-helm: tools ## Helm 模板、迁移隔离及配置装载检查（需 helm）
+	@helm lint --strict deploy/observability
 	@helm lint --strict deploy/helm/starling
 	@helm lint --strict deploy/helm/starling --set migrationAccessFor=p1
 	@helm lint --strict deploy/helm/starling --namespace databases --set readerAccessFor=p1,readerClientNamespace=iot
@@ -387,7 +388,7 @@ ci: ## 本地等价 CI 门禁（提交前必跑）
 	@$(MAKE) cover-check cover-diff
 
 .PHONY: ci-e2e ci-e2e-clean
-ci-e2e: ## GitHub 托管运行器上的 P1、P2 全栈验收（本地复现见 docs/ops/p1-e2e.md）
+ci-e2e: ## GitHub 托管运行器上的 P1～P3 全栈验收（本地复现见 docs/ops/p1-e2e.md）
 	@./scripts/ci-e2e.sh run
 
 ci-e2e-clean: ## 回收本次 CI 作业创建的全栈环境
@@ -477,6 +478,7 @@ env: $(COMPOSE_ENV) iotctl ## 生成 deploy/compose/.env（检查是否缺少 .e
 		printf '%s' "$${!var}" >$(COMPOSE_SECRETS)/$$file; chmod 0644 $(COMPOSE_SECRETS)/$$file; \
 	done
 	@set -a; . ./$(COMPOSE_ENV); set +a; $(COMPOSE_DIR)/init-data-plane.sh "$(COMPOSE_SECRETS)"
+	@set -a; . ./$(COMPOSE_ENV); set +a; $(COMPOSE_DIR)/init-p3.sh "$(COMPOSE_SECRETS)/p3"
 	@$(COMPOSE_DIR)/init-mqtt.sh "$(COMPOSE_SECRETS)"
 	@umask 077; mkdir -p $(COMPOSE_SECRETS)/keys; \
 	for kid in $(COMPOSE_KEY_IDS); do \
@@ -530,6 +532,10 @@ smoke: env ## 本地全栈冒烟验证（账号权限、存储、可观测性链
 verify-obs: env ## 验证示例服务的指标 exemplar → Tempo 追踪 → Loki 日志关联与 Grafana 数据源关联配置（需先 make up）
 	@ENV_FILE="$(COMPOSE_ENV)" ./scripts/verify-observability.sh
 
+.PHONY: verify-obs-p3
+verify-obs-p3: ## 由受控业务追踪与消息标识核对 P3 观测关联
+	@ENV_FILE="$(COMPOSE_ENV)" ./scripts/verify-observability-p3.sh
+
 # 本地全栈的连接参数：读取 $(COMPOSE_ENV)，宿主地址固定为 127.0.0.1（IOT_BIND_ADDR 为 0.0.0.0 时同样可达）
 LOCAL_HOST := 127.0.0.1
 # 拥有 PostgreSQL 库的服务（与 deploy/postgres/initdb/10-iot-databases.sh 一致）
@@ -537,6 +543,12 @@ PG_SERVICES := iam,product,device,pki,command,scheduler,rule,alarm,notify,ota,da
 IOTCTL_CONFIG ?= configs/iotctl/dev.yaml
 SEED_FLAGS ?=
 E2E_FLAGS ?=
+
+.PHONY: partitions
+partitions: env ## 本地检查并维护未来月份分区（需先 make up）
+	@for svc in rule alarm notify scheduler; do \
+		$(COMPOSE) --profile infra --profile demo --profile tools run --rm --no-TTY "$$svc-partitions" || exit 1; \
+	done
 
 .PHONY: seed
 seed: env iotctl ## 初始化本地全栈的 TDengine 库、执行种子步骤（iotctl；SEED_FLAGS 透传给 seed run），再写入 iam、product 与 device 演示数据（需先 make up）
@@ -547,6 +559,9 @@ seed: env iotctl ## 初始化本地全栈的 TDengine 库、执行种子步骤�
 	$(BIN_DIR)/iotctl -c $(IOTCTL_CONFIG) seed run $(SEED_FLAGS)
 	@echo ">> iam seed demo（演示租户 demo 与用户 admin、viewer，口令为 .env 中的 IOT_IAM_SEED_PASSWORD）"
 	@$(COMPOSE) --profile infra --profile demo --profile tools run --rm --no-TTY iam-seed
+	@echo ">> iam seed demo（P3 订阅验收租户，密钥沿用演示口令）"
+	@$(COMPOSE) --profile infra --profile demo --profile tools run --rm --no-TTY iam-seed \
+		seed demo --tenant-code p3subscriber --tenant-id 019ba570-0000-7000-8000-000000000001 --password-file /run/secrets/iam_seed_password
 	@echo ">> product 演示产品（经 apigw 以 demo 租户管理员创建，product 设计 §20 Q7）"
 	@ENV_FILE="$(COMPOSE_ENV)" $(COMPOSE_DIR)/seed-product.sh
 	@echo ">> device seed demo（演示水泵设备）"
@@ -557,7 +572,7 @@ seed: env iotctl ## 初始化本地全栈的 TDengine 库、执行种子步骤�
 # 用户需先 make seed；product 的内部接口由测试以下游服务的本地密钥（IOT_E2E_KEYS_DIR 下的 devicedev1、datadev1）签发
 # 服务令牌，经 product 的 gRPC 端口（IOT_E2E_PRODUCT_GRPC_ADDR）调用
 .PHONY: e2e
-e2e: env ## e2e 测试（test/e2e，-tags e2e；需先 make up；连接参数由 deploy/compose/.env 映射为 IOT_E2E_*）
+e2e: env ## 隔离环境全栈验收（需先 make up 和 make seed，末项会注入截断事件并留下处理证明缺口）
 	@set -a; . ./$(COMPOSE_ENV); set +a; h=$(LOCAL_HOST); \
 	export IOT_E2E_HOST="$$h" IOT_E2E_PG_PORT="$${IOT_PG_PORT}" IOT_E2E_PG_APP_PASSWORD="$${IOT_PG_APP_PASSWORD}" \
 		IOT_E2E_PG_SERVICES="$(PG_SERVICES)" \
@@ -569,7 +584,7 @@ e2e: env ## e2e 测试（test/e2e，-tags e2e；需先 make up；连接参数由
 		IOT_E2E_DEMO_URL="http://$$h:$${IOT_DEMO_HTTP_PORT}" IOT_E2E_DEMO_TOKEN="$${IOT_DEMO_API_TOKEN}" \
 		IOT_E2E_APIGW_URL="http://$$h:$${IOT_APIGW_HTTP_PORT}" IOT_E2E_IAM_SEED_PASSWORD="$${IOT_IAM_SEED_PASSWORD}" \
 		IOT_E2E_APIGW_ADMIN_URL="http://$$h:$${IOT_APIGW_ADMIN_PORT}" \
-		IOT_E2E_IAM_JWT_KEY_FILE="$(CURDIR)/$(COMPOSE_SECRETS)/keys/iamdev1.key" \
+		IOT_E2E_IAM_GRPC_ADDR="$$h:$${IOT_IAM_GRPC_PORT}" IOT_E2E_IAM_JWT_KEY_FILE="$(CURDIR)/$(COMPOSE_SECRETS)/keys/iamdev1.key" \
 		IOT_E2E_KEYS_DIR="$(CURDIR)/$(COMPOSE_SECRETS)/keys" IOT_E2E_PRODUCT_GRPC_ADDR="$$h:$${IOT_PRODUCT_GRPC_PORT}" \
 		IOT_E2E_DEVICE_GRPC_ADDR="$$h:$${IOT_DEVICE_GRPC_PORT}" IOT_E2E_PKI_GRPC_ADDR="$$h:$${IOT_PKI_GRPC_PORT}" \
 		IOT_E2E_PKI_TRUST_FILE="$(CURDIR)/$(COMPOSE_SECRETS)/pki/ca/trust-bundle.pem" IOT_E2E_S3_ENDPOINT="http://$$h:$${IOT_S3_PORT}" \
@@ -587,8 +602,13 @@ e2e: env ## e2e 测试（test/e2e，-tags e2e；需先 make up；连接参数由
 		IOT_E2E_CONNECTOR2_GRPC_ADDR="$$h:$${IOT_CONNECTOR2_GRPC_PORT}" \
 		IOT_E2E_SCRIPT_P0_GRPC_ADDR="$$h:$${IOT_SCRIPT_P0_GRPC_PORT}" \
 		IOT_E2E_SCRIPT_P1_GRPC_ADDR="$$h:$${IOT_SCRIPT_P1_GRPC_PORT}" \
-		IOT_E2E_HTTP_CHECKS="s3=http://$$h:$${IOT_S3_PORT}/healthz,nats-jetstream=http://$$h:$${IOT_NATS_MONITOR_PORT}/healthz?js-enabled-only=true,prometheus=http://$$h:$${IOT_PROMETHEUS_PORT}/-/ready,alertmanager=http://$$h:$${IOT_ALERTMANAGER_PORT}/-/ready,loki=http://$$h:$${IOT_LOKI_PORT}/ready,tempo=http://$$h:$${IOT_TEMPO_PORT}/ready,grafana=http://$$h:$${IOT_GRAFANA_PORT}/api/health,obsdemo=http://$$h:$${IOT_DEMO_ADMIN_PORT}/readyz,iam=http://$$h:$${IOT_IAM_ADMIN_PORT}/readyz,product=http://$$h:$${IOT_PRODUCT_ADMIN_PORT}/readyz,device=http://$$h:$${IOT_DEVICE_ADMIN_PORT}/readyz,pki=http://$$h:$${IOT_PKI_ADMIN_PORT}/readyz,apigw=http://$$h:$${IOT_APIGW_ADMIN_PORT}/readyz,scheduler=http://$$h:$${IOT_SCHEDULER_ADMIN_PORT}/readyz,script-p0=http://$$h:$${IOT_SCRIPT_P0_ADMIN_PORT}/readyz,script-p1=http://$$h:$${IOT_SCRIPT_P1_ADMIN_PORT}/readyz,processor=http://$$h:$${IOT_PROCESSOR_ADMIN_PORT}/readyz,command=http://$$h:$${IOT_COMMAND_ADMIN_PORT}/readyz,data-api=http://$$h:$${IOT_DATA_API_ADMIN_PORT}/readyz,data-writer=http://$$h:$${IOT_DATA_WRITER_ADMIN_PORT}/readyz,connector-1=http://$$h:$${IOT_CONNECTOR1_ADMIN_PORT}/readyz,connector-2=http://$$h:$${IOT_CONNECTOR2_ADMIN_PORT}/readyz,push=http://$$h:$${IOT_PUSH_ADMIN_PORT}/readyz"; \
-	cd test && $(GO) test -race -count=1 -tags e2e $(E2E_FLAGS) ./e2e/...
+		IOT_E2E_RULE_SUB_TENANT_ID=019ba570-0000-7000-8000-000000000001 IOT_E2E_RULE_SUB_TENANT_CODE=p3subscriber \
+		IOT_E2E_RULE_GRPC_ADDR="$$h:$${IOT_RULE_EVAL_GRPC_PORT}" IOT_E2E_RULE_WS_URL="wss://$$h:$${IOT_LOCAL_HTTPS_PORT}" \
+		IOT_E2E_RULE_HTTPS_URL="https://$$h:$${IOT_LOCAL_HTTPS_PORT}" IOT_E2E_RULE_CA_CERT="$(CURDIR)/$(COMPOSE_SECRETS)/p3/tls/ca.crt" \
+		IOT_E2E_ALARM_GRPC_ADDR="$$h:$${IOT_ALARM_GRPC_PORT}" IOT_E2E_NOTIFY_GRPC_ADDR="$$h:$${IOT_NOTIFY_API_GRPC_PORT}" \
+		IOT_E2E_SCRIPT_R0_GRPC_ADDR="$$h:$${IOT_SCRIPT_R0_GRPC_PORT}" \
+		IOT_E2E_HTTP_CHECKS="s3=http://$$h:$${IOT_S3_PORT}/healthz,nats-jetstream=http://$$h:$${IOT_NATS_MONITOR_PORT}/healthz?js-enabled-only=true,prometheus=http://$$h:$${IOT_PROMETHEUS_PORT}/-/ready,alertmanager=http://$$h:$${IOT_ALERTMANAGER_PORT}/-/ready,loki=http://$$h:$${IOT_LOKI_PORT}/ready,tempo=http://$$h:$${IOT_TEMPO_PORT}/ready,grafana=http://$$h:$${IOT_GRAFANA_PORT}/api/health,obsdemo=http://$$h:$${IOT_DEMO_ADMIN_PORT}/readyz,iam=http://$$h:$${IOT_IAM_ADMIN_PORT}/readyz,product=http://$$h:$${IOT_PRODUCT_ADMIN_PORT}/readyz,device=http://$$h:$${IOT_DEVICE_ADMIN_PORT}/readyz,pki=http://$$h:$${IOT_PKI_ADMIN_PORT}/readyz,apigw=http://$$h:$${IOT_APIGW_ADMIN_PORT}/readyz,scheduler=http://$$h:$${IOT_SCHEDULER_ADMIN_PORT}/readyz,script-p0=http://$$h:$${IOT_SCRIPT_P0_ADMIN_PORT}/readyz,script-p1=http://$$h:$${IOT_SCRIPT_P1_ADMIN_PORT}/readyz,processor=http://$$h:$${IOT_PROCESSOR_ADMIN_PORT}/readyz,command=http://$$h:$${IOT_COMMAND_ADMIN_PORT}/readyz,data-api=http://$$h:$${IOT_DATA_API_ADMIN_PORT}/readyz,data-writer=http://$$h:$${IOT_DATA_WRITER_ADMIN_PORT}/readyz,connector-1=http://$$h:$${IOT_CONNECTOR1_ADMIN_PORT}/readyz,connector-2=http://$$h:$${IOT_CONNECTOR2_ADMIN_PORT}/readyz,push=http://$$h:$${IOT_PUSH_ADMIN_PORT}/readyz,rule-eval=http://$$h:$${IOT_RULE_EVAL_ADMIN_PORT}/readyz,rule-sink-default=http://$$h:$${IOT_RULE_SINK_DEFAULT_ADMIN_PORT}/readyz,alarm=http://$$h:$${IOT_ALARM_ADMIN_PORT}/readyz,notify-api=http://$$h:$${IOT_NOTIFY_API_ADMIN_PORT}/readyz,notify-egress=http://$$h:$${IOT_NOTIFY_EGRESS_ADMIN_PORT}/readyz,script-r0=http://$$h:$${IOT_SCRIPT_R0_ADMIN_PORT}/readyz"; \
+	cd test && GO="$(GO)" ./e2e/run.sh -race -count=1 -tags e2e -timeout=30m $(E2E_FLAGS)
 
 ##@ 本地压测
 
@@ -599,7 +619,7 @@ load-up: $(COMPOSE_ENV) ## 启动独立的三副本压测环境（须先停止�
 	@set -a; . ./$(COMPOSE_ENV); set +a; \
 	IMAGE_TAG="$${IOT_LOAD_PROJECT:-starling-load}" VERSION='$(VERSION)' COMMIT='$(COMMIT)' BUILD_TIME='$(BUILD_TIME)' \
 		./scripts/docker-build.sh $(DEMO_IMAGES)
-	@IOT_LOAD_TIMEOUT="$(UP_TIMEOUT)" IOT_LOAD_INIT_SERVICES="$(COMPOSE_INIT_SERVICES)" \
+	@IOT_LOAD_TIMEOUT="$(UP_TIMEOUT)" IOT_LOAD_INIT_SERVICES="" \
 		test/load/pipeline/environment.sh up
 
 load: $(COMPOSE_ENV) ## 执行本机压测与故障注入（SCENARIO=smoke 使用日常环境）

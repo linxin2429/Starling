@@ -16,6 +16,15 @@ var (
 	ErrDLQMessageNotReplayable = errorx.FailedPrecondition("DLQ_MESSAGE_NOT_REPLAYABLE", "该死信不允许重放")
 	ErrDLQReplayTaskNotFound   = errorx.NotFound("DLQ_REPLAY_TASK_NOT_FOUND", "死信重放任务不存在")
 	ErrDLQReplayTaskFinished   = errorx.FailedPrecondition("DLQ_REPLAY_TASK_FINISHED", "任务已结束，不能取消")
+	ErrExportTaskNotFound      = errorx.NotFound("DATA_EXPORT_TASK_NOT_FOUND", "导出任务不存在或不可见")
+	ErrExportTaskFinished      = errorx.FailedPrecondition("DATA_EXPORT_TASK_FINISHED", "导出任务已经结束")
+	ErrExportFileUnavailable   = errorx.FailedPrecondition("DATA_EXPORT_FILE_UNAVAILABLE", "导出文件未就绪或已过期")
+	ErrExportLimitExceeded     = errorx.ResourceExhausted("DATA_EXPORT_LIMIT_EXCEEDED", "导出超过行数、单元格、字节或检查点限制")
+	ErrCoverageIncomplete      = errorx.FailedPrecondition("DATA_COVERAGE_INCOMPLETE", "该时间段内缺少可信的完整数据")
+	ErrRosterBudgetExceeded    = errorx.ResourceExhausted("DATA_ROSTER_BUDGET_EXCEEDED", "查询所需的汇总名册超过预算，请缩短时间范围")
+	ErrIngestPending           = errorx.Unavailable("DATA_INGEST_PENDING", "数据尚未处理完毕，请在原读取轮次稍后重试")
+	ErrRollupPolicyNotFound    = errorx.NotFound("DATA_ROLLUP_POLICY_NOT_FOUND", "汇总策略不存在或不可见")
+	ErrRollupPolicyExists      = errorx.AlreadyExists("DATA_ROLLUP_POLICY_EXISTS", "该产品已有汇总策略")
 )
 
 // 公共原因由 errorx 统一定义。

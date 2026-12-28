@@ -20,8 +20,37 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "starling.selector" $ctx | nindent 8 }}
+        {{- include "starling.podSelector" $ctx | nindent 8 }}
     spec:
       {{- include "starling.pod" $ctx | nindent 6 }}
+{{- if has $name (list "scheduler" "rule" "alarm" "notify") }}
+{{- $short := ternary "sched" $name (eq $name "scheduler") }}
+{{- $minute := get (dict "scheduler" 10 "rule" 20 "alarm" 30 "notify" 40) $name }}
+{{- $maintenance := merge (dict "migrationCommand" "partitions") $ctx }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "starling.instance" $ }}-part-{{ $short }}
+  labels:
+    {{- include "starling.labels" $ctx | nindent 4 }}
+spec:
+  schedule: {{ printf "%d 0 * * *" $minute | quote }}
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 300
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            {{- include "starling.podSelector" $ctx | nindent 12 }}
+        spec:
+          {{- include "starling.pod" $maintenance | nindent 10 }}
+{{- end }}
 {{- end }}
 {{- end }}

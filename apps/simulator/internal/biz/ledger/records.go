@@ -9,32 +9,63 @@ import (
 
 // Run 是建连前写入的运行清单。Valid 缺省表示还没有完成。
 type Run struct {
-	ID               string            `json:"run_id"`
-	Scenario         string            `json:"scenario"`
-	Digest           string            `json:"digest"`
-	Shard            string            `json:"shard"`
-	StartMS          int64             `json:"start_ms"`
-	EndMS            int64             `json:"end_ms"`
-	Phases           []scenario.Period `json:"phases"`
-	Version          string            `json:"version"`
-	Host             string            `json:"host"`
-	Devices          int               `json:"devices"`
-	Products         []Product         `json:"products"`
-	ExpectDisconnect bool              `json:"expect_server_disconnect"`
-	Unassigned       int64             `json:"unassigned,omitempty"`
-	Samples          int               `json:"samples,omitempty"`
-	Checks           map[string]bool   `json:"checks,omitempty"`
-	Valid            *bool             `json:"valid,omitempty"`
+	Clock            []ClockObservation `json:"clock,omitempty"`
+	ID               string             `json:"run_id"`
+	Scenario         string             `json:"scenario"`
+	Digest           string             `json:"digest"`
+	Shard            string             `json:"shard"`
+	StartMS          int64              `json:"start_ms"`
+	EndMS            int64              `json:"end_ms"`
+	Phases           []scenario.Period  `json:"phases"`
+	Sampling         *scenario.Sampling `json:"sampling,omitempty"`
+	Version          string             `json:"version"`
+	Host             string             `json:"host"`
+	Devices          int                `json:"devices"`
+	Products         []Product          `json:"products"`
+	ExpectDisconnect bool               `json:"expect_server_disconnect"`
+	Unassigned       int64              `json:"unassigned,omitempty"`
+	Samples          int                `json:"samples,omitempty"`
+	Checks           map[string]bool    `json:"checks,omitempty"`
+	Valid            *bool              `json:"valid,omitempty"`
+}
+
+// ClockObservation 同时记录 UTC 毫秒和相对于首个样本的单调耗时，检测本地对时跳变。
+type ClockObservation struct {
+	AtMS      int64 `json:"at_ms"`
+	ElapsedMS int64 `json:"elapsed_ms"`
+}
+
+// ValidClock 要求从发送前到排空后均有时钟证据，相邻两次最多间隔一分钟。
+func (r *Run) ValidClock() bool {
+	if len(r.Phases) == 0 || len(r.Clock) < 2 {
+		return false
+	}
+	first := r.Clock[0]
+	if first.AtMS > r.Phases[0].StartMS || first.ElapsedMS != 0 {
+		return false
+	}
+	last := first
+	for _, point := range r.Clock[1:] {
+		drift := point.AtMS - first.AtMS - point.ElapsedMS
+		delta := point.ElapsedMS - last.ElapsedMS
+		if delta < 0 || delta > Window || point.AtMS < last.AtMS ||
+			drift > scenario.ClockToleranceMS || drift < -scenario.ClockToleranceMS {
+			return false
+		}
+		last = point
+	}
+	return last.AtMS >= r.EndMS
 }
 
 // Product 存储凭据之外的标识，以便其他主机上的核对进程只读取运行记录。
 type Product struct {
-	TenantID   string   `json:"tenant_id"`
-	ProductID  string   `json:"product_id"`
-	ProductKey string   `json:"product_key"`
-	DebounceMS int64    `json:"offline_debounce_ms"`
-	NeedsExt   bool     `json:"needs_ext,omitempty"`
-	Devices    []string `json:"device_ids"`
+	TenantID   string                `json:"tenant_id"`
+	ProductID  string                `json:"product_id"`
+	ProductKey string                `json:"product_key"`
+	DebounceMS int64                 `json:"offline_debounce_ms"`
+	NeedsExt   bool                  `json:"needs_ext,omitempty"`
+	Devices    []string              `json:"device_ids"`
+	Slots      []scenario.SampleSlot `json:"slots,omitempty"`
 }
 
 // Window 是时序数据核对的自然分钟。
@@ -61,6 +92,8 @@ type Uplink struct {
 	IDPrefix    string     `json:"id_prefix"`
 	IDSteps     []uint16   `json:"id_steps"`
 	IDRows      []RowCount `json:"id_rows"`
+	SentMS      []int64    `json:"sent_ms,omitempty"`
+	RepliedMS   []int64    `json:"replied_ms,omitempty"`
 }
 
 // Connection 记录远端成功建立的每一次会话，包括随后订阅失败的会话。

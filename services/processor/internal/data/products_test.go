@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 	"github.com/linxin2429/Starling/pkg/clock"
@@ -266,4 +267,28 @@ func TestProbeRecentAndHealthy(t *testing.T) {
 	require.True(t, src.probe(t.Context()))
 	delete(src.last, false)
 	require.False(t, src.probe(t.Context()))
+}
+
+func TestSelectedThresholdAndRevision(t *testing.T) {
+	t.Parallel()
+	key := productclient.ByProductKey("Product1")
+	cfg, err := current(key)
+	require.NoError(t, err)
+	cfg.Revision = 27
+	cfg.Runtime = &productv1.RuntimeConfig{}
+	resolved, err := configuration(key, cfg)
+	require.NoError(t, err)
+	require.EqualValues(t, 27, resolved.Revision)
+	require.Equal(t, time.Hour, resolved.EffectiveThreshold())
+	for _, limit := range []time.Duration{time.Minute, 7 * 24 * time.Hour} {
+		cfg.Runtime.LateThreshold = durationpb.New(limit)
+		resolved, err = configuration(key, cfg)
+		require.NoError(t, err)
+		require.Equal(t, limit, resolved.EffectiveThreshold())
+	}
+	for _, limit := range []time.Duration{0, time.Minute - time.Nanosecond, 7*24*time.Hour + time.Nanosecond} {
+		cfg.Runtime.LateThreshold = durationpb.New(limit)
+		_, err = configuration(key, cfg)
+		require.ErrorIs(t, err, biz.ErrProductCorrupted)
+	}
 }

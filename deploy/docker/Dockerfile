@@ -10,7 +10,7 @@
 # - 构建阶段不预先 go mod download：go build 只下载入口实际用到的模块（test 模块带有大量测试依赖）；
 # - 构建阶段在 GOWORK=off 下编译（模块独立构建，依赖 replace 指向的本地模块），CGO_ENABLED=0 静态链接，
 #   以 $BUILDPLATFORM 交叉编译到 $TARGETPLATFORM，支持多架构；
-# - 运行阶段为 distroless static nonroot：只含一个静态二进制，以 65532 用户运行，不写任何文件，
+# - 运行阶段为 distroless static nonroot：只含一个静态二进制，以 65532 用户运行，仅指定的持久卷可写，
 #   可在只读根文件系统、丢弃全部 capabilities 下运行。
 # 基础镜像按 tag + digest 固定（DEP-40），由 Dependabot 每周检查升级。
 
@@ -39,6 +39,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     test -n "${SVC}" || { echo "缺少 --build-arg SVC=<services/xxx|apps/xxx>" >&2; exit 1; }; \
     main="${MAIN:-./cmd/$(basename "${SVC}")}"; \
     test -f "${SVC}/go.mod" -a -d "${SVC}/${main}" || { echo "${SVC} 不是带入口 ${main} 的模块" >&2; exit 1; }; \
+    mkdir -p /out/storage/ingest; \
     GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go -C "${SVC}" build -trimpath -buildvcs=false \
       -ldflags "-s -w \
         -X github.com/linxin2429/Starling/pkg/buildinfo.Version=${VERSION} \
@@ -64,5 +65,8 @@ LABEL org.opencontainers.image.title="${NAME}" \
       org.opencontainers.image.vendor="linxin2429" \
       org.opencontainers.image.base.name="gcr.io/distroless/static-debian13:nonroot"
 COPY --from=build /out/app /usr/local/bin/app
+# 新命名卷首次挂载时由 Docker 拷贝此空子目录及其所有者。
+# 仅 nats-init 有基线卷写权，processor、data-writer 按同一 UID 只读，其他容器维持只读根。
+COPY --from=build --chown=65532:65532 /out/storage/ /var/lib/starling/
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/app"]

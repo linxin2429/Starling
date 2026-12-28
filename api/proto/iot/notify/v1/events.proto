@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+package iot.notify.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/event/v1/notification.proto";
+
+// DeliveryCounts 统计互斥状态、子集和曾受理数，空组按失败占位计。
+message DeliveryCounts {
+  // 总逻辑目标数。
+  int32 total = 1;
+  // 待发或正在发送。
+  int32 pending = 2;
+  // 仅取得受理证据。
+  int32 accepted = 3;
+  // 已取得送达证据。
+  int32 delivered = 4;
+  // 失败。
+  int32 failed = 5;
+  // 抑制。
+  int32 suppressed = 6;
+  // 结果未知。
+  int32 unknown = 7;
+  // 失败中可人工申请补偿的子集。
+  int32 retryable = 8;
+  // 历史上存在受理证据的目标数，不因后续失败归零。
+  int32 ever_accepted = 9;
+}
+
+// DeliveryChanged 同时用于 dom.notify.delivery.changed 的 Any 和来源按动作反查。
+// 不包含原始地址、模板正文、厂商响应或密钥。
+message DeliveryChanged {
+  // 对应外层 aggregate_id。
+  string notification_id = 1 [(buf.validate.field).string.uuid = true];
+  // 与调用者身份相同的原来源。
+  iot.event.v1.NotificationSource source = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 来源的唯一动作。
+  string action_id = 3 [(buf.validate.field).string.uuid = true];
+  // 不含个人数据的来源业务键。
+  string business_key = 4 [(buf.validate.field).string = {
+    min_len: 1
+    max_bytes: 128
+  }];
+  // 原路由 ID。
+  string route_id = 5 [(buf.validate.field).string.uuid = true];
+  // 已冻结的路由修订。
+  int64 route_revision = 6 [(buf.validate.field).int64.gt = 0];
+  // 对应外层 aggregate_version，消费方只接受更高修订。
+  int64 revision = 7 [(buf.validate.field).int64.gt = 0];
+  // 当前结论。
+  NotificationState state = 8 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 当前计数。
+  DeliveryCounts counts = 9 [(buf.validate.field).required = true];
+  // 待查证的受理或未知目标数，不计入互斥状态求和。
+  // (-- api-linter: core::0141::forbidden-types=disabled
+  //     aip.dev/not-precedent: 按 P3 共享事件契约，待查证数固定为无符号 32 位。 --)
+  uint32 receipt_pending = 10;
+  // 最近一次可能发送后的查证上界。没有外发则缺席。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 内部核销上界沿用跨服务事件的 reconcile_until 字段。 --)
+  google.protobuf.Timestamp reconcile_until = 11;
+  // 脱敏、可枚举的原因。
+  string reason = 12 [(buf.validate.field).string.max_bytes = 128];
+  // 聚合修订提交时间。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 内部结果事件沿用共享变更时刻字段。 --)
+  google.protobuf.Timestamp updated_at = 13 [(buf.validate.field).required = true];
+  // 路由所有分支均有能力取得送达证据。
+  bool delivery_capable = 14;
+}
+
+// NotificationState 为同一通知内所有逻辑目标的聚合结论。未知状态不构成重发许可。
+enum NotificationState {
+  // 未指定。
+  NOTIFICATION_STATE_UNSPECIFIED = 0;
+  // 原意图已核实。
+  NOTIFICATION_STATE_QUEUED = 1;
+  // 仍有待发送目标。
+  NOTIFICATION_STATE_PROCESSING = 2;
+  // 已全部受理，尚未全部取得送达证据。
+  NOTIFICATION_STATE_ACCEPTED = 3;
+  // 每个目标均已证明送达。
+  NOTIFICATION_STATE_DELIVERED = 4;
+  // 明确失败，仅可按可重试子集申请补偿。
+  NOTIFICATION_STATE_FAILED = 5;
+  // 失权、退订或其他策略抑制。
+  NOTIFICATION_STATE_SUPPRESSED = 6;
+  // 结果未知，禁止盲目重发。
+  NOTIFICATION_STATE_UNKNOWN = 7;
+  // 部分成功或多种终态并存。
+  NOTIFICATION_STATE_PARTIAL = 8;
+}

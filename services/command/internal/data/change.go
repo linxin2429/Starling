@@ -41,6 +41,9 @@ func (r *Repository) apply(ctx context.Context, p *db.Pipeline, c *biz.Command, 
 }
 
 func (r *Repository) persist(ctx context.Context, tx *gorm.DB, old *biz.Command, m *biz.Change) error {
+	if err := r.updateRule(tx, old, &m.Command); err != nil {
+		return err
+	}
 	if err := r.requestFailure(ctx, tx, m); err != nil {
 		return err
 	}
@@ -51,6 +54,9 @@ func (r *Repository) persist(ctx context.Context, tx *gorm.DB, old *biz.Command,
 	}
 	if m.AuditCancel {
 		return r.events.commandAudit(ctx, tx, &m.Command, old)
+	}
+	if m.Rule != nil {
+		return r.events.ruleAudit(ctx, tx, &m.Command, old)
 	}
 	return nil
 }
@@ -77,11 +83,13 @@ func editor(ctx context.Context, c *biz.Command) string {
 func updateCommand(tx *gorm.DB, c *biz.Command, by string) error {
 	return tx.Exec(`UPDATE command SET state=?,revision=?,payload=?,reply_code=?,reply_message=?,
          output_json=NULLIF(?,''),error_reason=?,attempts=?,retry_step=?,dispatch_until=?,unconfirmed_at=?,
-         sent_at=?,delivered_at=?,replied_at=?,finished_at=?,updated_at=?,updated_by=?
+         sent_at=?,delivered_at=?,replied_at=?,finished_at=?,updated_at=?,updated_by=?,
+         terminal_revision=NULLIF(CAST(? AS bigint),0)
          WHERE tenant_id=? AND id=? AND created_at=?`,
 		c.State, c.Revision, c.Payload, c.ReplyCode, c.ReplyMessage, c.OutputJSON, c.ErrorReason,
 		c.Attempts, c.RetryStep,
 		nullableTime(c.DispatchUntil), nullableTime(c.UnconfirmedAt), nullableTime(c.SentAt),
-		nullableTime(c.DeliveredAt), nullableTime(c.RepliedAt), nullableTime(c.FinishedAt), c.UpdatedAt, by,
+		nullableTime(c.DeliveredAt), nullableTime(c.RepliedAt), nullableTime(c.FinishedAt),
+		c.UpdatedAt, by, c.TerminalRevision,
 		c.TenantID, c.ID, c.CreatedAt).Error
 }

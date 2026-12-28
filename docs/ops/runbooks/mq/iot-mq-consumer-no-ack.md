@@ -7,7 +7,7 @@
 | 值班组 | 平台值班 |
 | 看板 | [IoT 平台 / 基础设施](http://127.0.0.1:3000/d/iot-infra)，UID `iot-infra` |
 | 关联 SLO | 无 |
-| 最后验证 | 2026-12-25，promtool 触发与恢复测试，未进行生产故障演练 |
+| 最后验证 | 2026-12-27，promtool 触发与恢复测试，未进行生产故障演练 |
 
 ## 1. 告警定义
 
@@ -18,12 +18,10 @@
     and (changes(stream_consumer:iot_mq_ack_floor:max[30s]) == 0)
     unless (
       max by (stream_name, consumer_name) (
-        jetstream_consumer_last_ack_seconds{job="nats",account_name="IOT",is_consumer_leader="true"}
+        jetstream_consumer_last_ack_seconds{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+|RULE_EXEC|NOTIFY|SUB|SINK_[a-z][a-z0-9-]*|INGEST_RECEIPTS|PROC_GUARD|PROC_PLAN_[0-9]+"}
       ) < 30
     )
-    unless on (consumer_name) (
-      label_replace(max by (consumer) (iot_mq_consumer_paused), "consumer_name", "$1", "consumer", "(.+)") == 1
-    )
+    unless on (stream_name, consumer_name) (stream_consumer:iot_mq_paused:min == 1)
   for: 10m
   labels:
     severity: critical
@@ -48,7 +46,7 @@ critical 在 5 分钟内确认，目标 30 分钟内缓解。
 
 ## 5. 排查步骤
 
-先检查 `max by (consumer) (iot_mq_consumer_paused)`。同一 durable 任一副本因熔断暂停时，这条告警停止计时。按对应服务的熔断告警恢复依赖，恢复拉取后再次观察 10 分钟。
+先检查 `stream_consumer:iot_mq_paused:min`。相同流和 durable 的全部活跃拉取者都暂停时，才抑制这条派生告警。混合版本中完全没有新指标的 durable 沿用旧指标判断。硬性容量、缺采集、离线及死信继续告警。按对应服务的熔断告警恢复依赖，恢复拉取后再次观察 10 分钟。
 
 按告警的流与 consumer 查询服务端积压，核对最后投递、确认序号及服务实例状态。
 

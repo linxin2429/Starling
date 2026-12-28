@@ -66,6 +66,7 @@ func TestDefaultsAndValid(t *testing.T) {
 	assert.Equal(t, int32(2), d.DBPlatform.MaxConns)
 	assert.True(t, d.DBPlatform.AllowPlatform)
 	assert.Equal(t, int32(8), d.InternalDB.MaxConns)
+	assert.Equal(t, 168*time.Hour, d.Scope.ChangeRetention)
 	assert.Equal(t, int32(8), d.QueryDB.MaxConns)
 	assert.Equal(t, 3*time.Second, d.Query.StatementTimeout)
 	assert.Equal(t, 2, d.Query.ConcurrencyPerTenant)
@@ -99,7 +100,9 @@ func TestDefaultsAndValid(t *testing.T) {
 	assert.True(t, d.OSS.PathStyle)
 	assert.Equal(t, map[string][]string{
 		"product":   {PermCountProductDevices},
-		"connector": {PermResolveDeviceAuthContext, PermResolveDeviceTargets},
+		"connector": {PermResolveDeviceAuthContext, PermResolveDeviceTargets, PermReportSecurity},
+		"rule":      {PermResolveDeviceTargets, PermReadRuleScope},
+		"alarm":     {PermResolveDeviceTargets},
 		"command":   {PermResolveDeviceTargets},
 		"data":      {PermResolveDeviceTargets},
 		"push":      {PermResolveDeviceTargets},
@@ -193,6 +196,9 @@ func TestValidateErrors(t *testing.T) {
 			"db.max_conns 须 ≥ 消费者并发合计 35 + 5 = 40",
 		},
 		{"query_pool_zero", func(c *Config) { c.QueryDB.MaxConns = 0 }, "query_db: db.max_conns 取值 1～1000"},
+		{"short_scope_history", func(c *Config) { c.Scope.ChangeRetention = 167 * time.Hour }, "scope.change_retention"},
+		{"scope_only_rule", func(c *Config) { c.Internal.Callers["alarm"] = []string{PermReadRuleScope} }, "只允许 rule"},
+		{"windows_only_connector", func(c *Config) { c.Internal.Callers["data"] = []string{PermReportSecurity} }, "只允许 connector"},
 		{"internal_pool_zero", func(c *Config) { c.InternalDB.MaxConns = 0 }, "internal_db: db.max_conns 取值 1～1000"},
 		{"query_timeout_zero", func(c *Config) { c.Query.StatementTimeout = 0 }, "query.statement_timeout 须在 (0, 5s) 内"},
 		{
@@ -471,7 +477,7 @@ func composeEnviron(t *testing.T) map[string]string {
 	files["SERVICE_TOKEN__KEYS__DEVICEDEV1__PRIVATE_KEY"] = string(priv)
 	for _, kid := range []string{
 		"APIGWDEV1", "PRODUCTDEV1", "PKIDEV1", "DATADEV1", "CONNECTORDEV1",
-		"COMMANDDEV1", "PUSHDEV1",
+		"COMMANDDEV1", "PUSHDEV1", "RULEDEV1", "ALARMDEV1",
 	} {
 		sk, err := authn.GenerateSigningKey()
 		require.NoError(t, err)
@@ -499,12 +505,12 @@ func TestComposeConfigAndDevSecretsRejectedInProd(t *testing.T) {
 	require.ErrorContains(t, err, "预发布环境密钥检查未通过")
 	assert.Contains(t, err.Error(), "nats.password")
 	assert.NotEmpty(t, cfg.ServiceToken.Keys[cfg.ServiceToken.Active].PrivateKey)
-	require.Len(t, cfg.PrincipalToken.Keys, 7)
+	require.Len(t, cfg.PrincipalToken.Keys, 9)
 	assert.Equal(t, "apigw", cfg.PrincipalToken.Keys["apigwdev1"].Service)
 	assert.Equal(t, []string{"user", "app", "service"}, cfg.PrincipalToken.Keys["apigwdev1"].PrincipalTypes)
 	for kid, svc := range map[string]string{
 		"productdev1": "product", "pkidev1": "pki", "datadev1": "data", "connectordev1": "connector",
-		"commanddev1": "command", "pushdev1": "push",
+		"commanddev1": "command", "pushdev1": "push", "ruledev1": "rule", "alarmdev1": "alarm",
 	} {
 		assert.Equal(t, svc, cfg.PrincipalToken.Keys[kid].Service, kid)
 		assert.Equal(t, []string{"service"}, cfg.PrincipalToken.Keys[kid].PrincipalTypes, kid)

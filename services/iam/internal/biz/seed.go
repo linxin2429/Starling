@@ -33,11 +33,35 @@ type SeedResult struct {
 // 两个演示用户共用的口令，按普通租户默认口令策略校验，不要求首次登录改密。编码 demo 已存在时不修改任何数据；
 // 并发创建时后到者复查编码 demo，存在即视为已存在。
 func (uc *TenantUsecase) SeedDemo(ctx context.Context, password string) (*SeedResult, error) {
+	return uc.seedDemo(ctx, password, DemoTenantCode, uuid.Nil)
+}
+
+// SeedDemoAt 为依赖租户白名单的非生产功能测试创建独立演示租户。禁止覆盖默认 demo 和平台租户。
+func (uc *TenantUsecase) SeedDemoAt(ctx context.Context, password, code, tenantID string) (*SeedResult, error) {
+	if code == DemoTenantCode || code == PlatformTenantCode || !tenantCodePattern.MatchString(code) {
+		return nil, InvalidField("tenant_code", "请为测试租户指定独立编码")
+	}
+	id, err := uuid.Parse(tenantID)
+	if err != nil || id.String() != tenantID || id.Version() != 7 ||
+		id.Variant() != uuid.RFC4122 || id == PlatformTenantID {
+		return nil, InvalidField("tenant_id", "需要非平台 UUIDv7")
+	}
+	return uc.seedDemo(ctx, password, code, id)
+}
+
+func seedExisting(existing *Tenant, id uuid.UUID) (*SeedResult, error) {
+	if id != uuid.Nil && existing.ID != id {
+		return nil, ErrTenantCodeDuplicated.WithMetadata("code", existing.Code)
+	}
+	return &SeedResult{TenantID: existing.ID}, nil
+}
+
+func (uc *TenantUsecase) seedDemo(ctx context.Context, password, code string, id uuid.UUID) (*SeedResult, error) {
 	ctx = SystemContext(ctx, ActorSeed)
-	lookup := func() (*Tenant, error) { return uc.d.Tenants.GetTenantByCode(ctx, DemoTenantCode) }
+	lookup := func() (*Tenant, error) { return uc.d.Tenants.GetTenantByCode(ctx, code) }
 	switch t, err := lookup(); {
 	case err == nil:
-		return &SeedResult{TenantID: t.ID}, nil
+		return seedExisting(t, id)
 	case !errors.Is(err, ErrTenantNotFound):
 		return nil, err
 	}
@@ -46,8 +70,12 @@ func (uc *TenantUsecase) SeedDemo(ctx context.Context, password string) (*SeedRe
 		return nil, fmt.Errorf("平台目录缺少套餐 %s", demoPlanCode)
 	}
 	now := uc.d.Clock.Now()
+	tenantID := id
+	if tenantID == uuid.Nil {
+		tenantID = uc.d.IDs.New()
+	}
 	t := &Tenant{
-		ID: uc.d.IDs.New(), Code: DemoTenantCode, DisplayName: "演示租户", State: TenantActive, PlanCode: plan.Code,
+		ID: tenantID, Code: code, DisplayName: "演示租户", State: TenantActive, PlanCode: plan.Code,
 		StorageTier: plan.DefaultStorageTier, Revision: 1, CreatedAt: now, UpdatedAt: now,
 	}
 	policy := uc.d.Bounds.Defaults
@@ -77,7 +105,7 @@ func (uc *TenantUsecase) SeedDemo(ctx context.Context, password string) (*SeedRe
 		if rerr != nil {
 			return nil, rerr
 		}
-		return &SeedResult{TenantID: existing.ID}, nil
+		return seedExisting(existing, id)
 	}
 	if err != nil {
 		return nil, err

@@ -45,7 +45,8 @@ flowchart LR
 | `pg init --service 服务名` | 准备单个服务的 PostgreSQL 库、角色与默认权限 | `pg`（直连主库） |
 | `tdengine init/status` | TDengine 库的版本化初始化 | `tdengine`（root 账号） |
 | `tdengine accounts` | 核对业务账号身份并补建缺失账号，保留已有口令 | `tdengine`、`td_accounts` |
-| `nats init/status` | 预建与校验 DOMAIN / AUDIT / DLQ / TASKS / TIMERS / SCRIPT_RETRY 与 UPLINK、EVENTS、TRACE 分区流 和选主租约 bucket | `nats`（iotctl 账号） |
+| `nats init/status` | 预建与校验业务流、消费兴趣、选主租约与初始关闭边界 | `nats`、`p3`（启用时） |
+| `nats guard-evidence --out 文件` | 只读核实控制流并输出停机恢复证据 | `nats`、`p3` 和已核实基线 |
 | `outbox requeue` | 预览或恢复一个服务和租户范围内的隔离事件 | `outbox`（对应服务的 app 账号，见第 14 节） |
 | `seed list/run` | 种子数据步骤 | 视步骤而定 |
 | `health` | 探测服务与依赖 | `health` |
@@ -73,7 +74,7 @@ nats:                     # 管理连接（pkg/mq.Config），iotctl 账号；�
   user: iotctl
   partitions: 8
 # 以下为本地容量示例，按单份副本计，生产按 MQ-10 另行测算。
-stream_budget_bytes: 10737418240
+stream_budget_bytes: 21474836480
 domain_max_bytes: 2147483648
 audit_max_bytes: 2684354560
 dlq_max_bytes: 536870912
@@ -288,16 +289,16 @@ iotctl tdengine status
 | stream `SCRIPT_RETRY` | `pkg/mq.ScriptRetryStream` | `iot.scriptretry.>`，WorkQueue，24h，满时拒绝新消息，去重窗口 2m |
 | KV bucket `iot_leader` | `pkg/leader` 默认配置（`leader.EnsureBucket`） | 选主租约：TTL 15s，开启 LimitMarkerTTL，History 1，文件存储 |
 
-stream 与 bucket 的定义只存在于 `pkg/mq`、`pkg/leader` 的代码中，iotctl 与服务引用同一份定义，部署目录中没有另外的定义文件。部署时指定副本数、`nats.partitions`（默认 8）和各流容量。所有字节数必须为正，DOMAIN、AUDIT、DLQ、TASKS、TIMERS、SCRIPT_RETRY 六个单流上限之和，加上分区数乘以 `uplink_max_bytes + events_max_bytes + trace_max_bytes`， 不能超过 `stream_budget_bytes`。本地共 30 个业务流，合计 10,208 MiB，每副本预算为 10 GiB，详见[容量评估与告警](../design/jetstream.md)。subject、保留策略、Discard、存储、MaxAge、去重窗口固定为标准值，与服务启动校验的比对范围一致。
+部署工具与服务共用 `pkg/mq`、`pkg/leader` 的定义。容量按单份副本计算，所有上限均须为正。基础流共六个单流和每分区三个流，默认八分区，合计 10,208 MiB。P3 还要计入下表列出的流，按分区数和转发组数求和，八分区和一个转发组共 15.484375 GiB。本地预算 `stream_budget_bytes` 默认为 20 GiB，选主 KV、元数据和存储开销另计。
 
 ```bash
-iotctl nats init                  # 副本数默认：env=prod 为 3，其余为 1
-iotctl nats init --replicas 3     # 显式指定副本数（1～5）
+iotctl nats init                  # 生产和 P3 预发布默认 3，其余为 1
+iotctl nats init --replicas 3     # 显式指定副本数
 iotctl nats status                # 只校验；不一致时逐项报告，退出码非 0
 ```
 
-- **init**：先只读预检所有目标流，已有正上限大于目标、已用字节超过目标、非空流将缩短 MaxAge、保留策略或存储类型不兼容时汇总失败，不改动任何资源。预检通过后逐流复核并幂等创建或更新。bucket 不存在时创建，已存在时只校验 TTL 与删除标记，不做修改。
-- **status**：校验所有预期 stream 存在且关键参数与服务启动校验一致，逐个显示 subject、检查各流及分区的 MaxBytes。副本数由部署指定，不参与比对。bucket 存在且 TTL、删除标记正确。适合放在部署流水线或排障时使用。
+- **init**：先只读预检所有目标流，已有正上限大于目标、已用字节超过目标、非空流将缩短 MaxAge、保留策略或存储类型不兼容时汇总失败，不改动任何资源。预检通过后逐流复核并幂等创建或更新。bucket 不存在时创建，已存在时校验副本数、TTL 与删除标记，不做修改。
+- **status**：校验所有预期 stream 存在且关键参数与服务启动校验一致，逐个显示 subject、检查各流及分区的 MaxBytes。核查业务流与 KV 的副本数量及多副本选主、跟随者状态。显式指定的副本数须在 status 时用相同的 `--replicas`。同时检查租约 TTL 与删除标记。适合放在部署流水线或排障时使用。
 - **连接**：使用配置的 `nats` 段（`pkg/mq.Config`）与 iotctl 用户；本地 `deploy/nats/nats-server.conf` 中该用户不受服务授权限制，负责 stream 与 KV bucket 的创建、更新与运维。本地由 compose 的一次性服务 `nats-init` 在服务启动前执行 `nats init`。
 
 升级已有环境前，先运行 `iotctl nats status` 和 `nats stream report`，保存已有上限、已用量和副本配置。历史上限为 -1 的流可以迁入有限容量。迁移前暂停相关写入并确认有足够磁盘余量。复核与更新之间存在并发窗口，JetStream 不提供跨流事务。中途失败时用 `status` 复查，修复后幂等重试，不删除业务流。
@@ -316,6 +317,49 @@ iotctl nats status
 ```bash
 docker compose --project-directory deploy/compose --env-file deploy/compose/.env --profile infra --profile demo run --rm --no-deps -T nats-init nats status
 ```
+
+### 7.1 P3 首次启用与核对
+
+先封上行、状态发布、脚本重试和会写这些流的后台作业。排空 P2 业务，停旧消费者，撤销旧发布身份。按[部署步骤](../design/p3-operations.md)保存每条流的生产和确认位置、旧 DLQ 例外、缺失区间与凭据版本。操作员须独立核查丢失和过期数据。初始化时观察到空流只能说明当前没有积压，无法证明过去消息都成功处理。
+
+以下为一个开发实例。代号文件只在首次部署时按批准的 UUIDv7 生成，所有副本共用。租户清单仅列可转发的真实 UUIDv7，每组至少一项，组间互斥。没有转发目标时省略 `SINK_GROUPS`。
+
+```bash
+export IOT_IOTCTL_P3__SOURCE_EPOCH_FILE=/run/secrets/ingest_source_epoch
+export IOT_IOTCTL_P3__BASELINE_PATH=/var/lib/starling/ingest/baseline.json
+export IOT_IOTCTL_P3__BLOCK_SIZE=4096
+export IOT_IOTCTL_P3__SINK_GROUPS="default=$tenant_one,$tenant_two;canary-1=$tenant_three"
+iotctl nats init --replicas 1
+iotctl nats status --replicas 1
+```
+
+P3 支持单节点或三副本。预发布和生产仅接受三副本。未配置代号时仍可仅初始化 P2 资源，此时不得传基线路径或转发清单。P3 扩容依据[容量表](../design/p3-operations.md)另行分配，以下配置键均位于 `p3` 下，按单份副本计算。
+
+| 配置键 | 本地默认容量 | 用途 |
+|---|---:|---|
+| `proc_plan_max_bytes` | 每分区 256 MiB | 首次选择的不可变结果，按已关闭位置回收 |
+| 自动计算 | 至少 16 MiB | PROC_GUARD 每分区保存 1 个边界和 64 个校验槽。取 16 MiB 与分区数 × 65 × 2 KiB × 2 的较大值，含文件与在途写预留 |
+| `ingest_receipts_max_bytes` | 1 GiB | 上行和重试处理凭证 |
+| `rule_exec_max_bytes` | 1 GiB | 执行修订独立归档队列 |
+| `sub_max_bytes` | 1 GiB | 托管订阅，每 subject 最多 100 万条 |
+| `notify_max_bytes` | 256 MiB | 通知接管 |
+| `sink_max_bytes` | 每组 256 MiB | 只绑定白名单租户，每目标最多 2048 条 |
+
+1. `init` 按[共享清单](../design/p3-contracts.md)预建新 durable。旧 `data-writer-tdengine` 保留名称和确认位置，原地扩大过滤。每个 EVENTS 分区预建 `rule-eval` 和两个数据写者。`data-writer-latest` 仍只接收属性，沿用原确认位置和 30 秒、8 次、2560 条未确认上限。三者在基线采集后缺失或同名重建都拒绝启用。初始化和状态检查先枚举受管流，拒绝计划外的分区和转发组。检查预建消费者的过滤、显式确认、暂停状态、拉取模式、等待和在途上限，阻止未登记订阅改变留存或抢占。
+2. 初始化在基线同目录先写 `.pending` 暂存文件，然后按分区以预期零序号建立 guard。核对流身份、实测位序、初始关闭位置与当时的 UPLINK 流尾后原子写出最终清单。在激活文件可见前，将受管流及预建消费者的创建时刻写入同路径加 `.topology` 后缀的文件。持久卷须允许初始化进程写入，processor 和 writer 使用同一卷的只读挂载。备份和恢复必须包括拓扑文件。正常重跑保留原点。
+3. 中途失败时保持停流，检查暂存清单和真实流状态。在来源未变化的前提下重跑原命令。若基线丢失、同名物理流被替换、拓扑变化或旧边界回退，停止激活，保全证据并按[换代流程](../design/p3-ingest.md)处理。禁止删除基线、人工改零、删除旧消费者或直接写 PG 进度。
+4. 只有在运行账号、权限、writer 检查点与消费兴趣都核实后才能放流。单独增加转发组时，先停止该组写入，核对清单与角色。首次加入且未写入的新流才可预建消费位置，核实后原子更新拓扑。同名流或订阅丢失不能通过自动重建恢复。原组移除租户需要先完成积压与权限交接。退役流保留原创建时刻，后续新组使用独立名称。
+
+### 7.2 关闭确认不明时恢复
+
+先停止 writer 和相关校验写入，在受审计的管理会话中记录操作者、工单、代号和待提交的原始意图。保存每次执行的输出与证据文件摘要。
+
+```bash
+iotctl nats status
+iotctl nats guard-evidence --out "$protected_dir/guards.json"
+```
+
+命令按正式基线从控制流读回各分区的最后一条边界，检查物理身份和读前读后总位序。末条也可能是比较写校验槽。不得把流尾当作某一分区的关闭依据。命令只写新的 0600 文件，不写 NATS 或 PG。通过 writer 的 `writer.ingest.guard_recovery_path` 在受控恢复窗口挂载证据。由 writer 在原租约和持久化意图约束下核对。仍为原值时只允许按原条件重试，已为目标值时补记，其他情形隔离。恢复后移除临时挂载并复查检查点和清理游标。
 
 ## 8. 种子数据
 
@@ -424,13 +468,21 @@ iotctl pg init --service pki
 - 核对已有角色属性、库与 `public` 的所有者后执行授权，按 PG-42 设置超时。新对象的默认权限按迁移角色生效，已有对象的权限由迁移单独审查。完成后使用服务自身的 `migrate up`，业务连接按 PG-05 走 PgBouncer。
 - 角色准备、建库与授权分步完成。失败时保留既有对象，缺失口令先补文件再重跑。所有权、角色属性或角色成员关系冲突先核实归属，命令拒绝接管。新库在撤销 PUBLIC 权限前将连接数限制为零。若进程此时中断，先由 DBA 核实建库记录和原有维护状态，收回 PUBLIC 的全部数据库权限，确认可以开放后再恢复连接限制并重跑。已暂停连接的库不会自动开放。
 
+### 13.1 独立写入和转发账号
+
+- `pg init --service data` 除通用账号外创建 `data_writer_app`。首次增加该角色时以 `IOT_IOTCTL_PG__WRITER_PASSWORD_FILE` 指定独立口令文件。它不能继承或切换至 `data_app` 或 `data_platform`。原账号已存在时可以只提供管理和新增角色所需的文件。
+- `pg init --service rule` 创建无登录权限的 `rule_sink_app`。每个转发组分别执行一次，设 `IOT_IOTCTL_PG__SINK_GROUP`，首次创建时另设 `IOT_IOTCTL_PG__SINK_PASSWORD_FILE`。组名以小写字母开始，由小写字母、数字和连字符组成，最长 31 个字符，不能以连字符结尾，禁用 `app` 和 `confirmed`。登录名由 `rule_sink_` 加上组名组成，连字符替换为下划线。成员可以继承列权限，禁止角色切换和转授。
+- 两类新增身份只预授 CONNECT 和 public schema USAGE。具体列授权与强制 RLS 由业务迁移完成。使用 PgBouncer 后复查 `session_user` 与组登录名一致。验证本组可用，跨组、跨租户、读取受限列及切换角色均被拒绝。
+
 ## 14. 恢复已隔离的 outbox 事件
+
+P3 只允许修复隔离原因后恢复原始未发布记录，保留原始 mid，不能用于补发已确认过的消息。规则执行已获 PubAck 后发现归档缺口，走[受审的独立补偿流程](../design/rule.md)。
 
 当 `iot_mq_outbox_dead_records` 大于零时，先按服务手册确定受影响租户和事件 ID（mid），修复 stream、权限、大小限制或发布代码等根因。仅授权值班人员可在受控作业中操作。命令只处理 `dead_at IS NOT NULL AND published_at IS NULL` 的记录。消费失败进入 DLQ 的消息按 [MQ-60](../standards/messaging-nats.md) 另行处置。
 
 ### 14.1 连接与选取范围
 
-- 每次只选 `iam`、`product`、`device`、`pki`、`command`、`scheduler` 或 `data` 中的一个服务。用独立配置 `outbox.dsn` 或 `IOT_IOTCTL_OUTBOX__DSN`，连接该服务可写主库 `iot_<服务>`，账号限定为 `<服务>_app`。运行环境按 [PG-03、PG-05](../standards/database-postgresql.md) 使用 PgBouncer 事务池。命令在同一事务中复核数据库、实际登录身份和权限，拒绝超级用户、`BYPASSRLS`、建库、建角色、复制、建 schema 或公共 schema 内建对象权限、其他角色成员及 outbox 表所有者。
+- 每次只选 `iam`、`product`、`device`、`pki`、`command`、`scheduler`、`data`、`rule`、`alarm` 或 `notify` 中的一个服务。用独立配置 `outbox.dsn` 或 `IOT_IOTCTL_OUTBOX__DSN`，连接该服务可写主库 `iot_<服务>`，账号限定为 `<服务>_app`。运行环境按 [PG-03、PG-05](../standards/database-postgresql.md) 使用 PgBouncer 事务池。命令在同一事务中复核数据库、实际登录身份和权限，拒绝超级用户、`BYPASSRLS`、建库、建角色、复制、建 schema 或公共 schema 内建对象权限、其他角色成员及 outbox 表所有者。
 - 单独挂载 app 口令文件，只允许 `IOT_IOTCTL_OUTBOX__PASSWORD_FILE`。不要传明文口令、`pg init` 的管理凭据或 NATS 凭据。PostgreSQL URL 的查询参数仅允许 `sslmode`、`sslrootcert`、`sslcert` 和 `sslkey`。必须显式提供 `sslmode`，预发布和生产要求 [verify-full](https://www.postgresql.org/docs/17/libpq-ssl.html) 校验服务端证书链与主机名。
 - `mq_outbox` 是 PG-21 基础设施表，不启用 RLS。`--tenant-id` 只选择指定 UUIDv7 租户。平台租户的审计记录用 `--tenant-id 00000000-0000-7000-8000-000000000001`。仅当记录的 `tenant_id IS NULL` 时用 `--platform`。两者互斥且必须选一个。
 - 重复 `--id` 选取多个不同的标准 UUIDv7。漏填、空值、重复 ID 和逗号拼接均拒绝。显式 `--all` 仅覆盖本次选择的租户或空租户范围，不与 `--id` 组合。一次最多 1000 条，超限整批拒绝，用只读查询按 ID 分批核对。

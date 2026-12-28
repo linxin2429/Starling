@@ -16,7 +16,7 @@ func Model(profile string) ([]byte, error) {
 	switch profile {
 	case "raw4":
 		profile = "json4"
-	case "json4", "json8", "json16", "json32":
+	case "json2", "json4", "json8", "json16", "json32":
 	default:
 		return nil, fmt.Errorf("未知的压测产品类型 %q", profile)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,23 +23,48 @@ func uniqueTags(messages []Message) map[uuid.UUID]Device {
 		if m.Invalid != nil || (m.Simulated && m.Stable != schema.Messages) {
 			continue
 		}
-		if prev, ok := tags[m.DeviceID]; ok && prev != m.Device {
-			tags[m.DeviceID] = Device{}
+		key := m.owner()
+		if prev, ok := tags[key]; ok && prev != m.Device {
+			tags[key] = Device{}
 			continue
 		}
-		tags[m.DeviceID] = m.Device
+		tags[key] = m.Device
 	}
 	return tags
 }
 
 // Prepare 分别校验消息再拆行，同批中的坏数据不影响其他消息。
 func (p Planner) Prepare(ctx context.Context, messages []Message) ([]Row, []Result) {
+	rows, results, _ := p.prepare(ctx, messages)
+	return rows, results
+}
+
+type batchPlan struct {
+	Planner
+	fixed  map[string][]schema.Column
+	checks modelChecks
+	index  int
+}
+
+func newBatchPlan(p Planner) batchPlan {
+	// 每次消费单独保存固定表定义及待核实目录，避免并发批次共享可变状态。
+	plan := batchPlan{Planner: p, fixed: make(map[string][]schema.Column)}
+	if p.Models != nil {
+		plan.checks = make(modelChecks)
+	}
+	return plan
+}
+
+func (p Planner) prepare(ctx context.Context, messages []Message) ([]Row, []Result, modelChecks) {
 	var tags map[uuid.UUID]Device
+	var digests WireDigests
 	if len(messages) > 1 {
 		tags = uniqueTags(messages)
+		for i := range messages {
+			digests.Add(&messages[i])
+		}
 	}
-	// 每次消费单独保存固定表定义，避免并发批次共享可变状态。
-	fixed := make(map[string][]schema.Column)
+	plan := newBatchPlan(p)
 	parts := make([]Part, 0, len(messages))
 	rows := make([]Row, 0, len(messages))
 	results := make([]Result, len(messages))
@@ -47,12 +73,13 @@ func (p Planner) Prepare(ctx context.Context, messages []Message) ([]Row, []Resu
 		switch {
 		case m.Invalid != nil:
 			results[i] = Result{Outcome: Invalid, Err: m.Invalid}
-		case m.Simulated && m.Stable != schema.Messages:
+		case m.NoWrite || m.Simulated && m.Stable != schema.Messages:
 			continue
-		case tags != nil && tags[m.DeviceID] != m.Device:
+		case digests.Conflicts[m.Mid] || tags != nil && tags[m.owner()] != m.Device:
 			results[i] = Result{Outcome: Invalid, Err: ErrInvalid}
 		default:
-			planned, err := p.plan(ctx, *m, rows, fixed)
+			plan.index = i
+			planned, err := plan.plan(ctx, *m, rows)
 			if err != nil {
 				results[i] = failure(err)
 				continue
@@ -66,14 +93,16 @@ func (p Planner) Prepare(ctx context.Context, messages []Message) ([]Row, []Resu
 			rows = planned
 		}
 	}
-	return rows, results
+	if plan.checks.verify(ctx, p.Models, results) {
+		rows = slices.DeleteFunc(rows, func(row Row) bool {
+			return results[row.Parts[0].Index].Outcome != Skipped
+		})
+	}
+	return rows, results, plan.checks
 }
 
-func (p Planner) plan(ctx context.Context, m Message, rows []Row,
-	fixed map[string][]schema.Column,
-) ([]Row, error) {
-	if m.Mid == uuid.Nil || m.TenantID == uuid.Nil || m.ProductID == uuid.Nil || m.DeviceID == uuid.Nil ||
-		m.Received.IsZero() {
+func (p *batchPlan) plan(ctx context.Context, m Message, rows []Row) ([]Row, error) {
+	if !m.validIDs() {
 		return nil, ErrInvalid
 	}
 	db, err := p.database(ctx, m)
@@ -94,10 +123,10 @@ func (p Planner) plan(ctx context.Context, m Message, rows []Row,
 	if m.At.Before(cutoff) {
 		return nil, ErrExpired
 	}
-	columns, ok := fixed[m.Stable]
+	columns, ok := p.fixed[m.Stable]
 	if !ok {
 		columns = schema.Fixed(m.Stable)
-		fixed[m.Stable] = columns
+		p.fixed[m.Stable] = columns
 	}
 	row, err := m.fixed(db.Name, columns)
 	if err != nil {
@@ -108,6 +137,8 @@ func (p Planner) plan(ctx context.Context, m Message, rows []Row,
 
 func (p Planner) database(ctx context.Context, m Message) (route.Database, error) {
 	switch m.Stable {
+	case schema.RuleExec:
+		return p.Ops, nil
 	case schema.Messages, schema.Connections:
 		return p.Trace, nil
 	case schema.Commands:
@@ -133,7 +164,7 @@ func (m Message) fixed(database string, columns []schema.Column) (Row, error) {
 		values[c.Name] = v
 	}
 	return Row{
-		Device: m.Device, Target: schema.Target{Database: database, Stable: m.Stable},
+		Device: m.Device, RuleID: m.RuleID, Target: schema.Target{Database: database, Stable: m.Stable},
 		At: m.At.UTC().Truncate(time.Millisecond), Mid: m.Mid, Revision: m.Revision, Values: values,
 	}, nil
 }
@@ -149,7 +180,15 @@ func fits(v any, width int) bool {
 	}
 }
 
-func (p Planner) properties(ctx context.Context, m Message, db route.Database, cutoff time.Time) ([]Row, error) {
+func (p *batchPlan) properties(ctx context.Context, m Message, db route.Database, cutoff time.Time) ([]Row, error) {
+	ids, err := m.propertyIDs(cutoff)
+	if err != nil {
+		return nil, err
+	}
+	return p.writeProperties(ctx, m, db, cutoff, ids)
+}
+
+func (m Message) propertyIDs(cutoff time.Time) ([]string, error) {
 	if len(m.Points) == 0 {
 		return nil, ErrInvalid
 	}
@@ -162,15 +201,46 @@ func (p Planner) properties(ctx context.Context, m Message, db route.Database, c
 			ids = append(ids, point.ID)
 		}
 	}
-	if len(ids) == 0 {
+	if len(ids) == 0 || m.Source != nil && len(ids) != len(m.Points) {
 		return nil, ErrExpired
 	}
+	return ids, nil
+}
+
+func (p *batchPlan) writeProperties(ctx context.Context, m Message, db route.Database,
+	cutoff time.Time, ids []string,
+) ([]Row, error) {
 	key := schema.Key{TenantID: m.TenantID, ProductID: m.ProductID}
 	dir, err := p.Schemas.ForWrite(ctx, key, m.Version, ids)
 	if err != nil {
 		return nil, fmt.Errorf("定位属性列: %w", err)
 	}
-	return m.propertyRows(schema.ProductTable(db.Name, key), cutoff, dir)
+	if !compatible(dir, ids, m.Version) {
+		return nil, ErrInvalid
+	}
+	ordinary, err := m.propertyRows(schema.ProductTable(db.Name, key), cutoff, dir)
+	if err != nil {
+		return nil, err
+	}
+	if m.Source == nil {
+		p.checks.add(p.index, &m, dir, cutoff)
+		return ordinary, nil
+	}
+	mirror, err := m.mirrorRows(schema.MirrorTable(db.Name, key), cutoff, dir)
+	if err != nil {
+		return nil, err
+	}
+	p.checks.add(p.index, &m, dir, cutoff)
+	return append(ordinary, mirror...), nil
+}
+
+func compatible(dir schema.Directory, ids []string, version int64) bool {
+	for _, id := range ids {
+		if prop := dir[id]; prop.Frozen || version > 0 && version < prop.CompatibleSince {
+			return false
+		}
+	}
+	return true
 }
 
 func (m Message) propertyRows(table schema.Target, cutoff time.Time, dir schema.Directory) ([]Row, error) {
@@ -216,18 +286,19 @@ func (m Message) extRow(db string, p schema.Property, point Point, at time.Time)
 }
 
 type rowKey struct {
-	target schema.Target
-	device Device
-	at     time.Time
+	target    schema.Target
+	mid, rule uuid.UUID
+	device    Device
+	at        time.Time
 }
 
-// Merge 只合并属性宽表中的同设备同采样时刻，保留每条消息的来源。后到列覆盖先到列。
+// Merge 在普通属性表按采样毫秒合并，镜像与归档还要有相同的 mid，保留每条消息的来源。
 func Merge(rows []Row) []Row {
 	if len(rows) < 2 {
 		return rows
 	}
 	for i := range rows {
-		if rows[i].Target.Product != (schema.Key{}) {
+		if rows[i].Target.Product != (schema.Key{}) || rows[i].Target.Stable == schema.RuleExec {
 			return mergeProperties(rows)
 		}
 	}
@@ -239,11 +310,11 @@ func mergeProperties(rows []Row) []Row {
 	result := make([]Row, 0, len(rows))
 	for i := range rows {
 		r := &rows[i]
-		if r.Target.Product == (schema.Key{}) {
+		if r.Target.Product == (schema.Key{}) && r.Target.Stable != schema.RuleExec {
 			result = append(result, *r)
 			continue
 		}
-		key := rowKey{target: r.Target, device: r.Device, at: r.At}
+		key := rowKey{target: r.Target, device: r.Device, at: r.At, mid: r.Mid, rule: r.RuleID}
 		index, ok := indices[key]
 		if !ok {
 			indices[key] = len(result)

@@ -20,7 +20,7 @@ const commandCols = `id,tenant_id,product_id,device_id,product_key,device_name,t
     method,topic,qos,COALESCE(numeric_id,0),params_json,array_to_string(property_ids,','),
     reply_code,reply_message,COALESCE(output_json,''),error_reason,attempts,retry_step,deadline_at,
     dispatch_until,unconfirmed_at,sent_at,delivered_at,replied_at,finished_at,created_at,updated_at,created_by,
- trace_parent`
+ trace_parent,COALESCE(terminal_revision,0)`
 
 const commandSelect = "SELECT " + commandCols + ",payload FROM command "
 
@@ -31,7 +31,7 @@ func scanCommand(row scanner, c *biz.Command) error {
 		&c.Type, &c.Mode, &c.State, &c.Revision, &c.Method, &c.Topic, &c.QoS, &c.NumericID, &c.ParamsJSON, &ids,
 		&c.ReplyCode, &c.ReplyMessage, &c.OutputJSON, &c.ErrorReason, &c.Attempts, &c.RetryStep, &c.Deadline,
 		&lease, &maybe, &sent, &delivered, &replied, &finished, &c.CreatedAt, &c.UpdatedAt,
-		&c.Creator, &c.TraceParent, &c.Payload)
+		&c.Creator, &c.TraceParent, &c.TerminalRevision, &c.Payload)
 	if err != nil {
 		return err
 	}
@@ -78,6 +78,9 @@ func (r *Repository) Create(ctx context.Context, c biz.Command, req biz.Request)
 		if err := insertCommand(ctx, tx, &c); err != nil {
 			return err
 		}
+		if err := r.insertRule(tx, &c, req); err != nil {
+			return err
+		}
 		if err := r.insertIntent(tx, c.DeadlineIntent()); err != nil {
 			return err
 		}
@@ -100,11 +103,24 @@ func missingCommand(id uuid.UUID) error {
 
 // Get 由 mid 直接推导分区键。不接受其他设备或租户的记录。
 func (r *Repository) Get(ctx context.Context, ref biz.Ref) (biz.Command, error) {
+	c, err := r.readCommand(ctx, ref, commandSelect)
+	if err == nil && c.Creator == biz.RuleCreator {
+		return r.ruleSnapshot(ctx, c.Ref)
+	}
+	return c, err
+}
+
+// History 与列表一样只读指令自身的公开历史。执行快照按独立期限清理，不影响北向设备授权和保留期检查。
+func (r *Repository) History(ctx context.Context, ref biz.Ref) (biz.Command, error) {
+	return r.readCommand(ctx, ref, "SELECT "+commandCols+",NULL::bytea FROM command ")
+}
+
+func (r *Repository) readCommand(ctx context.Context, ref biz.Ref, columns string) (biz.Command, error) {
 	at, ok := idgen.Timestamp(ref.ID)
 	if !ok {
 		return biz.Command{}, missingCommand(ref.ID)
 	}
-	query := commandSelect + "WHERE tenant_id=? AND id=? AND created_at=?"
+	query := columns + "WHERE tenant_id=? AND id=? AND created_at=?"
 	args := []any{ref.TenantID, ref.ID, at}
 	if ref.DeviceID != uuid.Nil {
 		query += " AND device_id=?"
@@ -143,12 +159,16 @@ func (r *Repository) EvictFirst(ctx context.Context, k biz.Key, now time.Time) (
 		var c biz.Command
 		err := p.QueryRow(ctx, func(row scanner) error { return scanCommand(row, &c) },
 			commandSelect+`WHERE tenant_id=? AND device_id=? AND state='queued'
-            AND (dispatch_until IS NULL OR dispatch_until<=?) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED`,
+            AND (dispatch_until IS NULL OR dispatch_until<=?) `+readyForQueue+`
+            ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED`,
 			k.TenantID, k.ID, now)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
+			return err
+		}
+		if err := loadRule(ctx, p, &c, true); err != nil {
 			return err
 		}
 		ch, err = r.apply(ctx, p, &c, func(m *biz.Change) error { m.Evict(now); return nil })

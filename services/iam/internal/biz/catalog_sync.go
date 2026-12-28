@@ -136,6 +136,11 @@ func (s *CatalogSyncer) SyncTenant(ctx context.Context, tenantID uuid.UUID) (boo
 		if _, err := s.versions.BumpPerm(ctx, tenantID, PermReasonRoleTemplateChanged, codes); err != nil {
 			return err
 		}
+		// 旧目录来源可跨多个版本，不能从当前模板推断原权限的连续性。
+		if err := s.versions.invalidateShared(ctx, s.auditor, tenantID,
+			PermReasonRoleTemplateChanged.String()); err != nil {
+			return err
+		}
 		updated = true
 		return s.auditor.Record(ctx, AuditEntry{
 			TenantID: tenantID, Entity: "catalog", Action: "synced", ResourceType: "iam.iot/Catalog",

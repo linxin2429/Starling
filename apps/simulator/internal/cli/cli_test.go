@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,10 +39,18 @@ type fixture struct {
 
 func newFixture(t *testing.T, endpoint string) *fixture {
 	t.Helper()
+	return fixtureForProfile(t, endpoint, "json4")
+}
+
+func fixtureForProfile(t *testing.T, endpoint, profile string) *fixture {
+	t.Helper()
 	f := &fixture{dir: t.TempDir(), mux: http.NewServeMux(), key: crypto.RandomBase62(36)}
 	f.product = provision.Product{
-		Key: scenario.Key{Tenant: "demo", Product: "json4", Auth: "secret"}, TenantID: idgen.NewString(),
-		ProductID: idgen.NewString(), ProductKey: "demo0001", Profile: "json4", DebounceMS: 5000,
+		Key: scenario.Key{Tenant: "demo", Product: profile, Auth: "secret"}, TenantID: idgen.NewString(),
+		ProductID: idgen.NewString(), ProductKey: "demo0001", Profile: profile, DebounceMS: 5000,
+	}
+	if profile == "json2" {
+		f.product.LateThresholdMS = scenario.SampleThreshold.Milliseconds()
 	}
 	f.device = provision.Credential{ProductID: f.product.ProductID, DeviceID: idgen.NewString(), DeviceName: "sim-demo1", Auth: "secret", Secret: crypto.RandomBase62(32)}
 	creds := filepath.Join(f.dir, "creds")
@@ -71,6 +80,10 @@ load: {rate: 1, mix: {property: 100}}
 phases: [{name: steady, duration: 2s, measure: true}, {name: drain, duration: 1s, load_ratio: 0}]
 `, endpoint)
 	f.config = filepath.Join(f.dir, "config.yaml")
+	if profile == "json2" {
+		scenarioYAML = strings.NewReplacer("name: smoke", "name: observations", "json4", "json2",
+			"load: {rate: 1", "load: {sample_interval: 1s, rate: 1").Replace(scenarioYAML)
+	}
 	f.scenario = filepath.Join(f.dir, "scenario.yaml")
 	require.NoError(t, os.WriteFile(f.config, []byte(cfg), 0o600))
 	require.NoError(t, os.WriteFile(f.scenario, []byte(scenarioYAML), 0o600))

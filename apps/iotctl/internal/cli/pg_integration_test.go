@@ -182,3 +182,121 @@ func checkPGAccess(t *testing.T, admin *pgx.Conn) {
 	assert.True(t, monitor)
 	assert.False(t, temporary)
 }
+
+func additionalPGRole(t *testing.T, pg *testutil.Postgres, kind, group string) (*harness, map[string]string) {
+	t.Helper()
+	h, secret := newPGHarness(t, pg)
+	h.env = h.env[:len(h.env)-1] // importer 仅 pki 使用。
+	pw := rand.Text()
+	path := filepath.Join(t.TempDir(), "role")
+	require.NoError(t, os.WriteFile(path, []byte(pw+"\n"), 0o600))
+	secret[kind] = pw
+	h.env = append(h.env, "IOT_IOTCTL_PG__"+strings.ToUpper(kind)+"_PASSWORD_FILE="+path)
+	if group != "" {
+		h.env = append(h.env, "IOT_IOTCTL_PG__SINK_GROUP="+group)
+	}
+	return h, secret
+}
+
+func TestPGP3Roles(t *testing.T) {
+	ctx := t.Context()
+	pg, err := testutil.StartPostgres(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pg.Terminate()) })
+	t.Run("独立写入身份", func(t *testing.T) {
+		ctx := t.Context()
+		h, secret := additionalPGRole(t, pg, "writer", "")
+		args := []string{"pg", "init", "--service", "data"}
+		h.mustFail("pg", "init", "--service", "rule")
+		h.mustRun(args...)
+		h.mustRun(args...)
+		mig := connectPG(ctx, t, pg, "iot_data", "data_migrator", secret["migrator"])
+		_, err := mig.Exec(ctx, `CREATE TABLE source_proof (id bigint PRIMARY KEY, hidden text);
+			GRANT INSERT(id) ON source_proof TO data_writer_app`)
+		require.NoError(t, err)
+		w := connectPG(ctx, t, pg, "iot_data", "data_writer_app", secret["writer"])
+		_, err = w.Exec(ctx, "INSERT INTO source_proof(id) VALUES (1)")
+		require.NoError(t, err)
+		for _, stmt := range []string{
+			"SELECT hidden FROM source_proof", "SET ROLE data_app", "SET ROLE data_platform",
+			"INSERT INTO source_proof VALUES (2,'secret')", "CREATE TABLE unexpected(id bigint)",
+		} {
+			_, err := w.Exec(ctx, stmt)
+			require.Error(t, err, stmt)
+		}
+		admin := connectPG(ctx, t, pg, "postgres", "", "")
+		_, err = admin.Exec(ctx, "GRANT data_app TO data_writer_app")
+		require.NoError(t, err)
+		require.Contains(t, h.mustFail(args...), "data_writer_app")
+	})
+	t.Run("转发组隔离", func(t *testing.T) {
+		checkSinkRoles(t, pg)
+	})
+}
+
+func checkSinkRoles(t *testing.T, pg *testutil.Postgres) {
+	t.Helper()
+	ctx := t.Context()
+	args := []string{"pg", "init", "--service", "rule"}
+	for _, name := range []string{"app", "confirmed", "bad_name"} {
+		bad, _ := additionalPGRole(t, pg, "sink", name)
+		require.Contains(t, bad.mustFail(args...), "sink_group")
+	}
+	h, secret := additionalPGRole(t, pg, "sink", "a-1")
+	h.mustRun(args...)
+	h.mustRun(args...)
+	h2, other := additionalPGRole(t, pg, "sink", "b")
+	h2.mustRun(args...)
+	mig := connectPG(ctx, t, pg, "iot_rule", "rule_migrator", secret["migrator"])
+	_, err := mig.Exec(ctx, `CREATE TABLE handoff (group_name text, secret text);
+		INSERT INTO handoff VALUES('a-1','x'), ('b','y');
+		ALTER TABLE handoff ENABLE ROW LEVEL SECURITY;
+		ALTER TABLE handoff FORCE ROW LEVEL SECURITY;
+		CREATE POLICY per_group ON handoff TO rule_sink_app
+			USING (session_user='rule_sink_'||replace(group_name,'-','_'));
+		GRANT SELECT(group_name) ON handoff TO rule_sink_app`)
+	require.NoError(t, err)
+	for group, pw := range map[string]string{"a-1": secret["sink"], "b": other["sink"]} {
+		name := "rule_sink_" + strings.ReplaceAll(group, "-", "_")
+		c := connectPG(ctx, t, pg, "iot_rule", name, pw)
+		var groups []string
+		require.NoError(t, c.QueryRow(ctx, "SELECT array_agg(group_name) FROM handoff").Scan(&groups))
+		require.Equal(t, []string{group}, groups)
+		statements := []string{
+			"SET ROLE rule_sink_app", "SET ROLE rule_app", "SET ROLE rule_platform",
+			"SELECT secret FROM handoff", "UPDATE handoff SET group_name = 'b'",
+		}
+		if group == "a-1" {
+			statements = append(statements, "SET ROLE rule_sink_b")
+		}
+		for _, stmt := range statements {
+			_, err := c.Exec(ctx, stmt)
+			require.Error(t, err, stmt)
+		}
+	}
+	admin := connectPG(ctx, t, pg, "postgres", "", "")
+	// 以 a-1 重新初始化时也要核查 b。授权给独立角色，避免其他服务账号的
+	// 自身检查掩盖转发组校验遗漏。修复后仍应能复用原有登录及授权。
+	_, err = admin.Exec(ctx, "CREATE ROLE unrelated_reader NOLOGIN")
+	require.NoError(t, err)
+	for _, tc := range []struct{ name, change, repair string }{
+		{"其他登录不继承", "ALTER ROLE rule_sink_b NOINHERIT", "ALTER ROLE rule_sink_b INHERIT"},
+		{"转授登录", "GRANT rule_sink_b TO unrelated_reader", "REVOKE rule_sink_b FROM unrelated_reader"},
+		{"允许切换组角色", "GRANT rule_sink_app TO rule_sink_b WITH SET TRUE", "GRANT rule_sink_app TO rule_sink_b WITH SET FALSE"},
+	} {
+		_, err := admin.Exec(ctx, tc.change)
+		require.NoError(t, err)
+		code, _, stderr := h.run(args...)
+		assert.Equal(t, 1, code, tc.name)
+		assert.Contains(t, stderr, "rule_sink_app", tc.name)
+		_, err = admin.Exec(ctx, tc.repair)
+		require.NoError(t, err)
+		h.mustRun(args...)
+	}
+	_, err = admin.Exec(ctx, "ALTER ROLE rule_sink_app LOGIN")
+	require.NoError(t, err)
+	require.Contains(t, h.mustFail(args...), "NOLOGIN")
+	_, err = admin.Exec(ctx, "ALTER ROLE rule_sink_app NOLOGIN; GRANT rule_app TO rule_sink_b")
+	require.NoError(t, err)
+	require.Contains(t, h.mustFail(args...), "rule_sink_app")
+}

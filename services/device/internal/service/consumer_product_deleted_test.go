@@ -54,7 +54,8 @@ func newPDConsumer(t *testing.T) *pdConsumerEnv {
 		logs: &bytes.Buffer{},
 	}
 	uc := biz.NewProductDeletedUsecase(biz.ProductDeletedDeps{
-		Tx: directTx{}, Products: e.products, Tombstones: e.tombs, Devices: e.window,
+		Journal: &scopeRecorder{},
+		Tx:      directTx{}, Products: e.products, Tombstones: e.tombs, Devices: e.window,
 		DeviceRepo: mock.NewMockDeviceRepo(ctrl), Usage: mock.NewMockUsageRepo(ctrl),
 		Events: mock.NewMockEventPublisher(ctrl), Auditor: mock.NewMockAuditor(ctrl),
 		Clock: clock.NewFake(statusTime.Add(time.Minute)), Metrics: e.metrics, DeviceMetrics: nopDeviceMetrics{},

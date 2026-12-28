@@ -63,4 +63,11 @@ enum DeviceErrorReason {
   // 任务的结果文件不可下载。metadata：file（failures、result、devices）、rule：not_ready（任务尚未结束，稍后再试）、
   // absent（任务已结束但没有该文件：导入没有对应的行或终态路径不生成文件，导出未成功）、expired（已按生命周期过期）。
   DEVICE_ERROR_REASON_DEVICE_TASK_FILE_UNAVAILABLE = 25;
+
+  // 规则范围增量超过保留水位、版本回退或事务分量不连续。重新建立基线，隔离不能证明的历史输入。
+  DEVICE_ERROR_REASON_DEVICE_RULE_SCOPE_GAP = 30;
+  // 当前组织树与请求预期的版本不同，调用方须重新取得授权快照。
+  DEVICE_ERROR_REASON_DEVICE_ORG_TREE_CHANGED = 31;
+  // 上报时已经超过分钟桶的封口时间，不再修改最终样本。
+  DEVICE_ERROR_REASON_DEVICE_SECURITY_WINDOW_CLOSED = 32;
 }

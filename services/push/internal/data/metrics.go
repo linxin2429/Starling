@@ -21,6 +21,8 @@ type Metrics struct {
 	queued, devices, tenants, records                                prometheus.Gauge
 	handshakes, closes, messages, frames, dropped, notices, resolves *prometheus.CounterVec
 	handshakeDuration, deliveryDuration, age                         *prometheus.HistogramVec
+	updateAge                                                        *prometheus.HistogramVec
+	updateDrops                                                      *prometheus.CounterVec
 	resolveDuration, lag                                             prometheus.Histogram
 	evictions                                                        prometheus.Counter
 }
@@ -69,6 +71,7 @@ func NewMetrics(reg prometheus.Registerer, capacity biz.Capacity) (*Metrics, err
 		messages:    counter("messages_total", "收到的实时消息及匹配结果。", "type", "result"),
 		frames:      counter("frames_total", "成功写出的更新帧。", "type"),
 		dropped:     counter("dropped_total", "因上游积压或推送队列超限丢失的更新。", "reason"),
+		updateDrops: counter("p3_dropped_total", "告警、站内信及新增任务提示被丢弃的原因。", "kind", "reason"),
 		notices:     counter("data_loss_notices_total", "已送达的缺口通知。", "cause"),
 		resolves:    counter("visibility_resolves_total", "可见性解析请求及结果。", "trigger", "result"),
 		evictions: prometheus.NewCounter(prometheus.CounterOpts{
@@ -80,7 +83,7 @@ func NewMetrics(reg prometheus.Registerer, capacity biz.Capacity) (*Metrics, err
 	for _, c := range []prometheus.Collector{
 		limit, deviceLimit, m.connections, m.sessions, m.queued, m.devices, m.tenants,
 		m.records, m.handshakes, m.closes, m.messages, m.frames, m.dropped, m.notices, m.resolves, m.evictions,
-		m.handshakeDuration, m.deliveryDuration, m.age, m.resolveDuration, m.lag,
+		m.handshakeDuration, m.deliveryDuration, m.age, m.resolveDuration, m.lag, m.updateAge, m.updateDrops,
 	} {
 		if err := reg.Register(c); err != nil {
 			return nil, fmt.Errorf("push: 注册指标: %w", err)
@@ -89,8 +92,17 @@ func NewMetrics(reg prometheus.Registerer, capacity biz.Capacity) (*Metrics, err
 	for _, label := range []string{"upstream", "queue_overflow", "tenant_memory", "replica_memory"} {
 		m.dropped.WithLabelValues(label)
 	}
-	for _, label := range []string{"property", "status", "command", "task", "unknown"} {
+	labels := []string{"property", "status", "command", "task", "alarm", "platform_alarm", "inbox", "unknown"}
+	for _, label := range labels {
 		m.messages.WithLabelValues(label, "invalid")
+	}
+	for _, kind := range []string{"alarm", "platform_alarm", "inbox", "task"} {
+		m.updateAge.WithLabelValues(kind)
+		for _, reason := range []string{
+			"invalid", "authorization", "queue_overflow", "tenant_memory", "replica_memory", "transport", "closed",
+		} {
+			m.updateDrops.WithLabelValues(kind, reason)
+		}
 	}
 	m.closes.WithLabelValues("internal")
 	return m, nil
@@ -107,6 +119,9 @@ func (m *Metrics) histograms() {
 		}), []string{"type"})
 	m.age = prometheus.NewHistogramVec(distribution("event_age_seconds",
 		"分发时刻与上游平台时间之差，状态事件不统计。", metrics.DurationBuckets), []string{"type"})
+	m.updateAge = prometheus.NewHistogramVec(distribution("p3_update_age_seconds",
+		"告警、站内信及新增任务从上游提示时间到成功写出连接的总耗时，包含暂停与积压。",
+		[]float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 3, 4, 5, 7.5, 10, 30, 60, 300}), []string{"kind"})
 	m.resolveDuration = prometheus.NewHistogram(distribution("visibility_resolve_duration_seconds",
 		"单次设备范围解析耗时。", metrics.DurationBuckets))
 	m.lag = prometheus.NewHistogram(distribution("revocation_lag_seconds",
@@ -156,6 +171,17 @@ func (m *Metrics) Delivery(kind string, elapsed time.Duration, origin trace.Span
 	m.frames.WithLabelValues(kind).Inc()
 	ctx := trace.ContextWithSpanContext(context.Background(), origin)
 	metrics.ObserveCtx(ctx, m.deliveryDuration.WithLabelValues(kind), elapsed.Seconds())
+}
+
+// UpdateAge 记录提示在上游提交到成功写出的时间差，不代表收件方已读取。
+func (m *Metrics) UpdateAge(kind string, age time.Duration, origin trace.SpanContext) {
+	ctx := trace.ContextWithSpanContext(context.Background(), origin)
+	metrics.ObserveCtx(ctx, m.updateAge.WithLabelValues(kind), age.Seconds())
+}
+
+// UpdateDropped 按提示类型记录校验、授权变化、积压及连接失败造成的丢失。
+func (m *Metrics) UpdateDropped(kind, reason string) {
+	m.updateDrops.WithLabelValues(kind, reason).Inc()
 }
 
 // Resolve 记录一次可见性查询。

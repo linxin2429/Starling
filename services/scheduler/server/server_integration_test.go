@@ -37,12 +37,13 @@ var deps containers.Environment
 func TestMain(m *testing.M) { os.Exit(deps.Run(m)) }
 
 type fixture struct {
-	cfg      conf.Config
-	admin    *pgx.Conn
-	platform string
-	issuers  map[string]*authn.PrincipalTokenIssuer
-	bucket   jetstream.KeyValue
-	js       jetstream.JetStream
+	cfg         conf.Config
+	admin       *pgx.Conn
+	platform    string
+	application string
+	issuers     map[string]*authn.PrincipalTokenIssuer
+	bucket      jetstream.KeyValue
+	js          jetstream.JetStream
 }
 
 func environment(t *testing.T) *fixture {
@@ -63,6 +64,7 @@ func environment(t *testing.T) *fixture {
 	m.App.Env = app.EnvProd
 	require.ErrorIs(t, RunMigrate(ctx, &m, []string{db.MigrateDown}, io.Discard), db.ErrDestructiveMigration)
 	require.NoError(t, RunMigrate(ctx, &m, []string{db.MigrateUp}, io.Discard))
+	require.NoError(t, RunMigrate(ctx, &m, []string{"partitions"}, io.Discard))
 	v := deps.Valkey
 	cfg := conf.DefaultConfig()
 	cfg.App.Env = app.EnvTest
@@ -89,7 +91,7 @@ func environment(t *testing.T) *fixture {
 	})
 	cfg.PrincipalToken.Keys = map[string]authn.VerifierKeyConfig{}
 	issuers := map[string]*authn.PrincipalTokenIssuer{}
-	for _, name := range []string{"processor", "command", "restricted", "unlisted"} {
+	for _, name := range []string{"processor", "command", "alarm", "data", "rule"} {
 		key, err := authn.GenerateSigningKey()
 		require.NoError(t, err)
 		pub, err := authn.MarshalPublicKeyPEM(key.Public().Key)
@@ -102,8 +104,8 @@ func environment(t *testing.T) *fixture {
 		issuers[name], err = authn.NewPrincipalTokenIssuer(cfg.PrincipalToken.PrincipalTokenConfig, ks, clock.Real(), idgen.V7{})
 		require.NoError(t, err)
 	}
-	cfg.Internal.Callers["restricted"] = []string{conf.PermSchedule}
-	return &fixture{cfg: cfg, admin: admin, platform: d.PlatformRole(), issuers: issuers, bucket: bucket, js: js}
+	cfg.Internal.Callers["alarm"] = []string{conf.PermSchedule}
+	return &fixture{cfg: cfg, admin: admin, platform: d.PlatformRole(), application: d.AppRole(), issuers: issuers, bucket: bucket, js: js}
 }
 
 type replica struct {
@@ -300,12 +302,13 @@ func (f *fixture) checkRPC(t *testing.T, r *replica) {
 		_, err = r.client.CancelTimers(bad, cancel)
 		require.Equal(t, errorx.CodeUnauthenticated, errorx.CodeOf(err))
 	}
-	unlisted := f.signed(t, "unlisted", principal.TypeService)
+	unlisted := f.signed(t, "data", principal.TypeService)
 	_, err = r.client.ScheduleTimers(unlisted, req)
 	require.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(err))
 	_, err = r.client.CancelTimers(unlisted, cancel)
 	require.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(err))
-	restricted := f.signed(t, "restricted", principal.TypeService)
+	restricted := f.signed(t, "alarm", principal.TypeService)
+	item.Kind, item.Key = "escalation", idgen.NewString()
 	_, err = r.client.ScheduleTimers(restricted, req)
 	require.NoError(t, err)
 	_, err = r.client.CancelTimers(restricted, cancel)

@@ -415,7 +415,7 @@ func (uc *UserUsecase) preparePII(ctx context.Context, c *Caller, in UserUpdate)
 }
 
 // updateTx 是 Update 的事务部分。锁顺序：tenant_setting（仅调部门）→ 目标部门（FOR KEY SHARE）→ 目标用户（FOR UPDATE）
-// → session（BumpUser 只更新 iam_user）→ app（TouchOwnedApps 只读）。先不加锁读取用户做可见性前置判定，避免对不可见
+// → session（BumpUser 只更新 iam_user）→ app（按 ID 推进代次再通知）。先不加锁读取用户做可见性前置判定，避免对不可见
 // 用户暴露部门是否存在。
 func (uc *UserUsecase) updateTx(ctx context.Context, c *Caller, in UserUpdate, pc *piiChange) (userRow, error) {
 	tid := c.TenantID()
@@ -533,6 +533,10 @@ func (uc *UserUsecase) applyUpdate(ctx context.Context, u *User, roles []*Role, 
 		if _, err := uc.d.Versions.BumpUser(ctx, u.TenantID, u.ID, RevokeUserDepartmentChanged); err != nil {
 			return userRow{}, err
 		}
+		if err := uc.d.Versions.invalidate(ctx, uc.d.Auditor, u.TenantID, EpochOwner, u.ID,
+			"department_changed"); err != nil {
+			return userRow{}, err
+		}
 		if err := uc.d.Versions.TouchOwnedApps(ctx, u.TenantID, u.ID); err != nil {
 			return userRow{}, err
 		}
@@ -630,7 +634,7 @@ func (uc *UserUsecase) cascadeDelete(ctx context.Context, u *User, roles []*Role
 	if _, err := uc.d.Roles.DeleteSubjectBindings(ctx, tid, SubjectUser, id); err != nil {
 		return err
 	}
-	if _, err := uc.d.Versions.RevokeUserSessions(ctx, tid, id, RevokeUserDeleted, uuid.Nil); err != nil {
+	if err := uc.d.Versions.revokeOwner(ctx, uc.d.Auditor, tid, id, RevokeUserDeleted); err != nil {
 		return err
 	}
 	apps, err := uc.d.Versions.DisableOwnedApps(ctx, tid, id)

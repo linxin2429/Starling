@@ -41,7 +41,13 @@ func (b Batch) budget(ctx context.Context) budget {
 }
 
 func (b Batch) valid() bool {
-	return len(b.Inputs) > 0 && len(b.Inputs) <= MaxItems && b.Bytes >= 0 && (b.Draft == nil || len(b.Inputs) == 1)
+	if len(b.Inputs) == 0 || len(b.Inputs) > MaxItems || b.Bytes < 0 || (b.Draft != nil && len(b.Inputs) != 1) {
+		return false
+	}
+	if b.Function != RuleTransform {
+		return !b.Key.IsRule()
+	}
+	return len(b.Inputs) <= MaxRuleItems && b.Key.ValidRule(b.Draft != nil)
 }
 
 // Execute 从进入方法时计算预算。回源和排队只使用准备时间，避免将平台延迟计入脚本的执行时限。

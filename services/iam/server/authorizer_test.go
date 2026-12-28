@@ -31,8 +31,10 @@ func TestCallerAuthorizerPreinitsDenials(t *testing.T) {
 
 	methods := internalMethods()
 	assert.Contains(t, methods, "/iot.iam.v1.InternalService/ResolveAccessKey")
-	assert.Len(t, methods, 4)
-	// apigw、device、unknown 三个调用方 × 4 个内部方法，均为 result="denied" 且值为 0。
+	assert.Contains(t, methods, "/iot.iam.v1.InternalService/BatchCheckGrants")
+	assert.Contains(t, methods, "/iot.iam.v1.InternalService/ResolveNotificationRecipients")
+	assert.Len(t, methods, 6)
+	// apigw、device、unknown 三个调用方 × 6 个内部方法，均为 result="denied" 且值为 0。
 	n, err := promtestutil.GatherAndCount(reg, "iot_iam_internal_calls_total")
 	require.NoError(t, err)
 	assert.Equal(t, 3*len(methods), n)
@@ -70,14 +72,18 @@ func TestCallerAuthorizerCountsServiceCalls(t *testing.T) {
 	want := `
 # HELP iot_iam_internal_calls_total 服务主体调用内部接口的次数，caller 为登记的服务名或 unknown，result 为 allowed / denied。
 # TYPE iot_iam_internal_calls_total counter
+iot_iam_internal_calls_total{caller="apigw",method="/iot.iam.v1.InternalService/BatchCheckGrants",result="denied"} 0
 iot_iam_internal_calls_total{caller="apigw",method="/iot.iam.v1.InternalService/ExpandDepartments",result="denied"} 0
 iot_iam_internal_calls_total{caller="apigw",method="/iot.iam.v1.InternalService/ListTenantStates",result="denied"} 0
 iot_iam_internal_calls_total{caller="apigw",method="/iot.iam.v1.InternalService/ResolveAccessKey",result="allowed"} 1
 iot_iam_internal_calls_total{caller="apigw",method="/iot.iam.v1.InternalService/ResolveAccessKey",result="denied"} 1
+iot_iam_internal_calls_total{caller="apigw",method="/iot.iam.v1.InternalService/ResolveNotificationRecipients",result="denied"} 0
 iot_iam_internal_calls_total{caller="apigw",method="/iot.iam.v1.InternalService/ResolveRolePermissions",result="denied"} 0
+iot_iam_internal_calls_total{caller="unknown",method="/iot.iam.v1.InternalService/BatchCheckGrants",result="denied"} 0
 iot_iam_internal_calls_total{caller="unknown",method="/iot.iam.v1.InternalService/ExpandDepartments",result="denied"} 0
 iot_iam_internal_calls_total{caller="unknown",method="/iot.iam.v1.InternalService/ListTenantStates",result="denied"} 0
 iot_iam_internal_calls_total{caller="unknown",method="/iot.iam.v1.InternalService/ResolveAccessKey",result="denied"} 1
+iot_iam_internal_calls_total{caller="unknown",method="/iot.iam.v1.InternalService/ResolveNotificationRecipients",result="denied"} 0
 iot_iam_internal_calls_total{caller="unknown",method="/iot.iam.v1.InternalService/ResolveRolePermissions",result="denied"} 0
 `
 	require.NoError(t, promtestutil.GatherAndCompare(reg, strings.NewReader(want), "iot_iam_internal_calls_total"))

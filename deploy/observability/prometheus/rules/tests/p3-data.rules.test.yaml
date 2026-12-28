@@ -1,0 +1,183 @@
+# P3 固定序列测试，按服务、等级、路由及实际告警条数断言。
+rule_files:
+  - ../data.rules.yaml
+evaluation_interval: 15s
+fuzzy_compare: true
+
+tests:
+  - name: 过期、缺口、核销冲突和汇总完整性首次新增即告警
+    interval: 15s
+    input_series:
+      - series: 'iot_data_rule_exec_records_total{result="expired"}'
+        values: '0x4 1x40'
+      - series: 'iot_data_coverage_gaps_total{source="mirror",cause="write"}'
+        values: '0x4 1x40'
+      - series: 'iot_data_archive_checks_total{result="conflict"}'
+        values: '0x4 1x40'
+      - series: 'iot_data_rollup_integrity_errors_total{kind="manifest"}'
+        values: '0x4 1x40'
+      - series: 'iot_data_coverage_gaps_total{source="ingest",cause="epoch"}'
+        values: '0x4 1x40'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataArchiveMismatch|IotDataBatchIntegrityFailure|IotDataCheckpointStalled|IotDataMirrorCoverageLost|IotDataRuleExecGap"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataArchiveMismatch|IotDataBatchIntegrityFailure|IotDataCheckpointStalled|IotDataMirrorCoverageLost|IotDataRuleExecGap"})'
+        eval_time: 1m15s
+        exp_samples:
+          - labels: '{alertname="IotDataRuleExecGap",service="data",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotDataMirrorCoverageLost",service="data",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotDataArchiveMismatch",service="data",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotDataBatchIntegrityFailure",service="data",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotDataCheckpointStalled",service="data",severity="critical"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataArchiveMismatch|IotDataBatchIntegrityFailure|IotDataCheckpointStalled|IotDataMirrorCoverageLost|IotDataRuleExecGap"})'
+        eval_time: 7m
+        exp_samples: []
+
+  - name: 检查点按最近可用切点算龄，状态基线单独预警
+    interval: 15s
+    input_series:
+      - series: 'iot_data_ingest_checkpoint_age_seconds'
+        values: '15x4 16x4 300x2 301x4 15x4'
+      - series: 'iot_data_status_prefix_at_risk'
+        values: '0x4 1x9 0x60'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataCheckpointStalled|IotDataStatusPrefixAtRisk"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataCheckpointStalled|IotDataStatusPrefixAtRisk"})'
+        eval_time: 1m15s
+        exp_samples:
+          - labels: '{alertname="IotDataStatusPrefixAtRisk",service="data",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataCheckpointStalled|IotDataStatusPrefixAtRisk"})'
+        eval_time: 2m15s
+        exp_samples:
+          - labels: '{alertname="IotDataStatusPrefixAtRisk",service="data",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotDataCheckpointStalled",service="data",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataCheckpointStalled|IotDataStatusPrefixAtRisk"})'
+        eval_time: 3m15s
+        exp_samples:
+          - labels: '{alertname="IotDataStatusPrefixAtRisk",service="data",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotDataCheckpointStalled",service="data",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotDataCheckpointStalled",service="data",severity="critical"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataCheckpointStalled|IotDataStatusPrefixAtRisk"})'
+        eval_time: 5m
+        exp_samples: []
+
+  - name: 独立识别小时逾期和日统计的过期零值，完成巡检后解除
+    interval: 15s
+    input_series:
+      - series: 'up{service="data-api"}'
+        values: '1x55'
+      - series: 'iot_data_rollup_scan_timestamp_seconds{granularity="hour"}'
+        values: '0+15x55'
+      - series: 'iot_data_rollup_scan_timestamp_seconds{granularity="day"}'
+        values: '0x44 675+15x8'
+      - series: 'iot_data_rollup_overdue{granularity="hour"}'
+        values: '2x44 0x8'
+      - series: 'iot_data_rollup_overdue{granularity="day"}'
+        values: '0x55'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataRollupLate"})'
+        eval_time: 4m45s
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataRollupLate"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{alertname="IotDataRollupLate",service="data",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataRollupLate"})'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{alertname="IotDataRollupLate",service="data",severity="warning"}'
+            value: 2
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataRollupLate"})'
+        eval_time: 12m
+        exp_samples: []
+
+  - name: 导出非取消样本超过下限才判断依赖失败，授权不可用逐分钟判断
+    interval: 15s
+    input_series:
+      - series: 'iot_data_export_duration_seconds_count{format="csv",result="canceled"}'
+        values: '0+1000x80'
+      - series: 'iot_data_export_duration_seconds_count{format="csv",result="failed_dependency"}'
+        values: '0x4 1x4 2+1x24 26x64'
+      - series: 'iot_data_export_duration_seconds_count{format="csv",result="succeeded"}'
+        values: '0x4 2x4 5+3x24 177+100x60'
+      - series: 'iot_data_grants_total{operation="query",result="unavailable"}'
+        values: '0x4 1+1x30 31x60'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataExportFailureHigh|IotDataGrantCheckUnavailable"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataExportFailureHigh|IotDataGrantCheckUnavailable"})'
+        eval_time: 6m30s
+        exp_samples:
+          - labels: '{alertname="IotDataGrantCheckUnavailable",service="data",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataExportFailureHigh|IotDataGrantCheckUnavailable"})'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{alertname="IotDataGrantCheckUnavailable",service="data",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotDataExportFailureHigh",service="data",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataExportFailureHigh|IotDataGrantCheckUnavailable"})'
+        eval_time: 12m
+        exp_samples: []
+
+  - name: 孤儿发现和巡检过期分别触发
+    interval: 15s
+    input_series:
+      - series: 'iot_data_orphan_findings_total{kind="task"}'
+        values: '0x4 1x60'
+      - series: 'iot_data_last_inspection_timestamp_seconds'
+        values: '-94000x44 675x16'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataOrphanFound"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataOrphanFound"})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{alertname="IotDataOrphanFound",service="data",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataOrphanFound"})'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{alertname="IotDataOrphanFound",service="data",severity="warning"}'
+            value: 2
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataOrphanFound"})'
+        eval_time: 12m
+        exp_samples:
+          - labels: '{alertname="IotDataOrphanFound",service="data",severity="warning"}'
+            value: 1
+
+  - name: API 已就绪但没有任何一次完整巡检，超过启动追赶宽限后告警
+    interval: 15s
+    input_series:
+      - series: 'up{service="data-api"}'
+        values: '1x47 0x4'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataOrphanFound"})'
+        eval_time: 9m45s
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataOrphanFound"})'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{alertname="IotDataOrphanFound",service="data",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDataOrphanFound"})'
+        eval_time: 12m
+        exp_samples: []

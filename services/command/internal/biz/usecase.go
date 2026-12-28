@@ -91,7 +91,12 @@ func caller(ctx context.Context) (actor, error) {
 	return actor{p, tid}, nil
 }
 
-func (a actor) creator() string { return a.Type.String() + ":" + a.ID }
+func (a actor) creator() string {
+	if a.Type == principal.TypeService && a.ID == "rule" {
+		return RuleCreator
+	}
+	return a.Type.String() + ":" + a.ID
+}
 
 func (c *Command) device() Key  { return Key{TenantID: c.TenantID, ID: c.DeviceID} }
 func (c *Command) product() Key { return Key{TenantID: c.TenantID, ID: c.ProductID} }

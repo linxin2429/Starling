@@ -7,7 +7,7 @@
 | 评审人 | 仓库所有者 + 架构组 |
 | 状态 | 草稿（待评审） |
 | 日期 | 2026-12-24 |
-| 实施阶段 | P2「核心数据链路」；第 3 节逐项标注 P2 实现与后移阶段 |
+| 实施阶段 | P2 核心数据链路与 [P3 网关及实时推送](../0255-p3-entrance.md) |
 | 关联 ADR | 依据：ADR-0004（NATS）、ADR-0018（grpc-gateway 不承载流式接口，实时推送由 push 提供）、ADR-0023（限流只经 `pkg/ratelimit`；push 只用按副本计数的 `ratelimit.Local`，约定 4、5 的键前缀与 Valkey 故障行为不适用）、ADR-0026（core 订阅广播的受控例外）、ADR-0027（服务身份调用）、ADR-0036（约定 8：任务可见性；约定 10：任务状态经 `mq.RealtimeSubject` 推送）、[ADR-0045](../adr/0045-push-session-revocation-broadcast.md)（会话吊销、租户停用与用户授权变化广播给每个副本）。push 不使用定时器与 JetStream 消费者，不涉及 ADR-0040、ADR-0041（索引见 [ADR 索引](../adr/README.md)） |
 | 关联改动记录 | [0107 P2 push 设计与契约](../0107-push-design.md)、[0110 P2 服务设计依赖的 ADR](../0110-p2-design-adrs.md)；实现见第 19 节 |
 | 上游设计 | [P2 数据面共享契约](data-plane.md) §4、§5.15、§6.2、§6.3、§6.5、§8.1、§11、§12.5、§12.7、§13、§17.1、§17.2；[总体设计](../architecture/platform-design.md) §2、§5、§6「apigw / push」、§10 P2；[device 设计](device.md) §5.3、§6.10、§6.11、附录 A D-N-3；[command 设计](command.md) §9.2；[iam 设计](iam.md) §5.2、§6.3、§9.3；[apigw 设计](apigw.md) §8.3 |
@@ -48,8 +48,9 @@
 | 连接与订阅上限、发送队列、慢连接保护 | **P2 实现** | 第 5.5、6.3、11 节 |
 | 会话吊销、租户停用与用户授权变化约 5 秒内生效 | **P2 实现** | 第 6.7 节 |
 | 多副本与平滑退出 | **P2 实现** | 第 6.6、12 节 |
-| 告警推送 | P3（随 alarm） | `UpdateType` 与 `ServerFrame` 兼容新增 |
-| 站内信推送 | P3（随 notify） | 同上 |
+| 告警推送 | **P3 实现** | 设备告警按可见设备过滤，平台告警独立订阅 |
+| 站内信推送 | **P3 实现** | 只推给同租户的登录用户本人 |
+| 规则任务、数据与告警导出进度 | **P3 实现** | 按任务集合、创建者和权限过滤 |
 | 按产品、分组或全部设备订阅 | P5 评估 | 按范围订阅需要在连接上维护变化的设备集合，P2 的控制台页面都能给出设备列表 |
 | 单租户消息超过单副本处理能力时的拆分 | P5 评估（第 20 节 Q1） | 第 12 节给出单副本上限 |
 
@@ -115,7 +116,7 @@ flowchart LR
 | D5 | 每个租户一个 NATS 订阅和一个集线器，收到的消息在订阅的回调中完成解码与入队，不做任何阻塞操作 | 租户之间互不影响：一个租户的突发只占用自己的待处理额度。入队是固定时间的内存操作，回调不会被慢客户端拖住 |
 | D6 | 每条更新至多解码一次、编码一次，全部连接共享同一份字节 | 更新帧不含连接相关的内容（没有订阅标识、没有序号），扇出成本只有入队与写套接字 |
 | D7 | 可见性解析按（租户, 范围快照）合并，不同用户与连接的设备集合并成一次 `ResolveDeviceTargets` | 解析结果只取决于租户、范围快照与设备；快照相同则结果相同。`仅本人` 范围的快照包含用户标识，自然只在同一用户内合并 |
-| D8 | 暂停推送时更新留在发送队列；授权结果变化时按新结果清理积压，恢复后发送其余更新 | 权限版本的核对通常在 1 秒内完成，部门树变化的重新解析含 1～2 秒的等待，通常在 3 秒内完成（第 6.5 节）；这样的停顿不丢数据，也就不会让大量客户端同时重读最新值 |
+| D8 | P2 更新在暂停期间排队，恢复前按新授权清理积压。P3 提示随授权代次失效 | 第 6.5 节按暂停原因分别处理。权限与范围重新核对后，旧代次的告警、站内信和新增任务提示不能再次发送 |
 | D9 | 令牌的权限版本（`pv`）或用户授权版本（`uv`）落后时要求客户端换令牌，不在服务端拼凑新权限 | 令牌中的角色、数据范围与部门都在签发时确定（iam 设计 §5.2），服务端只能确认「已陈旧」，不能推算新值；与各业务服务返回 `TOKEN_REFRESH_REQUIRED` 的语义相同 |
 | D10 | 队列溢出丢弃最旧的更新并通知客户端 | 实时数据越新越有价值；客户端按通知重新读取最新值即可恢复一致 |
 | D11 | 端点放在 `/api/v1/realtime/` 之下，不使用自定义方法的冒号写法 | 两个端点不是 RPC；Ingress 用一条路径前缀即可与 apigw 的 `/api/` 分流，且部分 Ingress 控制器不接受路径中的冒号 |
@@ -145,6 +146,9 @@ flowchart LR
 | `STATUS` | `rt.{tenant}.status` | `iot.device.status.changed.v1` | `StatusUpdate` | — |
 | `COMMAND` | `rt.{tenant}.cmd` | `iot.command.command.state_changed.v1` | `CommandUpdate` | `device_id` 为空（没有目标设备，无法做对象级授权） |
 | `TASK` | `rt.{tenant}.task` | `iot.<svc>.<kind>.task_updated.v1` | `TaskUpdate` | （service, kind）不在第 5.3 节的登记表中 |
+| `ALARM` | `rt.{tenant}.alarm` | `iot.alarm.instance.updated.v1` | `AlarmUpdate` | 无设备、设备不可见或为平台对象 |
+| `PLATFORM_ALARM` | 同上 | 同上 | `AlarmUpdate` | 有关联设备、缺少 ALL 或缺少安全读权 |
+| `INBOX` | `rt.{tenant}.inbox` | `iot.notify.inbox.updated.v1` | `InboxUpdate` | 收件人与当前用户不同 |
 
 字段映射规则：
 
@@ -153,6 +157,9 @@ flowchart LR
 - `CommandUpdate` 取 `CommandRecord` 的结果部分；入参、Topic、创建者、下发次数与各阶段时间经 command 的指令读取接口取得。`command_mid` 转换为资源名 `commands/{id}`；`type`、`state` 从事件枚举转换为指令资源的 `Command.Type`、`Command.State`，推送与查询的取值名因此相同。`output_json` 保留 JSON 文本，不丢失大整数精度，内容与 `Command.output` 相同。
 - 枚举按名称对应，两侧出现对方没有的取值时单测失败；运行时遇到未知取值的消息计为 `invalid`，不推送。
 - `TaskUpdate` 去掉 `tenant_id` 与 `created_by`（`created_by` 只用于过滤）。
+- 告警帧只给出 `alarms/{id}`、显示修订、变化、更新时间和可见的设备名或平台标记。重复命中的 `CHANGE_COUNT` 同样递增显示修订，无需改变控制操作的 etag。
+- 站内信帧只给出 `inboxMessages/{id}`、修订、变化与更新时间。收件人 ID 不出现在帧中。客户端向 notify 查询正文与未读数。
+- 新提示逐条核对提交时间、发送服务、事件类型、租户、消息 ID 和载荷约束。告警与站内信不使用设备事件的解码器。
 - `simulated`、`backfill` 原样带出，由客户端决定展示方式。
 
 ### 5.3 功能级授权
@@ -167,17 +174,26 @@ flowchart LR
 | `TASK`：（device, import） | `device:deviceImportTask:read` | device（已登记） |
 | `TASK`：（device, export） | `device:deviceExportTask:read` | device（已登记） |
 | `TASK`：（data, dlq_replay） | `data:dlqReplayTask:read` | data 设计；任务归属平台租户，只有平台租户的用户能收到 |
+| `TASK`（data, export） | `data:dataExportTask:read` | data |
+| `TASK`（alarm, export） | `alarm:alarmExportTask:read` | alarm |
+| `TASK`（rule, recompute） | `rule:recomputeTask:read` | rule |
+| `TASK`（rule, publish） | `rule:publishTask:read` | rule |
+| `ALARM` | `alarm:alarm:read` | alarm |
+| `PLATFORM_ALARM` | `alarm:alarm:read` 和 `alarm:security:read` | alarm，另需全部数据范围 |
+| `INBOX` | 无权限码，允许无角色用户 | notify 本人自助接口 |
 
 - 会话认证时对表中全部权限码各判定一次，得到「允许的类型」与「允许的任务种类」，结果保存在会话中，在换令牌与权限版本变化时重新判定。角色权限的任何变化都会递增租户的权限版本，因此集线器每 4～4.5 分钟向 iam 核对一次版本（第 6.5 节），会话保存的结果不会比 `pkg/authz` 的 5 分钟缓存用得更久。
 - 订阅中没有权限的类型列入 `denied_types`，不影响同一订阅的其他类型。`TASK` 只要有一个任务种类被允许就生效，逐条消息再按种类过滤。
 - 平台管理员（`padm`）在自己的租户内旁路权限码，也不受权限版本影响，与 `pkg/authz` 一致；`uv` 的核对同样适用于它，因为 `padm` 由角色绑定决定。
-- 契约测试核对常量表中的每个权限码都在 `api` 模块的 proto `auth` 注解中声明；写错的权限码会被 `pkg/authz` 一律判为无权限，只在运行中才能发现。
+- 契约测试核对各资源读权限码与 proto 的 `auth` 注解。安全读权 `alarm:security:read` 由 alarm 在对象级额外校验，随 IAM 目录登记。
 - 新增任务种类（例如 P4 的 iam 用户导入）时，在此表与代码常量中同时登记；未登记的种类不推送并计入 `iot_push_messages_total{result="unregistered"}`。
 
 ### 5.4 对象级授权
 
 - **设备类更新**：只推送可见集合内的设备。`TargetScope` 直接由令牌声明构造：`data_scope` = `ds`，`department_ids` = `orgs`（最多 50 个，不展开），`creator` = `user:<sub>`（只在 `仅本人` 时填写）；`padm` 固定为 `DATA_SCOPE_ALL`。「本部门及下级」由 device 展开（device 设计 §6.11），push 不调用 `ExpandDepartments`。`ds` 未指定时可见集合为空，不发起调用。
-- **任务更新**：数据范围为全部数据的用户与 `padm` 可见租户内全部任务，其他用户只可见 `created_by` 等于 `user:<sub>` 的任务。这是全部长任务的统一规则（ADR-0036 约定 8、共享契约 §5.15），对三个任务种类相同，任务的 Get、List 接口按同一规则过滤。
+- 任务更新按所属服务、任务种类和资源集合名精确匹配。设备导入导出、DLQ 重放、数据导出与告警导出允许全部数据范围或本人创建的任务。按 [ADR-0052](../adr/0052-p3-access-and-isolation.md)，规则发布和更正只对 `created_by = user:<sub>` 的直接发起人可见，管理员角色与全部数据范围均不扩大这一范围。
+- 站内信按当前租户和登录用户双重匹配，不触发设备解析。平台告警不复用设备索引。多个重叠订阅对同一连接只发送一次。
+- 权限、范围或登录授权失效先暂停提示投递，切换授权代次并清空旧代次的告警、站内信和新增任务。写协程在持会话锁取出消息时复核代次、所属租户、设备范围、收件人和任务创建者。已经开始写入套接字的帧无法撤回。
 - **租户**：会话只加入令牌 `tid` 对应的集线器；消息的租户取自 subject，并核对 `ce-tenant` 与消息体的 `tenant_id`，三者不一致即丢弃并计为 `invalid`。
 
 ### 5.5 内存数据结构
@@ -188,8 +204,8 @@ push 没有持久数据，以下结构都在进程内：
 |---|---|---|---|
 | 租户表 | 租户 ID → 集线器 | 全局互斥锁，只在建立与关闭集线器时写 | 有活动连接的租户数 |
 | 设备索引 | 设备 ID（16 字节）→ [（会话, 类型位图）] | 集线器读写锁；分发持读锁，可见集合变化持写锁 | 设备订阅数每副本 50 万、其中每租户 25 万，按（会话, 请求集合中的设备）计，含不可见的设备（每对约 200 B，合计约 100 MB） |
-| 任务订阅者 | 会话集合 | 同上 | 会话数 |
-| 用户索引（每个集线器一份） | 用户 ID → 会话集合，含待认证的会话；用于每用户连接数上限与吊销事件的匹配 | 同上 | 每用户 20 个会话 |
+| 任务与平台告警订阅者 | 两个独立的会话集合 | 同上 | 会话数 |
+| 用户索引（每个集线器一份） | 用户 ID → 会话集合，用于连接上限、吊销和站内信分发 | 同上 | 每用户 20 个会话 |
 | 吊销记录（每个副本一份） | （种类, 租户 ID, 会话 ID 或用户 ID）→ 取值与到期时间，另按到期时间排成链表 | 独立的读写锁 | 10 万条，约 23 MiB（第 12 节） |
 | 授权状态（每个集线器一份） | 已知的权限版本；已观测的部门树版本，可能没有；可见性代次，从 0 起只增不减 | 集线器的锁 | — |
 | 会话 | 身份（含当前令牌的 `pv`、`uv`、`iat`、`exp`）与范围快照、要求的最低 `uv`、订阅、请求集合（每台设备的可见性与解析时间）、允许的类型与任务种类、暂停原因、待发的租户级 `DataLoss`、最近一次收到客户端数据的时间、定时器 | 会话自己的互斥锁 | 每副本 1 万 |
@@ -477,7 +493,7 @@ sequenceDiagram
 
 **暂停与积压**
 
-- 暂停期间更新照常入队，按队列上限丢弃。暂停超过 5 秒才主动向客户端发送 `STATE_SUSPENDED`，避免一次正常的重新解析造成界面闪烁；对 `authenticate` 的应答不受此限制。
+- 暂停期间，属性、状态、指令与 P2 任务继续按队列上限入队。告警、站内信和新增任务在权限核对、范围刷新、可见性过期或等待换令牌时立即清空待写帧，拒绝继续入队。仅上游断开时仍暂存积压。暂停超过 5 秒才主动向客户端发送 `STATE_SUSPENDED`，对 `authenticate` 的应答不受此限制。
 - 允许的类型、允许的任务种类、任务可见性或可见集合改变时，在写入新结果的同一把会话锁内按新结果清理积压：设备类更新检查类型与可见集合，任务更新检查任务种类与第 5.4 节的可见性规则。会话没有暂停时同样执行，例如换令牌后范围快照不变而权限码减少，或周期刷新把设备移出可见集合。暂停原因在清理之后才消除，因此恢复推送时队列中只有当前可见的更新。
 - 分发持有集线器读锁直到入队完成，入队在会话锁内按当前授权结果判定，清理之后不会再有按旧结果入队的更新。
 
@@ -648,6 +664,8 @@ stateDiagram-v2
 
 ### 9.2 帧
 
+`types` 最多包含 7 个不同类型。只要请求了属性、状态、指令或设备告警，`devices` 就必须非空。纯任务、站内信或平台告警订阅必须省略设备。每连接合计最多 500 台设备，每次 SSE 请求最多 20 个订阅。
+
 | 方向 | 帧 | 用途 |
 |---|---|---|
 | 客户端 → 服务端 | `authenticate` | 首次认证与更换令牌 |
@@ -656,6 +674,7 @@ stateDiagram-v2
 | 服务端 → 客户端 | `session` | 会话状态、到期时间、换令牌期限 |
 | 服务端 → 客户端 | `subscription` | 生效类型、无权限的类型、不推送的设备；变化时重发 |
 | 服务端 → 客户端 | `property`、`status`、`command`、`task` | 更新 |
+| 服务端 → 客户端 | `alarm`、`inbox` | 设备告警与平台告警共用字段 11，站内信使用字段 12，SSE 使用同名事件 |
 | 服务端 → 客户端 | `dataLoss` | 更新可能丢失，应重新读取 |
 | 服务端 → 客户端 | `error` | 请求失败，或关闭连接的原因（`closing = true`）；`code` 与 HTTP 错误体的 `code` 含义相同，每个错误帧都带 `connectionId` 供排障 |
 | 服务端 → 客户端 | `heartbeat` | WebSocket 空闲满 30 秒时发送；SSE 以注释行代替 |
@@ -676,6 +695,7 @@ stateDiagram-v2
 |---|---|
 | 首次加载 | 先订阅，收到 `subscription` 后读取一次基线（属性经 data-api 最新值、状态经设备资源的 `connectivity`、指令与任务经各自的读取接口），再与之后的更新合并 |
 | 收到 `subscription` | 核对请求的每个类型都在 `activeTypes` 或 `deniedTypes` 中；两者都没有的类型是服务端不支持的，按没有推送处理 |
+| 授权或设备范围变化、暂停后恢复 | 按当前可见集合重新读取告警、站内信与新增任务的基线。授权失效时丢弃的提示不重放，也不逐条提示变更，避免泄露原有范围内的活动 |
 | 合并 | 推送之间、推送与基线之间使用下面的同一规则，不按到达次序判断新旧 |
 | 换令牌 | 在 `expireTime` 前约 2 分钟，或收到 `STATE_REAUTHENTICATION_REQUIRED` 时立即取得新令牌并提交。得到 `closing = false` 的错误时原会话不变，可以取得新令牌后再次提交 |
 | 取得新令牌 | 同一登录会话的全部连接（含多个标签页与 SSE）共用一份令牌，刷新合并为一次：共用的令牌比本连接已提交的签发更晚时，直接提交，不调用刷新接口；否则由一个连接刷新，其他连接等待并使用其结果。刚取得的令牌仍得到 `TOKEN_REFRESH_REQUIRED` 时才再次刷新，按「断线」的间隔退避 |
@@ -697,7 +717,9 @@ stateDiagram-v2
 | 属性 | 属性最新值的 `ts` | 按（设备, 属性）取 `ts` 较大者，相等时以后到的为准；`simulated` 的更新不写入最新值 |
 | 状态 | 设备资源的 `connectivity.epoch`、`connectivity.state` | `epoch` 较大者；相同时按 ONLINE < SLEEPING < OFFLINE 取后者。不比较 `changeTime`：会话被其他节点接管时，旧会话的离线时间可能晚于新会话的上线时间 |
 | 指令 | 指令资源的 `revision` | `revision` 较大者。状态不变时也会有更新，例如超时之后补记迟到的应答 |
-| 任务 | 任务资源的 `state`、`progressPercent` | QUEUED < RUNNING < 终态，取后者，终态不再改变；同为 RUNNING 时取 `progressPercent` 较大者。两条推送之间也可以按 `updateTime` 比较 |
+| 任务 | 任务资源的 `state`、`progressPercent` | QUEUED < RUNNING < 终态，取后者，终态不再改变；同为 RUNNING 时取 `progressPercent` 较大者。两条推送之间按 `updateTime` 保留较新的一条 |
+| 告警 | 告警的 `displayRevision` | 按 `alarm` 保留推送中 `revision` 较大的一条，详情与处置前重新读取告警 |
+| 站内信 | 本人消息的 `revision` | 按 `inboxMessage` 取较大修订，删除后也保留已知修订，避免乱序提示恢复已删除项 |
 
 `ts`、`epoch` 与 `revision` 是 int64，在 JSON 中为字符串，先转为整数再比较。`Command.revision` 见 [command 设计](command.md) §9.1，`DeviceConnectivity.epoch` 由 device 随 P2 增加（第 19 节）。
 
@@ -767,7 +789,7 @@ stateDiagram-v2
 
 | Subject | 消息体 | 待处理上限 | 丢失时的处理 |
 |---|---|---|---|
-| `rt.{tenant}.>`（逐租户订阅，由 `mq.RealtimeFilter` 生成） | `DeviceEvent`、`TaskUpdate`（共享契约 §6.3） | 每个租户订阅 32768 条 / 32 MiB | 向该租户的会话发送 `DataLoss(CAUSE_UPSTREAM_INTERRUPTED)` |
+| `rt.{tenant}.>`（逐租户订阅，由 `mq.RealtimeFilter` 生成） | `DeviceEvent`、`TaskUpdate`、`AlarmUpdate`、`InboxUpdate` | 每个租户订阅 32768 条 / 32 MiB | 向该租户的会话发送 `DataLoss(CAUSE_UPSTREAM_INTERRUPTED)` |
 | `dom.iam.permission.changed` | `DomainEvent` + `PermissionChangedPayload` | `pkg/mq` 默认 | NATS 重连或 slow consumer 时对全部会话重新核对权限版本与可见集合（第 6.5 节） |
 | `dom.iam.token.revoked` | `DomainEvent` + `TokenRevokedPayload` | 同上 | 保留已有的吊销记录，以令牌到期为准（第 6.7 节） |
 | `dom.iam.tenant.disabled` | `DomainEvent` + `TenantStateChangedPayload` | 同上 | 同上 |
@@ -944,6 +966,8 @@ stateDiagram-v2
 | `iot_push_data_loss_notices_total` | counter | `cause` | 发送的 `DataLoss` |
 | `iot_push_delivery_duration_seconds` | histogram（带 exemplar） | `type` | 从回调收到消息到写入连接完成；含排队，不含暂停期间；0.2 秒附近加密桶 |
 | `iot_push_event_age_seconds` | histogram | `type`（不含 `status`） | 分发时刻减去平台时间（属性取 `receive_time`，指令与任务取状态变化时间）。状态事件含离线防抖，不统计 |
+| `iot_push_p3_update_age_seconds` | histogram（带 exemplar） | `kind`（`alarm`、`platform_alarm`、`inbox`、`task`） | 新提示从上游提交到成功写入连接的总耗时，含积压与暂停，含 5 秒桶 |
+| `iot_push_p3_dropped_total` | counter | `kind`、`reason` | 无效提示、授权变化、队列溢出、内存超限、写失败或关闭丢弃 |
 | `iot_push_queued_bytes` | gauge | — | 全部发送队列与控制队列的字节数 |
 | `iot_push_device_subscriptions`、`iot_push_tenant_subscriptions` | gauge | — | 设备订阅对数（含不可见的设备）、NATS 租户订阅数 |
 | `iot_push_visibility_resolves_total` | counter | `trigger`（`subscribe` / `periodic` / `permission` / `renewal`）、`result`（`ok` / `rate_limited` / `unavailable` / `error`） | `ResolveDeviceTargets` 调用；`periodic` 含部门树变化后的再次解析，`permission` 为部门树变化或权限广播可能丢失 |
@@ -1131,10 +1155,10 @@ type Signals interface {
 | service 单测 | `httptest` 加真实 WebSocket 客户端：认证前发送其他帧、关闭码与错误帧、`Origin`、`X-Tenant-Id`、二进制与超大帧；鉴权延迟 4 秒时认证成功，订阅不能确认时得到 `UNAVAILABLE` 与关闭码 1011，反复提交过期令牌的连接按时关闭，三者都断言 `iot_push_handshakes_total` 的标签；请求的类型中有未知名称时，其余类型照常生效，未知类型不在 `active_types` 与 `denied_types` 中，全部未知时返回 `INVALID_ARGUMENT`；空闲 30 秒收到 `heartbeat`；SSE 的错误状态码、事件格式、注释心跳与到期结束；经第 9.1 节的完整处理链后 `route` 标签不为 `unmatched`、状态码为 101，来源不符、升级请求头不合法、404 与 405 都返回标准错误体，客户端的 `baggage` 不出现在到 iam、device 的调用中 |
 | service 单测：慢连接与断开 | 读取速率低于推送速率的客户端收到 `DataLoss`，或在第一次丢弃 30 秒后收到 4408，`closes` 标签为 `slow_consumer`；限速读取但队列能排空时，pong 晚到 60 秒也不关闭，更新持续送达；停止读取时在写超时后断开；连接空闲或会话暂停而有积压时，90 秒没有收到任何帧即关闭，标签为 `heartbeat`；订阅解析超过 10 秒不影响 pong 与其他请求的读取 |
 | fuzz | `FuzzClientFrame`：任意字节不 panic，超限拒绝，合法帧「编码 → 解码」往返一致；种子含未知字段与未知的 `UpdateType` 名称；`FuzzStreamRequest` 同理；`pkg/httpx` 的 `FuzzClientIP` 随代码迁移 |
-| data 单测 | 四类事件到更新帧的 golden，含 `sample_time` 带微秒时 `ts` 向下截断；指令的类型与状态、设备状态的取值名与 `Command`、`DeviceConnectivity` 资源相同；大整数不丢精度；租户、ce-type 与 subject 不一致的拒绝；共享契约样例（`api/testdata/events`）全部可转换；吊销与停用事件的校验表：iam 实际产出的两种 `token.revoked`（会话吊销的 `min_user_version` 为 0，角色变化的 `session_ids` 为空）都计为 `applied`，第 6.7 节的每种不合法载荷计为 `invalid`；第 5.3 节常量表中的每个权限码都在 `api` 模块的 `auth` 注解中声明 |
+| data 单测 | 七个更新类型的帧映射，含 `sample_time` 带微秒时 `ts` 向下截断；指令的类型与状态、设备状态的取值名与 `Command`、`DeviceConnectivity` 资源相同；大整数不丢精度；租户、ce-type 与 subject 不一致的拒绝；共享契约样例（`api/testdata/events`）全部可转换；吊销与停用事件的校验表：iam 实际产出的两种 `token.revoked`（会话吊销的 `min_user_version` 为 0，角色变化的 `session_ids` 为空）都计为 `applied`，第 6.7 节的每种不合法载荷计为 `invalid`；第 5.3 节各资源读权限与 `api` 模块的 `auth` 注解一致，另核对平台告警的安全读权 |
 | 集成 | testcontainers 启动 NATS（含 push 用户的最小授权），bufconn 提供 device 与 iam：首个会话订阅、末个会话退订；订阅确认返回后另一连接立即发布的消息必达，NATS 断开时在 5 秒内返回错误；只有部门树版本变化的广播、本副本已先加载到新版本之后才到达的广播，都通知到集线器；NATS 断开重连后的 `DataLoss`；待处理超限的丢弃计数；两个副本同时工作 |
 | 集成：吊销（两个副本） | 强制下线、停用租户后 5 秒内两个副本上的连接都关闭，用原令牌重新连接任一副本都被拒绝；用户角色变化后立即停止推送并要求换令牌，SSE 以 `TOKEN_REFRESH_REQUIRED` 结束；一个副本进入关闭窗口后才发布的会话吊销、租户停用与权限变化，同样使该副本上尚未关闭的匹配会话立即停止推送，前两者以相应原因关闭；NATS 断开期间的吊销最迟在令牌到期时生效（签发短寿命令牌），`broadcast_resets_total` 增长；超过 20 分钟的事件计为 `ignored` |
-| 越权矩阵（SEC-56、TEST-48） | 类型 × 有无权限码；设备：本范围、他部门、他租户、不存在、已删除；任务：本人、他人、全部范围，三个任务种类各一遍；令牌：过期、他人会话、`pv` 或 `uv` 落后、会话已吊销、租户已停用、无租户。断言没有任何越权帧，`unavailable_devices` 不泄露原因 |
+| 越权矩阵（SEC-56、TEST-48） | 类型 × 有无权限码；设备：本范围、他部门、他租户、不存在、已删除；任务：本人、他人、全部范围，七个任务种类各一遍，另核对站内信仅本人和平台告警双重权限；令牌：过期、他人会话、`pv` 或 `uv` 落后、会话已吊销、租户已停用、无租户。断言没有任何越权帧，`unavailable_devices` 不泄露原因 |
 | 参考客户端（`test` 模块，e2e 与压测共用） | 实现第 9.3 节的全部约定。单测覆盖合并：旧 `epoch` 的 OFFLINE 时间更晚时，任意到达次序（含基线晚到）最终在线；只有 `session_taken_over` 的 OFFLINE 时最终离线；指令与任务的终态推送先于基线响应到达时不被基线覆盖。单测覆盖换令牌：20 个连接同时到期、或在数十秒内先后收到换令牌通知，都只刷新一次。得到 `SESSION_REVOKED` 或 `TENANT_DISABLED` 后全部连接停止，不调用刷新接口 |
 | 契约 | 前端用例引用的帧样例存为 golden；`buf breaking` 守护 |
 | e2e（`test/e2e/push_test.go`） | compose 全栈：模拟器上报 → 属性更新；上下线 → 状态更新；服务调用 → 指令更新；导入任务、导出任务与平台租户用户创建的 DLQ 批量重放任务 → 5 秒内收到进度与终态（每种任务 WebSocket 与 SSE 各一次）；角色权限修改、用户角色变化 → 要求换令牌，换令牌后继续推送；强制下线、停用租户 → 5 秒内连接关闭，原令牌不能再连接 |
@@ -1202,7 +1226,7 @@ push 不经 compose 端口映射：映射后全部连接来自网桥地址，会
 - **发布顺序**：iam、device 登记 push 的 kid 与内部接口白名单 → NATS 用户与授权 → `pkg/lro`、processor、command 发布 `rt` → 部署 push → Ingress 增加路由。发布方先于 push 上线没有影响：没有订阅者的 core 消息直接丢弃。
 - **Ingress**：路径前缀 `/api/v1/realtime/` 转发到 push，优先于 apigw 的 `/api/`；空闲超时不小于 75 秒；关闭响应缓冲；保留 `X-Forwarded-For` 供可信代理还原。
 - **灰度**：先部署 1 个副本并只对测试租户的控制台开启，观察握手成功率、投递时延与暂停会话，再扩到全部副本。
-- **回滚**：回滚镜像即可，没有持久数据。控制台在连接失败时退回到手动刷新，不影响其他功能。帧契约只做兼容新增，新旧副本可以同时服务。
+- **回滚**：回滚镜像即可，没有持久数据。控制台在连接失败时退回到手动刷新，不影响其他功能。帧契约兼容新增。滚动升级时新类型单独发起订阅，核对回执的 `activeTypes` 后补读基线。待全部副本就绪，再启用含新类型的混合订阅。
 - **配置与开关**：没有功能开关；关闭实时推送时移除 Ingress 路由。
 
 ## 19. 实现任务拆分
@@ -1269,13 +1293,13 @@ PU-8 之前，device 为公开资源 `iot.device.v1.DeviceConnectivity` 增加�
 | iam N-13 | 启用 `authz.WithStrictServiceScopes` | 第 14 节 |
 | 共享契约 §17.2 Q7 | 会话吊销、租户停用与用户授权变化约 5 秒内生效 | 第 6.7 节（ADR-0045）；验收在 PU-8 |
 | 共享契约 §17.1 push 行 | 协议、令牌校验与更换、不接受 `X-Tenant-Id`、按类型授权、订阅模型、可见性刷新、慢连接保护、多副本 | 第 5、6、9、12 节 |
+| PS-N-1 | 设备与平台告警提示 | 第 5.2～5.4 节实现类型隔离、设备可见性和平台安全读权。健康连接的 5 秒目标按 [P3 验收](p3-acceptance.md) 核对 |
+| PS-N-2 | 站内信提示 | 第 5.4 节按同租户登录用户匹配，接收人以外的会话不可见 |
 
 ### A.2 移交后续阶段
 
 | 编号 | 事项 | 承接阶段与验收 |
 |---|---|---|
-| PS-N-1 | 告警推送：`UpdateType` 增加告警类型，权限码取 alarm 的告警读取权限码，对象级过滤沿用设备可见性 | P3，随 alarm。验收：告警触发后 5 秒内收到，无告警读取权限的用户收不到 |
-| PS-N-2 | 站内信推送：按接收人过滤，不经设备可见性 | P3，随 notify。验收：只有接收人收到 |
 | PS-N-3 | 大租户拆分 | P5，Q1。验收：10 万 msg/s 下单副本 CPU 与 NATS 出流量不随副本数重复增长 |
 | PS-N-4 | iam 用户导入等新任务种类 | 随对应服务（P4）在第 5.3 节登记 |
 

@@ -69,6 +69,9 @@ func (s *Store) Record(ctx context.Context, action string, c *biz.Certificate) e
 	if err != nil {
 		return fmt.Errorf("pki: 打包吊销载荷: %w", err)
 	}
+	if err := s.resolveLeaf(ctx, tx, c.TenantID, c.ID, *c.RevokedAt); err != nil {
+		return fmt.Errorf("pki: 写入原叶证书解除证据: %w", err)
+	}
 	id := idgen.New()
 	return s.outbox.Add(ctx, tx, mq.Event{
 		ID: id, Tenant: c.TenantID, Time: *c.RevokedAt,

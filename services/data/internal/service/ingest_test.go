@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"maps"
 	"math"
 	"strings"
 	"testing"
@@ -212,7 +213,8 @@ type latestStore struct {
 func (s *latestStore) Apply(_ context.Context, reports []latest.Report) []latest.Merged {
 	s.applied = append(s.applied, reports...)
 	merged := make([]latest.Merged, len(reports))
-	for i, r := range reports {
+	for i := range reports {
+		r := &reports[i]
 		merged[i] = latest.Merged{Complete: true, Err: s.failures[r.DeviceID]}
 	}
 	return merged
@@ -278,6 +280,52 @@ func TestApplyLatestBatch(t *testing.T) {
 			assert.Equal(t, 1, metrics.batches)
 			assert.Equal(t, []string{"invalid", "skipped", "written", tc.last}, metrics.outcomes)
 		})
+	}
+}
+
+func TestLatestIsolatesBothConflictingPayloads(t *testing.T) {
+	t.Parallel()
+	for _, conflict := range []bool{false, true} {
+		decoder, ev, msg := qualifiedFixture(t)
+		replay := &mq.Delivery{Message: *msg}
+		replay.Header = maps.Clone(msg.Header)
+		replay.Header.Set(mq.HeaderReplay, "1")
+		replay.Header.Set(mq.HeaderMsgID, msg.ID()+"-r1")
+		ev.GetProperty().Points = append(ev.GetProperty().Points, &eventv1.PropertyPoint{
+			PropertyId: "Humidity", SampleTime: ev.GetReceiveTime(), RuleEligible: new(true),
+			Value: &eventv1.PropertyValue{Value: &eventv1.PropertyValue_DoubleValue{DoubleValue: 60}},
+		})
+		if conflict {
+			var err error
+			replay.Data, err = proto.Marshal(ev)
+			require.NoError(t, err)
+		}
+		ev.Mid = idgen.NewString()
+		good := &mq.Delivery{Message: *msg}
+		good.Header = maps.Clone(msg.Header)
+		good.Header.Set(mq.HeaderID, ev.GetMid())
+		good.Header.Set(mq.HeaderMsgID, ev.GetMid())
+		body, err := proto.Marshal(ev)
+		require.NoError(t, err)
+		good.Data = body
+		breaker := circuit.New(circuit.Options{Clock: clock.Real(), Failures: 1})
+		store := &latestStore{}
+		c := Consumers{
+			Decoder: decoder, Clock: clock.Real(), Metrics: &recordedMetrics{}, Valkey: breaker,
+			Latest: latest.New(latest.Config{}, latest.Dependencies{Store: store, Valkey: breaker}),
+		}
+		got := c.Apply(t.Context(), []*mq.Delivery{{Message: *msg}, good, replay})
+		require.NoError(t, got[1])
+		if !conflict {
+			require.NoError(t, got[0])
+			require.NoError(t, got[2])
+			require.Len(t, store.applied, 3)
+			continue
+		}
+		require.True(t, mq.IsPermanent(got[0]))
+		require.True(t, mq.IsPermanent(got[2]))
+		require.Len(t, store.applied, 1)
+		require.Equal(t, good.ID(), store.applied[0].MID.String())
 	}
 }
 

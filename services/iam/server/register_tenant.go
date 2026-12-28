@@ -20,7 +20,8 @@ func registerTenant(w *wireCtx) ([]app.Component, error) {
 // newTenantUsecase 构造租户用例（serve 与运维子命令共用：建租户编排使用共享的口令与 PII 组件）。
 func newTenantUsecase(w *wireCtx) *biz.TenantUsecase {
 	return biz.NewTenantUsecase(biz.TenantDeps{
-		Tx: w.tx, Tenants: w.tenants, Repo: data.NewTenantRepo(w.data), Catalog: w.catalog, Features: w.features,
+		Tx: w.tx, Versions: w.versions, Tenants: w.tenants, Repo: data.NewTenantRepo(w.data),
+		Catalog: w.catalog, Features: w.features,
 		Templates: w.catalogSync, Roles: data.NewRoleRepo(w.data), Users: data.NewUserRepo(w.data),
 		Passwords: w.passwords, Sealer: w.sealer, Bounds: w.bounds, Events: w.events, Auditor: w.auditor,
 		Clock: w.clock, IDs: w.ids,

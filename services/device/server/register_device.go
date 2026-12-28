@@ -20,7 +20,8 @@ func registerDevice(w *wireCtx) ([]app.Component, error) {
 		return nil, err
 	}
 	uc := biz.NewDeviceUsecase(biz.DeviceDeps{
-		Tx: w.tx, QueryTx: w.queryTx, Events: w.events, Auditor: w.auditor, Clock: w.clock, IDs: w.ids,
+		Journal: w.journal,
+		Tx:      w.tx, QueryTx: w.queryTx, Events: w.events, Auditor: w.auditor, Clock: w.clock, IDs: w.ids,
 		Devices: data.NewDeviceRepo(w.data), Queries: data.NewDeviceQueryRepo(w.queryData),
 		FilterRefs: data.NewFilterRefRepo(w.queryData), ProductStates: data.NewProductStateRepo(w.data),
 		Usage: data.NewUsageRepo(w.data, w.metrics), Products: w.products, Scope: w.scope, Secrets: secrets,

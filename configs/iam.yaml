@@ -73,6 +73,15 @@ refresh:
 # 业务服务只能以 service 身份调用且 sub 等于登记的服务名（ADR-0027）。公钥经 *_FILE 注入
 principal_token:
   keys:
+    ruledev1:
+      service: rule
+      principal_types: [service]
+    alarmdev1:
+      service: alarm
+      principal_types: [service]
+    notifydev1:
+      service: notify
+      principal_types: [service]
     apigwdev1:
       service: apigw
       principal_types: [user, app, service]

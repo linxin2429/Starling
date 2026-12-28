@@ -26,7 +26,7 @@ func TestUserCreate(t *testing.T) {
 	t.Parallel()
 	e := newUserEnv(t)
 	ctx := e.admin()
-	ops := userRole(userRoleOps, biz.DataScopeSelf, "device:thing:read")
+	ops := userRole(userRoleOps, biz.DataScopeSelf, "device:device:read")
 	e.policies.EXPECT().GetSecurityPolicy(gomock.Any(), tenantA).Return(nil, nil)
 	e.roles.EXPECT().GetRoles(gomock.Any(), tenantA, []uuid.UUID{userRoleOps}, biz.LockKeyShare).
 		Return([]*biz.Role{ops}, nil)
@@ -412,6 +412,8 @@ func TestUserUpdateDepartment(t *testing.T) {
 	e.users.EXPECT().UpdateUser(gomock.Any(), tenantA, userTargetID, biz.UserPatch{DepartmentID: &dept}).
 		Return(userWith(u, func(x *biz.User) { x.DepartmentID = dept }), nil)
 	e.vrepo.EXPECT().BumpUserAuthzVersion(gomock.Any(), tenantA, userTargetID).Return(int64(2), nil)
+	e.vrepo.EXPECT().AdvanceEpochs(gomock.Any(), tenantA, biz.EpochOwner, userTargetID).
+		DoAndReturn(epochAdvanced)
 	e.apps.EXPECT().ListAppsByOwner(gomock.Any(), tenantA, userTargetID).
 		Return([]biz.OwnedApp{{AppID: uuid.New()}}, nil)
 	_, err := e.uc.Update(ctx, biz.UserUpdate{ID: userTargetID, DepartmentID: &dept})
@@ -442,6 +444,8 @@ func TestUserUpdateDepartmentBySelfScope(t *testing.T) {
 	e.users.EXPECT().UpdateUser(gomock.Any(), tenantA, userTargetID, biz.UserPatch{DepartmentID: &id}).
 		Return(userWith(u, func(x *biz.User) { x.DepartmentID = id }), nil)
 	e.vrepo.EXPECT().BumpUserAuthzVersion(gomock.Any(), tenantA, userTargetID).Return(int64(2), nil)
+	e.vrepo.EXPECT().AdvanceEpochs(gomock.Any(), tenantA, biz.EpochOwner, userTargetID).
+		DoAndReturn(epochAdvanced)
 	e.apps.EXPECT().ListAppsByOwner(gomock.Any(), tenantA, userTargetID).Return(nil, nil)
 	v, err := e.uc.Update(ctx, biz.UserUpdate{ID: userTargetID, DepartmentID: &id})
 	require.NoError(t, err)
@@ -648,6 +652,8 @@ func TestUserUpdateErrors(t *testing.T) {
 				e.expectUpdateTarget(u, u)
 				e.users.EXPECT().UpdateUser(gomock.Any(), tenantA, u.ID, gomock.Any()).Return(u, nil)
 				e.vrepo.EXPECT().BumpUserAuthzVersion(gomock.Any(), tenantA, u.ID).Return(int64(2), nil)
+				e.vrepo.EXPECT().AdvanceEpochs(gomock.Any(), tenantA, biz.EpochOwner, u.ID).
+					DoAndReturn(epochAdvanced)
 				e.apps.EXPECT().ListAppsByOwner(gomock.Any(), tenantA, u.ID).Return(nil, errUserBoom)
 			},
 		},
@@ -723,6 +729,8 @@ func TestUserDelete(t *testing.T) {
 		Return([]uuid.UUID{admin.ID}, nil)
 	e.sessions.EXPECT().RevokeUserSessions(gomock.Any(), tenantA, userTargetID, "user_deleted", uuid.Nil).
 		Return([]uuid.UUID{uuid.New()}, nil)
+	e.vrepo.EXPECT().AdvanceEpochs(gomock.Any(), tenantA, biz.EpochOwner, userTargetID).
+		DoAndReturn(epochAdvanced)
 	e.apps.EXPECT().DisableAppsByOwner(gomock.Any(), tenantA, userTargetID).
 		Return([]biz.OwnedApp{{AppID: appID, Disabled: true}}, nil)
 	e.login.EXPECT().Unlock(gomock.Any(), biz.LoginSubject{TenantID: tenantA, Username: "zhang"}).Return(nil)
@@ -753,6 +761,9 @@ func TestUserDeleteLoginStateFailure(t *testing.T) {
 	e.users.EXPECT().SoftDeleteUser(gomock.Any(), tenantA, userTargetID).Return(u, nil)
 	e.roles.EXPECT().DeleteSubjectBindings(gomock.Any(), tenantA, biz.SubjectUser, userTargetID).Return(nil, nil)
 	e.sessions.EXPECT().RevokeUserSessions(gomock.Any(), tenantA, userTargetID, gomock.Any(), uuid.Nil).Return(nil, nil)
+	e.vrepo.EXPECT().AdvanceEpochs(gomock.Any(), tenantA, biz.EpochOwner, userTargetID).
+		DoAndReturn(epochAdvanced)
+	e.expectGrantBroadcast()
 	e.apps.EXPECT().DisableAppsByOwner(gomock.Any(), tenantA, userTargetID).Return(nil, nil)
 	e.login.EXPECT().Unlock(gomock.Any(), gomock.Any()).Return(biz.ErrStateUnavailable)
 	e.metrics.EXPECT().LoginStateCleanupFailed()
@@ -850,6 +861,9 @@ func TestUserDeleteErrors(t *testing.T) {
 				e.roles.EXPECT().DeleteSubjectBindings(gomock.Any(), tenantA, biz.SubjectUser, u.ID).Return(nil, nil)
 				e.sessions.EXPECT().RevokeUserSessions(gomock.Any(), tenantA, u.ID, gomock.Any(), uuid.Nil).
 					Return(nil, nil)
+				e.vrepo.EXPECT().AdvanceEpochs(gomock.Any(), tenantA, biz.EpochOwner, u.ID).
+					DoAndReturn(epochAdvanced)
+				e.expectGrantBroadcast()
 				e.apps.EXPECT().DisableAppsByOwner(gomock.Any(), tenantA, u.ID).Return(nil, errUserBoom)
 			},
 		},
@@ -864,7 +878,9 @@ func TestUserDeleteErrors(t *testing.T) {
 				e.roles.EXPECT().DeleteSubjectBindings(gomock.Any(), tenantA, biz.SubjectUser, u.ID).Return(nil, nil)
 				e.sessions.EXPECT().RevokeUserSessions(gomock.Any(), tenantA, u.ID, gomock.Any(), uuid.Nil).
 					Return(nil, nil)
-				e.apps.EXPECT().DisableAppsByOwner(gomock.Any(), tenantA, u.ID).Return(nil, nil)
+				e.vrepo.EXPECT().AdvanceEpochs(gomock.Any(), tenantA, biz.EpochOwner, u.ID).
+					DoAndReturn(epochAdvanced)
+				e.expectGrantBroadcast()
 			},
 		},
 	}

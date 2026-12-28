@@ -8,11 +8,11 @@
   "graphTooltip": 1,
   "refresh": "30s",
   "schemaVersion": 41,
-  "version": 1,
+  "version": 2,
   "time": {"from": "now-1h", "to": "now"},
   "templating": {"list": []},
   "annotations": {"list": []},
-  "links": [],
+  "links": [{"title": "P3 总览", "type": "link", "url": "/d/iot-p3", "keepTime": true, "targetBlank": false}, {"title": "规则", "type": "link", "url": "/d/iot-rule", "keepTime": true, "targetBlank": false}, {"title": "告警", "type": "link", "url": "/d/iot-alarm", "keepTime": true, "targetBlank": false}, {"title": "通知", "type": "link", "url": "/d/iot-notify", "keepTime": true, "targetBlank": false}, {"title": "数据", "type": "link", "url": "/d/iot-data", "keepTime": true, "targetBlank": false}],
   "panels": [
     {"type": "row", "title": "概览", "id": 1, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0}, "panels": []},
     {
@@ -376,6 +376,214 @@
       "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
       "targets": [
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "go_memstats_heap_alloc_bytes{service=\"scheduler\"}", "legendFormat": "{{instance}}"}
+      ]
+    },
+    {"type": "row", "title": "P3 周期计划、分片与可用性", "id": 36, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 102}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "本地与 PG 时间绝对偏差",
+      "id": 37,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 103},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (iot_scheduler_clock_skew_seconds)", "legendFormat": "{{instance}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "周期记录未来完整月",
+      "id": 38,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 103},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "min by (instance) (iot_scheduler_cron_future_partitions)", "legendFormat": "{{instance}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "周期待发布",
+      "id": 39,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 111},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (iot_scheduler_cron_pending)", "legendFormat": "{{instance}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "最老未决定计划滞后",
+      "id": 40,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 111},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (iot_scheduler_cron_due_lag_seconds)", "legendFormat": "{{instance}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "最老周期待发",
+      "id": 41,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 119},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (iot_scheduler_cron_oldest_pending_seconds)", "legendFormat": "{{instance}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "阻塞定义数",
+      "id": 42,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 119},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (iot_scheduler_cron_blocked)", "legendFormat": "{{instance}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "持有且最近巡检未完成的分片",
+      "id": 43,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 127},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (iot_scheduler_cron_inspection_failed)", "legendFormat": "{{instance}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "孤儿或计数差异",
+      "id": 44,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 127},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (iot_scheduler_cron_orphans)", "legendFormat": "{{instance}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "按策略决定、合并与跳过",
+      "id": 45,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 135},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (owner,policy,result) (rate(iot_scheduler_cron_decisions_total[5m]))", "legendFormat": "{{owner}} · {{policy}} · {{result}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "到期至发布确认 P99",
+      "id": 46,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 135},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le,instance) (rate(iot_scheduler_cron_fire_delay_seconds_bucket[5m])))", "legendFormat": "{{instance}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "周期发布耗时 P99",
+      "id": 47,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 143},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le,instance) (rate(iot_scheduler_cron_publish_duration_seconds_bucket[5m])))", "legendFormat": "{{instance}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "发布及重复确认",
+      "id": 48,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 143},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (owner,result) (rate(iot_scheduler_cron_publish_total[5m]))", "legendFormat": "{{owner}} · {{result}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "5 分钟查询或截断",
+      "id": 49,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 151},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (method,result) (increase(iot_scheduler_cron_queries_total[5m]))", "legendFormat": "{{method}} · {{result}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "登记方未核实到期",
+      "id": 50,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 151},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (kind) (iot_rule_pending_oldest_seconds{kind=~\"wait|cron\"})", "legendFormat": "{{kind}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "分消费者待确认与待投递",
+      "id": 51,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 159},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (consumer_name) (stream_consumer:iot_mq_backlog_messages:max{stream_name=\"TIMERS\"})", "legendFormat": "{{consumer_name}}", "exemplar": true, "range": true}
+      ]
+    },
+    {"type": "row", "title": "30 天滚动错误预算 · 服务全量", "id": 52, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 167}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "剩余错误预算",
+      "id": 53,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 168},
+      "description": "按全部合格事件计权。负数表示已超支。无请求或缺少采集时留空。开发环境保留期短于 30 天，不能作为整窗验收。",
+      "fieldConfig": {"defaults": {"unit": "percentunit", "max": 1}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "slo:period_error_budget_remaining:ratio{sloth_service=\"scheduler\"}", "legendFormat": "{{sloth_slo}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "5 分钟燃烧倍数",
+      "id": 54,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 168},
+      "description": "1 倍表示以恰好消耗完预算的速度运行。告警同时检查长短两窗。",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "slo:current_burn_rate:ratio{sloth_service=\"scheduler\"}", "legendFormat": "{{sloth_slo}}", "exemplar": true, "range": true}
       ]
     }
   ]

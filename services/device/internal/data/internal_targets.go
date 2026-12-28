@@ -26,7 +26,13 @@ var _ biz.TargetRepo = (*TargetRepo)(nil)
 func NewTargetRepo(d *Data) *TargetRepo { return &TargetRepo{d: d} }
 
 // targetColumns 是设备集合读取的列。
-const targetColumns = "d.id, d.product_id, d.created_at, d.name"
+const targetColumns = "d.id, d.product_id, d.created_at, d.name, NOT d.enabled AS disabled"
+
+// 额外状态只用于明确复核。连接记录缺席与状态损坏必须可区分。
+const (
+	stateColumns = ", c.state AS conn_state, c.epoch, c.change_time"
+	stateJoin    = " LEFT JOIN device_connectivity c ON c.tenant_id = d.tenant_id AND c.device_id = d.id"
+)
 
 // targetsSQL 返回 DSL 目标与动态分组一页的 SQL（? 占位符）与参数。
 func targetsSQL(tenantID uuid.UUID, filter *biz.DeviceFilter, scope authz.ScopeFilter, after *biz.DeviceCursor,
@@ -127,23 +133,30 @@ func (r *TargetRepo) list(ctx context.Context, op, query string, args []any, lim
 	return out, wrap(op, rows.Err())
 }
 
-// scanTarget 扫描一行 (id, product_id, created_at, name)。
+// scanTarget 扫描一行 (id, product_id, created_at, name, disabled)。
 func scanTarget(rows *sql.Rows) (biz.DeviceTarget, error) {
 	var t biz.DeviceTarget
-	err := rows.Scan(&t.DeviceID, &t.ProductID, &t.CreatedAt, &t.DeviceName)
+	err := rows.Scan(&t.DeviceID, &t.ProductID, &t.CreatedAt, &t.DeviceName, &t.Disabled)
 	return t, err
 }
 
 // targetRow 是批量读取的一行。
 type targetRow struct {
-	ID        uuid.UUID `gorm:"column:id"`
-	ProductID uuid.UUID `gorm:"column:product_id"`
-	CreatedAt time.Time `gorm:"column:created_at"`
-	Name      string    `gorm:"column:name"`
+	ID         uuid.UUID  `gorm:"column:id"`
+	ProductID  uuid.UUID  `gorm:"column:product_id"`
+	CreatedAt  time.Time  `gorm:"column:created_at"`
+	Name       string     `gorm:"column:name"`
+	Disabled   bool       `gorm:"column:disabled"`
+	ConnState  *string    `gorm:"column:conn_state"`
+	Epoch      *int64     `gorm:"column:epoch"`
+	ChangeTime *time.Time `gorm:"column:change_time"`
 }
 
 func (row *targetRow) target() biz.DeviceTarget {
-	return biz.DeviceTarget{DeviceID: row.ID, ProductID: row.ProductID, DeviceName: row.Name, CreatedAt: row.CreatedAt}
+	return biz.DeviceTarget{
+		DeviceID: row.ID, ProductID: row.ProductID, DeviceName: row.Name, CreatedAt: row.CreatedAt,
+		Disabled: row.Disabled,
+	}
 }
 
 // batch 在事务内执行批量读取。
@@ -173,6 +186,48 @@ func (r *TargetRepo) DevicesByIDs(ctx context.Context, tenantID uuid.UUID, ids [
 	out := make(map[uuid.UUID]biz.DeviceTarget, len(rows))
 	for i := range rows {
 		out[rows[i].ID] = rows[i].target()
+	}
+	return out, nil
+}
+
+// proofState 将左联的三列转换为最小状态投影，部分空值或非法状态按未知处理。
+func proofState(state *string, epoch *int64, change *time.Time) (*biz.Connectivity, error) {
+	if state == nil && epoch == nil && change == nil {
+		return &biz.Connectivity{}, nil
+	}
+	if state == nil || epoch == nil || change == nil || *epoch <= 0 || change.IsZero() ||
+		biz.ConnState(*state).Rank() == 0 {
+		return nil, biz.ErrUnavailable.WithMetadata("cause", "connectivity_incomplete")
+	}
+	return &biz.Connectivity{State: biz.ConnState(*state), Epoch: *epoch, ChangeTime: change.UTC()}, nil
+}
+
+// ConnectedTargets 实现 biz.TargetRepo，并仅为可见设备提供连接证明。
+func (r *TargetRepo) ConnectedTargets(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID,
+	scope authz.ScopeFilter,
+) (
+	map[uuid.UUID]biz.DeviceTarget, error,
+) {
+	sc, err := scopeCondition(scope)
+	if err != nil {
+		return nil, err
+	}
+	query := "SELECT " + targetColumns + stateColumns + " FROM device d" + stateJoin +
+		" WHERE d.tenant_id = ? AND d.id = ANY(?) AND d.deleted_at IS NULL AND (" + sc.SQL + ")"
+	args := append([]any{tenantID, db.Array(ids)}, sc.Args...)
+	rows, err := r.batch(ctx, "读取可见设备与连接状态", query, args)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]biz.DeviceTarget, len(rows))
+	for i := range rows {
+		row := &rows[i]
+		d := row.target()
+		d.Connectivity, err = proofState(row.ConnState, row.Epoch, row.ChangeTime)
+		if err != nil {
+			return nil, err
+		}
+		out[row.ID] = d
 	}
 	return out, nil
 }

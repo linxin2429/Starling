@@ -1,0 +1,15 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "WSS /ws/v1/ruleSubscriptions/{subscription_id}/groups/{group_id}，子协议 iot.rule.subscription.v1。\n单个文本帧只承载一个 protojson 对象，禁止二进制、压缩与拼帧。每次重连必须重新签票。",
+    "version": "version not set"
+  },
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {},
+  "definitions": {}
+}

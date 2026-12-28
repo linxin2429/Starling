@@ -1,0 +1,369 @@
+syntax = "proto3";
+
+package iot.command.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/command/v1/command_service.proto";
+import "iot/common/v1/annotations.proto";
+
+// InternalService 只接受 rule 的服务身份。动作身份、内容与原授权在首次受理时冻结，后续每次写出前独立复核。
+// 未确认的投递只能查询和接收回执，重放请求不会再次下发。参见 docs/design/p3-integration.md 第 6 节。
+service InternalService {
+  // IssueRuleCommand 幂等接管已提交规则动作。动作、请求 ID 与规范化摘要必须一致，处理中或内容冲突返回 CONFLICT。
+  // 指令创建后，错误和写出证据从状态快照读取。RPC 结果不明时须先按原动作查询，不得派生新请求。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 仅内部调用，不提供北向路由。 --)
+  rpc IssueRuleCommand(IssueRuleCommandRequest) returns (IssueRuleCommandResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "command:ruleCommand:issue"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+      audit: true
+    };
+  }
+
+  // GetRuleCommand 用租户和动作 ID 核对最新指令状态。未接管、租户不符或无关联返回 COMMAND_NOT_FOUND。
+  // 查询只修正对账证据，不生成新的终态触发。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0131::method-signature=disabled
+  //     api-linter: core::0131::response-message-name=disabled
+  //     aip.dev/not-precedent: 仅内部调用，按原动作键查证跨分区的关联，不是北向资源查询。 --)
+  rpc GetRuleCommand(GetRuleCommandRequest) returns (GetRuleCommandResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "command:ruleCommand:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+}
+
+// RuleCommandGrant 是具有全部数据范围的直接用户对本条控制动作的授权上界。租户和发布版本由外层请求绑定。
+// 不包含令牌，服务端与规则原意图逐字段匹配，再经 IAM 强复核原代次和所需权限。
+message RuleCommandGrant {
+  // 直接授权用户 ID。
+  string authorizer_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 授权时的租户代次。
+  int64 tenant_epoch = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 授权时的主体代次。
+  int64 principal_epoch = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 授权时的共享权限代次。
+  int64 grant_epoch = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 本次控制依赖的权限码，按字典序排列，不允许通配符。
+  repeated string required_permissions = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 64
+      unique: true
+      items: {
+        string: {
+          pattern: "^[a-z][a-zA-Z0-9]*:[a-z][a-zA-Z0-9]*:[a-z][a-zA-Z0-9]*$"
+          max_bytes: 128
+        }
+      }
+    }
+  ];
+  // 原始来源与目标的成员段清单 SHA-256 摘要，防止离开后重入复活原动作。
+  bytes membership_digest = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32
+  ];
+  // 已审核接收端风险与去重清单修订。
+  int64 target_policy_revision = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 此次所需清单项的规范化 SHA-256 摘要。
+  bytes target_policy_digest = 8 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32
+  ];
+  // 固定的目标设备所属产品。
+  string product_id = 9 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 发布时的物模型版本。无物模型的自定义报文允许为 0。
+  int64 model_version = 10 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 透传脚本版本。未使用脚本时为 0。
+  int64 script_version = 11 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+}
+
+// RuleSet 仅允许设置固定目标设备上的可写属性。
+message RuleSet {
+  // 属性名和值，具体类型由物模型指定。超出安全整数精度使用十进制字符串。
+  google.protobuf.Struct properties = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).cel = {
+      id: "rule_set.properties_size"
+      message: "属性数量必须为 1～200 个"
+      expression: "this.size() >= 1 && this.size() <= 200"
+    }
+  ];
+  // 异步有效期，默认一天，并受动作截止约束。
+  google.protobuf.Duration ttl = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 10}
+      lte: {seconds: 604800}
+    }
+  ];
+}
+
+// RuleInvoke 由物模型确定服务同步性。
+message RuleInvoke {
+  // 服务标识符，模块服务按 {module}:{identifier}。
+  string service_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 129
+    }
+  ];
+  // 物模型定义的输入参数。
+  google.protobuf.Struct params = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).cel = {
+      id: "rule_invoke.params_size"
+      message: "参数数量不得超过 50 个"
+      expression: "this.size() <= 50"
+    }
+  ];
+  // 仅同步调用，默认等待 5 秒。
+  google.protobuf.Duration timeout = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 1}
+      lte: {seconds: 30}
+    }
+  ];
+  // 仅异步调用，默认一天，并受动作截止约束。
+  google.protobuf.Duration ttl = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 10}
+      lte: {seconds: 604800}
+    }
+  ];
+}
+
+// RuleMessage 在已批准的自定义主题上投递一份报文，不允许广播。
+message RuleMessage {
+  // 设备 /user/ 之后的固定路径，禁止通配符。
+  string path = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      max_len: 150
+      pattern: "^[A-Za-z0-9_-]{1,64}(/[A-Za-z0-9_-]{1,64}){0,4}$"
+    }
+  ];
+  // 原始下行字节，交付重试不得重新渲染。
+  bytes payload = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes = {
+      min_len: 1
+      max_len: 261120
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 服务质量，默认 1。
+  optional int32 qos = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 1
+    }
+  ];
+  // 异步有效期，默认一天，并受动作截止约束。
+  google.protobuf.Duration ttl = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 10}
+      lte: {seconds: 604800}
+    }
+  ];
+}
+
+// IssueRuleCommandRequest 只允许作用于一个已经确定的设备。
+message IssueRuleCommandRequest {
+  // 租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 来源规则 ID。
+  string rule_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 已发布的不可变版本 ID。
+  string version_id = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 首次确定的动作 ID，跨月、跨请求缓存生效。
+  string action_id = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 首次派发确定的 UUIDv4 请求 ID，重试不得更换。
+  string request_id = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 首次可派发的时刻。
+  google.protobuf.Timestamp issue_time = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 原动作截止，不晚于签发后 24 小时。
+  google.protobuf.Timestamp expire_time = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 原始可信事实 ID。
+  string root_mid = 8 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 直接输入事实 ID。
+  string causation_mid = 9 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 本次派生后的联动跳数。
+  int32 hop = 10 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 8
+    }
+  ];
+  // 目标设备 ID。
+  string device_id = 11 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原动作不可变的授权。
+  RuleCommandGrant grant = 12 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 唯一的控制操作。
+  oneof action {
+    option (buf.validate.oneof).required = true;
+    // 属性设置。
+    RuleSet set = 13;
+    // 服务调用。
+    RuleInvoke invoke = 14;
+    // 自定义报文。
+    RuleMessage message = 15;
+  }
+}
+
+// GetRuleCommandRequest 由原动作定位本租户的唯一指令。
+// (-- api-linter: core::0131::request-name-required=disabled
+//     api-linter: core::0131::request-unknown-fields=disabled
+//     api-linter: core::0131::request-required-fields=disabled
+//     aip.dev/not-precedent: 内部查证必须同时校验租户和动作归属，此时调用者可能没有指令资源名。 --)
+message GetRuleCommandRequest {
+  // 租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原始动作 ID。
+  string action_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+}
+
+// IssueRuleCommandResponse 为已接管指令的状态快照。终态与实际写出证据分别核实。
+message IssueRuleCommandResponse {
+  // 指令 ID。
+  string command_mid = 1;
+  // 当前状态修订。
+  int64 revision = 2;
+  // 当前指令状态。
+  Command.State state = 3;
+  // 非设备侧失败原因。
+  string error_reason = 4;
+  // 是否可能已经写出但尚未获得证据。即使已超时也不得按确定未发送处理。
+  bool delivery_unconfirmed = 5;
+  // 首次终结修订。无已知终态时缺席，补记时保持原值。
+  optional int64 terminal_revision = 6;
+  // 受理时的目标设备。
+  string device_id = 7;
+  // 受理时的发布版本。
+  string version_id = 8;
+  // 首次进入终态的时刻。
+  google.protobuf.Timestamp finish_time = 9;
+  // 下发尝试次数，含离线补发。尝试本身不能证明已写出。
+  int32 attempts = 10 [(buf.validate.field).int32.gte = 0];
+  // 首次写出到设备连接的时刻，尚无写出证据时缺席。
+  google.protobuf.Timestamp sent_time = 11;
+  // 设备确认收到的时刻，终结后可补记。
+  google.protobuf.Timestamp delivered_time = 12;
+  // 是否存在非零设备应答码，与指令事件的 reply_code > 0 一致，含失败应答。
+  bool answered = 13;
+  // 原指令创建时刻。旧版缺席时不得将默认的 delivery_unconfirmed=false 当作确定未写出。
+  google.protobuf.Timestamp create_time = 14;
+}
+
+// GetRuleCommandResponse 为已接管指令的状态快照。终态与实际写出证据分别核实。
+message GetRuleCommandResponse {
+  // 指令 ID。
+  string command_mid = 1;
+  // 当前状态修订。
+  int64 revision = 2;
+  // 当前指令状态。
+  Command.State state = 3;
+  // 非设备侧失败原因。
+  string error_reason = 4;
+  // 是否可能已经写出但尚未获得证据。即使已超时也不得按确定未发送处理。
+  bool delivery_unconfirmed = 5;
+  // 首次终结修订。无已知终态时缺席，补记时保持原值。
+  optional int64 terminal_revision = 6;
+  // 受理时的目标设备。
+  string device_id = 7;
+  // 受理时的发布版本。
+  string version_id = 8;
+  // 首次进入终态的时刻。
+  google.protobuf.Timestamp finish_time = 9;
+  // 下发尝试次数，含离线补发。尝试本身不能证明已写出。
+  int32 attempts = 10 [(buf.validate.field).int32.gte = 0];
+  // 首次写出到设备连接的时刻，尚无写出证据时缺席。
+  google.protobuf.Timestamp sent_time = 11;
+  // 设备确认收到的时刻，终结后可补记。
+  google.protobuf.Timestamp delivered_time = 12;
+  // 是否存在非零设备应答码，与指令事件的 reply_code > 0 一致，含失败应答。
+  bool answered = 13;
+  // 原指令创建时刻。旧版缺席时不得将默认的 delivery_unconfirmed=false 当作确定未写出。
+  google.protobuf.Timestamp create_time = 14;
+}

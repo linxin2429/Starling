@@ -448,3 +448,17 @@ groups:
           summary: "device 事件发布被隔离"
           description: "当前有 {{ $value | humanize }} 条记录被隔离，请检查错误类型并通过 outbox.Requeue 恢复"
           runbook_url: "docs/ops/runbooks/device/iot-device-outbox-quarantined.md"
+  - name: iot-device-p3
+    interval: 15s
+    rules:
+      - alert: IotDeviceSecurityCoverageLost
+        expr: |
+          sum(increase(iot_device_security_windows_total{result="incomplete"}[2m])) >= 2
+          and sum(increase(iot_device_security_windows_total{result="complete"}[2m])) == 0
+        labels:
+          severity: warning
+          service: device
+        annotations:
+          summary: "设备安全样本连续两个分钟桶不完整"
+          description: "近 2 分钟有 {{ $value | humanize }} 个不完整桶且没有完整桶。"
+          runbook_url: "docs/ops/runbooks/device/iot-device-security-coverage-lost.md"

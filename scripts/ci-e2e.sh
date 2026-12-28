@@ -73,12 +73,13 @@ stage "准备配置和密钥" make env
 stage "预拉取第三方镜像" "${compose[@]}" pull --quiet --ignore-buildable
 touch "$state/started"
 stage "构建并冷启动" make up UP_TIMEOUT=600
+stage "核验分区维护" make partitions
 # 分两次调用，make seed seed 在同一进程中只会执行一次。
 stage "首次写入种子" make seed
 stage "重复写入种子" make seed
 stage "全栈冒烟" make smoke
 stage "观测关联" make verify-obs
-flags="-json -p 1 -timeout 15m"
+flags="-json -p 1 -timeout 30m"
 stage "枚举验收用例" make e2e E2E_FLAGS="$flags -list ^Test"
 mv "$log" "$state/list.json"
 stage "业务与安全验收" make e2e E2E_FLAGS="$flags"

@@ -36,5 +36,7 @@ func catalog() map[*errorx.Error]string {
 		biz.ErrUnknown:           "Delivery could not be confirmed within the deduplication window",
 		biz.ErrSuperseded:        "A later property update superseded the command",
 		biz.ErrAttempts:          "The command reached its retry limit",
+		biz.ErrRuleRevoked:       "The rule authorization is no longer valid",
+		biz.ErrRuleUnsafe:        "The target has not been approved for rule commands",
 	}
 }

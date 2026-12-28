@@ -42,6 +42,12 @@ backends:
   command:
     # 省略 request_timeout 时按 command 默认值等待 33s。
     target: dns:///command:9000
+  rule:
+    target: dns:///rule-eval:9000
+  alarm:
+    target: dns:///alarm:9000
+  notify:
+    target: dns:///notify-api:9000
 iam_internal:
   target: dns:///iam:9000
 

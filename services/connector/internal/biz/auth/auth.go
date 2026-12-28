@@ -73,6 +73,8 @@ type Pending interface {
 
 // Service 组合连接处理用的身份解析、准入与注册表端口。
 type Service struct {
+	// Security 只接收最终凭据校验失败的可信租户，不接收未知设备和准入拒绝。
+	Security     interface{ Reject(uuid.UUID) }
 	Node         string
 	Wait         time.Duration
 	Clock        clock.Clock
@@ -173,6 +175,23 @@ func (a *attempt) authorize(ctx context.Context, force bool) biz.Result {
 	if result := a.load(ctx, read, force); result != biz.Accepted {
 		return result
 	}
+	if result := a.verifyProof(ctx, read); result != biz.Accepted {
+		return result
+	}
+	if a.record.Disabled || !a.record.Direct || (!read.WithoutSecret && !a.record.AllowSecret) {
+		return biz.NotAuthorized
+	}
+	if result := a.Tenants.Check(ctx, a.session.TenantID); result != biz.Accepted {
+		return result
+	}
+	if w := a.spec.Will; w != nil && !a.Source.Allowed(ctx, a.session.Device, w.Topic, true) {
+		return biz.NotAuthorized
+	}
+	return biz.Accepted
+}
+
+// verifyProof 缓存命中时密钥可能刚轮换，只有最终校验失败才计入安全窗口。
+func (a *attempt) verifyProof(ctx context.Context, read Read) biz.Result {
 	result := a.prove(ctx)
 	if result == biz.AuthFailed && a.cached && !read.WithoutSecret {
 		read.Recheck = true
@@ -181,19 +200,10 @@ func (a *attempt) authorize(ctx context.Context, force bool) biz.Result {
 		}
 		result = a.prove(ctx)
 	}
-	if result != biz.Accepted {
-		return result
+	if result == biz.AuthFailed && a.Security != nil {
+		a.Security.Reject(a.record.Device.TenantID)
 	}
-	if a.record.Disabled || !a.record.Direct || (!read.WithoutSecret && !a.record.AllowSecret) {
-		return biz.NotAuthorized
-	}
-	if result = a.Tenants.Check(ctx, a.session.TenantID); result != biz.Accepted {
-		return result
-	}
-	if w := a.spec.Will; w != nil && !a.Source.Allowed(ctx, a.session.Device, w.Topic, true) {
-		return biz.NotAuthorized
-	}
-	return biz.Accepted
+	return result
 }
 
 func (a *attempt) load(ctx context.Context, read Read, force bool) biz.Result {

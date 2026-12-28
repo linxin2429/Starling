@@ -8,11 +8,11 @@
   "graphTooltip": 1,
   "refresh": "30s",
   "schemaVersion": 41,
-  "version": 2,
+  "version": 3,
   "time": {"from": "now-1h", "to": "now"},
   "templating": {"list": []},
   "annotations": {"list": []},
-  "links": [],
+  "links": [{"title": "P3 总览", "type": "link", "url": "/d/iot-p3", "keepTime": true, "targetBlank": false}, {"title": "设备", "type": "link", "url": "/d/iot-device", "keepTime": true, "targetBlank": false}, {"title": "告警", "type": "link", "url": "/d/iot-alarm", "keepTime": true, "targetBlank": false}],
   "panels": [
     {"type": "row", "title": "概览（RED 与 SLO）", "id": 1, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0}, "panels": []},
     {
@@ -190,15 +190,16 @@
     {"type": "row", "title": "签发者与吊销列表（由巡检副本刷新）", "id": 15, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 34}, "panels": []},
     {
       "type": "timeseries",
-      "title": "中间 CA 剩余天数",
-      "description": "120 天提醒。低于默认 90 天时部分申请可能失败。",
+      "title": "根与中间 CA 剩余天数",
+      "description": "120 天提醒，少于 90 天升级。只看当前巡检持有者，核对根信任锚和签发链。",
       "id": 16,
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 8, "w": 6, "x": 0, "y": 35},
       "fieldConfig": {"defaults": {"unit": "d", "custom": {"lineWidth": 1, "fillOpacity": 10, "showPoints": "never"}}, "overrides": []},
       "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
       "targets": [
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "(max(iot_pki_issuer_expiration_timestamp_seconds > 0 and on (job, instance) (iot_leader_is_leader{election=\"expiry.pki\"} == 1)) - time()) / 86400", "legendFormat": "当前签发者"}
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "(min(iot_pki_issuer_expiration_timestamp_seconds > 0 and on (job, instance) (iot_leader_is_leader{election=\"expiry.pki\"} == 1)) - time()) / 86400", "legendFormat": "中间 CA"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "(min(iot_pki_root_expiration_timestamp_seconds > 0 and on (job, instance) (iot_leader_is_leader{election=\"expiry.pki\"} == 1)) - time()) / 86400", "legendFormat": "根 CA"}
       ]
     },
     {
@@ -403,6 +404,31 @@
       "targets": [
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (process_open_fds{service=\"pki\"})", "legendFormat": "{{instance}} 已打开"},
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "max by (instance) (process_max_fds{service=\"pki\"})", "legendFormat": "{{instance}} 上限"}
+      ]
+    },
+    {"type": "row", "title": "P3 证书安全报告", "id": 36, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 78}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "证书安全样本状态",
+      "id": 37,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 79},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (increase(iot_pki_security_samples_total[5m]))", "legendFormat": "{{result}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "安全告警接管结果",
+      "id": 38,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 79},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (kind,result) (increase(iot_alarm_signal_total[5m]))", "legendFormat": "{{kind}} · {{result}}", "exemplar": true, "range": true}
       ]
     }
   ]

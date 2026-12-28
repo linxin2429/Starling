@@ -2,6 +2,7 @@ package data
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
@@ -44,6 +45,13 @@ func properties(e *biz.Event) (*eventv1.DeviceEvent_Property, error) {
 	out := &eventv1.PropertyReport{
 		ThingModelVersion: e.ModelVersion, Dropped: e.Dropped, Points: make([]*eventv1.PropertyPoint, len(e.Points)),
 	}
+	// 未切换来源代的兼容路径不签发资格，分区 0 也必须有显式存在位。
+	if s := e.Source; s.Epoch != "" {
+		if s.Partition < 0 || s.Partition > math.MaxInt32 || s.Sequence <= 0 {
+			return nil, biz.ErrEventInvalid
+		}
+		out.SourceSeq, out.SourceEpoch, out.SourcePartition = s.Sequence, s.Epoch, new(uint32(s.Partition))
+	}
 	for i := range e.Points {
 		pt := &e.Points[i]
 		value, err := propertyValue(pt.Value)
@@ -52,6 +60,9 @@ func properties(e *biz.Event) (*eventv1.DeviceEvent_Property, error) {
 		}
 		out.Points[i] = &eventv1.PropertyPoint{
 			PropertyId: pt.Identifier, Value: value, SampleTime: timestamppb.New(pt.Time),
+		}
+		if out.SourcePartition != nil {
+			out.Points[i].RuleEligible = new(pt.RuleEligible)
 		}
 	}
 	return &eventv1.DeviceEvent_Property{Property: out}, nil
@@ -68,8 +79,8 @@ func connectivity(s *biz.State) *eventv1.DeviceEvent_Connectivity {
 	}}
 }
 
-// encodeDeviceEvent 同时选择 subject 类型、ce-type 和对应载荷，避免三者分离。
-func encodeDeviceEvent(e *biz.Event, partition int) (mq.Event, error) {
+// eventPayload 同时选择 subject 类型、ce-type 和对应载荷，避免三者分离。
+func eventPayload(e *biz.Event, partition int) (mq.Event, error) {
 	body := &eventv1.DeviceEvent{
 		Mid: e.MID.String(), TenantId: e.TenantID.String(), DeviceId: e.DeviceID.String(),
 		ProductId: e.ProductID.String(),
@@ -121,14 +132,23 @@ func encodeDeviceEvent(e *biz.Event, partition int) (mq.Event, error) {
 	default:
 		return mq.Event{}, biz.ErrEventInvalid
 	}
-	b, err := proto.Marshal(body)
+	return mq.Event{
+		ID: e.MID, Tenant: e.TenantID, Time: e.EventTime, Payload: body, Type: typ,
+		Subject: mq.EventSubject(partition, kind, e.TenantID, e.ProductID),
+	}, nil
+}
+
+func encodeDeviceEvent(e *biz.Event, partition int) (mq.Event, error) {
+	ev, err := eventPayload(e, partition)
+	if err != nil {
+		return mq.Event{}, err
+	}
+	ev.Data, err = proto.MarshalOptions{Deterministic: true}.Marshal(ev.Payload)
 	if err != nil {
 		return mq.Event{}, fmt.Errorf("%w: %w", biz.ErrEventInvalid, err)
 	}
-	return mq.Event{
-		ID: e.MID, Tenant: e.TenantID, Time: e.EventTime, Data: b, Type: typ,
-		Subject: mq.EventSubject(partition, kind, e.TenantID, e.ProductID),
-	}, nil
+	ev.Payload = nil
+	return ev, nil
 }
 
 func traceMessage(tr *biz.MessageTrace) *eventv1.MessageTrace {

@@ -12,21 +12,25 @@ type Result string
 
 // 指标枚举只包含设计约定的有限标签。
 const (
-	Written           Result = "written"
-	NotSubscribed     Result = "not_subscribed"
-	RateLimitedAck    Result = "rate_limited"
-	Transient         Result = "transient_error"
-	NoSession         Result = "no_session"
-	Draining          Result = "node_draining"
-	ExpiredAck        Result = "expired"
-	Rejected          Result = "rejected"
-	Unknown           Result = "unknown"
-	Superseded        Result = "superseded"
-	ScriptError       Result = "script_error"
-	ScriptRejected    Result = "script_rejected"
-	PayloadTooLarge   Result = "payload_too_large"
-	ScriptUnavailable Result = "script_unavailable"
-	SessionError      Result = "session_error"
+	Written             Result = "written"
+	NotSubscribed       Result = "not_subscribed"
+	RateLimitedAck      Result = "rate_limited"
+	Transient           Result = "transient_error"
+	NoSession           Result = "no_session"
+	Draining            Result = "node_draining"
+	ExpiredAck          Result = "expired"
+	Rejected            Result = "rejected"
+	Unknown             Result = "unknown"
+	Superseded          Result = "superseded"
+	ScriptError         Result = "script_error"
+	ScriptRejected      Result = "script_rejected"
+	PayloadTooLarge     Result = "payload_too_large"
+	ScriptUnavailable   Result = "script_unavailable"
+	SessionError        Result = "session_error"
+	RuleDenied          Result = "revoked"
+	RuleUnsafe          Result = "target_unsafe"
+	RuleLost            Result = "write_conflict"
+	RuleEpochRegression Result = "epoch_regression"
 )
 
 // Outcome 含回执细节或脚本执行错误。只有超时与无响应者可在本轮再发一次。
@@ -61,12 +65,13 @@ func (o Outcome) problem(c *Command) *errorx.Error {
 	case NoSession:
 		return ErrOffline.WithMetadata("device", "devices/"+c.DeviceID.String())
 	case ExpiredAck:
-		if c.Mode == Async && o.DedupCutoff {
-			return ErrUnknown
-		}
-		return ErrRejected.WithMetadata("detail", "expired")
+		return o.expiry(c)
 	case Rejected:
 		return ErrRejected.WithMetadata("detail", o.Detail)
+	case RuleDenied, RuleEpochRegression:
+		return ErrRuleRevoked
+	case RuleUnsafe:
+		return ErrRuleUnsafe
 	case Superseded:
 		return ErrSuperseded
 	case ScriptError, ScriptRejected:
@@ -76,6 +81,14 @@ func (o Outcome) problem(c *Command) *errorx.Error {
 	default:
 		return ErrUnavailable
 	}
+}
+
+func (o Outcome) expiry(c *Command) *errorx.Error {
+	// P2 可能带着早先未确认的标记重试。规则动作的未确认代次已经冻结，能重试的只有明确未写出。
+	if c.Rule == nil && c.Mode == Async && o.DedupCutoff {
+		return ErrUnknown
+	}
+	return ErrRejected.WithMetadata("detail", "expired")
 }
 
 func (o Outcome) failure(c *Command) *errorx.Error {
@@ -89,13 +102,17 @@ func (o Outcome) failure(c *Command) *errorx.Error {
 	return problem.WithMetadata("command", c.Name())
 }
 
-func (m *Change) retry(now time.Time) Intent {
+func (m *Change) retryAt(now time.Time) time.Time {
 	delay := [...]time.Duration{5, 10, 20, 40, 60}
 	d := delay[min(m.RetryStep, int64(len(delay)-1))]
 	m.RetryStep++
+	return now.Add(d * time.Second)
+}
+
+func (m *Change) retry(now time.Time) Intent {
 	intent := Intent{
 		TenantID: m.TenantID, Kind: TimerRetry, Key: m.ID.String(),
-		Version: m.Attempts, FireAt: now.Add(d * time.Second),
+		Version: m.Attempts, FireAt: m.retryAt(now),
 	}
 	m.Intents = append(m.Intents, intent)
 	return intent
@@ -103,31 +120,17 @@ func (m *Change) retry(now time.Time) Intent {
 
 // 先校验租约，再修改状态。WRITTEN 在终态后仍须补记。
 func (m *Change) complete(now time.Time, job dispatch, o Outcome, problem *errorx.Error, enqueue bool) (Intent, bool) {
+	if !m.settleRule(job.command, o) {
+		return Intent{}, false
+	}
 	if !m.DispatchUntil.Equal(job.command.DispatchUntil) || !m.dispatchable() {
-		if o.Result == Written {
-			// 应答、送达或超时先提交时会清除租约。随迟到的首次 WRITTEN 一起补记本轮尝试。
-			if o.Attempted && m.SentAt.IsZero() && m.Attempts == job.command.Attempts {
-				m.Attempts++
-			}
-			m.Written(now, o.noReceipt())
-		}
+		m.lateWritten(now, job, o)
 		return Intent{}, false
 	}
 	schedule := m.release(now, job, o, enqueue)
-	switch {
-	case o.Result == Written:
-		m.Written(now, o.noReceipt())
-	case problem != nil:
-		if job.trigger == RequestTrigger {
-			m.RequestFailure = problem.Reason()
-		}
-		m.finish(Failed, problem.Reason(), now)
-	case o.Result == ExpiredAck:
-		m.finish(Expired, "", now)
-	case enqueue:
-		m.State = Queued
+	m.applyOutcome(now, job.trigger, o, problem, enqueue)
+	if m.Rule != nil && job.command.Rule.State == RuleSending && len(m.Events) == 0 {
 		m.emit(now)
-	default:
 	}
 	if schedule {
 		return m.retry(now), true
@@ -145,7 +148,7 @@ func (m *Change) release(now time.Time, job dispatch, o Outcome, enqueue bool) b
 	if job.newMarker && o.Result != Unknown {
 		m.UnconfirmedAt = time.Time{}
 	}
-	schedule := m.Mode == Async && (m.State == Queued || enqueue) && o.retry()
+	schedule := !m.ruleBlocked() && m.Mode == Async && (m.State == Queued || enqueue) && o.retry()
 	if o.Attempted || schedule {
 		m.Attempts++
 	}
@@ -155,4 +158,38 @@ func (m *Change) release(now time.Time, job dispatch, o Outcome, enqueue bool) b
 	m.UpdatedAt = now
 
 	return schedule
+}
+
+func (m *Change) lateWritten(now time.Time, job dispatch, o Outcome) {
+	if o.Result == Written {
+		// 应答、送达或超时先提交时会清除租约。随迟到的首次 WRITTEN 一起补记本轮尝试。
+		if o.Attempted && m.SentAt.IsZero() && m.Attempts == job.command.Attempts {
+			m.Attempts++
+		}
+		m.Written(now, o.noReceipt())
+	}
+}
+
+func (m *Change) applyOutcome(now time.Time, trigger string, o Outcome, problem *errorx.Error, enqueue bool) {
+	switch {
+	case o.Result == Written:
+		m.Written(now, o.noReceipt())
+	case problem != nil:
+		if trigger == RequestTrigger {
+			m.RequestFailure = problem.Reason()
+		}
+		m.finish(Failed, problem.Reason(), now)
+	case o.Result == ExpiredAck:
+		m.finish(Expired, "", now)
+	case enqueue:
+		m.State = Queued
+		m.emit(now)
+	case m.Rule != nil && m.Mode == Async && m.State == Created && !m.ruleBlocked() && (o.retry() || o.waitOnline()):
+		r := m.mutableRule()
+		r.ReviewAt, r.ReviewTrigger = m.retryAt(now), SweepTrigger
+		if r.ReviewAt.After(m.Deadline) {
+			r.ReviewAt = m.Deadline
+		}
+	default:
+	}
 }

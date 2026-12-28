@@ -16,12 +16,13 @@ import (
 // Product 标识一个租户中的压测产品。
 type Product struct {
 	scenario.Key
-	TenantID      string `json:"tenant_id"`
-	ProductID     string `json:"product_id"`
-	ProductKey    string `json:"product_key"`
-	Profile       string `json:"profile"`
-	ScriptVersion int64  `json:"script_version"`
-	DebounceMS    int64  `json:"offline_debounce_ms"`
+	TenantID        string `json:"tenant_id"`
+	ProductID       string `json:"product_id"`
+	ProductKey      string `json:"product_key"`
+	Profile         string `json:"profile"`
+	ScriptVersion   int64  `json:"script_version"`
+	DebounceMS      int64  `json:"offline_debounce_ms"`
+	LateThresholdMS int64  `json:"late_threshold_ms,omitempty"`
 }
 
 // Credential 是设备登录凭据，只能写入受保护的凭据文件。
@@ -76,6 +77,9 @@ func (c *Catalog) Prepare(ctx context.Context, tag string, sc *scenario.Scenario
 	if c.Meta.Tag != "" && c.Meta.Tag != tag {
 		return errors.New("凭据标签不匹配")
 	}
+	if err := checkTenants(sc, tenants); err != nil {
+		return err
+	}
 	c.Meta.Tag = tag
 	if c.Meta.Complete {
 		return c.Check(sc, tenants)
@@ -119,7 +123,7 @@ func (c *Catalog) ensureProduct(ctx context.Context, d scenario.Demand, tenants 
 		if err != nil {
 			return nil, err
 		}
-		if x.Key != d.Key || x.Profile != d.Profile || x.TenantID != tenants[d.Tenant] {
+		if x.Key != d.Key || x.Profile != d.Profile || x.TenantID != tenants[d.Tenant] || !x.validThreshold() {
 			return nil, errors.New("新产品信息不匹配")
 		}
 		meta := c.Meta
@@ -130,7 +134,7 @@ func (c *Catalog) ensureProduct(ctx context.Context, d scenario.Demand, tenants 
 		c.Meta = meta
 		p = &c.Meta.Products[len(meta.Products)-1]
 	}
-	if p.TenantID != tenants[d.Tenant] || p.Profile != d.Profile {
+	if p.TenantID != tenants[d.Tenant] || p.Profile != d.Profile || !p.validThreshold() {
 		return nil, errors.New("产品的租户或类型不匹配")
 	}
 	return p, nil
@@ -210,12 +214,34 @@ func (c *Catalog) Check(sc *scenario.Scenario, tenants map[string]string) error 
 	if !c.Meta.Complete {
 		return errors.New("凭据未写入完成标记，请先完成 provision")
 	}
+	if err := checkTenants(sc, tenants); err != nil {
+		return err
+	}
 	for _, d := range sc.Demands() {
 		p := c.Find(d.Key)
 		if p == nil || tenants[d.Tenant] != p.TenantID || d.Profile != p.Profile ||
-			len(c.Devices[p.ProductID]) < d.Count {
+			len(c.Devices[p.ProductID]) < d.Count || !p.validThreshold() {
 			return fmt.Errorf("账号 %s 产品 %s 的信息不匹配或设备凭据不足", d.Tenant, d.Product)
 		}
+	}
+	return nil
+}
+
+func (p *Product) validThreshold() bool {
+	return p.Profile != "json2" || p.LateThresholdMS == scenario.SampleThreshold.Milliseconds()
+}
+
+func checkTenants(sc *scenario.Scenario, tenants map[string]string) error {
+	if !sc.IsSampling() {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, alias := range sc.Tenants {
+		id := tenants[alias]
+		if id == "" || seen[id] {
+			return fmt.Errorf("账号 %s 缺少独立的租户归属", alias)
+		}
+		seen[id] = true
 	}
 	return nil
 }

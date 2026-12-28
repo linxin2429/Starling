@@ -1,0 +1,20 @@
+# 外发进程只有派发租约接口和独立签发身份。默认关闭所有外部渠道。
+app:
+  env: dev
+  telemetry:
+    enabled: true
+    endpoint: otel-collector:4317
+    insecure: true
+    sample_ratio: 1
+  shutdown:
+    drain_delay: 5s
+    timeout: 30s
+service_token:
+  active: notifyegressdev1
+notify:
+  target: dns:///notify-api:9000
+  timeout: 2s
+egress:
+  policy_revision: 1
+  enabled_channels: []
+  targets: []

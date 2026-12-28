@@ -26,6 +26,7 @@ type LeasePool struct {
 	Logger        *slog.Logger
 	Config        leader.Config
 	Metrics       *leader.Metrics
+	Monitor       *Metrics
 	Bucket        jetstream.KeyValue
 	Conn          *mq.Conn
 	Publisher     *mq.Publisher
@@ -38,7 +39,7 @@ func leaseKey(shard int) string { return fmt.Sprintf("shard-%02d.scheduler", sha
 // Check 在同一秒的预算内检查本副本是否具备跨租户投递能力。分片尚未被持有也是正常状态。
 func (p *LeasePool) Check(ctx context.Context) error {
 	g, ctx := errgroup.WithContext(ctx)
-	g.Go(func() error { return p.App.Ping(ctx) })
+	g.Go(func() error { return p.checkClock(ctx) })
 	g.Go(func() error { return p.Platform.Ping(ctx) })
 	g.Go(func() error {
 		if _, err := p.Bucket.Get(ctx, leaseKey(0)); err != nil && !errors.Is(err, jetstream.ErrKeyNotFound) {
@@ -102,4 +103,19 @@ func (l *lease) Revision() uint64 { return l.revision }
 func (l *lease) Verify(ctx context.Context) error {
 	_, err := l.elector.FencingToken(ctx)
 	return err
+}
+
+// 在应用池上查询主库时刻同时完成连接探测，以请求往返中点消除网络延迟的一阶影响。
+func (p *LeasePool) checkClock(ctx context.Context) error {
+	start := p.Clock.Now()
+	var reference time.Time
+	if err := p.App.Gorm().WithContext(ctx).Raw("SELECT clock_timestamp()").Scan(&reference).Error; err != nil {
+		return db.MapError(err)
+	}
+	skew := reference.Sub(start.Add(p.Clock.Now().Sub(start) / 2)).Abs()
+	p.Monitor.cron.skew.Set(skew.Seconds())
+	if skew > biz.MaxClockSkew {
+		return biz.ErrClockSkew
+	}
+	return nil
 }

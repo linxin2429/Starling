@@ -109,6 +109,8 @@ func (w *wiring) workloads(m *biz.Maintenance, task string) []workload {
 	}
 	return []workload{
 		scan(biz.SweepDeadline, interval), scan(biz.SweepCreated, interval),
+		scan(biz.SweepResend, time.Second), scan(biz.SweepRule, time.Second),
+		scan(biz.SweepRuleCleanup, 10*time.Minute),
 		scan(biz.SweepBroadcast, time.Minute), scan(biz.SweepRequests, 10*time.Minute),
 		{"register", 200 * time.Millisecond, m.Register},
 		{"register-retry", time.Second, m.RegisterRetries},

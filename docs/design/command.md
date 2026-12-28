@@ -121,7 +121,7 @@ flowchart LR
 | D5 | 队列按指令创建时间排序，而不是按写入队列的先后 | 下发失败后放回队列的指令保持原位置；从 PG 重建得到相同顺序 |
 | D6 | 主键为 UUIDv7，`created_at` 取 mid 自带的毫秒时间 | 由 mid 直接推出分区键，按 mid 查询只访问一个分区；设备伪造的 mid 落在没有分区的时间时不访问任何分区 |
 | D7 | 同步调用的失败以错误返回，metadata 带指令资源名；异步指令只有在请求内已经写入 FAILED 时才返回错误 | 共享契约 §5.6；调用方既能用状态码判断，也能读取完整记录。异步指令提交后总会被继续推进，没有确定失败就返回错误会让调用方重复创建 |
-| D8 | `request_id` 由 command 去重，记录在独立的表中 | API-83 要求服务间重试带 `request_id`；重复下发会让设备执行两次，不能只接受不处理。P3 rule、P4 Jobs 接入时不需要改语义 |
+| D8 | `request_id` 由 command 去重，记录在独立的表中 | API-83 要求服务间重试带 `request_id`；重复下发会让设备执行两次，不能只接受不处理。P3 规则动作另加跨月约束，见第 9.7 节 |
 | D9 | 定时器登记者与终结扫描共用 `finalize.command` 租约 | 都是全局单例、负载很小，不增加新的租约键与授权 |
 | D10 | 脚本熔断的人工干预存 PG，各副本在编码前按产品读取（进程内缓存 10 秒，第 6.9 节） | 只有透传下行会读，没有跨租户轮询；重启与扩容后的副本自动生效 |
 | D11 | 数字 ID 与 mid 的映射就是指令行的 `numeric_id` 列，Valkey 只保存用于分配的计数器 | 处理应答本来就要更新指令行，多一份映射只增加丢失与重建的问题 |
@@ -351,7 +351,7 @@ sequenceDiagram
   end
 ```
 
-- 补发内容以 PG 的 QUEUED 行为准，因此队列部分丢失不影响补发；队列键只决定是否需要登记 `resend`。
+- 补发内容以 PG 的 QUEUED 行为准，因此队列部分丢失不影响补发，队列键只决定是否需要登记 `resend`。上图展示纯人工队列。含规则动作的设备交由第 9.7 节的专用任务按同一顺序分批执行。
 - 每条指令的失败不阻塞后面的指令；`no_session` 与 `node_draining` 停止本轮，并按第 6.1 节复核会话，键中的 mid 取停止时的那条指令。
 - 续批登记失败时写意图，由登记者补登记。一轮最坏耗时为 2 秒 + 编码 2 秒（含等待名额，第 13 节）+ 两次写出 4 秒 + 登记续批 1 秒 = 9 秒，小于处理超时 10 秒。
 - 100 条的满队列需要 20 轮、约 20 秒；典型的几条指令在一轮内完成。
@@ -859,7 +859,33 @@ command 没有平台级表。TDengine 与对象存储不涉及：指令流水经
 | 广播 | `audited_at` 为空（仍在处理） | `CONFLICT` |
 | 广播 | `audited_at` 不为空 | 广播记录；处理中断、结果未知的广播 `finish_time` 为空，不重发 |
 
-服务间调用（P3 rule、P4 Jobs）重试时带 `request_id`（API-83），语义与北向一致。
+服务间调用重试时带 `request_id`（API-83）。规则动作还必须核对跨月的动作键和摘要。
+
+### 9.7 P3 规则控制
+
+[内部契约](../../api/proto/iot/command/v1/internal_service.proto)的 `IssueRuleCommand` 和 `GetRuleCommand` 仅接受 rule 的独立 SERVICE 身份。北向调用仍使用原有 USER 或 APP 主体。规则指令以 `system:rule` 创建，冻结直接授权用户、权限集合、三项代次和审核清单摘要。跨服务时限与授权依据见 [P3 接入设计](p3-integration.md)第 6 节。
+
+`command_rule_action` 不分区，分别对租户内的动作、请求和指令标识建唯一索引。首次接管与指令、24 小时请求键、截止意图、状态 outbox 及审计在同一事务提交。原请求内容由 `pkg/rulecommand.Digest` 规范化。双键或摘要不符返回冲突。处理中先按动作查询，已结束时返回原快照。执行与规则核销查询按指令、映射顺序核对设备和分区时间，拒绝缺少映射的规则指令。北向单条查询与列表只读指令历史，按相同的保留期和设备可见性授权。映射清理不提前隐藏仍在保留期内的指令，也不暴露其规则或载荷。租约失效本身不能证明投递结果。
+
+```mermaid
+stateDiagram-v2
+    [*] --> READY
+    READY --> SENDING: 锁定租约和旧代次，提交写出证据
+    SENDING --> READY: 同代次确认未写出
+    SENDING --> WRITTEN: 连接写出或设备回证
+    SENDING --> UNKNOWN: 超时、失联或进程中断
+    UNKNOWN --> WRITTEN: 核实迟到证据
+```
+
+- 规则命令要求租户同时列入 `rollout.internal` 与 `rollout.external`。两份清单默认均为空，外发名单须为内部名单的子集。每次按部署配置编译，在新命令受理、离线领取、领取许可、标记写出和实际网络写出前核对。P2 人工命令与广播继续走原权限链。
+- 离线首次入队前和每次写出前都反向核对已提交的规则意图，再由 IAM 强读三代次、控制权限和 ALL 范围，最后强读设备与产品。许可从开始复核起不超过 1 秒，按来源许可、指令截止和租约中的最早时刻收紧。在提交 `SENDING` 后和写出前检查撤权广播及截止时间，等待不会续期。
+- 不能确认许可时，保留原动作映射和 `CREATED` 状态，在原截止内按 5、10、20、40、60 秒退避复核，不占队列容量。每次新增成员和淘汰旧指令前再次检查短期许可、撤权广播与截止时间。离线入队得到的许可不复用于上线补发。
+- 重试只持久化复核时间。上线提示检查设备队列，发现规则动作时将同设备整轮补发登记到 `command_resend_cursor`。该表按租户和设备唯一，记录会话代次、下一条 mid、独占令牌和下次领取时间。持有 `finalize.command` 租约的专用任务每秒扫描到期定位键，回到单租户事务领取后再查会话、复核和写出。首次发现授权已失效且可证明未写出时以 `COMMAND_RULE_AUTHORIZATION_REVOKED` 失败。遗留 `SENDING` 在租约到期时转为 `UNKNOWN`。未知命令不再投递，保留 `delivery_unconfirmed` 到获取可靠回执。
+- 补发任务按指令 mid 排序，混排的人工命令和规则动作逐条领取并结算。单条明确失败继续处理后续指令。每批至多 5 条，处理满 2 秒后停止取下一条，结算后至少间隔 1 秒才可领取下一批。重复提示合并，待处理指令的重试提示退让。跨会话仍保留这段冷却时间，领取者崩溃时等到超时和冷却结束再用新令牌接管，旧令牌不能推进游标。末批冷却结束后清理进度。
+- `rule_command_targets` 默认空，拒绝所有未审核操作。审核项绑定租户、产品、模型和脚本版本、操作与精确标识。配置持久去重时，`retry_horizon` 至少覆盖平台从首次尝试起算的 10 分钟，且须覆盖额外的协议和网络重投。`dedup_retention` 不得短于该期限。危险自定义报文须在 JSON 顶层携带原 `action_id`。透传脚本的输出须能核对原 Alink 的消息 ID、方法和参数，编号可采用等值十进制数字。无法提取这些证据的私有二进制格式不能通过规则发布后的写出检查。后续重编码还须逐字节匹配首次报文摘要。
+- 所有指令在首次终结时固定 `terminal_revision` 与 `finish_time`。迟到证据增加修订，保留原终态。升级前无法证明的历史值保留 NULL。规则状态事件携带动作标识、原因果链及显式投递证据。`IssueRuleCommand` 与 `GetRuleCommand` 同步给出尝试次数、首次写出时间、送达时间、非零设备应答码是否存在及创建时间。旧响应缺少 `create_time` 时保留待核实状态，不以布尔默认值推断确定未写出。按 `iot_command_rule_dispatch_total{trigger,result}` 监控冲突、代次回退和未知写出。
+- `command_platform` 对动作表只读候选定位、时间和过滤状态列，对补发游标仅可读取 `tenant_id`、`id`、`next_at`。复核、清理计入持续租约的起止审计。清理每 10 分钟扫描已终结的到期映射，切回应用账号逐租户复查。默认 `rule_action.retention=720h`，不得短于 30 天或长于指令分区保留期。
+- 升级先执行前滚迁移。已应用动作映射及授权的版本可直接前滚至 `20261227145600` 终态修订约束校验、`20261227145700` 补发游标和 `20261227145800` 列授权。待所有实例均可识别规则动作与补发游标后再启用授权清单。回退时先停新动作并核对所有副本配置，保留可复核规则和补记证据的版本。已受理动作仍可按原键查询、核销和核对重投。尚未写出的离线命令保留原待办与期限，暂停期间每 10 秒或到期时复查，可取消或自然过期。恢复后须重新核对原授权才允许写出，已写出或结果未知的命令只补证。
 
 ## 10. 事件
 
@@ -897,13 +923,14 @@ command 没有平台级表。TDengine 与对象存储不涉及：指令流水经
 
 - 消息无法解码、`ce-tenant` 与消息体不一致、`TimerFired.owner` 不是 `command`，返回永久错误进 DLQ；不认识的定时器种类按 MQ-51 计数后 ack。
 - 在途核算（MQ-53）：每副本每分区 64 + 8 = 72 条，4 副本 288 条，小于 `command-reply`、`command-delivery`、`command-timer` 的 500 与 `command-status` 的 1000。
-- core 订阅：`dom.product.product.changed`、`dom.iam.permission.changed`（每副本），`iot.rpc.reply.{mid}`（每次同步调用，待处理上限 1 条）。
+- core 订阅：`dom.product.product.changed`、`dom.iam.permission.changed`、`dom.iam.token.revoked`、`dom.iam.tenant.disabled`（每副本），`iot.rpc.reply.{mid}`（每次同步调用，待处理上限 1 条）。
 
 ### 10.3 审计
 
 | 实体 | 动作 | 内容 | 时机 |
 |---|---|---|---|
 | `command` | `created`、`canceled` | `CommandAuditSummary` | 与业务变更同一事务 |
+| `command` | `settled`、`unconfirmed`、`confirmed` | 规则来源、授权人、原代次、写出代次、状态和失败原因 | 规则命令的终结、首次发现投递不明或迟到回证事务 |
 | `broadcast` | `created` | `BroadcastAuditSummary` | 汇总事务；中断时由收尾循环补写 |
 | `script_circuit` | `opened`、`reset` | `CommandScriptCircuitAuditSummary` | 与变更同一事务 |
 | `platform_task` | `started`、`finished` | `PlatformTaskAuditSummary` | 第 8.4 节 |
@@ -1271,7 +1298,7 @@ C3、C4、C5、C7 可以并行；C6 依赖 C3 的下发流程与 C5 的意图仓
 | 编号 | 事项 | 接口与约束 | 承接 |
 |---|---|---|---|
 | C-N-1 | 通用 Jobs 引擎 | 新增 `job`、`job_execution` 表与 `JobService`；每台设备的执行复用 C3 的创建与下发用例，以「Job ID + 设备 ID」派生 `request_id`；`command` 表届时以可空列记录来源；目标解析用 `ResolveDeviceTargets` 分页与发起者的范围快照 | P4 |
-| C-N-2 | 规则动作下发 | 新增内部接口，只接受 rule 的服务身份，租户由请求给出，`created_by` 为 `system:rule`；必须带 `request_id` | P3 |
+| C-N-2 | 规则动作下发 | 第 9.7 节和 [0249](../0249-p3-actions.md) | P3 已接入 |
 | C-N-3 | 网关子设备 | 会话条目 `gw` 非空时填写 `DownlinkMessage.gateway_id`；补发触发与归属校验不变 | P4 |
 | C-N-4 | HTTP 长轮询 `PullPendingDownlinks` 与 LwM2M 唤醒 | 拉取按创建顺序占用并置 SENT；LwM2M 的 `resend.delay` 为 0，按协议判断 | P6 |
 | C-N-5 | 设备删除后清理排队指令（device D-N-5） | 参与删除流程，核实设备已删除后把 QUEUED 指令置 FAILED。P2 期间这些指令因没有会话而保持排队，到有效期过期 | P4 |

@@ -131,7 +131,8 @@ func TestDeviceGroupServiceFlow(t *testing.T) {
 	assert.Equal(t, devicev1.DeviceGroup_TYPE_STATIC, static.GetType())
 	dynamic := e.createGroup(t, ctx, "上海设备", `tags.region="sh"`)
 	assert.Equal(t, `tags.region = "sh"`, dynamic.GetFilter(), "保存并输出规范形式")
-	steps.expect(t, "create", "audit.device.device_group.created", "audit.device.device_group.created")
+	steps.expect(t, "create", "audit.device.device_group.created", "audit.device.device_group.created",
+		"dom.device.group.members_changed", "dom.device.group.members_changed")
 	_, err := e.groups.CreateDeviceGroup(ctx, &devicev1.CreateDeviceGroupRequest{DeviceGroup: &devicev1.DeviceGroup{
 		DisplayName: "楼层一", Type: devicev1.DeviceGroup_TYPE_STATIC,
 	}})
@@ -173,7 +174,8 @@ func TestDeviceGroupServiceFlow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, noop.GetRemovedCount())
 	steps.expect(t, "成员增删（无变化的调用没有审计）", "audit.device.device_group.devices_added",
-		"audit.device.device_group.devices_added", "audit.device.device_group.devices_removed")
+		"audit.device.device_group.devices_added", "audit.device.device_group.devices_removed",
+		"dom.device.group.members_changed", "dom.device.group.members_changed", "dom.device.group.members_changed")
 	_, err = e.groups.AddDeviceGroupDevices(ctx, &devicev1.AddDeviceGroupDevicesRequest{
 		Name: dynamic.GetName(), Devices: []string{devs[0].GetName()},
 	})
@@ -231,7 +233,8 @@ func TestDeviceGroupServiceFlow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, `tags.region = "bj"`, changed.GetFilter())
 	steps.expect(t, "update（冲突、重名与无变化没有审计）", "audit.device.device_group.updated",
-		"audit.device.device_group.updated")
+		"audit.device.device_group.updated",
+		"dom.device.group.members_changed")
 	names, err = e.listNames(t, ctx, groupFilter(dynamic.GetName()))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"dev-0002"}, names, "修改条件即时生效")
@@ -249,7 +252,8 @@ func TestDeviceGroupServiceFlow(t *testing.T) {
 		Name: static.GetName(), Etag: renamed.GetEtag(),
 	})
 	require.NoError(t, err)
-	steps.expect(t, "delete", "audit.device.device_group.deleted")
+	steps.expect(t, "delete", "audit.device.device_group.deleted",
+		"dom.device.group.members_changed")
 	st = e.groupState(t, static.GetName())
 	assert.True(t, st.Deleted)
 	assert.Empty(t, st.Members)
@@ -264,7 +268,7 @@ func TestDeviceGroupServiceFlow(t *testing.T) {
 	assert.Equal(t, 1, groupCount)
 	assert.Empty(t, slices.DeleteFunc(e.outbox(t, tenant), func(s string) bool {
 		return !strings.HasPrefix(s, "dom.device.device_group")
-	}), "P1 不发布分组的领域事件")
+	}), "分组提示只使用 dom.device.group.members_changed")
 }
 
 // TestDeviceGroupQuota 核对分组数与静态分组成员数的配额（D16）：超出时返回 QUOTA_EXCEEDED（metadata quota），同一事务的

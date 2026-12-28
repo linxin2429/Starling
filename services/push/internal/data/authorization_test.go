@@ -17,11 +17,13 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/alarm/v1" // 核对告警与告警导出权限。
 	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/data/v1" // 核对共享契约中的权限声明。
 	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/rule/v1" // 核对规则发布与更正任务权限。
 	"github.com/linxin2429/Starling/pkg/authn"
 	"github.com/linxin2429/Starling/pkg/authz"
 	"github.com/linxin2429/Starling/pkg/clock"
@@ -54,9 +56,14 @@ func TestPermissionContracts(t *testing.T) {
 		}
 		return true
 	})
+	var extra []string
 	for _, code := range biz.PermissionCodes() {
-		require.True(t, found[code], code)
+		if !found[code] {
+			extra = append(extra, code)
+		}
 	}
+	// 平台告警查询与设备告警共用读 RPC。额外安全权限由业务层按对象检查。
+	require.Equal(t, []string{"alarm:security:read"}, extra)
 }
 
 type unavailableKeys struct{}

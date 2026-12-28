@@ -50,8 +50,8 @@ func TestOutboxRequeue(t *testing.T) {
 	t.Run("账号权限漂移", e.permissions)
 	t.Run("服务端异常与输出失败", e.failures)
 	t.Run("修复 stream 后原 ID 发布", e.relay)
-	for _, service := range []string{"command", "scheduler", "data"} {
-		t.Run("P2/"+service, func(t *testing.T) {
+	for _, service := range []string{"command", "scheduler", "data", "rule", "alarm", "notify"} {
+		t.Run("服务/"+service, func(t *testing.T) {
 			newRequeueTest(t, pg, service).scope(t)
 		})
 	}
@@ -62,7 +62,12 @@ func newRequeueTest(t *testing.T, pg *testutil.Postgres, service string) *requeu
 	ctx := t.Context()
 	h, secrets := newPGHarness(t, pg)
 	// 只在初始化时使用管理连接。待测服务均无 importer 角色。
-	newHarness(t, h.env[:len(h.env)-1]...).mustRun("pg", "init", "--service", service)
+	if service == "data" {
+		h, secrets = additionalPGRole(t, pg, "writer", "")
+	} else {
+		h.env = h.env[:len(h.env)-1]
+	}
+	h.mustRun("pg", "init", "--service", service)
 	mig := connectPG(ctx, t, pg, "iot_"+service, service+"_migrator", secrets["migrator"])
 	_, err := mig.Exec(ctx, outbox.SchemaUp)
 	require.NoError(t, err)

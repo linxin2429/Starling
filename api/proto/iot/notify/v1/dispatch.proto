@@ -1,0 +1,413 @@
+syntax = "proto3";
+
+package iot.notify.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/notify/v1/types.proto";
+
+// GetDispatchOfferRequest 仅从服务端已选候选中取一项，不接收租户或目标筛选。
+// (-- api-linter: core::0131::request-name-required=disabled
+//     aip.dev/not-precedent: 内部领取工作，按操作凭证查询而非按公开资源名获取。 --)
+message GetDispatchOfferRequest {}
+
+// GetDispatchOfferResponse 是短时有效的无密提示。空结果表示暂时没有工作。
+message GetDispatchOfferResponse {
+  // 任务所属租户。
+  string tenant_id = 1;
+  // 工作项 ID。
+  string job_id = 2;
+  // 领取代次。
+  int64 generation = 3;
+  // 提示截止时刻。
+  google.protobuf.Timestamp offer_expire_time = 4;
+  // 用于选择专用执行槽，不构成许可。
+  DispatchOperation operation = 5;
+  // 渠道类型，用于隔离发送并发。
+  ChannelType channel_type = 6;
+  // 租户内的目的标识，仅用于并发限制，不包含地址或凭据。
+  bytes target_key = 7 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+}
+
+// ArmDispatchRequest 把一次机会绑定至单个执行槽，使用提示原始四元组。
+message ArmDispatchRequest {
+  // 提示中的租户。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 提示中的工作项。
+  string job_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 提示中的代次。
+  int64 generation = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 提示中的截止时刻。
+  google.protobuf.Timestamp offer_expire_time = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 当前执行槽随机生成的 256 位持有证明的 SHA-256。
+  bytes proof_hash = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 同一执行槽重试保持不变的请求 ID。缺省时仍按代次和证明摘要去重。
+  string request_id = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ArmDispatchResponse 仅给出一次尝试的标识和启动截止，不包含凭据。
+message ArmDispatchResponse {
+  // 尝试 ID。
+  string attempt_id = 1;
+  // 必须在此前开始拨号和写出，两者均须独立核对。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 保留已约定的内部许可边界 start_before，与发送后的 start_time 分开。 --)
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 内部协议使用 before 明示不含截止点。 --)
+  google.protobuf.Timestamp start_before = 2;
+}
+
+// GetDispatchMaterialRequest 只能由持有原始随机证明的执行槽使用。
+// (-- api-linter: core::0131::request-name-required=disabled
+//     aip.dev/not-precedent: 内部领取工作，按操作凭证查询而非按公开资源名获取。 --)
+// (-- api-linter: core::0131::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 内部领取工作，按操作凭证查询而非按公开资源名获取。 --)
+// (-- api-linter: core::0131::request-required-fields=disabled
+//     aip.dev/not-precedent: 内部领取工作，按操作凭证查询而非按公开资源名获取。 --)
+message GetDispatchMaterialRequest {
+  // 尝试所属租户。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 获准尝试的 ID。
+  string attempt_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 256 位随机持有证明，不持久化。
+  bytes proof = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+}
+
+// GetDispatchMaterialResponse 是单个已授权尝试需要的最少材料，禁止缓存、审计原文或跨操作复用。
+message GetDispatchMaterialResponse {
+  // 固定操作类别。
+  DispatchOperation operation = 1;
+  // 固定渠道类型。
+  ChannelType channel_type = 2;
+  // 对应操作的敏感材料，按 notify 设计的派发编码约定使用严格 JSON。查证不含正文，探测不含业务凭据。
+  bytes material = 3 [
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).bytes = {
+      min_len: 1
+      max_len: 65536
+    }
+  ];
+}
+
+// ReportDispatchRequest 绑定持有证明和同一尝试的固定结果，重试不会重新发起外部操作。
+message ReportDispatchRequest {
+  // 集群内显式租户。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 同次尝试 ID。
+  string attempt_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原始执行槽证明。
+  bytes proof = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 同一报告重试时固定。缺省时仍按尝试和报告摘要去重。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 不可变更的操作。
+  DispatchOperation operation = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 协议结果，不能用默认值表示成功。
+  DispatchResult result = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 首次写出业务数据的时间。确定未写出时不提供。
+  google.protobuf.Timestamp start_time = 7 [(google.api.field_behavior) = OPTIONAL];
+  // 执行槽取得结果的时间，重试报告不得更新。
+  google.protobuf.Timestamp observed_time = 8 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 受限证据，按派发约定仅含结果分类、精确流水和复核所需签收材料。不携带供应商原始响应。
+  bytes evidence = 9 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes = {
+      min_len: 1
+      max_len: 32768
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+}
+
+// ReportDispatchResponse 是已登记的结论。已确认回证不能被迟到的低阶段观测覆盖。
+message ReportDispatchResponse {
+  // 复核后的结果。
+  DispatchResult result = 1;
+  // 是否与已有证据冲突。冲突时保留原证据并停止自动推进。
+  bool disputed = 2;
+}
+
+// DispatchEndpoint 是渠道的只写候选配置。所选协议必须与渠道类型一致。查询和审计不返回本消息。
+message DispatchEndpoint {
+  // 仅允许一种固定协议，不支持调用者自定义头、代理、协议参数或备用地址。
+  oneof protocol {
+    option (buf.validate.oneof).required = true;
+    // 固定中继的 465 端口及隐式 TLS。
+    SmtpEndpoint smtp = 1 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+    // 阿里云短信或语音的固定域名。
+    AliyunEndpoint aliyun = 2 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+    // 腾讯云短信 2021-01-11 版协议。
+    TencentEndpoint tencent = 3 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+    // 钉钉、飞书或企业微信的固定机器人协议。
+    RobotEndpoint robot = 4 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+    // HTTPS 443，签收模式同时要求独立响应密钥与同源查证端点。
+    WebhookEndpoint webhook = 5 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  }
+}
+
+// SmtpEndpoint 使用固定中继的 465 端口及隐式 TLS。
+message SmtpEndpoint {
+  // 已核准的中继域名。
+  string host = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.hostname = true,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 发件邮箱，禁止显示名和邮件头。
+  string sender = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.email = true,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // SASL PLAIN 用户。
+  string username = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 320
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 登录凭据。
+  string password = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 1024
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+}
+
+// AliyunEndpoint 使用阿里云短信或语音的固定域名。
+message AliyunEndpoint {
+  // 已核验的提供商主体标识。
+  string account_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 专属访问标识。
+  string access_key_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 签名密钥。
+  string access_key_secret = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 短信签名，语音不填。
+  string sign_name = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {max_bytes: 128},
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 语音的指定外显号码，使用公共号码时省略，短信不填。
+  string caller = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {max_bytes: 32},
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+}
+
+// TencentEndpoint 使用腾讯云短信 2021-01-11 版协议。
+message TencentEndpoint {
+  // 固定短信应用。
+  string sdk_app_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[0-9]{1,32}$",
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // API 凭据标识。
+  string secret_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // API 签名密钥。
+  string secret_key = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 应用所属地域。
+  string region = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z-]{2,32}$",
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 已审核的短信签名。
+  string sign_name = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+}
+
+// RobotEndpoint 使用钉钉、飞书或企业微信的固定机器人协议。
+message RobotEndpoint {
+  // 绑定的机器人令牌。
+  string token = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{1,512}$",
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 钉钉和飞书需使用独立密钥加签，企业微信不填。
+  string signing_key = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {max_bytes: 512},
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+}
+
+// WebhookEndpoint 使用HTTPS 443，签收模式同时要求独立响应密钥与同源查证端点。
+message WebhookEndpoint {
+  // 固定投递地址。
+  string url = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 2048
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 请求签名密钥，至少 32 字节。
+  bytes signing_key = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes = {
+      min_len: 32
+      max_len: 256
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 仅签收模式所需的固定查证地址。
+  string query_url = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {max_bytes: 2048},
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 仅限 notify-api 的签收验签密钥，禁止交给出口。
+  bytes receipt_key = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).bytes = {max_len: 256},
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+}
+
+// DispatchOperation 是由后台工作项确定的单次操作。出口不能选择或更换操作。
+enum DispatchOperation {
+  // 未指定，拒绝。
+  DISPATCH_OPERATION_UNSPECIFIED = 0;
+  // 一次真实投递，包含经批准的固定测试消息和验证码。
+  DISPATCH_OPERATION_SEND = 1;
+  // 连接测试，仅建连和握手。
+  DISPATCH_OPERATION_PROBE = 2;
+  // 按已发尝试的账号及流水查证，不得投递正文。
+  DISPATCH_OPERATION_QUERY = 3;
+}
+
+// DispatchResult 是出口的协议观测。最终结论以 API 复核为准。
+enum DispatchResult {
+  // 未指定，拒绝。
+  DISPATCH_RESULT_UNSPECIFIED = 0;
+  // 确定尚未写出业务请求。
+  DISPATCH_RESULT_NOT_SENT = 1;
+  // 对方明确拒绝受理。
+  DISPATCH_RESULT_REJECTED = 2;
+  // 对方协议确认受理，不能推断送达。
+  DISPATCH_RESULT_ACCEPTED = 3;
+  // 查询得到肯定证据。Webhook 必须另由 API 核签。
+  DISPATCH_RESULT_DELIVERED = 4;
+  // 查询得到终局的失败回证。
+  DISPATCH_RESULT_FAILED = 5;
+  // 尚未得到明确回证。
+  DISPATCH_RESULT_PENDING = 6;
+  // 已发失联或结果不明，不能据此重发。
+  DISPATCH_RESULT_UNKNOWN = 7;
+  // 连接与握手通过，不代表对方收到业务消息。
+  DISPATCH_RESULT_CONNECTED = 8;
+}

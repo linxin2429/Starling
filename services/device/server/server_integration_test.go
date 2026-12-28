@@ -30,6 +30,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
@@ -292,6 +293,8 @@ type testEnv struct {
 	connector *testutil.Signer
 	command   *testutil.Signer
 	push      *testutil.Signer
+	rule      *testutil.Signer
+	alarm     *testutil.Signer
 	rogue     *testutil.Signer // kid 已登记、但不在 internal.callers 中
 	conn      *grpc.ClientConn
 	cancel    context.CancelFunc
@@ -351,9 +354,12 @@ func startServer(t *testing.T, mutate ...func(c *conf.Config)) *testEnv {
 		connector: testutil.NewSigner(t, "connector", []string{"service"}, "iot-internal"),
 		command:   testutil.NewSigner(t, "command", []string{"service"}, "iot-internal"),
 		push:      testutil.NewSigner(t, "push", []string{"service"}, "iot-internal"),
+		rule:      testutil.NewSigner(t, "rule", []string{"service"}, "iot-internal"),
+		alarm:     testutil.NewSigner(t, "alarm", []string{"service"}, "iot-internal"),
 		rogue:     testutil.NewSigner(t, "rogue", []string{"service"}, "iot-internal"),
 	}
-	cfg, pub := testConfig(t, d.Database, e.apigw, e.productSv, e.pki, e.data, e.connector, e.command, e.push, e.rogue)
+	cfg, pub := testConfig(t, d.Database, e.apigw, e.productSv, e.pki, e.data, e.connector, e.command, e.push,
+		e.rule, e.alarm, e.rogue)
 	var iamAddr, productAddr string
 	e.iam, iamAddr, e.product, productAddr = startFakes(t, pub)
 	cfg.IAM.Target, cfg.Product.Target = iamAddr, productAddr
@@ -460,6 +466,10 @@ func implemented(method string) bool {
 		devicev1.InternalService_ResolveDeviceAuthContext_FullMethodName,
 		devicev1.InternalService_ResolveDeviceTargets_FullMethodName,
 		devicev1.InternalService_ResolveDeviceIdentity_FullMethodName,
+		devicev1.InternalService_BatchGetRuleScope_FullMethodName,
+		devicev1.InternalService_ListRuleScope_FullMethodName,
+		devicev1.InternalService_ListRuleScopeChanges_FullMethodName,
+		devicev1.InternalService_ReportSecurityWindow_FullMethodName,
 	}, method)
 }
 
@@ -494,6 +504,7 @@ func assertPassed(t *testing.T, method string, code errorx.Code, msg string) {
 
 // validRequests 返回五个服务全部方法的合法请求（通过 protovalidate，用于确认鉴权放行后到达桩或真实实现）。
 func validRequests() map[string]proto.Message {
+	end := clock.Real().Now().UTC().Truncate(time.Minute)
 	id := idgen.New().String()
 	device := "devices/" + id
 	group := "deviceGroups/" + id
@@ -569,6 +580,17 @@ func validRequests() map[string]proto.Message {
 		},
 		devicev1.DeviceExportTaskService_GenerateDeviceExportTaskDownloadUrl_FullMethodName: &devicev1.
 			GenerateDeviceExportTaskDownloadUrlRequest{Name: exportTask},
+		devicev1.InternalService_ListRuleScope_FullMethodName: &devicev1.ListRuleScopeRequest{
+			TenantId: id, Section: devicev1.RuleScopeSection_RULE_SCOPE_SECTION_DEVICE,
+		},
+		devicev1.InternalService_ListRuleScopeChanges_FullMethodName: &devicev1.ListRuleScopeChangesRequest{TenantId: id},
+		devicev1.InternalService_BatchGetRuleScope_FullMethodName: &devicev1.BatchGetRuleScopeRequest{
+			TenantId: id, DeviceIds: []string{id},
+		},
+		devicev1.InternalService_ReportSecurityWindow_FullMethodName: &devicev1.ReportSecurityWindowRequest{
+			TenantId: id, BootId: id, RequestId: uuid.NewString(), WindowStart: timestamppb.New(end.Add(-time.Minute)),
+			WindowEnd: timestamppb.New(end),
+		},
 		devicev1.InternalService_CountProductDevices_FullMethodName: &devicev1.CountProductDevicesRequest{
 			TenantId: id, ProductId: id,
 		},
@@ -617,8 +639,12 @@ func (e *testEnv) internalCaller(method string) *testutil.Signer {
 	switch method {
 	case devicev1.InternalService_CountProductDevices_FullMethodName:
 		return e.productSv
-	case devicev1.InternalService_ResolveDeviceAuthContext_FullMethodName:
+	case devicev1.InternalService_ResolveDeviceAuthContext_FullMethodName,
+		devicev1.InternalService_ReportSecurityWindow_FullMethodName:
 		return e.connector
+	case devicev1.InternalService_ListRuleScope_FullMethodName,
+		devicev1.InternalService_ListRuleScopeChanges_FullMethodName, devicev1.InternalService_BatchGetRuleScope_FullMethodName:
+		return e.rule
 	case devicev1.InternalService_ResolveDeviceIdentity_FullMethodName:
 		return e.pki
 	default:
@@ -638,7 +664,7 @@ func TestServeAllRPCsAuthorized(t *testing.T) {
 	e := startServer(t)
 	reqs := validRequests()
 	methods := allMethods()
-	require.Len(t, methods, 34, "DeviceService 12、DeviceGroupService 7、导入 6、导出 5、内部 4")
+	require.Len(t, methods, 38, "DeviceService 12、DeviceGroupService 7、导入 6、导出 5、内部 8")
 	require.Len(t, reqs, len(methods), "每个方法都有合法请求")
 	tenant := biz.PlatformTenantID.String()
 

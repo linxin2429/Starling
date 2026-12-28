@@ -1,0 +1,125 @@
+syntax = "proto3";
+
+package iot.event.v1;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+
+// SecuritySample 是 dom.{iam|device|pki}.security.sampled 的窗口证据。
+// DomainEvent 的 aggregate_type=security、aggregate_id=subject_id、aggregate_version=0，actor 为来源服务。
+// 按来源、租户、类型、范围、对象及窗口区分事实，不用单独的租户版本覆盖其他类型。
+message SecuritySample {
+  option (buf.validate.message).cel = {
+    id: "security_sample.window"
+    message: "样本窗口左闭右开，完整样本必须有观测值或解除证据"
+    expression: "this.window_start < this.window_end && (!this.complete || has(this.value) || this.resolved)"
+  };
+  option (buf.validate.message).cel = {
+    id: "security_sample.origin"
+    message: "安全样本的类型、对象、上限及解除证据必须匹配"
+    expression: "((this.kind == 1 && this.scope in [1,2]) || (this.kind == 2 && this.scope == 2) || (this.kind == 3 && this.scope == 3) || (this.kind == 4 && this.scope == 4)) && (has(this.limit) == (this.kind == 4)) && (!this.resolved || this.kind == 3) && (this.kind == 3 || this.value >= 0)"
+  };
+  // Kind 是影响告警的安全观测类型。
+  enum Kind {
+    // 未指定，不合法。
+    KIND_UNSPECIFIED = 0;
+    // 已知租户的登录或设备认证失败。
+    KIND_AUTH_FAILURE = 1;
+    // MQTT 短连接异常断开。
+    KIND_CONNECTION_FLAP = 2;
+    // 租户设备叶证书临期或过期。
+    KIND_CERT_EXPIRING = 3;
+    // 设备数量逼近生效配额。
+    KIND_QUOTA_NEAR_LIMIT = 4;
+  }
+  // Scope 是生成样本的受控数据范围，来源与种类须交叉核验。
+  enum Scope {
+    // 未指定，不合法。
+    SCOPE_UNSPECIFIED = 0;
+    // iam 的登录认证。
+    SCOPE_IAM = 1;
+    // device 汇总的 MQTT 窗口。
+    SCOPE_MQTT = 2;
+    // pki 的租户叶证书。
+    SCOPE_LEAF = 3;
+    // device 的设备配额。
+    SCOPE_DEVICE_COUNT = 4;
+  }
+  // 样本种类。
+  Kind kind = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 样本所属范围。
+  Scope scope = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // LEAF 为证书 ID，其他为真实租户 ID。
+  string subject_id = 3 [(buf.validate.field).string.uuid = true];
+  // UTC 窗口起点。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 安全样本只用于内部领域事件，固定共享契约的窗口端点名称。 --)
+  google.protobuf.Timestamp window_start = 4 [(buf.validate.field).required = true];
+  // UTC 窗口终点，用于排序。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 安全样本只用于内部领域事件，固定共享契约的窗口端点名称。 --)
+  google.protobuf.Timestamp window_end = 5 [(buf.validate.field).required = true];
+  // 次数、设备数或证书剩余秒数，缺席不能解释为 0。
+  optional int64 value = 6;
+  // 仅配额样本必填，使用有效正上限。
+  optional int64 limit = 7 [(buf.validate.field).int64.gt = 0];
+  // 采样已覆盖整个窗口且来源连续。
+  bool complete = 8;
+  // pki 已确认证书被吊销或替换，沿用原证书 ID。
+  bool resolved = 9;
+}
+
+// AlarmUpdate 是 rt.{tenant}.alarm 上的告警变化提示，ce-type 为 iot.alarm.instance.updated.v1。
+// 仅供受权客户端按修订补读，禁止附加处置内容或收件人信息。
+message AlarmUpdate {
+  option (buf.validate.message).cel = {
+    id: "alarm_update.object"
+    message: "平台对象不得带设备，其他对象必须带设备"
+    expression: "this.platform == (this.device_id == '')"
+  };
+  // Change 是告警显示变化类型。
+  enum Change {
+    // 未指定，不合法。
+    CHANGE_UNSPECIFIED = 0;
+    // 新告警。
+    CHANGE_RAISED = 1;
+    // 已确认。
+    CHANGE_ACKNOWLEDGED = 2;
+    // 处理中。
+    CHANGE_HANDLING = 3;
+    // 已解除。
+    CHANGE_CLEARED = 4;
+    // 已关闭。
+    CHANGE_CLOSED = 5;
+    // 复发。
+    CHANGE_RESUMED = 6;
+    // 命中计数变化，不触发新的联动。
+    CHANGE_COUNT = 7;
+  }
+  // 告警所属租户，不回显给客户端。
+  string tenant_id = 1 [(buf.validate.field).string.uuid = true];
+  // 告警实例 ID。
+  string alarm_id = 2 [(buf.validate.field).string.uuid = true];
+  // 显示修订，包含 COUNT 变化。
+  int64 revision = 3 [(buf.validate.field).int64.gt = 0];
+  // 设备对象的设备 ID。
+  string device_id = 4 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 标记额外要求 ALL 和安全权限的平台对象。
+  bool platform = 5;
+  // 告警变化类型。
+  Change change = 6 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 实例显示变化时刻。
+  google.protobuf.Timestamp update_time = 7 [(buf.validate.field).required = true];
+}

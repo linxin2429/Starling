@@ -1,0 +1,10 @@
+# 每个独立的 Prometheus 规则域与 Grafana 组织只安装一次。
+# 生产环境按 ruleSelector 添加标签，例如 release 与 Prometheus Operator 配置一致。
+rules:
+  enabled: true
+  labels: {}
+# Grafana 的 sidecar 按此标签发现 ConfigMap。数据源 UID 沿用本仓库约定。
+dashboards:
+  enabled: true
+  labels:
+    grafana_dashboard: "1"

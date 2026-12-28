@@ -1,0 +1,447 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Notify API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "PreferenceService",
+      "description": "PreferenceService 只处理当前用户本人资源，拒绝代管、服务或应用身份。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/notificationPreferences/{notificationPreference}": {
+      "patch": {
+        "summary": "UpdateMyPreference 修改本人订阅与免打扰。 API-121 本人自助，仅限直接登录的租户用户，不授予跨用户操作。",
+        "operationId": "PreferenceService_UpdateMyPreference",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.MyPreference"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationPreference",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "myPreference",
+            "description": "本人偏好及 etag。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "disabled": {
+                  "type": "boolean",
+                  "title": "关闭全部业务通知。"
+                },
+                "locale": {
+                  "type": "string",
+                  "title": "首选语言。"
+                },
+                "timeZone": {
+                  "type": "string",
+                  "title": "IANA 时区。"
+                },
+                "quietHours": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "$ref": "#/definitions/iot.notify.v1.TimeWindow"
+                  },
+                  "title": "每周免打扰时段。"
+                },
+                "subscriptions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "$ref": "#/definitions/iot.notify.v1.Subscription"
+                  },
+                  "title": "按分类和渠道的个人开关。"
+                },
+                "emailVerified": {
+                  "type": "boolean",
+                  "title": "本人当前邮箱已有持有证明。",
+                  "readOnly": true
+                },
+                "phoneVerified": {
+                  "type": "boolean",
+                  "title": "本人当前手机已有持有证明。",
+                  "readOnly": true
+                },
+                "revision": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "单调递增的修订。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时刻。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后更新时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+                }
+              },
+              "title": "本人偏好及 etag。"
+            }
+          },
+          {
+            "name": "updateMask",
+            "description": "要更新的字段。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "PreferenceService"
+        ]
+      }
+    },
+    "/api/v1/notificationPreferences/{notificationPreference}:requestVerification": {
+      "post": {
+        "summary": "RequestMyAddressVerification 按当前用户身份发送一次固定挑战，不接受地址与正文。 API-121 本人自助，仅限直接登录的租户用户，不授予跨用户操作。",
+        "operationId": "PreferenceService_RequestMyAddressVerification",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.AddressChallenge"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationPreference",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.PreferenceService.RequestMyAddressVerificationBody"
+            }
+          }
+        ],
+        "tags": [
+          "PreferenceService"
+        ]
+      }
+    },
+    "/api/v1/notificationPreferences/{notificationPreference}:verify": {
+      "post": {
+        "summary": "VerifyMyAddress 核实挑战和当前地址，成功后仍须显式开启业务订阅。 API-121 本人自助，仅限直接登录的租户用户，不授予跨用户操作。",
+        "operationId": "PreferenceService_VerifyMyAddress",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.MyPreference"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationPreference",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.PreferenceService.VerifyMyAddressBody"
+            }
+          }
+        ],
+        "tags": [
+          "PreferenceService"
+        ]
+      }
+    },
+    "/api/v1/notificationPreferences:mine": {
+      "get": {
+        "summary": "GetMyPreference 获取本人偏好。 API-121 本人自助，仅限直接登录的租户用户，不授予跨用户操作。",
+        "operationId": "PreferenceService_GetMyPreference",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.MyPreference"
+            }
+          }
+        },
+        "tags": [
+          "PreferenceService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.notify.v1.AddressChallenge": {
+      "type": "object",
+      "properties": {
+        "challengeId": {
+          "type": "string",
+          "title": "挑战标识。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "挑战过期时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "完成登记后的最新并发控制标记。",
+          "readOnly": true
+        }
+      },
+      "title": "AddressChallenge 短期验证码挑战，响应不含地址和验证码。"
+    },
+    "iot.notify.v1.AddressType": {
+      "type": "string",
+      "enum": [
+        "ADDRESS_TYPE_UNSPECIFIED",
+        "ADDRESS_TYPE_EMAIL",
+        "ADDRESS_TYPE_PHONE"
+      ],
+      "default": "ADDRESS_TYPE_UNSPECIFIED",
+      "description": "- ADDRESS_TYPE_UNSPECIFIED: 未指定。\n - ADDRESS_TYPE_EMAIL: 邮箱。\n - ADDRESS_TYPE_PHONE: 手机号。",
+      "title": "AddressType 自助验证只允许使用当前用户的 IAM 地址。"
+    },
+    "iot.notify.v1.Category": {
+      "type": "string",
+      "enum": [
+        "CATEGORY_UNSPECIFIED",
+        "CATEGORY_ALARM",
+        "CATEGORY_SECURITY",
+        "CATEGORY_RULE"
+      ],
+      "default": "CATEGORY_UNSPECIFIED",
+      "description": "- CATEGORY_UNSPECIFIED: 未指定。\n - CATEGORY_ALARM: 设备告警。\n - CATEGORY_SECURITY: 平台安全告警。\n - CATEGORY_RULE: 规则提醒。",
+      "title": "Category 为通知业务分类，业务变量不得修改。"
+    },
+    "iot.notify.v1.ChannelType": {
+      "type": "string",
+      "enum": [
+        "CHANNEL_TYPE_UNSPECIFIED",
+        "CHANNEL_TYPE_INBOX",
+        "CHANNEL_TYPE_SMTP",
+        "CHANNEL_TYPE_ALI_SMS",
+        "CHANNEL_TYPE_TENCENT_SMS",
+        "CHANNEL_TYPE_ALI_VOICE",
+        "CHANNEL_TYPE_DINGTALK",
+        "CHANNEL_TYPE_FEISHU",
+        "CHANNEL_TYPE_WECOM",
+        "CHANNEL_TYPE_WEBHOOK"
+      ],
+      "default": "CHANNEL_TYPE_UNSPECIFIED",
+      "description": "- CHANNEL_TYPE_UNSPECIFIED: 未指定。\n - CHANNEL_TYPE_INBOX: 站内信。\n - CHANNEL_TYPE_SMTP: SMTP over TLS 中继。\n - CHANNEL_TYPE_ALI_SMS: 阿里云短信。\n - CHANNEL_TYPE_TENCENT_SMS: 腾讯云短信。\n - CHANNEL_TYPE_ALI_VOICE: 阿里云语音。\n - CHANNEL_TYPE_DINGTALK: 钉钉机器人。\n - CHANNEL_TYPE_FEISHU: 飞书机器人。\n - CHANNEL_TYPE_WECOM: 企业微信机器人。\n - CHANNEL_TYPE_WEBHOOK: 受控 HTTPS Webhook。",
+      "title": "ChannelType 列出可选渠道，未开通的协议不能发布为生产渠道。"
+    },
+    "iot.notify.v1.MyPreference": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 notificationPreferences/{my_preference}。"
+        },
+        "disabled": {
+          "type": "boolean",
+          "title": "关闭全部业务通知。"
+        },
+        "locale": {
+          "type": "string",
+          "title": "首选语言。"
+        },
+        "timeZone": {
+          "type": "string",
+          "title": "IANA 时区。"
+        },
+        "quietHours": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.TimeWindow"
+          },
+          "title": "每周免打扰时段。"
+        },
+        "subscriptions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.Subscription"
+          },
+          "title": "按分类和渠道的个人开关。"
+        },
+        "emailVerified": {
+          "type": "boolean",
+          "title": "本人当前邮箱已有持有证明。",
+          "readOnly": true
+        },
+        "phoneVerified": {
+          "type": "boolean",
+          "title": "本人当前手机已有持有证明。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "单调递增的修订。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时刻。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        }
+      },
+      "title": "MyPreference 本人的通知偏好。默认只开站内信。"
+    },
+    "iot.notify.v1.PreferenceService.RequestMyAddressVerificationBody": {
+      "type": "object",
+      "properties": {
+        "addressType": {
+          "$ref": "#/definitions/iot.notify.v1.AddressType",
+          "title": "选择本人邮箱或手机。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "RequestMyAddressVerificationRequest 按当前用户身份发送一次固定挑战，不接受地址与正文。",
+      "required": [
+        "addressType"
+      ]
+    },
+    "iot.notify.v1.PreferenceService.VerifyMyAddressBody": {
+      "type": "object",
+      "properties": {
+        "challengeId": {
+          "type": "string",
+          "title": "审批或本人登记返回的挑战。"
+        },
+        "code": {
+          "type": "string",
+          "title": "地址持有人收到的 8 位验证码。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "VerifyMyAddressRequest 核实挑战和当前地址，成功后仍须显式开启业务订阅。",
+      "required": [
+        "challengeId",
+        "code"
+      ]
+    },
+    "iot.notify.v1.Subscription": {
+      "type": "object",
+      "properties": {
+        "category": {
+          "$ref": "#/definitions/iot.notify.v1.Category",
+          "title": "订阅分类。"
+        },
+        "channelType": {
+          "$ref": "#/definitions/iot.notify.v1.ChannelType",
+          "title": "订阅渠道。"
+        },
+        "enabled": {
+          "type": "boolean",
+          "title": "是否已同意接收。"
+        }
+      },
+      "title": "Subscription 本人对特定分类与渠道的订阅，外部渠道须先验证本人地址。",
+      "required": [
+        "category",
+        "channelType"
+      ]
+    },
+    "iot.notify.v1.TimeWindow": {
+      "type": "object",
+      "properties": {
+        "weekday": {
+          "type": "integer",
+          "format": "int32",
+          "title": "星期一为 1，星期日为 7。"
+        },
+        "startMinute": {
+          "type": "integer",
+          "format": "int32",
+          "title": "起始分钟，零点为 0。"
+        },
+        "endMinute": {
+          "type": "integer",
+          "format": "int32",
+          "title": "结束分钟，1440 为下一日零点。"
+        }
+      },
+      "title": "TimeWindow 按 IANA 本地时间定义的半开区间。起止相等无效，跨午夜延续至下一天。",
+      "required": [
+        "weekday"
+      ]
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

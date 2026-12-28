@@ -206,3 +206,35 @@ func BenchmarkDecode(b *testing.B) {
 		}
 	}
 }
+
+func TestRuleTransform(t *testing.T) {
+	for _, tc := range []struct {
+		code, want string
+		status     biz.Status
+	}{
+		{
+			`const nowType = typeof Date, randomType = typeof Math.random;
+		let n = 0; function transform(input) { return {n:n++,t:input.t,clock:nowType,random:randomType,host:typeof process}; }`,
+			`{"n":0,"t":9,"clock":"undefined","random":"undefined","host":"undefined"}`, biz.OK,
+		},
+		{`const transform = x => [{temperature:x.t}]`, `[{"temperature":9}]`, biz.OK},
+		{`function transformPayload() { return {} }`, "", biz.CompileFailed},
+		{`function transform() { throw Error("do_not_print") }`, "", biz.Exception},
+		{`const transform = () => 123`, "", biz.OutputInvalid},
+		{`const transform = async x => x`, "", biz.OutputInvalid},
+		{`const transform = x => ["x".repeat(262144)]`, "", biz.OutputTooLarge},
+		{`throw Error("do_not_print");`, "", biz.Exception},
+	} {
+		for range 2 {
+			res := runScript(t, tc.code, biz.RuleTransform, biz.Input{Data: []byte(`{"t":9}`)})
+			require.Equal(t, tc.status, res.Status, tc.code)
+			require.NotContains(t, res.Message, "do_not_print")
+			if res.Status == biz.OK {
+				require.JSONEq(t, tc.want, string(res.Data))
+			}
+		}
+	}
+	// 规则专池的限制不改变产品脚本约定的 Date 与 Math。
+	res := runScript(t, `const rawDataToProtocol = () => [typeof Date, typeof Math.random]`, biz.Decode, biz.Input{})
+	require.JSONEq(t, `["function","function"]`, string(res.Data))
+}

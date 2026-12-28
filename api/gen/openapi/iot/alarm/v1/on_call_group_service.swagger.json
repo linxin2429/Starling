@@ -1,0 +1,594 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Alarm API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "OnCallGroupService",
+      "description": "OnCallGroupService 管理值班组。仅直接租户用户且数据范围为全部时可用，跨租户资源不可见。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/onCallGroups": {
+      "get": {
+        "summary": "ListOnCallGroups 分页查询值班组。按 display_name 精确匹配或前缀筛选，支持 create_time、update_time 排序。",
+        "operationId": "OnCallGroupService_ListOnCallGroups",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.ListOnCallGroupsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20，上限 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "前页令牌，绑定租户、主体、范围和过滤条件。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过条数，上限 10000。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤，支持文档所列字段的 AND 子集。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序字段与可选的 desc 后缀，默认按创建时间降序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "OnCallGroupService"
+        ]
+      },
+      "post": {
+        "summary": "CreateOnCallGroup 创建值班组，名称与完整定义必填。",
+        "operationId": "OnCallGroupService_CreateOnCallGroup",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.OnCallGroup"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "onCallGroup",
+            "description": "新建的值班组。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.OnCallGroup"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID，使用 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "OnCallGroupService"
+        ]
+      }
+    },
+    "/api/v1/onCallGroups/{onCallGroup}": {
+      "get": {
+        "summary": "GetOnCallGroup 查看值班组。",
+        "operationId": "OnCallGroupService_GetOnCallGroup",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.OnCallGroup"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "onCallGroup",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "OnCallGroupService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteOnCallGroup 删除未被引用的值班组，保留历史修订。",
+        "operationId": "OnCallGroupService_DeleteOnCallGroup",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "onCallGroup",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "乐观锁标记，修改时须匹配。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "OnCallGroupService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateOnCallGroup 修改值班组，必须携带 etag 与 update_mask。全量替换使用星号。",
+        "operationId": "OnCallGroupService_UpdateOnCallGroup",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.OnCallGroup"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "onCallGroup",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "onCallGroup",
+            "description": "更新的值班组，name 和 etag 必填。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "displayName": {
+                  "type": "string",
+                  "title": "名称，创建时必填，最长 128 字符。"
+                },
+                "timeZone": {
+                  "type": "string",
+                  "title": "排班日历 IANA 时区。"
+                },
+                "tzdbVersion": {
+                  "type": "string",
+                  "title": "时区库版本，非 UTC 时必填。"
+                },
+                "anchorDate": {
+                  "type": "string",
+                  "title": "轮转的首个当地日期，格式 YYYY-MM-DD。"
+                },
+                "weeks": {
+                  "type": "integer",
+                  "format": "int32",
+                  "title": "轮转周期，1～8 周。"
+                },
+                "shifts": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "$ref": "#/definitions/iot.alarm.v1.OnCallShift"
+                  },
+                  "title": "常规班次。"
+                },
+                "exceptions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "$ref": "#/definitions/iot.alarm.v1.OnCallInterval"
+                  },
+                  "title": "高于常规班次的临时替班。"
+                },
+                "fallbackUserIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "没有班次时的兜底用户。"
+                },
+                "revision": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "最新发布修订。",
+                  "readOnly": true
+                },
+                "effectiveTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "生效时刻，按实际发布时间确定。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时刻。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "变更时刻。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "乐观锁标记，修改时须匹配。"
+                }
+              },
+              "title": "更新的值班组，name 和 etag 必填。",
+              "required": [
+                "displayName"
+              ]
+            }
+          },
+          {
+            "name": "updateMask",
+            "description": "受控字段路径，不能修改输出字段。",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "OnCallGroupService"
+        ]
+      }
+    },
+    "/api/v1/onCallGroups/{onCallGroup}:preview": {
+      "post": {
+        "summary": "PreviewOnCallGroup 预览草稿在未来不超过 14 天的换班与缺岗区间。",
+        "operationId": "OnCallGroupService_PreviewOnCallGroup",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.PreviewOnCallGroupResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "onCallGroup",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.OnCallGroupService.PreviewOnCallGroupBody"
+            }
+          }
+        ],
+        "tags": [
+          "OnCallGroupService"
+        ]
+      }
+    },
+    "/api/v1/onCallGroups/{onCallGroup}:publish": {
+      "post": {
+        "summary": "PublishOnCallGroup 发布值班组的不可变修订，后续编辑不改变已发布版本。",
+        "operationId": "OnCallGroupService_PublishOnCallGroup",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.OnCallGroup"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "onCallGroup",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.OnCallGroupService.PublishOnCallGroupBody"
+            }
+          }
+        ],
+        "tags": [
+          "OnCallGroupService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.alarm.v1.ListOnCallGroupsResponse": {
+      "type": "object",
+      "properties": {
+        "onCallGroups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.alarm.v1.OnCallGroup"
+          },
+          "title": "本页值班组。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，空表示结束。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "过滤后的总数。"
+        }
+      },
+      "title": "ListOnCallGroupsResponse 值班组列表。"
+    },
+    "iot.alarm.v1.OnCallGroup": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 onCallGroups/{on_call_group}，ID 为 UUIDv7。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "名称，创建时必填，最长 128 字符。"
+        },
+        "timeZone": {
+          "type": "string",
+          "title": "排班日历 IANA 时区。"
+        },
+        "tzdbVersion": {
+          "type": "string",
+          "title": "时区库版本，非 UTC 时必填。"
+        },
+        "anchorDate": {
+          "type": "string",
+          "title": "轮转的首个当地日期，格式 YYYY-MM-DD。"
+        },
+        "weeks": {
+          "type": "integer",
+          "format": "int32",
+          "title": "轮转周期，1～8 周。"
+        },
+        "shifts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.alarm.v1.OnCallShift"
+          },
+          "title": "常规班次。"
+        },
+        "exceptions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.alarm.v1.OnCallInterval"
+          },
+          "title": "高于常规班次的临时替班。"
+        },
+        "fallbackUserIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "没有班次时的兜底用户。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "最新发布修订。",
+          "readOnly": true
+        },
+        "effectiveTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "生效时刻，按实际发布时间确定。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时刻。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "变更时刻。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记，修改时须匹配。"
+        }
+      },
+      "title": "OnCallGroup 租户内的值班组。",
+      "required": [
+        "displayName"
+      ]
+    },
+    "iot.alarm.v1.OnCallGroupService.PreviewOnCallGroupBody": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "起点，含。"
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "终点，不含。"
+        }
+      },
+      "title": "PreviewOnCallGroupRequest 预览给定区间的当班人。",
+      "required": [
+        "startTime",
+        "endTime"
+      ]
+    },
+    "iot.alarm.v1.OnCallGroupService.PublishOnCallGroupBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "待修改资源的当前版本。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID，使用 UUIDv4。"
+        }
+      },
+      "title": "PublishOnCallGroupRequest 发布值班组。",
+      "required": [
+        "etag"
+      ]
+    },
+    "iot.alarm.v1.OnCallInterval": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "开始时刻，含。"
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "结束时刻，不含。"
+        },
+        "userIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "当班用户 UUID。"
+        }
+      },
+      "title": "OnCallInterval 临时替班或预览窗口，空的成员集合表示缺岗。",
+      "required": [
+        "startTime",
+        "endTime"
+      ]
+    },
+    "iot.alarm.v1.OnCallShift": {
+      "type": "object",
+      "properties": {
+        "week": {
+          "type": "integer",
+          "format": "int32",
+          "title": "轮转内的周序号，从 1 起。"
+        },
+        "weekday": {
+          "type": "integer",
+          "format": "int32",
+          "title": "当地周一为 1，周日为 7。"
+        },
+        "startMinute": {
+          "type": "integer",
+          "format": "int32",
+          "title": "起始分钟，含。"
+        },
+        "endMinute": {
+          "type": "integer",
+          "format": "int32",
+          "title": "结束分钟，不含，早于起点表示跨午夜。"
+        },
+        "userIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "当班用户 UUID。"
+        }
+      },
+      "title": "OnCallShift 循环中的一段常规班次。",
+      "required": [
+        "week",
+        "weekday",
+        "userIds"
+      ]
+    },
+    "iot.alarm.v1.PreviewOnCallGroupResponse": {
+      "type": "object",
+      "properties": {
+        "intervals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.alarm.v1.OnCallInterval"
+          },
+          "title": "实际 UTC 区间，依次覆盖整个预览窗口。"
+        }
+      },
+      "title": "PreviewOnCallGroupResponse 连续的值班区间。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

@@ -42,7 +42,7 @@ func TestScheduleAndCancel(t *testing.T) {
 	id := idgen.New()
 	tenant := idgen.New()
 	r := &recorder{}
-	s := NewInternalService(r)
+	s := NewInternalService(r, nil, nil, nil)
 	item := &schedulerv1.TimerSpec{
 		Kind: "k", Key: "n", TenantId: tenant.String(), FireTime: timestamppb.New(time.Unix(1700000000, 0)), Payload: []byte("body"),
 	}
@@ -90,7 +90,7 @@ func TestScheduleAndCancel(t *testing.T) {
 }
 
 func TestInvalidInput(t *testing.T) {
-	s := NewInternalService(nil)
+	s := NewInternalService(nil, nil, nil, nil)
 	for _, p := range []*principal.Principal{
 		{Type: principal.TypeUser, ID: "user", IssuedBy: "svc"},
 		{Type: principal.TypeService, ID: "svc", IssuedBy: "other"},

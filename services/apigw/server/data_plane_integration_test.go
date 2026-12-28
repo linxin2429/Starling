@@ -83,6 +83,19 @@ func TestDataPlaneBackends(t *testing.T) {
 		},
 		{"command", "CommandService", "commands/" + sampleID, "commands/" + sampleID + ":cancel", "GetCommand", "CancelCommand"},
 		{
+			"data", "DataExportTaskService", "dataExportTasks/" + sampleID, "dataExportTasks/" + sampleID + ":cancel",
+			"GetDataExportTask", "CancelDataExportTask",
+		},
+		{"rule", "RuleService", "rules/" + sampleID, "rules", "GetRule", "CreateRule"},
+		{
+			"alarm", "AlarmService", "alarms/" + sampleID, "alarms/" + sampleID + ":acknowledge",
+			"GetAlarm", "AcknowledgeAlarm",
+		},
+		{
+			"notify", "InboxService", "inboxMessages/" + sampleID, "inboxMessages/" + sampleID + ":markRead",
+			"GetInboxMessage", "MarkInboxMessageRead",
+		},
+		{
 			"product", "ScriptService", "products/" + sampleID + "/scriptDraft", "products/" + sampleID + "/scriptDraft:run",
 			"GetScriptDraft", "RunScriptDraft",
 		},

@@ -1,0 +1,744 @@
+syntax = "proto3";
+
+package iot.rule.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "google/rpc/status.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/rule/v1/definition.proto";
+
+// RuleScriptSource 草稿节点源码。输出只返回对应节点和摘要。
+message RuleScriptSource {
+  // 所属脚本节点。
+  string node_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // UTF-8 源码，1 字节到 128 KiB。
+  string source = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = INPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_bytes: 1
+      max_bytes: 131072
+    }
+  ];
+  // 源码 SHA-256 小写十六进制摘要。
+  string source_sha256 = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// Rule 租户内稳定的规则身份及可修改草稿。保存不改变活动版本。
+message Rule {
+  option (google.api.resource) = {
+    type: "rule.iot/Rule"
+    pattern: "rules/{rule}"
+    singular: "rule"
+    plural: "rules"
+  };
+
+  // Kind 规则类别，托管类别不能由北向创建。
+  enum Kind {
+    // 未指定。
+    KIND_UNSPECIFIED = 0;
+    // 场景联动。
+    KIND_SCENE = 1;
+    // 受控转发。
+    KIND_FORWARD = 2;
+    // 周期聚合。
+    KIND_AGGREGATE = 3;
+    // 托管告警。
+    KIND_MANAGED = 4;
+  }
+
+  // 资源名，格式 rules/{rule}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 显示名，创建和更新此字段时至少一个字符。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 用途说明。
+  string description = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+  // 创建后不可变。
+  Kind kind = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 草稿逻辑，部分更新时整图替换。
+  RuleDefinition definition = 5 [(google.api.field_behavior) = OPTIONAL];
+  // 输入时提供脚本节点源码，输出仅含摘要。
+  repeated RuleScriptSource scripts = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 64
+  ];
+  // 编辑修订。
+  int64 revision = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近生效的发布。
+  string active_release = 8 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "rule.iot/RuleRelease"
+  ];
+  // 托管规则对应的策略 UUID。
+  string policy_id = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 草稿诊断，不超过 50 项。
+  repeated RuleNodeDiagnostic diagnostics = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近更新时间。
+  google.protobuf.Timestamp update_time = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 并发控制标记，写入时与当前版本匹配。
+  string etag = 13 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// RuleOverride 对一台设备差量覆盖的参数槽。
+message RuleOverride {
+  // 设备资源名。
+  string device = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[a-f0-9-]{36}$"
+  ];
+  // 覆盖值，包括显式的 0 和 false。
+  repeated RuleParameterValue parameters = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 64
+    }
+  ];
+}
+
+// RuleBinding 绑定一个逻辑版本到指定对象范围。多个选择器共同收窄作用域。
+message RuleBinding {
+  option (google.api.resource) = {
+    type: "rule.iot/RuleBinding"
+    pattern: "rules/{rule}/bindings/{binding}"
+    singular: "ruleBinding"
+    plural: "ruleBindings"
+  };
+
+  // 资源名，格式 rules/{rule}/bindings/{binding}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 显示名，创建和更新此字段时至少一个字符。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 限定产品。
+  string product = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).string.pattern = "^products/[a-f0-9-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 显式设备。
+  repeated string devices = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).repeated = {
+      max_items: 500
+      unique: true
+      items: {
+        string: {pattern: "^devices/[a-f0-9-]{36}$"}
+      }
+    }
+  ];
+  // 静态或稳定元数据动态组，取并集后与其他选择器相交。
+  repeated string groups = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "device.iot/DeviceGroup",
+    (buf.validate.field).repeated = {
+      max_items: 32
+      unique: true
+      items: {
+        string: {pattern: "^deviceGroups/[a-f0-9-]{36}$"}
+      }
+    }
+  ];
+  // 产品或绑定层的参数。
+  repeated RuleParameterValue parameters = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 64
+  ];
+  // 稀疏设备覆盖。
+  repeated RuleOverride overrides = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 500
+  ];
+  // 签名入口可使用的应用 UUID，其他入口禁止提供。
+  repeated string app_ids = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 100
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+  // 全部设备，仅适用于有全部设备权限的发布者。
+  bool all_devices = 9 [(google.api.field_behavior) = OPTIONAL];
+  // 编辑修订。
+  int64 revision = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 生效修订，未生效为 0。
+  int64 active_revision = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前允许触发。
+  bool enabled = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近更新时间。
+  google.protobuf.Timestamp update_time = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 并发控制标记，写入时与当前版本匹配。
+  string etag = 15 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// RuleDependency 发布固定的引用，不提供目标配置或凭据。
+message RuleDependency {
+  // 引用种类。
+  string kind = 1;
+  // 目标标识。
+  string resource_id = 2;
+  // 引用的不可变修订。
+  int64 revision = 3;
+}
+
+// RuleVersion 发布快照。禁止通过 PATCH 修改。
+message RuleVersion {
+  option (google.api.resource) = {
+    type: "rule.iot/RuleVersion"
+    pattern: "rules/{rule}/versions/{version}"
+    singular: "ruleVersion"
+    plural: "ruleVersions"
+  };
+
+  // 资源名，格式 rules/{rule}/versions/{version}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 规则内递增版本。
+  int64 version_number = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 不可变定义，不含脚本源码。
+  RuleDefinition definition = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 逻辑摘要。
+  string digest = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 固定依赖。
+  repeated RuleDependency dependencies = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// RuleRelease 一次原子切换的核对依据。
+message RuleRelease {
+  option (google.api.resource) = {
+    type: "rule.iot/RuleRelease"
+    pattern: "rules/{rule}/releases/{release}"
+    singular: "ruleRelease"
+    plural: "ruleReleases"
+  };
+
+  // State 发布阶段。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 正在准备。
+    STATE_PREPARING = 1;
+    // 已提交，等待生效。
+    STATE_SCHEDULED = 2;
+    // 已生效。
+    STATE_ACTIVE = 3;
+    // 取消。
+    STATE_CANCELED = 4;
+    // 失败。
+    STATE_FAILED = 5;
+    // 所有绑定已由后续发布接替。
+    STATE_RETIRED = 6;
+  }
+
+  // 资源名，格式 rules/{rule}/releases/{release}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 不可变逻辑版本。
+  string version = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "rule.iot/RuleVersion"
+  ];
+  // 状态，包含准备中、计划中、生效、取消和失败。
+  State state = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已确定的切换时刻。
+  google.protobuf.Timestamp effective_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 切换后目录代。
+  int64 catalog_generation = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 待登记首报等待数。
+  int64 pending_wait_count = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 就绪并核对成功的副本数。
+  int32 ready_replica_count = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失败原因，不含实例名。
+  string failure_reason = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近更新时间。
+  google.protobuf.Timestamp update_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// RuleBindingRevision 纳入同一发布的绑定及其预期修订。
+message RuleBindingRevision {
+  // 规则下的一个绑定。
+  string binding = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleBinding",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}/bindings/[0-9a-f-]{36}$"
+  ];
+  // 编辑修订。
+  int64 revision = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+}
+
+// RuleImpact 绑定变更的有界预览。
+message RuleImpact {
+  // 预览的绑定。
+  string binding = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "rule.iot/RuleBinding"
+  ];
+  // 预览对应的编辑修订。
+  int64 revision = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 候选对象数。
+  int64 object_count = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 状态可沿用的对象数。
+  int64 reused_count = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 需建立状态段的对象数。
+  int64 reset_count = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 移出的对象数。
+  int64 removed_count = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最坏情况下的动作数。
+  int32 action_count = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 发生变化的设备示例。
+  repeated string examples = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// RulePublishTask 由发起人跟踪的发布任务。
+message RulePublishTask {
+  option (google.api.resource) = {
+    type: "rule.iot/RulePublishTask"
+    pattern: "rulePublishTasks/{rule_publish_task}"
+    singular: "rulePublishTask"
+    plural: "rulePublishTasks"
+  };
+
+  // State 任务生命周期。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 排队中。
+    STATE_QUEUED = 1;
+    // 执行中。
+    STATE_RUNNING = 2;
+    // 成功。
+    STATE_SUCCEEDED = 3;
+    // 失败。
+    STATE_FAILED = 4;
+    // 已取消。
+    STATE_CANCELED = 5;
+  }
+
+  // 资源名，格式 rulePublishTasks/{rule_publish_task}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 任务状态。
+  State state = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 进度，范围 0 至 100。
+  int32 progress_percent = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 开始处理时刻。
+  google.protobuf.Timestamp start_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 终结时刻。
+  google.protobuf.Timestamp end_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已请求取消。
+  bool cancel_requested = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失败时的脱敏说明。
+  google.rpc.Status error = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 直接发起人。
+  string creator = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 关联的发布批次。
+  string release = 10 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "rule.iot/RuleRelease"
+  ];
+  // 候选规则版本。
+  string version = 11 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "rule.iot/RuleVersion"
+  ];
+  // 已确定的切换时刻。
+  google.protobuf.Timestamp effective_time = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 目录代。
+  int64 catalog_generation = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// RuleRecomputeTask 仅重算统计结果，任何更正都不重发原动作。
+message RuleRecomputeTask {
+  option (google.api.resource) = {
+    type: "rule.iot/RuleRecomputeTask"
+    pattern: "ruleRecomputeTasks/{rule_recompute_task}"
+    singular: "ruleRecomputeTask"
+    plural: "ruleRecomputeTasks"
+  };
+
+  // State 任务生命周期。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 排队中。
+    STATE_QUEUED = 1;
+    // 执行中。
+    STATE_RUNNING = 2;
+    // 成功。
+    STATE_SUCCEEDED = 3;
+    // 失败。
+    STATE_FAILED = 4;
+    // 已取消。
+    STATE_CANCELED = 5;
+  }
+
+  // 资源名，格式 ruleRecomputeTasks/{rule_recompute_task}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 任务状态。
+  State state = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 进度，范围 0 至 100。
+  int32 progress_percent = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 开始处理时刻。
+  google.protobuf.Timestamp start_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 终结时刻。
+  google.protobuf.Timestamp end_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已请求取消。
+  bool cancel_requested = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失败时的脱敏说明。
+  google.rpc.Status error = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 直接发起人。
+  string creator = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已发布的差异条目数。
+  int64 difference_count = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 完整发布后的结果修订。
+  int64 result_revision = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// RuleRecomputeDifference 按设备核对的更正前后统计。
+// (-- api-linter: core::0123::resource-pattern-plural=disabled
+//     aip.dev/not-precedent: 子资源集合沿用公开协议的短路径，避免重复父级的规则前缀。 --)
+message RuleRecomputeDifference {
+  option (google.api.resource) = {
+    type: "rule.iot/RuleRecomputeDifference"
+    pattern: "ruleRecomputeTasks/{rule_recompute_task}/differences/{rule_recompute_difference}"
+    singular: "ruleRecomputeDifference"
+    plural: "ruleRecomputeDifferences"
+  };
+
+  // 资源名，格式 ruleRecomputeTasks/{rule_recompute_task}/differences/{rule_recompute_difference}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 设备 UUID。
+  string device_id = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 原值。
+  RuleValue previous = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 新值。
+  RuleValue current = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 原样本数量。
+  int64 previous_count = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 新样本数量。
+  int64 current_count = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 原质量。
+  string previous_quality = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 新质量。
+  string current_quality = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 更正修订。
+  int64 revision = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// RuleDiagnostic 单个设备的短时诊断会话。达到时限、条数或字节上限即停止。
+message RuleDiagnostic {
+  option (google.api.resource) = {
+    type: "rule.iot/RuleDiagnostic"
+    pattern: "rules/{rule}/diagnostics/{diagnostic}"
+    singular: "ruleDiagnostic"
+    plural: "ruleDiagnostics"
+  };
+
+  // 资源名，格式 rules/{rule}/diagnostics/{diagnostic}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 设备资源名。
+  string device = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[a-f0-9-]{36}$"
+  ];
+  // 对应的绑定。
+  string binding = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleBinding",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}/bindings/[0-9a-f-]{36}$"
+  ];
+  // 要核验的版本。
+  string version = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleVersion",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}/versions/[0-9a-f-]{36}$"
+  ];
+  // 有效时长，最多十分钟。
+  google.protobuf.Duration duration = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gt: {}
+      lte: {seconds: 600}
+    }
+  ];
+  // 最大记录条数，默认 100，最多 1000。
+  int32 limit = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 1000
+    }
+  ];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失效时刻。
+  google.protobuf.Timestamp expire_time = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 脱敏轨迹。列表响应不附正文。
+  repeated RuleTrace traces = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// RuleExecution 按输入和绑定唯一的一个已提交决定。
+message RuleExecution {
+  option (google.api.resource) = {
+    type: "rule.iot/RuleExecution"
+    pattern: "ruleExecutions/{rule_execution}"
+    singular: "ruleExecution"
+    plural: "ruleExecutions"
+  };
+
+  // 资源名，格式 ruleExecutions/{rule_execution}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 所属规则。
+  string rule = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "rule.iot/Rule"
+  ];
+  // 选中的绑定。
+  string binding = 3 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "rule.iot/RuleBinding"
+  ];
+  // 选中的版本。
+  string version = 4 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "rule.iot/RuleVersion"
+  ];
+  // 选中的发布。
+  string release = 5 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "rule.iot/RuleRelease"
+  ];
+  // 当时绑定修订。
+  int64 binding_revision = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 执行修订。
+  int64 revision = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 原始输入 ID。
+  string input_mid = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 根事实 ID。
+  string root_mid = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 直接前因 ID，可为空。
+  string causation_mid = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 跨业务联动次数。
+  int32 hop = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 输入类别。
+  string source_kind = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 设备、平台或绑定本身。
+  string object_type = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 业务对象 UUID。
+  string object_id = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 可观测的业务状态。
+  string status = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前原因。
+  string reason = 16 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 执行归档核对状态。
+  string archive_status = 17 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 18 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近更新时间。
+  google.protobuf.Timestamp update_time = 19 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 业务截止。
+  google.protobuf.Timestamp deadline_time = 20 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 结算时间。
+  google.protobuf.Timestamp complete_time = 21 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 动作总数。
+  int32 action_count = 22 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已确认失败的动作数量。
+  int32 failed_count = 23 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 仅允许有完整范围的用户读取。
+  bool restricted = 24 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 允许查看的路径。
+  repeated RuleTrace traces = 25 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// RuleAction 执行下的独立动作。重试保持目标与业务身份不变。
+// (-- api-linter: core::0123::resource-pattern-plural=disabled
+//     aip.dev/not-precedent: 子资源集合沿用公开协议的短路径，避免重复父级的规则前缀。 --)
+message RuleAction {
+  option (google.api.resource) = {
+    type: "rule.iot/RuleAction"
+    pattern: "ruleExecutions/{rule_execution}/actions/{rule_action}"
+    singular: "ruleAction"
+    plural: "ruleActions"
+  };
+
+  // 资源名，格式 ruleExecutions/{rule_execution}/actions/{rule_action}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 对应节点。
+  string node_id = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 动作类型。
+  string kind = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 固定路径。
+  string step_path = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 可观测的业务状态。
+  string status = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前原因。
+  string reason = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已经核实的下游身份。
+  string downstream_id = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 动作修订。
+  int64 revision = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已接收的下游修订。
+  int64 downstream_revision = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近更新时间。
+  google.protobuf.Timestamp update_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 业务截止。
+  google.protobuf.Timestamp deadline_time = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 结算时间。
+  google.protobuf.Timestamp complete_time = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 下游受理时刻。
+  google.protobuf.Timestamp accept_time = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 达到业务完成条件的时刻。
+  google.protobuf.Timestamp gate_time = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 尝试次数。
+  int32 attempt_count = 16 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 按当前证据允许人工重试。
+  bool retryable = 17 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 并发控制标记，写入时与当前版本匹配。
+  string etag = 18 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// RuleWait 指定代次的等待与处理状态。
+// (-- api-linter: core::0123::resource-pattern-plural=disabled
+//     aip.dev/not-precedent: 子资源集合沿用公开协议的短路径，避免重复父级的规则前缀。 --)
+message RuleWait {
+  option (google.api.resource) = {
+    type: "rule.iot/RuleWait"
+    pattern: "rules/{rule}/bindings/{binding}/waits/{rule_wait}"
+    singular: "ruleWait"
+    plural: "ruleWaits"
+  };
+
+  // 资源名，格式 rules/{rule}/bindings/{binding}/waits/{rule_wait}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 对象类别。
+  string object_type = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 对象 UUID。
+  string object_id = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 状态代。
+  string state_epoch = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 所属节点。
+  string node_id = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 延迟动作 UUID。
+  string action_id = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 等待用途。
+  string kind = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前处置。
+  string status = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 登记代次。
+  int64 generation = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已核对的定时器投递 ID。
+  string fire_id = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 计划唤醒时刻。
+  google.protobuf.Timestamp fire_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近更新时间。
+  google.protobuf.Timestamp update_time = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// RuleExecutionRecord 不可变的独立执行修订，来自数据服务的归档查询。
+message RuleExecutionRecord {
+  option (google.api.resource) = {
+    type: "rule.iot/RuleExecutionRecord"
+    pattern: "rules/{rule}/executionRecords/{execution_record}"
+    singular: "ruleExecutionRecord"
+    plural: "ruleExecutionRecords"
+  };
+
+  // 资源名，格式 rules/{rule}/executionRecords/{execution_record}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 原执行。
+  string execution = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "rule.iot/RuleExecution"
+  ];
+  // 所属规则。
+  string rule = 3 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "rule.iot/Rule"
+  ];
+  // 选中的绑定。
+  string binding = 4 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "rule.iot/RuleBinding"
+  ];
+  // 选中的版本。
+  string version = 5 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "rule.iot/RuleVersion"
+  ];
+  // 执行修订。
+  int64 revision = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 原始输入 ID。
+  string input_mid = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 根事实 ID。
+  string root_mid = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 直接前因 ID，可为空。
+  string causation_mid = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 跨业务联动次数。
+  int32 hop = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 输入类别。
+  string source_kind = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 可观测的业务状态。
+  string status = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前原因。
+  string reason = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 动作总数。
+  int32 action_count = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已确认失败的动作数量。
+  int32 failed_count = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 仅经完整范围授权可见。
+  bool restricted = 16 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 记录时刻。
+  google.protobuf.Timestamp record_time = 17 [(google.api.field_behavior) = OUTPUT_ONLY];
+}

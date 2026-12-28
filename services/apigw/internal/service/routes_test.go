@@ -19,11 +19,53 @@ import (
 	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	testingv1 "github.com/linxin2429/Starling/api/gen/go/iot/testing/v1"
+	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/apigw/internal/biz"
 )
 
 // noopRegister 是合成服务的 grpc-gateway 注册函数（BuildRoutes 只检查非空）。
 func noopRegister(context.Context, *runtime.ServeMux, *grpc.ClientConn) error { return nil }
+
+func TestNewServiceDefaults(t *testing.T) {
+	t.Parallel()
+	spec := NewServiceSpec("apigwtest.Good", noopRegister)
+	routes, err := serviceRoutes(syntheticFiles(t), "test", spec)
+	require.NoError(t, err)
+	require.NotEmpty(t, routes)
+	for _, r := range routes {
+		assert.True(t, r.RequireAppIdentity)
+		assert.Equal(t, "/api/v1/test/*", r.RequestGroup)
+	}
+}
+
+func TestRequiredType(t *testing.T) {
+	t.Parallel()
+	const (
+		user = commonv1.PrincipalType_PRINCIPAL_TYPE_USER
+		app  = commonv1.PrincipalType_PRINCIPAL_TYPE_APP
+		svc  = commonv1.PrincipalType_PRINCIPAL_TYPE_SERVICE
+	)
+	for _, tc := range []struct {
+		name, code string
+		types      []commonv1.PrincipalType
+		want       principal.Type
+		reject     bool
+	}{
+		{"权限码方法默认 USER 或 APP", "d:r:a", nil, principal.TypeUnspecified, false},
+		{"自助须显式声明", "", nil, 0, true},
+		{"自助排除服务", "", []commonv1.PrincipalType{user, svc}, 0, true},
+		{"本人自助", "", []commonv1.PrincipalType{user}, principal.TypeUser, false},
+		{"仅 APP", "d:r:a", []commonv1.PrincipalType{app}, principal.TypeApp, false},
+		{"不把服务视为应用", "d:r:a", []commonv1.PrincipalType{user, svc}, principal.TypeUser, false},
+		{"服务专用方法无北向身份", "d:r:a", []commonv1.PrincipalType{svc}, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := requiredType(&commonv1.AuthRule{Permission: tc.code, PrincipalTypes: tc.types})
+			assert.Equal(t, tc.reject, err != nil)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
 
 func get(path string) *annotations.HttpRule {
 	return &annotations.HttpRule{Pattern: &annotations.HttpRule_Get{Get: path}}

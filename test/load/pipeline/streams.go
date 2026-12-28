@@ -17,6 +17,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/test/internal/p3check"
 )
 
 const partitions = 8
@@ -65,6 +66,15 @@ func (b bus) preflight(ctx context.Context, name string) error {
 		}
 		if !ready(s.CachedInfo()) {
 			return invalid("%s 的三个副本未全部就绪", stream)
+		}
+	}
+	if name == redelivery {
+		plan := p3check.Consumers(partitions, []string{"p0", "p1"}, []string{"default"})
+		if err := p3check.VerifyConsumers(ctx, b.js, plan); err != nil {
+			if errors.Is(err, p3check.ErrConsumerDrift) {
+				return invalid("%v", err)
+			}
+			return err
 		}
 	}
 	if name == scriptSlow || name == scriptMedium || name == scriptTenant || name == scriptAlloc || name == scriptDown {

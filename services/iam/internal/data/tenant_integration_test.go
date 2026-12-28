@@ -44,7 +44,7 @@ func newTenantFixture(t *testing.T) *tenantFixture {
 func newTenant(code string, platform bool) *biz.Tenant {
 	return &biz.Tenant{
 		ID: idgen.New(), Code: code, DisplayName: "显示-" + code, State: biz.TenantActive, PlanCode: "basic",
-		StorageTier: biz.StorageTierD30, IsPlatform: platform, Revision: 1, CreatedAt: testNow, UpdatedAt: testNow,
+		StorageTier: biz.StorageTierD30, IsPlatform: platform, Revision: 1, TenantEpoch: 1, CreatedAt: testNow, UpdatedAt: testNow,
 	}
 }
 
@@ -98,7 +98,7 @@ func TestTenantRepoInsertAndUniqueness(t *testing.T) {
 	f.inTx(t, a.ID, func(ctx context.Context) error {
 		s, err := data.NewVersionRepo(f.data).GetTenantSetting(ctx, a.ID)
 		require.NoError(t, err)
-		assert.Equal(t, &biz.TenantSetting{TenantID: a.ID, PermVersion: 1, OrgTreeVersion: 1}, s,
+		assert.Equal(t, &biz.TenantSetting{TenantID: a.ID, PermVersion: 1, OrgTreeVersion: 1, GrantEpoch: 1}, s,
 			"版本取列默认值，catalog_version 为 0")
 		return nil
 	})
@@ -180,6 +180,7 @@ func TestTenantRepoLockUpdateMark(t *testing.T) {
 		assert.True(t, got.DisabledAt.Equal(at))
 		assert.True(t, got.SessionsNotBefore.Equal(at))
 		assert.Equal(t, int64(3), got.Revision)
+		assert.Equal(t, int64(2), got.TenantEpoch)
 
 		got, err = f.repo.MarkTenantEnabled(ctx, a.ID)
 		require.NoError(t, err)
@@ -188,6 +189,7 @@ func TestTenantRepoLockUpdateMark(t *testing.T) {
 		require.NotNil(t, got.SessionsNotBefore, "启用保留 sessions_not_before")
 		assert.True(t, got.SessionsNotBefore.Equal(at))
 		assert.Equal(t, int64(4), got.Revision)
+		assert.Equal(t, int64(2), got.TenantEpoch)
 
 		for _, fn := range []func() error{
 			func() error { _, err := f.repo.MarkTenantEnabled(ctx, idgen.New()); return err },
@@ -279,7 +281,7 @@ func TestTenantRepoListAndStates(t *testing.T) {
 	for i, s := range states {
 		assert.Equal(t, ids[i], s.ID, "UUIDv7 按创建顺序递增")
 	}
-	assert.Equal(t, biz.TenantStateRow{ID: ids[3], State: biz.TenantDisabled, StorageTier: biz.StorageTierD30, Revision: 2},
+	assert.Equal(t, biz.TenantStateRow{ID: ids[3], State: biz.TenantDisabled, StorageTier: biz.StorageTierD30, Revision: 2, TenantEpoch: 2},
 		states[3])
 	assert.Equal(t, biz.TenantActive, states[0].State)
 }

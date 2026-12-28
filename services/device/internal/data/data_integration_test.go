@@ -59,6 +59,21 @@ var testNow = time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
 
 // tenantTables 是全部租户表及其最小插入语句（命名参数：@id 为行 ID，@tenant 为租户 ID，@name 为行 ID 派生的合法名称）。
 var tenantTables = map[string]string{
+	"device_scope_clock": `INSERT INTO device_scope_clock
+(id,tenant_id,head_seq,floor_seq,changed_at,created_at,updated_at,created_by,updated_by)
+VALUES (@id,@tenant,1,0,now(),now(),now(),'s','s')`,
+	"device_scope_change": `INSERT INTO device_scope_change (id,tenant_id,scope_seq,ordinal,part_count,kind,object_id,
+image,changed_at,created_at,updated_at,created_by,updated_by)
+VALUES (@id,@tenant,1,0,1,'device.created',@id,'{}',now(),now(),now(),'s','s')`,
+	"device_security_source": `INSERT INTO device_security_source (id,tenant_id,boot_id,last_end,
+created_at,updated_at,created_by,updated_by) VALUES (@id,@tenant,@id,date_trunc('minute',now()),now(),now(),'s','s')`,
+	"device_security_window": `INSERT INTO device_security_window (id,tenant_id,boot_id,window_start,window_end,request_id,
+request_digest,auth_failures,short_sessions,complete,created_at,updated_at,created_by,updated_by)
+VALUES (@id,@tenant,@id,date_trunc('minute',now()),date_trunc('minute',now())+interval '1 minute',@id,
+decode(repeat('aa',32),'hex'),1,0,false,now(),now(),'s','s')`,
+	"security_sample": `INSERT INTO security_sample (id,tenant_id,kind,scope,subject_id,window_start,window_end,
+value,complete,resolved,event_id,created_at,updated_at,created_by,updated_by) VALUES
+(@id,@tenant,'AUTH_FAILURE','MQTT',@tenant,now()-interval '1 minute',now(),0,false,false,@id,now(),now(),'s','s')`,
 	"device": `INSERT INTO device (id, tenant_id, product_id, product_key, name, secret_cipher, key_version, created_by,
 updated_by) VALUES (@id, @tenant, @id, 'a1B2c3D4e5F', @name, '\x00', 1, 's', 's')`,
 	"device_connectivity": `INSERT INTO device_connectivity (id, tenant_id, device_id, state, epoch, change_time,
@@ -147,10 +162,16 @@ WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname <> 'goose_d
 	}
 	assert.ElementsMatch(t, want, tables)
 
-	// 每张租户表恰好一条租户策略；任务表与 DEK 表另有平台只读策略
+	// 每张租户表恰好一条租户策略；任务、DEK、范围和安全候选表另有平台只读策略
 	policies := queryStrings(t, admin, `SELECT tablename || ':' || policyname FROM pg_policies
 WHERE schemaname = 'public' ORDER BY 1`)
-	wantPolicies := make([]string, 0, 2+len(tenantTables))
+	wantPolicies := make([]string, 0, 7+len(tenantTables))
+	for _, name := range []string{
+		"device_scope_change", "device_tenant_usage",
+		"device_security_source", "device_security_window", "security_sample",
+	} {
+		wantPolicies = append(wantPolicies, name+":rls_"+name+"_sample")
+	}
 	wantPolicies = append(wantPolicies, "device_task:rls_device_task_platform",
 		"tenant_data_key:rls_tenant_data_key_platform")
 	for table := range tenantTables {
@@ -158,14 +179,14 @@ WHERE schemaname = 'public' ORDER BY 1`)
 	}
 	assert.ElementsMatch(t, wantPolicies, policies)
 
-	// 设备表 5 个索引（PG-35；标签 GIN 已删除，ADR-0038）；连接状态表调低 autovacuum 参数；任务表由 pkg/lro 建立 5 个索引
+	// 设备表 6 个索引（PG-35；标签 GIN 已删除，ADR-0038）；连接状态表调低 autovacuum 参数；任务表由 pkg/lro 建立 5 个索引
 	indexCount := func(table string) int {
 		var n int
 		require.NoError(t, admin.QueryRow(t.Context(), "SELECT count(*) FROM pg_indexes WHERE tablename = $1",
 			table).Scan(&n))
 		return n
 	}
-	assert.Equal(t, 5, indexCount("device"))
+	assert.Equal(t, 6, indexCount("device"))
 	assert.Equal(t, 5, indexCount("device_task"))
 	assert.Equal(t, 3, indexCount("device_connectivity"))
 	opts := queryStrings(t, admin, `SELECT unnest(reloptions) FROM pg_class WHERE relname = 'device_connectivity'`)
@@ -202,14 +223,17 @@ func TestRLSIsolation(t *testing.T) {
 			})
 			assert.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(err), "不能写入其他租户的行")
 
-			// 不带条件的 UPDATE / DELETE 在租户 B 的上下文中影响 0 行（策略的 USING 分支）；应用账号没有 DELETE 权限的表
-			// （device、device_product_state，由 TestGrants 覆盖）只做 UPDATE
-			stmts := []string{"UPDATE " + table + " SET updated_by = 'intruder'"}
-			var canDelete bool
+			// 追加表不授予 UPDATE，保留主表不授予 DELETE。其余操作即使漏写租户条件也必须被隔离。
+			var stmts []string
+			var canUpdate, canDelete bool
 			require.NoError(t, d.App.InTx(db.WithTenant(ctx, b.String()), func(ctx context.Context) error {
-				return d.App.Conn(ctx).Raw("SELECT has_table_privilege(current_user, ?, 'DELETE')", table).
-					Row().Scan(&canDelete)
+				return d.App.Conn(ctx).Raw(`SELECT has_table_privilege(current_user, ?, 'DELETE'),
+                    has_table_privilege(current_user, ?, 'UPDATE')`, table, table).Row().Scan(&canDelete, &canUpdate)
 			}))
+			assert.Equal(t, !slices.Contains([]string{"device_scope_change", "security_sample", "device_security_window"}, table), canUpdate)
+			if canUpdate {
+				stmts = append(stmts, "UPDATE "+table+" SET updated_by = 'intruder'")
+			}
 			if canDelete {
 				stmts = append(stmts, "DELETE FROM "+table)
 			}

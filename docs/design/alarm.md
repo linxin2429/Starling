@@ -284,11 +284,13 @@ sequenceDiagram
 | 解除 | 父清除、静默边界、关系变更或撤销在本地安排重查，另每 30 s 扫过期待办。逐批锁实例，重新判断其他原因。已清除且从未对外生成过触发通知的实例不补发孤立恢复通知。已确认不补升级。仍异常未接手时只发一份当前阶段摘要，已跨过的较低阶段记合并 |
 | 并发 | 父状态、静默、关系变化在事务中提高相应控制版本。通知决策持共享锁核对所读版本，不匹配先重算。大批子设备只登记分页复查意图，禁止在父事务内逐台更新。已提交到 NOTIFY 的事实无法保证撤回 |
 
+**处置证据。** `AlarmRecord` 返回 `level`、`stage`、`disposition` 与 `recheck_time`。阶段 0 为首次通知，1～5 为升级，−1 为恢复。`matches` 保存每项命中的原因、引用与修订，有限区间还记录截止时间。每次最多返回 100 项，截断时设置 `matches_truncated`。受限数据范围仅返回去重原因，隐藏控制对象与时刻。`ESCALATION_HELD` 标记到期受阻，`ESCALATED` 标记取得升级资格，`SUPPRESSED` 保留封桶复核时的资格变化。`NOTIFICATION` 和 `DELIVERY` 分别记录意图与回执，不能以是否存在通知 ID 代替流水类型筛选。
+
 **时间竞态示例。** 子设备先开单、父离线晚 2 s 到达。如果处于 20 s 风暴窗口，封桶前可重新判定并抑制该子设备。如果直接通知已提交，父告警只阻断后续处置。处置记录分别保留首次判定和最终原因，避免将已经发出的通知显示为从未发送。
 
 ### 6.5 升级和定时器
 
-每个策略最多 5 级，指定相对首次触发的绝对偏移和标明告警用途的路由修订。偏移按秒严格递增，最短 30 s，最长 7 d。升级固定以 `raised_at` 为起点，确认、清除、停用及权限撤销使未来阶段失效。计数、渠道拒绝、静默或轮班不会推迟时间轴。任一时刻最多保留一个有效的下一阶段定时意图。
+每个策略最多 5 级，指定相对首次触发的绝对偏移和标明告警用途的路由修订。常规告警的首次路由与全部升级路由均须属于 `ALARM`，安全策略的全部路由均须属于 `SECURITY`。偏移按秒严格递增，最短 30 s，最长 7 d。升级固定以 `raised_at` 为起点，确认、清除、停用及权限撤销使未来阶段失效。计数、渠道拒绝、静默或轮班不会推迟时间轴。任一时刻最多保留一个有效的下一阶段定时意图。
 
 下图给出确认和到期交叉时的提交边界。
 
@@ -378,7 +380,7 @@ sequenceDiagram
   A-->>E: 提交后确认
 ```
 
-**回执与修正。** `CheckNotificationAuthorization` 验证通知、动作、来源、路由和规范化请求摘要，再按 §14 复核资格。初次生成发送计划和每批实际 SEND 前均调用，只读 QUERY 独立验权。notify 保存第一次成功的班表结果，重试仍按原时刻核验在职资格与订阅偏好。alarm 不读取联系方式。`QUEUED / PROCESSING` 表示处理进度，`ACCEPTED` 仅表示渠道受理。只有 `DELIVERED` 加有效回执依据可作送达证明。`FAILED / UNKNOWN / SUPPRESSED / PARTIAL` 分别保留原因和目标分类计数。更高结果修订可更正先前未知状态，不以枚举序号比较先后。
+**回执与修正。** `CheckNotificationAuthorization` 验证通知、动作、来源、路由和规范化请求摘要，再按 §14 复核资格。授权通过后，从持久意图给出 `event_type`（`TRIGGER / ESCALATE / RECOVERY`）、`merge_scope`（策略 UUIDv7）、`storm`（原意图是否进入风暴桶）和 `original_mid`（首发事件 ID）。notify 可据此归并与查证，禁止从业务键或模板变量推断，已进入风暴桶的请求不再次归并。初次生成发送计划和每批实际 SEND 前均调用，只读 QUERY 独立验权。notify 保存第一次成功的班表结果，重试仍按原时刻核验在职资格与订阅偏好。alarm 不读取联系方式。`QUEUED / PROCESSING` 表示处理进度，`ACCEPTED` 仅表示渠道受理。只有 `DELIVERED` 加有效回执依据可作送达证明。`FAILED / UNKNOWN / SUPPRESSED / PARTIAL` 分别保留原因和目标分类计数。更高结果修订可更正先前未知状态，不以枚举序号比较先后。
 
 请求提交 60 s 后尚无结果、回证待定或发现 DOMAIN 缺口时，先查本地 outbox，再按 `notification_id + action_id` 调 `GetNotificationResult`。按 1、5、15、60 min 退避，使用与 `DeliveryChanged` 一致的顶层 `receipt_pending`、`reconcile_until`。前者包含 `ACCEPTED` 和 `UNKNOWN` 中仍待核验的逻辑目标。后者为最后一次真实物理尝试加 72 h，没发生外发时缺省。新的实际重试可延长截止点，按更高修订整体替换。24 h 仍无证明时分类为 `UNKNOWN`，notify 仍可于 48 h、71 h 查证。alarm 对未决目标在新截止点查一次权威结果，不能以首次入队时间或分类为 `UNKNOWN` 提前停止。72 h 到期后 notify 清理材料，缺证据的结果维持未知。明确未受理的失败项在原有效期内可以发起人工重试，调用 `RetryNotification` 并带期望结果修订和稳定请求 ID。默认有效期 1 h，路由可在 1 min～24 h 内收紧或放宽。自动含首次最多 4 次，显式最多 2 次，受 notify 统一预算限制。禁止因未见回执直接生成另一份通知。
 
@@ -395,7 +397,7 @@ sequenceDiagram
 
 所有时长按毫秒累计，最后一次除法，分母为零返回缺失值和 0 个样本。例有三次告警，前两次分别在 2 min、4 min 确认，第一次 10 min 自动恢复，第二次仍活动，第三次 5 min 未确认即手工清除。取观察点晚于上述处置，MTTA 为 3 min，MTTR 为 7.5 min。
 
-**查询计划。** 实例时间轴保留首次确认和清除时刻，趋势与 Top N 在相同授权谓词下执行参数化聚合。历史命中按月裁剪 `alarm_record`，取每实例观察点前最后一份有效累计命中数。当前快照走 `alarm_occurrence`。查询窗口最长 31 d，观察点相对起点不超过 180 d 且起点不得早于可查询下界。按 `created_at` 双侧约束分区，无法覆盖的观察点返回范围错误。统计使用单条查询的一致读视图，超时提示缩小范围，禁止无界扫全表。
+**查询计划。** 统计及导出仅接受首次开单时固定的等级、产品、设备、策略、触发时刻和处置主因作为筛选项。`state` 和 `update_time` 只适用于当前实例列表。实例时间轴保留首次确认和清除时刻，趋势与 Top N 在相同授权谓词下执行参数化聚合。历史命中按月裁剪 `alarm_record`，取每实例观察点前最后一份有效累计命中数。当前快照走 `alarm_occurrence`。查询窗口最长 31 d，观察点相对起点不超过 180 d 且起点不得早于可查询下界。按 `created_at` 双侧约束分区，无法覆盖的观察点返回范围错误。统计使用单条查询的一致读视图，超时提示缩小范围，禁止无界扫全表。
 
 **导出。** 采用 [ADR-0036](../adr/0036-long-running-task-framework.md) 的事务外准备和事务内步骤推进。`STATISTICS` 导出同口径分组结果，`RECORDS` 导出逐条事实。记录文件不含备注正文、设备原值、外部联系人或预签名 URL。
 
@@ -433,6 +435,8 @@ sequenceDiagram
 
 平台安全告警是确有租户归属的业务事件。每个来源事务将规范化样本与 outbox 同时提交。rule 的 `rule-security` 只允许匹配专用托管策略。租户选择启用内置模板和处置路由时走同一授权与版本流程。未知租户、平台根 CA、节点故障、限流器自身异常进入运维告警，不分摊给任意租户。
 
+启用时创建 `PLATFORM` 策略，用 `spec.platform` 的 `source`、`kind`、`scope` 选择下表之一。平台内置判定在 rule 执行，来源样本决定 `subject_id`。P3 固定下表阈值、解除条件和采样周期，策略不能附加设备参数或覆盖项。租户配置级别、处置与通知路由，所有通知分支都必须使用已审批的 `SECURITY` 路由。
+
 | 来源、类型及 scope | 取值与频率 | 默认触发 | 默认解除 |
 |---|---|---|---|
 | iam / `AUTH_FAILURE / IAM` | 本租户已确认归属的真实登录失败数，UTC 每分钟一桶，排除未知租户、依赖超时、限流拒绝 | 连续 2 个完整桶各 ≥ 50 次 | 连续 3 个完整桶各 < 25 次 |
@@ -444,7 +448,7 @@ sequenceDiagram
 **汇总的可靠性边界**
 
 1. connector 在认证或会话边界只做有界内存计数，按启动实例 `boot_id` 和租户隔离。后台用稳定 `request_id` 调 `device.ReportSecurityWindow`，同租户、`boot_id` 和窗口只接受一个不可变计数。保留连续活跃租户的零桶。device 汇总到窗口结束后 30 s，同一来源、类型、对象和时间窗只提交一条最终样本。
-2. 以最近参与该租户的节点集合复核完整性。漏报、节点切换、队列溢出、迟到或首次无法核实覆盖时标 `complete=false`，记录数据质量指标并中断连续性。连续无活动的租户可在 5 个完整零桶后退出采样，发生新活动时重新建立基线。中途重启且从未交付该租户计数存在漏检风险，靠 connector 节点异常和采样中断指标补充，禁止宣称覆盖全部失败尝试。
+2. 以最近参与该租户的节点集合复核完整性。漏报、节点切换、队列溢出、迟到或首次无法核实覆盖时标 `complete=false`，记录数据质量指标并中断连续性。连续无活动且无会话的实例在第 5 个完整零桶封口时固定 `retired=true`。device 同事务核实本桶与前 4 桶后确认退出，发生新活动时重新建立基线。零计数、长期缺报均不能替代退场证据。中途重启且从未交付该租户计数存在漏检风险，靠 connector 节点异常和采样中断指标补充，禁止宣称覆盖全部失败尝试。
 3. iam 与 device 从本库汇总有租户 ID 的事实。pki 以证书 ID 记最后已发布的有效样本和终结标记，重复吊销或更换不重复清除。各来源保留规范样本至少 30 d，按窗口唯一键对账，过期证据只能解释历史，不能补发实时动作。
 4. `SecuritySample` 不含账号、IP、设备密钥、证书正文和序列号。`window_end` 决定该对象的新旧次序，窗口跳跃、值缺失或 `complete=false` 不能清除已有实例。超限与恢复条件使用不同阈值，比例用有界整数交叉相乘。缺失期间不推导 0。
 
@@ -794,6 +798,7 @@ erDiagram
 ### 8.3 迁移、分区和留存
 
 - 迁移位于 `services/alarm/internal/data/migrations`，基础设施表由 `pkg/mq`、`pkg/lro` 和 `pkg/dekstore` 的迁移创建。每张业务表同一迁移完成中文表列注释、命名约束、索引及 ENABLE 和 FORCE RLS。应用事务用 `db.WithTenant` 设置 `app.tenant_id`，显式带 `tenant_id` 谓词。平台安全记录仍属实际租户，不设无租户业务表。
+- 平台账号仅以列级 SELECT 枚举分租户任务。共享迁移完成后收回全表默认授权。导出清理只读取 `alarm_task` 的 `tenant_id, id, state, end_time, progress_time`。密钥表无跨租户读权限，备注的加解密经独立的租户连接池完成。
 - 月分区 `alarm_record_pYYYYMM` 以 UTC 月初切分。`migrate up` 末尾和每日独立 `migrate partitions` 调 [Partman.Maintain](../../pkg/db/partman.go) 预建当月和未来 3 个月，未来不足 2 个月告警。子分区撤额外授权并设 RLS。无 DEFAULT 分区。分区缺失回滚业务事务，禁止只落实例。仅上界早于保留起点且没有未决引用的分区才能分离、按需归档和删除。
 - 可查询流水保留 180 d，未关闭实例一直保留，已关闭至少保留 180 d。长期开单即使首条流水超过留存期，首发、最后证据、累计次数和处理里程碑仍保存在实例及窄表中，查询回显 `history_start_time` 与历史截断提示。通知、分桶、候选和完成的定时意图保留 30 d，长期排查的请求引用与最终分类写回流水。引用中的配置、授权及模板快照不得提前回收。
 - `mq_inbox` 至少 30 d，已发布 `mq_outbox` 7 d，隔离记录处置前不删。急需重放时先核实意图及权限。`alarm_signal` 已决记录自结清起至少保留 30 d，未决保留至解决。已完成的 `alarm_replay` 保留 30 d，未决补偿及原始消息保留至核实完成。普通工作完成后保留 7 d，业务唯一性由对应事实持有。小批清理每次至多 1,000 行。
@@ -801,7 +806,7 @@ erDiagram
 
 ### 8.4 平台任务与孤儿巡检
 
-`alarm_platform` 只能读列举任务所需的租户、ID、状态和时间。跨租户领取先只列候选，再逐租户以 `alarm_app` 事务执行 `FOR UPDATE SKIP LOCKED` 和条件更新。各任务有独立租约与审计，记录开始、范围、结果、异常及处理页数。后台高频扫描按一次持有租约的运行周期汇总并定期落审计，不在租户主表中用超级账号直接修改。
+`alarm_platform` 只能读列举任务所需的租户、ID、状态和时间。跨租户领取先只列候选，再逐租户以 `alarm_app` 事务执行 `FOR UPDATE SKIP LOCKED` 和条件更新。各任务有独立租约与审计，记录开始、范围、结果、异常及处理页数。各副本按实际执行的到期待办、巡检和留存租户枚举、逾期类别、分区目录四个入口分别记录平台扫描。首次读之前经平台租户事务提交开始审计，成功后才允许扫描。每 15 s 一个观察周期，结束时以相同的运行号记录成功或失败。页数含空页和失败尝试，对象数累计成功读取的引用数，失败附原因码。结束审计写入失败时保留本轮结果，重试结算前禁止开启新一轮。各副本独立执行，正常停机时提交本轮剩余结果。业务操作仍在各自持有租约的事务内单独审计。
 
 | 平台任务 | 入口与权限 | 恢复点 |
 |---|---|---|
@@ -841,7 +846,7 @@ erDiagram
 | `PreviewAlarmPolicy` | POST `alarmPolicies/{id}:preview` | `alarm:alarmPolicy:read` | 依赖和影响摘要，禁止读取无权访问的外部对象明细 |
 | `TestAlarmPolicy` | POST `alarmPolicies/{id}:test` | `alarm:alarmPolicy:test` | 虚拟时间试跑与版本对比，限制 100 个样本、2 个对象、24 h、总输入 256 KiB，审计只记摘要 |
 | `PublishAlarmPolicy / DisableAlarmPolicy / RollbackAlarmPolicy` | POST `alarmPolicies/{id}:publish`、`:disable`、`:rollback` | `alarm:alarmPolicy:publish / disable / rollback` | 要求 etag，回滚指定历史修订并按新授权重发 |
-| `ReconcileAlarmSignal` | POST `alarmPolicies/{id}:reconcileSignal` | `alarm:alarmPolicy:reconcileSignal` | 根据冲突或缺号记录 ID 触发重新核验，只允许读取原始事实并恢复原动作，不接受补造信号 |
+| `ReconcileAlarmSignal` | POST `alarmPolicies/{id}:reconcileSignal` | `alarm:alarmPolicy:reconcileSignal` | 按审计中的待核验游标 ID、暂存信号记录 ID 或其原动作 ID 触发核验。只唤醒同一策略中仍待复核的游标，不接受补造信号 |
 
 ### 9.3 处置、统计与导出方法
 
@@ -870,7 +875,7 @@ erDiagram
 | `ApplySignal` | rule，`alarm:signal:apply` | §6.2，返回 `APPLIED / BUFFERED / SKIPPED / STALE`、`alarm_id`（可空）、处置原因、当前序号与实例修订 |
 | `GetSignalResult` | rule，`alarm:signal:read` | `action_id` → 已决结果或等待原因、待人工复核标志和对应实例。只允许查询本调用方发起的动作 |
 | `ResolveOnCall` | notify，`alarm:onCallGroup:resolve` | `on_call_group_id, at=occurred_at` → `user_ids, schedule_revision`。结果最多 500 人，历史超界返回明确错误 |
-| `CheckNotificationAuthorization` | notify，`alarm:notification:check` | `notification_id,action_id,route_id,route_revision,request_digest` → `authorized,valid_until`。拒绝时不透露哪一项不匹配。最长 5 s，实际写出还须受本次强复核开始后 1 s 限制 |
+| `CheckNotificationAuthorization` | notify，`alarm:notification:check` | `notification_id,action_id,route_id,route_revision,request_digest` → `authorized,valid_until,event_type,merge_scope,storm,original_mid`。拒绝时不透露哪一项不匹配。最长 5 s，实际写出还须受本次强复核开始后 1 s 限制 |
 
 `ApplySignal` 固定业务字段如下。消息体限制 16 KiB，证据限制 4 KiB，禁止把设备原始报文塞入摘要。
 
@@ -931,7 +936,7 @@ erDiagram
 - `DomainEvent.type=alarm.instance.changed`，`source=alarm`，聚合 `instance` 以 `alarm_id` 定位。`InstanceChanged` 包含 `alarm_id,revision,alarm_change_seq,policy_id,policy_revision,object,state,level,change,disposition,action_id,mid,root_mid,causation_mid,hop`。没有规则动作的人工变更可省 `action_id`。`change` 取 `RAISED / ACKNOWLEDGED / HANDLING / CLEARED / CLOSED / RESUMED`。只发一次状态事实，计数、备注追加与通知结果不触发联动。规则先按租户变更序号补齐连续事件，再按实例修订去重，禁止仅凭已见更高实例修订丢弃迟到的触发。`SILENCED / INHIBITED` 不触发联动。确有阻断解除且仍未接手时推进新修订并发 `RESUMED`。`iot.evt.*.alarm` 保留不用，禁止两路触发。
 - `NotificationRequested` 含 `mid,tenant_id,notification_id,source=ALARM,action_id,business_key,route_id,route_revision,occurred_at,expires_at,variables,root_mid,causation_mid,hop`。处置动作和输入规则动作各用自己的 ID。单件沿用原始根，汇总件取最高 `hop` 成员的根和因果引用，同值按成员 ID 升序第一条，所有来源经成员表反查。新派生联动递增一次，到 8 只记结果，禁止利用聚合或重投重置跳数。变量限路由允许的最小模板参数。按 [notify](notify.md) 的 `notify-request-v1` 规范化编码计算 SHA-256 `request_digest`，排除传输 mid，UTC 秒和纳秒编码，变量按键稳定排序，拒绝未知字段。告警库保留原 outbox ID 和摘要，原意图重投复用同一 mid。
 - `AlarmUpdate{tenant_id,alarm_id,revision,device_id,platform,change,update_time}` 只提示版本变化，除上述类型外可有 `COUNT`。`platform=true` 时无设备 ID。设备和平台订阅分别为 `UPDATE_TYPE_ALARM=5`、`UPDATE_TYPE_PLATFORM_ALARM=6`，共用 `ServerFrame.alarm=11`。合并基线时保留更高显示修订，重连、DataLoss、未知版本或发现跳跃时重新 Get/List。任务更新仍按 `update_time` 合并。
-- §6.9 由 iam、device、pki 分别发布 `dom.{svc}.security.sampled`，`ce-type=iot.{svc}.security.sampled.v1`，`DomainEvent` 携带 `iot.event.v1.SecuritySample{kind,scope,subject_id,window_start,window_end,value,limit,complete,resolved}`。`subject_id` 为证书 UUID 或租户 UUID，`limit` 仅配额必填。校验来源、枚举组合与时间窗口。`ReportSecurityWindow` 的请求为 `tenant_id,window_start,window_end,boot_id,auth_failures,short_sessions,complete,request_id`，仅 connector 可用 `device:security:report` 调用。
+- §6.9 由 iam、device、pki 分别发布 `dom.{svc}.security.sampled`，`ce-type=iot.{svc}.security.sampled.v1`，`DomainEvent` 携带 `iot.event.v1.SecuritySample{kind,scope,subject_id,window_start,window_end,value,limit,complete,resolved}`。`subject_id` 为证书 UUID 或租户 UUID，`limit` 仅配额必填。校验来源、枚举组合与时间窗口。`ReportSecurityWindow` 的请求为 `tenant_id,window_start,window_end,boot_id,auth_failures,short_sessions,complete,request_id,retired`，仅 connector 可用 `device:security:report` 调用。
 
 **告警变化的连续回查**
 
@@ -957,6 +962,20 @@ erDiagram
 - [data-api 重放白名单](p3-data.md) 在本服务只接受 `alarm-timer` 的 `escalation`、`storm`，必须匹配原 durable、来源、类型与 subject。拒绝 `orphan_check`、NOTIFY、TASKS 和全部新增 DOMAIN，包括 `dom.notify.delivery.changed` 与 `dom.alarm.instance.changed`。巡检由 §8.4 按日补查，回证从 notify 对账，任务按步骤核实，失败终态重新授权创建。
 - 发布尚无 PubAck 的 outbox 原行复用原始 ID 重试，隔离行核实后走 `outbox.Requeue`。已获 PubAck 且确有接管证据时，只修复本地状态。不能凭超时、回证未知或单次 NOT_FOUND 认定需要再次发布。
 - 已获 PubAck 但缺少对端接管证据，须补偿时由原发布服务处理。alarm 核实原始消息、未完成的业务意图、动作期限、审批、当前授权和下游持久记录，锁定原意图，在同租户事务按原 mid 单调分配 `replay_no=n`，写 `alarm_replay` 与补偿审计。禁止用相同 ID 再次调用 `Writer.Add`。工作进程按领取代读取原消息并再次验权，按 MQ-60 保持原 subject、租户、正文、`ce-id` 和业务键，设置 `Nats-Msg-Id=<mid>-r<n>` 与 `Iot-Replay: <n>`。同一次补偿的网络重试复用 n，收到 PubAck 才记发布完成，另查接管结果。过期、已成功、审批缺失或不能验证原文时禁止发送。
+
+**通知补偿的运维入口**
+
+告警进程只从受控部署配置读取 `repairs`，默认空列表，单次最多 64 份，禁止通过租户 API 下发。运维在隔离的查证流程审核报告原文，将结论和摘要组成审批记录。每条只对应一个已发布的通知。配置不包含消息正文、通道凭据或收件人。
+
+| 字段 | 核验条件 |
+|---|---|
+| `approval_id`、`inspector`、`approver` | UUIDv7 审批号不可复用，同一消息不能并行审批。核验人与批准人使用不同的主体 UUID，审批和报告原文在受控运维系统留档 |
+| `tenant`、`notification_id`、`action_id`、`original_mid`、`route_id`、`route_revision` | 必须与本租户原始意图、路由与发件箱逐项一致，原始 `published_at` 不晚于核验时间 |
+| `stream`、`stream_created_ns`、`publish_seq` | 固定 `NOTIFY`，流创建时间为 Unix 纳秒，发布序号取原发布证据。进程复核同一流的元数据，要求该号已在保留首号之前或已被明确删除 |
+| `wire_digest`、`missing_digest`、`dlq_digest`、`pg_digest` | 分别是原始 protobuf 字节、流缺口核验报告、死信排查报告、目标业务库接管排查报告的 SHA-256，小写十六进制。报告互相独立，先由运维双人确认，应用不使用其他服务的数据库账号 |
+| `checked_at_ms`、`approved_at_ms`、`expires_at_ms` | Unix 毫秒，核验不晚于批准，批准早于到期，核验至到期不超过 15 分钟。通知原始有效期仍生效 |
+
+准入和首次网络写入前分别读取 notify 的接管结果、路由审批与原始授权。查到已接管时只修复本地回证。两次明确缺失也仍需上述独立证据。收到 PubAck 才固化 `pub_seq` 和 `published_at`，并重新查询接管结果。单次网络超时按原审批号和 `replay_no` 继续，任何副本都不得在其本地缺少批准或超期后重发。撤销时从全部副本移除审批，核对 `alarm_replay` 和 `audit.alarm.notification.repair`，结果查证继续进行。
 
 ## 11. 配置
 

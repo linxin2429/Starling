@@ -54,7 +54,11 @@ type (
 const system = "system:command"
 
 func actor(ctx context.Context) string {
-	if p, ok := principal.From(ctx); ok && (p.Type == principal.TypeUser || p.Type == principal.TypeApp) {
+	p, ok := principal.From(ctx)
+	if ok && p.Type == principal.TypeService && p.ID == "rule" {
+		return biz.RuleCreator
+	}
+	if ok && (p.Type == principal.TypeUser || p.Type == principal.TypeApp) {
 		return p.Type.String() + ":" + p.ID
 	}
 	return system

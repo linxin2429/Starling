@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/linxin2429/Starling/pkg/app"
@@ -12,6 +13,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/cache"
 	"github.com/linxin2429/Starling/pkg/conf"
 	"github.com/linxin2429/Starling/pkg/grpcx"
+	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/productclient"
 	"github.com/linxin2429/Starling/pkg/scriptclient"
@@ -38,6 +40,57 @@ type Config struct {
 	Script         ScriptConfig         `koanf:"script"`
 	Breaker        Breakers             `koanf:"breaker"`
 	ScriptOverride OverrideConfig       `koanf:"script_override"`
+	Ingest         IngestConfig         `koanf:"ingest"`
+}
+
+// VerifySlot 是每个 processor 副本单独分配的关闭检查槽。
+type VerifySlot int
+
+// UnmarshalText 保留空值为未配置，避免 Kubernetes 的 pod-index 标签缺失时所有副本误用槽 0。
+func (s *VerifySlot) UnmarshalText(raw []byte) error {
+	if len(raw) == 0 {
+		*s = -1
+		return nil
+	}
+	n, err := strconv.ParseUint(string(raw), 10, 6)
+	if err != nil || strconv.FormatUint(n, 10) != string(raw) {
+		return errors.New("ingest.verify_slot 必须为规范的 0～63 十进制数")
+	}
+	*s = VerifySlot(n)
+	return nil
+}
+
+// IngestConfig 绑定已初始化的来源代、不可变块长与本副本获准的验证槽。
+// 未填写来源代时仅执行升级前的协议，不签发资格或处理凭证。
+type IngestConfig struct {
+	SourceEpoch  string     `koanf:"source_epoch"`
+	BlockSize    int64      `koanf:"block_size"`
+	VerifySlot   VerifySlot `koanf:"verify_slot"`
+	Replicas     int        `koanf:"replicas"`
+	BaselinePath string     `koanf:"baseline_path"`
+}
+
+func (c IngestConfig) validate() error {
+	if c.SourceEpoch == "" {
+		return nil
+	}
+	epoch, err := idgen.Parse(c.SourceEpoch)
+	if err != nil || epoch.String() != c.SourceEpoch || epoch.Version() != 7 || epoch[8]&0xc0 != 0x80 {
+		return errors.New("ingest.source_epoch 必须是规范小写 UUIDv7")
+	}
+	if !slices.Contains([]int64{4096, 262144, 1048576}, c.BlockSize) {
+		return errors.New("ingest.block_size 应为 4096、262144 或 1048576")
+	}
+	if c.VerifySlot < 0 || c.VerifySlot >= 64 {
+		return errors.New("ingest.verify_slot 必须显式分配 0～63")
+	}
+	if c.Replicas != 1 && c.Replicas != 3 {
+		return errors.New("ingest.replicas 必须为 1 或 3")
+	}
+	if c.BaselinePath == "" {
+		return errors.New("ingest.baseline_path 必须指向部署激活清单")
+	}
+	return nil
 }
 
 // ProductCacheConfig 控制配置容量、复核与正负缓存时限。
@@ -104,6 +157,9 @@ func DefaultConfig() Config {
 			MaxInFlightPerTenant: 2, MaxInFlightPerPool: 32, TenantWait: 200 * time.Millisecond,
 		}},
 		Breaker: defaultBreakers(), ScriptOverride: OverrideConfig{PollInterval: 5 * time.Second},
+		Ingest: IngestConfig{
+			BlockSize: 4096, VerifySlot: -1, Replicas: 1, BaselinePath: "/var/lib/starling/ingest/baseline.json",
+		},
 	}
 	c.Product.Timeout, c.Scheduler.Timeout = 2*time.Second, time.Second
 	c.NATS.Name, c.NATS.User = Name, Name
@@ -130,7 +186,7 @@ func LoadConfig(file string, opts ...conf.Option) (Config, error) {
 func (c Config) Validate() error {
 	errs := []error{
 		c.App.Validate(), c.NATS.Validate(), c.Cache.Validate(), c.validateTokens(),
-		c.validateLimits(), c.validateScripts(), c.Breaker.validate(),
+		c.validateLimits(), c.validateScripts(), c.Breaker.validate(), c.Ingest.validate(),
 	}
 	if c.App.Name != Name || c.GRPC.Addr == "" {
 		errs = append(errs, errors.New("app.name 应为 processor 且 grpc.addr 不能为空"))
@@ -140,6 +196,9 @@ func (c Config) Validate() error {
 	}
 	if c.NATS.AsyncMaxPending != 4096 || c.NATS.AsyncPublishTimeout <= 0 {
 		errs = append(errs, errors.New("nats.async_max_pending 须为 4096 且 async_publish_timeout 必须为正"))
+	}
+	if c.Ingest.SourceEpoch != "" && c.App.StrictSecrets() && c.Ingest.Replicas != 3 {
+		errs = append(errs, errors.New("预发及生产上行证明必须设置 ingest.replicas=3"))
 	}
 	if c.NATS.Partitions <= 0 {
 		errs = append(errs, errors.New("nats.partitions 必须为正"))

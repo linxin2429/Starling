@@ -134,6 +134,34 @@ func (r *Runner) Wait() error { return r.jobs.Wait() }
 
 // Clocks 以每秒不超过 10 次抽查平台最近的状态变化时间。在查询期间变更连接的样本顺延。
 func Clocks(ctx context.Context, devices []Device, p Platform, clk clock.Clock) bool {
+	return checkClocks(ctx, devices, p, clk, 999)
+}
+
+// SampleClocks 对双属性运行施加跨主机时钟偏差上限，拒绝缺少时钟样本。
+func SampleClocks(ctx context.Context, devices []Device, p Platform, clk clock.Clock) bool {
+	return len(devices) > 0 && checkClocks(ctx, devices, p, clk, scenario.ClockToleranceMS)
+}
+
+// ObserveClock 从建连前至排空后采集 UTC 时间和单调耗时。半分钟采一次，为调度抖动留出余量。
+func ObserveClock(ctx context.Context, clk clock.Clock) []ledger.ClockObservation {
+	start := clk.Now()
+	out := []ledger.ClockObservation{{AtMS: start.UnixMilli()}}
+	tick := clk.NewTicker(30 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+		case <-tick.C():
+		}
+		now := clk.Now()
+		out = append(out, ledger.ClockObservation{AtMS: now.UnixMilli(), ElapsedMS: now.Sub(start).Milliseconds()})
+		if ctx.Err() != nil {
+			return out
+		}
+	}
+}
+
+func checkClocks(ctx context.Context, devices []Device, p Platform, clk clock.Clock, limit int64) bool {
 	count := min(100, len(devices))
 	needed := count
 	if count == 0 {
@@ -167,7 +195,7 @@ func Clocks(ctx context.Context, devices []Device, p Platform, clk clock.Clock) 
 		if d.AcceptedMS() != t {
 			continue
 		}
-		if err != nil || remote-t >= 1000 || remote-t <= -1000 {
+		if err != nil || remote-t > limit || remote-t < -limit {
 			return false
 		}
 		needed--

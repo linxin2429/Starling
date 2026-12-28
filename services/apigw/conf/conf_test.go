@@ -55,11 +55,14 @@ func TestDefaultsAndValid(t *testing.T) {
 	assert.Equal(t, 36*time.Second, d.HTTP.ShutdownTimeout)
 	assert.Equal(t, 40*time.Second, d.App.Shutdown.Timeout)
 	assert.Equal(t, 33*time.Second, d.MaxRequestTimeout())
-	for name, host := range map[string]string{"connector": "connector", "processor": "processor", "data": "data-api", "command": "command"} {
+	for name, host := range map[string]string{
+		"connector": "connector", "processor": "processor", "data": "data-api", "command": "command",
+		"rule": "rule-eval", "alarm": "alarm", "notify": "notify-api",
+	} {
 		assert.Equal(t, "dns:///"+host+":9000", d.Backends[name].Target)
 		assert.Equal(t, 1, d.Backends[name].MaxAttempts)
 	}
-	assert.Len(t, d.Backends, 8, "键集合与后端登记表一致（server.checkBackendConfig）")
+	assert.Len(t, d.Backends, 11, "键集合与后端登记表一致（server.checkBackendConfig）")
 	assert.Equal(t, time.Second, d.IAMInternal.Timeout)
 	assert.Equal(t, 3, d.IAMInternal.MaxAttempts)
 	assert.Equal(t, 200*time.Millisecond, d.Cache.ReadTimeout)
@@ -446,7 +449,7 @@ func TestComposeConfigAndDevSecretsRejectedInProd(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "dns:///pki:9000", pki.Target)
 	assert.Equal(t, 1, pki.MaxAttempts)
-	for _, name := range []string{"connector", "processor", "data", "command"} {
+	for _, name := range []string{"connector", "processor", "data", "command", "rule", "alarm", "notify"} {
 		want, _ := DefaultConfig().Backend(name)
 		got, exists := cfg.Backend(name)
 		require.True(t, exists)
@@ -454,7 +457,7 @@ func TestComposeConfigAndDevSecretsRejectedInProd(t *testing.T) {
 	}
 	command, _ := cfg.Backend("command")
 	assert.Equal(t, 33*time.Second, command.RequestTimeout, "只在 YAML 中指定 target 时仍补齐截止时间")
-	assert.ElementsMatch(t, []string{"iam", "product", "device", "pki", "connector", "processor", "data", "command"},
+	assert.ElementsMatch(t, []string{"iam", "product", "device", "pki", "connector", "processor", "data", "command", "rule", "alarm", "notify"},
 		slices.Collect(maps.Keys(cfg.Backends)),
 		"configs/apigw.yaml 的 backends 与后端登记表一致")
 	assert.Equal(t, "dns:///iam:9000", cfg.IAMInternal.Target)

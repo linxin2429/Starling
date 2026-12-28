@@ -266,7 +266,7 @@ func (u *RoleUseCase) UpdateRole(ctx context.Context, id uuid.UUID, expectedRevi
 			return err
 		}
 		if reason, ok := change.permReason(); ok {
-			if _, err := u.d.Versions.BumpPerm(ctx, tenantID, reason, []string{old.Code}); err != nil {
+			if err := u.advanceRoleVersions(ctx, tenantID, old, updated, reason); err != nil {
 				return err
 			}
 		}
@@ -277,6 +277,18 @@ func (u *RoleUseCase) UpdateRole(ctx context.Context, id uuid.UUID, expectedRevi
 		return nil, err
 	}
 	return out, nil
+}
+
+func (u *RoleUseCase) advanceRoleVersions(ctx context.Context, tenantID uuid.UUID, old, updated *Role,
+	reason PermissionChangeReason,
+) error {
+	if roleInterrupted(old, updated) {
+		if err := u.d.Versions.invalidateShared(ctx, u.d.Auditor, tenantID, reason.String()); err != nil {
+			return err
+		}
+	}
+	_, err := u.d.Versions.BumpPerm(ctx, tenantID, reason, []string{old.Code})
+	return err
 }
 
 // checkGrantChange 在权限集合、数据范围或自定义部门有变化时判定修改后的角色可授予：权限满足①②，数据范围满足③
@@ -317,6 +329,10 @@ func (u *RoleUseCase) DeleteRole(ctx context.Context, id uuid.UUID, expectedRevi
 			return ErrRoleInUse.WithMetadata("role", id.String())
 		}
 		if err := u.d.Roles.DeleteRole(ctx, tenantID, id); err != nil {
+			return err
+		}
+		if err := u.d.Versions.invalidateShared(ctx, u.d.Auditor, tenantID,
+			PermReasonRoleDeleted.String()); err != nil {
 			return err
 		}
 		if _, err := u.d.Versions.BumpPerm(ctx, tenantID, PermReasonRoleDeleted, []string{old.Code}); err != nil {

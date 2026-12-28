@@ -13,6 +13,7 @@ import (
 )
 
 type writerMetrics struct {
+	*ingestMetrics
 	messages, requests, cache, routes, backfills  *prometheus.CounterVec
 	batch, latency                                *prometheus.HistogramVec
 	td, valkey, product, compensation, age, queue prometheus.Gauge
@@ -65,6 +66,7 @@ func newWriterMetrics(reg prometheus.Registerer) (*writerMetrics, error) {
 		}
 	}
 	m.preload()
+	m.ingestMetrics = newIngestMetrics(reg)
 	return m, nil
 }
 

@@ -82,7 +82,12 @@ func (u *UseCase) replay(ctx context.Context, a actor, r Request) (Command, bool
 }
 
 func (u *UseCase) asynchronous(ctx context.Context, job dispatch) (Command, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lease)
+	limit := lease
+	if job.command.Rule != nil {
+		// 调用方可在命令提交后失联，独立记账仍须遵守原动作的首次 RPC 时限。
+		limit = ruleAsyncBudget - u.Clock.Since(job.start)
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
 	defer cancel()
 	res, err := u.dispatch(ctx, job)
 	if err != nil {

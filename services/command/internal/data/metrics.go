@@ -15,6 +15,7 @@ import (
 
 // Metrics 仅在本服务的注册表中创建指标，不用设备、产品、租户等无界标签。
 type Metrics struct {
+	internalCalls, ruleDispatches                                                  *prometheus.CounterVec
 	log                                                                            *slog.Logger
 	rtt, latency, groups                                                           prometheus.Histogram
 	inflight                                                                       prometheus.Gauge
@@ -45,9 +46,11 @@ func histogram(name, help string) prometheus.Histogram {
 // NewMetrics 注册固定指标，预置按增长告警的全部标签组合。
 func NewMetrics(reg prometheus.Registerer, logger *slog.Logger) (*Metrics, error) {
 	m := &Metrics{
-		log:     logger,
-		rtt:     histogram("rtt_seconds", "从接入节点写出到设备应答的时间。"),
-		latency: histogram("dispatch_duration_seconds", "从收到请求到首次下发写出的时间。"),
+		log:            logger,
+		internalCalls:  counter("internal_calls_total", "内部调用的白名单判定结果。", "caller", "method", "result"),
+		ruleDispatches: counter("rule_dispatch_total", "规则控制动作的授权与写出结果。", "trigger", "result"),
+		rtt:            histogram("rtt_seconds", "从接入节点写出到设备应答的时间。"),
+		latency:        histogram("dispatch_duration_seconds", "从收到请求到首次下发写出的时间。"),
 		groups: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Namespace: metrics.Namespace, Subsystem: "command", Name: "write_group_size",
 			Help: "一个事务合并的写入数。", Buckets: []float64{1, 2, 4, 8, 16, 32, 64, maxGroup},
@@ -75,7 +78,7 @@ func NewMetrics(reg prometheus.Registerer, logger *slog.Logger) (*Metrics, error
 	for _, c := range []prometheus.Collector{
 		m.rtt, m.latency, m.groups, m.inflight, m.unmatched, m.resend, m.quota, m.timeoutWrites,
 		m.results, m.failures, m.dispatches, m.rebuilds, m.repairs, m.broadcasts, m.publish, m.ignored,
-		m.queue, m.overdue, m.intents, m.lag, m.missing,
+		m.queue, m.overdue, m.intents, m.lag, m.missing, m.internalCalls, m.ruleDispatches,
 	} {
 		if err := reg.Register(c); err != nil {
 			return nil, fmt.Errorf("command: 注册指标: %w", err)
@@ -84,9 +87,33 @@ func NewMetrics(reg prometheus.Registerer, logger *slog.Logger) (*Metrics, error
 	return m, nil
 }
 
+// InternalCall 仅使用经过白名单归一的固定服务名、方法和结果。
+func (m *Metrics) InternalCall(caller, method, result string) {
+	m.internalCalls.WithLabelValues(caller, method, result).Inc()
+}
+
+// InitInternalCallDenial 预置拒绝指标以捕获第一次越权。
+func (m *Metrics) InitInternalCallDenial(caller, method string) {
+	m.internalCalls.WithLabelValues(caller, method, "denied")
+}
+
+// RuleDispatch 对每次独立写出复核和请求冲突计数。
+func (m *Metrics) RuleDispatch(trigger, result string) {
+	m.ruleDispatches.WithLabelValues(trigger, result).Inc()
+}
+
 func (m *Metrics) preinitialize() {
+	triggers := []string{biz.RequestTrigger, biz.RetryTrigger, biz.ResendTrigger, biz.SweepTrigger, "refresh"}
+	for _, trigger := range triggers {
+		for _, result := range []string{
+			"hash_mismatch", "epoch_regression", "unknown", "revoked", "target_unsafe", "written", "write_conflict",
+		} {
+			m.ruleDispatches.WithLabelValues(trigger, result)
+		}
+	}
 	for _, e := range []*errorx.Error{
 		biz.ErrOffline, biz.ErrNotSubscribed, biz.ErrRate, biz.ErrUnavailable, biz.ErrRejected, biz.ErrUnknown,
+		biz.ErrRuleRevoked, biz.ErrRuleUnsafe,
 		biz.ErrSuperseded, biz.ErrScript, biz.ErrPayload, biz.ErrQueueFull, biz.ErrQueueEvicted, biz.ErrAttempts,
 	} {
 		m.failures.WithLabelValues(e.Reason())

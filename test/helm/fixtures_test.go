@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json/v2"
 	"encoding/pem"
 	"fmt"
 	"math/big"
@@ -23,6 +24,8 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/linxin2429/Starling/pkg/authn"
+	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/mq/ingest"
 	"github.com/linxin2429/Starling/services/iam/conf"
 )
 
@@ -56,29 +59,58 @@ func migrationFile(t *testing.T, name string) string {
 func serviceFile(t *testing.T, workload string, kids map[string]string) string {
 	t.Helper()
 	name := serviceName(workload)
-	raw, err := os.ReadFile("../../configs/" + name + ".yaml")
+	filename := name
+	switch workload {
+	case "rule-sink-default":
+		filename = "rule-sink"
+	case "script-r0":
+		filename = "script-rule"
+	case "notify-egress":
+		filename = "notify-egress"
+	}
+	raw, err := os.ReadFile("../../configs/" + filename + ".yaml")
 	require.NoError(t, err)
 	var cfg object
 	require.NoError(t, yaml.Unmarshal(raw, &cfg))
-	if workload == "data-writer" {
+	switch workload {
+	case "data-writer":
 		delete(cfg, "principal_token")
 		delete(cfg, "db_platform")
 		delete(cfg, "device")
+		delete(cfg, "scheduler")
+		delete(cfg, "internal")
+		db := cfg["db"].(object)
+		db["dsn"] = strings.Replace(db["dsn"].(string), "data_app@", "data_writer_app@", 1)
+		field(t, cfg, "writer.ingest.plan_maintainer_nats").(object)["servers"] = []string{"nats://nats.messaging.svc:4222"}
+	case "data-api":
+		delete(cfg, "writer")
 	}
 	clusterEndpoints(t, cfg)
+	// 模拟尚未替换的旧 ConfigMap，退出时限和通知摘流时间应由 Pod 按实际分工覆盖。
+	switch workload {
+	case "data-api", "data-writer", "alarm", "rule-eval", "rule-sink-default", "script-r0", "notify-api", "notify-egress":
+		shutdown := field(t, cfg, "app.shutdown").(object)
+		shutdown["timeout"] = "1s"
+		if name == "notify" {
+			shutdown["drain_delay"] = "1s"
+		}
+	}
 	if principal, ok := cfg["principal_token"].(object); ok && name != "apigw" {
 		// 保留各服务已有的签发方与主体类型白名单，仅替换 kid。
 		renamed := object{}
 		for _, policy := range principal["keys"].(object) {
 			issuer := field(t, policy, "service").(string)
+			if workload == "rule-eval" && issuer == "script" {
+				issuer = "script-r0"
+			}
 			require.NotEmpty(t, kids[issuer])
 			renamed[kids[issuer]] = policy
 		}
 		principal["keys"] = renamed
 	}
 	if token, ok := cfg["service_token"].(object); ok {
-		require.NotEmpty(t, kids[name])
-		token["active"] = kids[name]
+		require.NotEmpty(t, kids[issuer(workload)])
+		token["active"] = kids[issuer(workload)]
 	}
 	// 服务内示例使用 Compose 地址。集群中由同一份 Chart 为三个调用方提供池路由。
 	if script, ok := cfg["script"].(object); ok {
@@ -86,8 +118,8 @@ func serviceFile(t *testing.T, workload string, kids map[string]string) string {
 		delete(script, "dedicated")
 		delete(script, "draining_pools")
 	}
-	switch name {
-	case "iam", "product", "device", "pki":
+	switch workload {
+	case "iam", "product", "device", "pki", "rule-eval", "alarm", "notify-api":
 		cfg["kms"] = object{
 			"provider": "transit",
 			"transit":  map[string]string{"address": "https://openbao.security.svc:8200", "key_name": name},
@@ -102,8 +134,8 @@ func serviceFile(t *testing.T, workload string, kids map[string]string) string {
 		cfg["platform"].(object)["require_login_allowlist"] = true
 		cfg["jwt"].(object)["active"] = kids["jwt"]
 		cfg["refresh"].(object)["active"] = kids["refresh"]
-	case "device":
-		cfg["oss"].(object)["access_key"] = "device"
+	case "device", "alarm", "data":
+		delete(cfg["oss"].(object), "access_key")
 		cfg["oss"].(object)["endpoint"] = "https://seaweedfs-s3.storage.svc:8333"
 		cfg["oss"].(object)["public_endpoint"] = "https://downloads.example"
 	case "push":
@@ -135,7 +167,7 @@ func clusterEndpoints(t *testing.T, cfg object) {
 	if cache, ok := cfg["cache"].(object); ok && cache["addrs"] != nil {
 		cache["addrs"] = []string{"valkey.databases.svc:6379"}
 	}
-	for _, key := range []string{"db", "db_platform", "db_dek", "migrate"} {
+	for _, key := range []string{"db", "db_platform", "db_dek", "dek_db", "migrate"} {
 		section, ok := cfg[key].(object)
 		if !ok {
 			continue
@@ -224,4 +256,31 @@ func credential(t *testing.T, keys map[string]string, property string) string {
 	}
 	// 64 位十六进制值可作为独立口令与 HMAC 密钥，也满足初始开发指纹清单的格式。
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text())))
+}
+
+const (
+	sourceEpoch = "019ba570-0000-7000-8000-000000000002"
+	proofEpoch  = "019ba570-0000-7000-8000-000000000003"
+)
+
+// ingestFiles 合成有效激活清单以重放 ConfigMap 挂载。源代与证明代独立，禁止互换。
+func ingestFiles(t *testing.T, blockSize int64) map[string][]byte {
+	t.Helper()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	position := func(name string) ingest.Position { return ingest.Position{Name: name, CreatedAt: now} }
+	b := ingest.Baseline{
+		Epoch: sourceEpoch, BlockSize: blockSize, CapturedAt: now,
+		ScriptRetry: position(mq.StreamScriptRetry), Receipts: position(mq.StreamIngestReceipts), GuardStream: position(mq.StreamProcGuard),
+	}
+	b.GuardStream.LastSeq = 8
+	for p := range 8 {
+		b.Uplink = append(b.Uplink, position(mq.PartitionStreamName(mq.StreamUplink, p)))
+		b.Events = append(b.Events, position(mq.PartitionStreamName(mq.StreamEvents, p)))
+		b.Plans = append(b.Plans, position(mq.PartitionStreamName(mq.StreamProcPlan, p)))
+		b.Guards = append(b.Guards, ingest.Guard{Epoch: b.Epoch, Partition: p, BlockSize: b.BlockSize, GuardSeq: int64(p + 1)})
+	}
+	require.NoError(t, b.Validate())
+	baseline, err := json.Marshal(b)
+	require.NoError(t, err)
+	return map[string][]byte{"source_epoch": []byte(sourceEpoch), "proof_epoch": []byte(proofEpoch), "baseline.json": baseline}
 }

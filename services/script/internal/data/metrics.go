@@ -93,6 +93,10 @@ func NewMetrics(reg prometheus.Registerer, clk clock.Clock, log *slog.Logger, po
 }
 
 func (m *Metrics) logger(k biz.Key, fn biz.Function) *slog.Logger {
+	if k.IsRule() {
+		return m.log.With("tenant_id", k.TenantID.String(), "rule_id", k.RuleID.String(),
+			"version_id", k.VersionID.String(), "node_id", k.NodeID, "function", fn.String())
+	}
 	return m.log.With("tenant_id", k.TenantID.String(), "product_id", k.ProductID.String(),
 		"script_version", k.Version, "function", fn.String())
 }
@@ -186,6 +190,10 @@ func (m *Metrics) WorkerExit(k biz.Key, fn biz.Function, reason string, detail .
 		level, message = slog.LevelError, "脚本执行子进程异常退出"
 	default:
 		return
+	}
+	if k.IsRule() {
+		// 原生函数或运行时异常的 stderr 可能包含租户字符串，只保留固定原因。
+		detail = nil
 	}
 	attrs := append([]slog.Attr{slog.String("reason", reason)}, detail...)
 	m.logger(k, fn).LogAttrs(context.Background(), level, message, attrs...)

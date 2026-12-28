@@ -1,0 +1,94 @@
+# alarm 的开发配置。运行账号与迁移账号独立，*_FILE 只挂本单元所需材料。
+app:
+  env: dev
+  telemetry:
+    enabled: true
+    endpoint: otel-collector:4317
+    insecure: true
+    sample_ratio: 1
+  shutdown:
+    drain_delay: 1s
+    timeout: 120s
+
+grpc:
+  addr: ":9000"
+db:
+  dsn: postgres://alarm_app@postgres:5432/iot_alarm?sslmode=disable
+  max_conns: 24
+db_platform:
+  dsn: postgres://alarm_platform@postgres:5432/iot_alarm?sslmode=disable
+  max_conns: 4
+dek_db:
+  dsn: postgres://alarm_app@postgres:5432/iot_alarm?sslmode=disable
+  max_conns: 2
+migrate:
+  dsn: postgres://alarm_migrator@postgres:5432/iot_alarm?sslmode=disable
+  app_role: alarm_app
+  platform_role: alarm_platform
+
+nats:
+  servers: ["nats://nats:4222"]
+  user: alarm
+leader: {}
+outbox:
+  batch_size: 500
+kms:
+  provider: local
+  local:
+    primary: 1
+oss:
+  endpoint: http://seaweedfs:8333
+  public_endpoint: http://127.0.0.1:8333
+  path_style: true
+  checksum: when_required
+features:
+  publish: true
+  notify: true
+  export: true
+
+service_token:
+  active: alarmdev1
+principal_token:
+  keys:
+    apigwdev1:
+      service: apigw
+      principal_types: [user, app, service]
+    ruledev1:
+      service: rule
+      principal_types: [service]
+    notifydev1:
+      service: notify
+      principal_types: [service]
+
+internal:
+  callers:
+    rule:
+      - alarm:instanceChange:read
+      - alarm:signalTarget:read
+      - alarm:signal:apply
+      - alarm:signal:read
+    notify:
+      - alarm:onCallGroup:resolve
+      - alarm:notification:check
+
+iam:
+  target: dns:///iam:9000
+  timeout: 2s
+product:
+  target: dns:///product:9000
+  timeout: 2s
+device:
+  target: dns:///device:9000
+  timeout: 2s
+rule:
+  target: dns:///rule-eval:9000
+  timeout: 5s
+notify:
+  target: dns:///notify-api:9000
+  timeout: 2s
+scheduler:
+  target: dns:///scheduler:9000
+  timeout: 2s
+
+# 投递补偿须逐项核验并独立审批，默认不授予任何修复任务。
+repairs: []

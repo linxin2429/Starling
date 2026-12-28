@@ -52,5 +52,35 @@ func TestMetrics(t *testing.T) {
 	require.Zero(t, m.lag(true))
 	families, err := reg.Gather()
 	require.NoError(t, err)
-	require.Len(t, families, 9)
+	require.Len(t, families, 22)
+}
+
+func TestCronMetrics(t *testing.T) {
+	c := clock.NewFake(time.Unix(1790000000, 0))
+	m, err := NewMetrics(prometheus.NewPedanticRegistry(), c)
+	require.NoError(t, err)
+	m.CronDecision("rule", biz.Latest, "pending")
+	m.CronPublish(t.Context(), "rule", biz.FireFailed, time.Second)
+	m.CronPublish(t.Context(), "rule", biz.FireDuplicate, time.Second)
+	m.CronPublishDuration(t.Context(), time.Millisecond)
+	m.CronQuery("GetTimer", "success")
+	m.CronSample(4, biz.CronSample{
+		Pending: 2, Blocked: 3, FuturePartitions: 2,
+		Oldest: new(c.Now().Add(-time.Minute)), Due: new(c.Now().Add(-time.Second)),
+	})
+	m.CronSample(8, biz.CronSample{Pending: 4, FuturePartitions: 2, Due: new(c.Now().Add(time.Minute))})
+	m.CronOrphans(4, 5)
+	c.Advance(time.Second)
+	require.Equal(t, cronProgress{pending: 6, oldest: 61, lag: 2, blocked: 3, orphans: 5}, m.progress())
+	require.Equal(t, 2., testutil.ToFloat64(m.cron.partitions))
+	require.Equal(t, 1., testutil.ToFloat64(m.cron.decisions.WithLabelValues("rule", "latest", "pending")))
+	require.Equal(t, 1., testutil.ToFloat64(m.cron.publish.WithLabelValues("rule", "failed")))
+	require.Equal(t, 1., testutil.ToFloat64(m.cron.queries.WithLabelValues("GetTimer", "success")))
+	m.CronInspectionFailed(4, true)
+	m.CronInspectionFailed(8, true)
+	require.Equal(t, 2., m.progress().inspectionFailed)
+	m.CronInspectionFailed(8, false)
+	require.Equal(t, 1., m.progress().inspectionFailed)
+	m.Forget(4)
+	require.Equal(t, cronProgress{pending: 4}, m.progress())
 }

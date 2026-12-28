@@ -21,9 +21,11 @@ func (w *wiring) registerAPI(ctx context.Context) error {
 	}
 	w.reader = reader
 	a.OnStop("tdengine-reader", func(context.Context) error { return reader.Close() })
-	permissions, err := iamclient.NewBroadcast(w.mq, a.Logger(), []iamclient.Handler{
+	w.leases = iamclient.NewGrantLeases(w.iam, a.Clock())
+	handlers := append(w.leases.Handlers(),
 		iamclient.NewPermissionHandler(w.authorizer, nil, iamclient.DefaultMaxVersionJump),
-	}, iamclient.WithRegisterer(a.Metrics()))
+	)
+	permissions, err := iamclient.NewBroadcast(w.mq, a.Logger(), handlers, iamclient.WithRegisterer(a.Metrics()))
 	if err != nil {
 		return fmt.Errorf("data: 创建权限广播组件: %w", err)
 	}
@@ -32,6 +34,12 @@ func (w *wiring) registerAPI(ctx context.Context) error {
 		return err
 	}
 	if err := registerQuery(w); err != nil {
+		return err
+	}
+	if err := w.addRollupAPI(w.control.RegisterInspection); err != nil {
+		return err
+	}
+	if err := w.addInspection(); err != nil {
 		return err
 	}
 	return registerDLQ(ctx, w)
@@ -51,9 +59,13 @@ func (w *wiring) newGRPC() error {
 	messages := errorx.NewCatalog()
 	service.RegisterMessages(messages)
 	authn.RegisterMessages(messages)
+	az, err := w.internalAuthorizer()
+	if err != nil {
+		return err
+	}
 	w.grpc, err = grpcx.NewServer(cfg.GRPC, grpcx.ServerDeps{
 		Logger: w.app.Logger(), Registry: w.app.Metrics(), Health: w.app.Health(), Verifier: verifier,
-		Authorizer: w.authorizer, Catalog: messages, Domain: conf.Name + ".iot",
+		Authorizer: az, Catalog: messages, Domain: conf.Name + ".iot",
 	})
 	if err != nil {
 		return fmt.Errorf("data: 创建 gRPC 服务端: %w", err)

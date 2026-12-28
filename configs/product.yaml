@@ -53,6 +53,12 @@ kms:
 # 内部接口按 internal.callers 逐方法放行；只有 script 能读取已发布脚本源码。
 principal_token:
   keys:
+    ruledev1:
+      service: rule
+      principal_types: [service]
+    alarmdev1:
+      service: alarm
+      principal_types: [service]
     apigwdev1:
       service: apigw
       principal_types: [user, app, service]

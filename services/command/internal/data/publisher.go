@@ -71,8 +71,8 @@ func commandRecord(c *biz.Command) *eventv1.CommandRecord {
 	typ := eventv1.CommandType_value["COMMAND_TYPE_"+strings.ToUpper(string(c.Type))]
 	mode := eventv1.CommandMode_value["COMMAND_MODE_"+strings.ToUpper(string(c.Mode))]
 	state := eventv1.CommandState_value["COMMAND_STATE_"+strings.ToUpper(string(c.State))]
-	return &eventv1.CommandRecord{
-		CommandMid: c.ID.String(), Revision: c.Revision,
+	record := &eventv1.CommandRecord{
+		CommandMid: c.ID.String(), Revision: c.Revision, DeliveryUnconfirmed: new(c.DeliveryUnconfirmed()),
 		Type: eventv1.CommandType(typ), Mode: eventv1.CommandMode(mode), State: eventv1.CommandState(state),
 		Method: c.Method, Topic: c.Topic, Qos: c.QoS, DeviceMessageId: c.MessageID(), ParamsJson: c.ParamsJSON,
 		ReplyCode: c.ReplyCode, ReplyMessage: c.ReplyMessage, OutputJson: c.OutputJSON, ErrorReason: c.ErrorReason,
@@ -80,6 +80,13 @@ func commandRecord(c *biz.Command) *eventv1.CommandRecord {
 		DeliveredTime: stamp(c.DeliveredAt),
 		FinishTime:    stamp(c.FinishedAt), ExpireTime: stamp(c.ExpireTime()), Attempts: count(c.Attempts),
 	}
+	if c.TerminalRevision > 0 {
+		record.TerminalRevision = new(c.TerminalRevision)
+	}
+	if c.Rule != nil {
+		record.ActionId = c.Rule.ActionID.String()
+	}
+	return record
 }
 
 func (e *Events) append(ctx context.Context, tx *gorm.DB, c *biz.Command) (mq.Event, error) {
@@ -89,6 +96,16 @@ func (e *Events) append(ctx context.Context, tx *gorm.DB, c *biz.Command) (mq.Ev
 		TenantId: c.TenantID.String(), ProductId: c.ProductID.String(), DeviceId: c.DeviceID.String(),
 		EventTime: stamp(c.UpdatedAt), ReceiveTime: stamp(c.UpdatedAt),
 		Payload: &eventv1.DeviceEvent_Command{Command: commandRecord(c)},
+	}
+	if c.Creator == biz.RuleCreator {
+		if c.Rule == nil || c.Rule.ActionID == uuid.Nil || c.Rule.RootMID == uuid.Nil ||
+			c.Rule.CausationMID == uuid.Nil || c.Rule.Hop < 1 || c.Rule.Hop > 8 {
+			return mq.Event{}, biz.ErrRuleUnsafe
+		}
+		payload.Hop = c.Rule.Hop
+		payload.RootMid, payload.CausationMid = c.Rule.RootMID.String(), c.Rule.CausationMID.String()
+	} else {
+		payload.RootMid = payload.GetMid()
 	}
 	if err := protovalidate.Validate(payload); err != nil {
 		return mq.Event{}, fmt.Errorf("校验指令事件: %w", err)

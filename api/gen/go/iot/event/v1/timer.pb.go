@@ -47,7 +47,13 @@ type TimerFired struct {
 	// 该版本的登记时间。
 	ScheduleTime *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=schedule_time,json=scheduleTime,proto3" json:"schedule_time,omitempty"`
 	// 登记方自定义的载荷，scheduler 不解析，原样返回。
-	Payload       []byte `protobuf:"bytes,9,opt,name=payload,proto3" json:"payload,omitempty"`
+	Payload []byte `protobuf:"bytes,9,opt,name=payload,proto3" json:"payload,omitempty"`
+	// cron 的计划修订，非周期定时器不填。
+	CronRevision int64 `protobuf:"varint,10,opt,name=cron_revision,json=cronRevision,proto3" json:"cron_revision,omitempty"`
+	// cron 的发生 ID，与 fire_id 相同。
+	OccurrenceId string `protobuf:"bytes,11,opt,name=occurrence_id,json=occurrenceId,proto3" json:"occurrence_id,omitempty"`
+	// cron 计划键跨修订的连续流水号，与 version 相同。
+	OccurrenceSeq int64 `protobuf:"varint,12,opt,name=occurrence_seq,json=occurrenceSeq,proto3" json:"occurrence_seq,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -145,11 +151,32 @@ func (x *TimerFired) GetPayload() []byte {
 	return nil
 }
 
+func (x *TimerFired) GetCronRevision() int64 {
+	if x != nil {
+		return x.CronRevision
+	}
+	return 0
+}
+
+func (x *TimerFired) GetOccurrenceId() string {
+	if x != nil {
+		return x.OccurrenceId
+	}
+	return ""
+}
+
+func (x *TimerFired) GetOccurrenceSeq() int64 {
+	if x != nil {
+		return x.OccurrenceSeq
+	}
+	return 0
+}
+
 var File_iot_event_v1_timer_proto protoreflect.FileDescriptor
 
 const file_iot_event_v1_timer_proto_rawDesc = "" +
 	"\n" +
-	"\x18iot/event/v1/timer.proto\x12\fiot.event.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xc3\x03\n" +
+	"\x18iot/event/v1/timer.proto\x12\fiot.event.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xd3\x04\n" +
 	"\n" +
 	"TimerFired\x12!\n" +
 	"\afire_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06fireId\x12%\n" +
@@ -160,7 +187,11 @@ const file_iot_event_v1_timer_proto_rawDesc = "" +
 	"\aversion\x18\x06 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\aversion\x12?\n" +
 	"\tfire_time\x18\a \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\bfireTime\x12G\n" +
 	"\rschedule_time\x18\b \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\fscheduleTime\x12\"\n" +
-	"\apayload\x18\t \x01(\fB\b\xbaH\x05z\x03\x18\x80 R\apayloadB\xb0\x01\n" +
+	"\apayload\x18\t \x01(\fB\b\xbaH\x05z\x03\x18\x80 R\apayload\x12,\n" +
+	"\rcron_revision\x18\n" +
+	" \x01(\x03B\a\xbaH\x04\"\x02(\x00R\fcronRevision\x120\n" +
+	"\roccurrence_id\x18\v \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\foccurrenceId\x12.\n" +
+	"\x0eoccurrence_seq\x18\f \x01(\x03B\a\xbaH\x04\"\x02(\x00R\roccurrenceSeqB\xb0\x01\n" +
 	"\x10com.iot.event.v1B\n" +
 	"TimerProtoP\x01Z>github.com/linxin2429/Starling/api/gen/go/iot/event/v1;eventv1\xa2\x02\x03IEX\xaa\x02\fIot.Event.V1\xca\x02\fIot\\Event\\V1\xe2\x02\x18Iot\\Event\\V1\\GPBMetadata\xea\x02\x0eIot::Event::V1b\x06proto3"
 

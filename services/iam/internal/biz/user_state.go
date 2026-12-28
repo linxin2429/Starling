@@ -39,7 +39,7 @@ func (uc *UserUsecase) Disable(ctx context.Context, id uuid.UUID, expected int64
 		if err != nil {
 			return err
 		}
-		if _, err := uc.d.Versions.RevokeUserSessions(ctx, tid, id, RevokeUserDisabled, uuid.Nil); err != nil {
+		if err := uc.d.Versions.revokeOwner(ctx, uc.d.Auditor, tid, id, RevokeUserDisabled); err != nil {
 			return err
 		}
 		apps, err := uc.d.Versions.DisableOwnedApps(ctx, tid, id)
@@ -395,6 +395,12 @@ func (uc *UserUsecase) replaceRoles(ctx context.Context, c *Caller, u *User, cur
 	}
 	if _, err := uc.d.Versions.BumpUser(ctx, u.TenantID, u.ID, RevokeUserRolesChanged); err != nil {
 		return userRow{}, err
+	}
+	if subjectRolesInterrupted(current, next) {
+		if err := uc.d.Versions.invalidate(ctx, uc.d.Auditor, u.TenantID, EpochUser, u.ID,
+			"user_roles_changed"); err != nil {
+			return userRow{}, err
+		}
 	}
 	after.user = updated
 	err = uc.d.Auditor.Record(ctx, userAudit(u.TenantID, u.ID, "roles_assigned", uc.view(before), uc.view(after),

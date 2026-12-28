@@ -555,3 +555,29 @@ groups:
           summary: "访问密钥解析突增"
           description: "近 10 分钟解析 {{ $value | humanize }} 次，超过基线 10 倍，请核对 apigw 的来源与密钥标识"
           runbook_url: "docs/ops/runbooks/iam/iot-iam-access-key-resolve-burst.md"
+  - name: iot-iam-p3
+    interval: 15s
+    rules:
+      - alert: IotIamGrantCheckErrors
+        expr: |
+          sum by (caller) (increase(iot_iam_grant_checks_total{result="error"}[5m]))
+          / (sum by (caller) (increase(iot_iam_grant_checks_total[5m])) >= 100) > 0.01
+        labels:
+          severity: warning
+          service: iam
+        annotations:
+          summary: "授权复核的依赖错误比例偏高"
+          description: "{{ $labels.caller }} 近 5 分钟至少 100 个样本，依赖错误率为 {{ $value | humanizePercentage }}。"
+          runbook_url: "docs/ops/runbooks/iam/iot-iam-grant-check-errors.md"
+
+      - alert: IotIamNotificationAccessDenied
+        expr: |
+          sum(increase(iot_iam_notification_resolutions_total{result="denied"}[5m])) > 0
+        labels:
+          severity: critical
+          service: iam
+          team: security
+        annotations:
+          summary: "通知解析接口拒绝了调用"
+          description: "近 5 分钟出现 {{ $value | humanize }} 次解析越权，立即核查来源服务。"
+          runbook_url: "docs/ops/runbooks/iam/iot-iam-notification-access-denied.md"

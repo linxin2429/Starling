@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# 只调用临时目录中的 make 和 docker 替身，不需要也不会连接 Docker。
+# 只调用临时目录中的 make、go 和 docker 替身，不需要也不会连接 Docker。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p tmp
 work=$(mktemp -d "$PWD/tmp/ci-e2e-test.XXXXXX")
 trap 'rm -r -- "$work"' EXIT
-mkdir -p "$work"/{bin,scripts,deploy/compose}
+mkdir -p "$work"/{bin,scripts,deploy/compose,test/e2e}
 cp scripts/{ci-e2e,check-e2e-results}.sh "$work/scripts/"
+cp test/e2e/run.sh "$work/test/e2e/"
 cd "$work"
 export PATH="$work/bin:$PATH" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted
 export GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=2 PUSH=1 COMPOSE_PROJECT_NAME=starling
@@ -36,8 +37,8 @@ case $1 in
   seed) if [[ ${FAIL:-} == seed && $(grep -cx seed calls) == 2 ]]; then exit 1; fi ;;
   e2e)
     case $2 in
-      'E2E_FLAGS=-json -p 1 -timeout 15m -list ^Test') cat list ;;
-      'E2E_FLAGS=-json -p 1 -timeout 15m') cat "${RESULTS:-passed}" ;;
+      'E2E_FLAGS=-json -p 1 -timeout 30m -list ^Test') cat list ;;
+      'E2E_FLAGS=-json -p 1 -timeout 30m') cat "${RESULTS:-passed}" ;;
       *) exit 2 ;;
     esac ;;
 esac
@@ -76,7 +77,7 @@ expect pass "拒绝后清理无副作用" "$run" clean
 unlink deploy/compose/.env
 
 expect pass "冷启动和全量验收，命令输出不外泄" "$run" run
-[[ $(paste -sd, calls) == env,pull,up,seed,seed,smoke,verify-obs,e2e,e2e ]]
+[[ $(paste -sd, calls) == env,pull,up,partitions,seed,seed,smoke,verify-obs,e2e,e2e ]]
 expect pass "不同尝试不能回收已有项目" env GITHUB_RUN_ATTEMPT=3 "$run" clean
 [[ -e deploy/compose/.env && $(tail -1 calls) == e2e ]]
 expect fail "回收失败不能被掩盖" env FAIL=down "$run" clean
@@ -102,3 +103,43 @@ expect fail "缺少安全包" "$check" list missing
 grep -v '"pass"}' passed >missing
 expect fail "缺少包级通过标记" "$check" list missing
 expect fail "清单与结果均为空" "$check" /dev/null /dev/null
+sed '1p' list >duplicate-list
+sed '1p' passed >duplicate-result
+expect fail "同一包的重复用例不能在清单和结果中同时多算" "$check" duplicate-list duplicate-result
+
+# 默认分段须保证真实死信注入最后且只执行一次。不能全局忽略重复的包通过事件。
+poison=TestDataDLQOverGateway
+cp list split-list
+printf '{"Package":"%s","Action":"output","Output":"%s\\n"}\n' "$pkg" "$poison" >>split-list
+printf '{"Package":"%s","Action":"pass","Test":"%s"}\n' "$pkg" "$poison" >injected
+printf '{"Package":"%s","Action":"pass"}\n' "$pkg" >>injected
+cat passed injected >split-run
+expect pass "正常验收通过后再投递死信" "$check" split-list split-run
+cat injected passed >reversed
+expect fail "死信注入顺序错误" "$check" split-list reversed
+expect fail "缺少死信注入" "$check" split-list passed
+cat split-run injected >repeated
+expect fail "重复死信注入" "$check" split-list repeated
+head -n -1 split-run >unfinished
+expect fail "注入后主包未通过" "$check" split-list unfinished
+
+cat >bin/go <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >>go-calls
+if [[ ${FAIL:-} == yes && "$*" == *" -skip "* ]]; then exit 1; fi
+SH
+chmod +x bin/go
+runner=./test/e2e/run.sh
+export GO="$work/bin/go"
+expect pass "普通执行分两次，过滤范围精确一致" "$runner" -race -json
+printf 'test -race -json -skip ^%s$ ./e2e/...\ntest -race -json -run ^%s$ ./e2e\n' "$poison" "$poison" >wanted
+cmp wanted test/go-calls
+: >test/go-calls
+expect fail "第一段失败即停止，不能继续注入" env FAIL=yes "$runner" -race -json
+[[ $(wc -l <test/go-calls) == 1 ]]
+for flag in '-run=^TestA$' '--list=^Test' '-skip=^TestA$' '-list' '-run' '-skip'; do
+  : >test/go-calls
+  expect pass "保留显式选集 $flag" "$runner" "$flag"
+  [[ $(cat test/go-calls) == "test $flag ./e2e/..." ]]
+done

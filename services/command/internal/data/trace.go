@@ -27,6 +27,15 @@ func (m *Metrics) Begin(ctx context.Context, trigger string,
 		attribute.String("iot.mid", c.ID.String()), attribute.String("iot.trigger", trigger),
 	)
 	opts := []trace.SpanStartOption{attrs}
+	if a := c.Rule; a != nil {
+		opts = append(opts, trace.WithAttributes(
+			attribute.String("iot.rule_id", a.RuleID.String()),
+			attribute.String("iot.rule_version_id", a.VersionID.String()),
+			attribute.String("iot.action_id", a.ActionID.String()),
+			attribute.String("iot.root_mid", a.RootMID.String()),
+			attribute.String("iot.causation_mid", a.CausationMID.String()), attribute.Int("iot.hop", int(a.Hop)),
+		))
+	}
 	if c.TraceParent != "" {
 		carrier := propagation.MapCarrier{"traceparent": c.TraceParent}
 		prior := propagation.TraceContext{}.Extract(ctx, carrier)

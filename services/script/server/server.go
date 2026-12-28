@@ -10,6 +10,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	rulev1 "github.com/linxin2429/Starling/api/gen/go/iot/rule/v1"
 	scriptv1 "github.com/linxin2429/Starling/api/gen/go/iot/script/v1"
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/authn"
@@ -93,12 +94,11 @@ func register(ctx context.Context, a *app.App, cfg *conf.Config, h host) (*Handl
 			return nil, err
 		}
 	}
-	pc, err := product(a, cfg, h.productOpts...)
+	m, err := data.NewMetrics(a.Metrics(), a.Clock(), a.Logger(), cfg.Pool.Name, cfg.Exec.Slots)
 	if err != nil {
 		return nil, err
 	}
-	a.OnStop("product", pc.Close)
-	m, err := data.NewMetrics(a.Metrics(), a.Clock(), a.Logger(), cfg.Pool.Name, cfg.Exec.Slots)
+	sources, err := sourceProvider(a, cfg, m, h.productOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +115,6 @@ func register(ctx context.Context, a *app.App, cfg *conf.Config, h host) (*Handl
 	}
 	a.OnStop("script-workers", pool.Close)
 	a.Health().Register(health.Func("script-workers", pool.Ready))
-	sources := data.NewSources(a.Clock(), pc, m, cfg.Cache.MaxEntries, cfg.Cache.MaxBytes)
 	usecase := biz.New(a.Clock(), sources, pool, m, limits(cfg), breaker(cfg))
 	scriptv1.RegisterInternalServiceServer(srv.GRPC(), service.New(a.Clock(), usecase))
 	ln, err := h.listen(ctx, "tcp", cfg.GRPC.Addr)
@@ -150,7 +149,7 @@ func breaker(c *conf.Config) biz.BreakerOptions {
 	}
 }
 
-func product(a *app.App, cfg *conf.Config, opts ...grpc.DialOption) (*productclient.Client, error) {
+func sourceProvider(a *app.App, cfg *conf.Config, m *data.Metrics, opts ...grpc.DialOption) (*data.Sources, error) {
 	keys, err := cfg.SigningKeys()
 	if err != nil {
 		return nil, err
@@ -164,11 +163,21 @@ func product(a *app.App, cfg *conf.Config, opts ...grpc.DialOption) (*productcli
 	if err != nil {
 		return nil, fmt.Errorf("script: 创建服务令牌源: %w", err)
 	}
+	if cfg.IsRulePool() {
+		conn, err := grpcx.Dial(cfg.Rule, tokens, append(opts, grpc.WithDisableRetry())...)
+		if err != nil {
+			return nil, fmt.Errorf("script: 连接 rule: %w", err)
+		}
+		a.OnStop("rule", func(context.Context) error { return conn.Close() })
+		client := rulev1.NewInternalServiceClient(conn)
+		return data.NewRuleSources(a.Clock(), client, m, cfg.Cache.MaxEntries, cfg.Cache.MaxBytes), nil
+	}
 	pc, err := productclient.Dial(cfg.Product, tokens, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("script: 连接 product: %w", err)
 	}
-	return pc, nil
+	a.OnStop("product", pc.Close)
+	return data.NewSources(a.Clock(), pc, m, cfg.Cache.MaxEntries, cfg.Cache.MaxBytes), nil
 }
 
 func grpcServer(a *app.App, cfg *conf.Config, m *data.Metrics) (*grpcx.Server, error) {

@@ -46,6 +46,7 @@ const (
 	decode method = iota
 	encode
 	transform
+	transformRule
 )
 
 const (
@@ -54,10 +55,19 @@ const (
 )
 
 func (c *Client) run(ctx context.Context, ref ScriptRef, in []Input, method method) ([]Output, error) {
+	return c.runBatches(ctx, ref, in, method, uuid.Nil)
+}
+
+func (c *Client) runBatches(ctx context.Context, ref ScriptRef, in []Input, method method,
+	requestID uuid.UUID,
+) ([]Output, error) {
 	p := c.pools[c.Pool(ref.TenantID)]
+	if (method == transformRule) != IsRulePool(p.name) {
+		return nil, ErrInvalidArgument
+	}
 	out := make([]Output, len(in))
 	for start := 0; start < len(in); {
-		n, r := c.batch(ctx, p, ref, method, in[start:], out[start:])
+		n, r := c.batch(ctx, p, ref, method, in[start:], out[start:], requestID)
 		if r.err != nil || r.reason != "" {
 			// 只有明确属于整个脚本版本的失败才映射为所有剩余条目的设备码。
 			for i := start; i < len(in); i++ {
@@ -101,7 +111,9 @@ func valid(in []Input, method method) bool {
 	return true
 }
 
-func (c *Client) invoke(ctx context.Context, p *pool, ref ScriptRef, op method, in []Input, out []Output) result {
+func (c *Client) invoke(ctx context.Context, p *pool, ref ScriptRef, op method, in []Input, out []Output,
+	requestID uuid.UUID,
+) result {
 	if err := ctx.Err(); err != nil {
 		return rejection(p.name, unsent(err))
 	}
@@ -115,14 +127,14 @@ func (c *Client) invoke(ctx context.Context, p *pool, ref ScriptRef, op method, 
 	ctx, cancel := context.WithTimeout(asService(ctx), callTimeout)
 	defer cancel()
 	events := &progress{}
-	resp, err := op.call(context.WithValue(ctx, progressKey{}, events), p.rpc, ref, in)
+	resp, err := op.call(context.WithValue(ctx, progressKey{}, events), p.rpc, ref, in, requestID)
 	var r result
 	switch {
 	case c.closed.Load() && err != nil:
 		r = rejection(p.name, ErrPoolUnavailable)
 	case err != nil:
 		r = classify(ctx, events, p.name, err, false)
-	case !copyOutputs(out, in, resp):
+	case op == transformRule && !validRuleOutputs(resp, false), !copyOutputs(out, in, resp, op == transformRule):
 		r = fault(p.name, errors.New("scriptclient: 脚本结果数量、关联标识或状态不符合契约"))
 	}
 	r.report(done)
@@ -135,7 +147,7 @@ func fits(left time.Duration, size int) bool {
 }
 
 func (op method) call(ctx context.Context, rpc scriptv1.InternalServiceClient,
-	ref ScriptRef, in []Input,
+	ref ScriptRef, in []Input, requestID uuid.UUID,
 ) ([]*scriptv1.ScriptOutput, error) {
 	script := &scriptv1.ScriptRef{
 		TenantId: ref.TenantID.String(), ProductId: ref.ProductID.String(), Version: ref.Version,
@@ -154,6 +166,13 @@ func (op method) call(ctx context.Context, rpc scriptv1.InternalServiceClient,
 	case transform:
 		out, err := rpc.TransformPayload(ctx, &scriptv1.TransformPayloadRequest{Script: script, Inputs: inputs})
 		return out.GetOutputs(), err
+	case transformRule:
+		req := &scriptv1.BatchTransformRuleRequest{Script: ref.rule.proto(), Inputs: inputs}
+		if requestID != uuid.Nil {
+			req.RequestId = requestID.String()
+		}
+		out, err := rpc.BatchTransformRule(ctx, req)
+		return out.GetOutputs(), err
 	default:
 		return nil, ErrInvalidArgument
 	}
@@ -163,7 +182,7 @@ func (in Input) proto() *scriptv1.ScriptInput {
 	return &scriptv1.ScriptInput{Id: in.ID, Data: in.Data, Topic: in.Topic}
 }
 
-func copyOutputs(out []Output, in []Input, resp []*scriptv1.ScriptOutput) bool {
+func copyOutputs(out []Output, in []Input, resp []*scriptv1.ScriptOutput, rule bool) bool {
 	if len(in) != len(resp) {
 		return false
 	}
@@ -171,7 +190,7 @@ func copyOutputs(out []Output, in []Input, resp []*scriptv1.ScriptOutput) bool {
 		if item.GetId() != in[i].ID {
 			return false
 		}
-		output := convert(item)
+		output := convert(item, rule)
 		output.DeviceCode = DeviceCode(output.Status)
 		switch output.Status {
 		case scriptv1.ScriptOutput_STATUS_OK:
@@ -191,10 +210,15 @@ func copyOutputs(out []Output, in []Input, resp []*scriptv1.ScriptOutput) bool {
 	return true
 }
 
-func convert(item *scriptv1.ScriptOutput) Output {
+func convert(item *scriptv1.ScriptOutput, rule bool) Output {
+	message := item.GetErrorMessage()
+	if rule && message != "" {
+		// 即使长度合法，规则转换服务返回的自由文本也可能夹带源码或输入。只公开固定状态。
+		message = item.GetStatus().String()
+	}
 	return Output{
 		ID: item.GetId(), Data: item.GetData(),
-		Status: item.GetStatus(), ErrorMessage: item.GetErrorMessage(),
+		Status: item.GetStatus(), ErrorMessage: message,
 	}
 }
 
@@ -204,6 +228,9 @@ func (c *Client) RunDraft(ctx context.Context, tenantID, productID uuid.UUID, so
 	fn scriptv1.RunDraftScriptRequest_Function, in Input,
 ) (DraftResult, error) {
 	name := c.Pool(tenantID)
+	if IsRulePool(name) {
+		return DraftResult{}, ErrInvalidArgument
+	}
 	p := c.pools[name]
 	if err := ctx.Err(); err != nil {
 		return DraftResult{}, rejection(name, unsent(err)).err
@@ -212,7 +239,7 @@ func (c *Client) RunDraft(ctx context.Context, tenantID, productID uuid.UUID, so
 	if err != nil || c.closed.Load() {
 		return DraftResult{}, rejection(name, ErrPoolUnavailable).err
 	}
-	ctx, cancel := context.WithTimeout(asService(ctx), draftTimeout)
+	ctx, cancel := context.WithTimeout(asService(ctx), c.draftTimeout)
 	defer cancel()
 	events := &progress{}
 	resp, err := p.rpc.RunDraftScript(context.WithValue(ctx, progressKey{}, events), &scriptv1.RunDraftScriptRequest{
@@ -233,7 +260,7 @@ func (c *Client) RunDraft(ctx context.Context, tenantID, productID uuid.UUID, so
 		return DraftResult{}, r.err
 	}
 	return DraftResult{
-		Output: convert(resp.GetOutput()), Duration: resp.GetDuration().AsDuration(),
+		Output: convert(resp.GetOutput(), false), Duration: resp.GetDuration().AsDuration(),
 		ImplementedFunctions: resp.GetImplementedFunctions(),
 	}, nil
 }

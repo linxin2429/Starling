@@ -70,6 +70,7 @@ type ProductDeletionResult struct {
 
 // ProductDeletedDeps 是产品删除处理的依赖。
 type ProductDeletedDeps struct {
+	Journal ScopeJournal
 	// Tx 为业务池的事务入口；Tombstones、Devices、DeviceRepo、Usage 绑定业务池。
 	Tx Transactor
 	// Products 绕过缓存核实产品 ID 与载荷的 productKey。
@@ -245,5 +246,8 @@ func (uc *ProductDeletedUsecase) deleteBatch(ctx context.Context, tenantID uuid.
 			return err
 		}
 	}
-	return uc.d.Usage.RemoveDevices(ctx, tenantID, len(devices))
+	if err := uc.d.Usage.RemoveDevices(ctx, tenantID, len(devices)); err != nil {
+		return err
+	}
+	return recordDevices(ctx, uc.d.Journal, tenantID, devices, false)
 }

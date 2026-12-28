@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,6 +31,7 @@ type messagePublisher interface {
 
 // Publisher 使用独立的名额限制持久化事件与辅助追踪。只有最终回调归还异步在途名额。
 type Publisher struct {
+	blocked        func() bool
 	pub            messagePublisher
 	builder        *mq.Builder
 	clock          clock.Clock
@@ -100,9 +102,18 @@ func (p *Publisher) PublishEvents(ctx context.Context, events []biz.Event) []biz
 	ctx, span := otel.Tracer("processor").Start(ctx, "processor.Publish")
 	defer span.End()
 	parent := func(i int) *trace.SpanContext { return events[i].TraceParent }
-	return p.publish(ctx, p.events, len(events), parent, func(child context.Context, i int) (*nats.Msg, int, error) {
+	hold := func(i int) func() {
+		if f := events[i].Frozen; f != nil && f.Retain != nil {
+			return f.Retain()
+		}
+		return nil
+	}
+	build := func(child context.Context, i int) (*nats.Msg, int, error) {
 		e := &events[i]
 		part := mq.Partition(e.DeviceID, len(p.events.names))
+		if f := e.Frozen; f != nil {
+			return &nats.Msg{Subject: f.Subject, Header: f.Headers, Data: f.Body}, part, nil
+		}
 		ev, err := encodeDeviceEvent(e, part)
 		if err != nil {
 			return nil, part, err
@@ -112,17 +123,13 @@ func (p *Publisher) PublishEvents(ctx context.Context, events []biz.Event) []biz
 			return nil, part, errors.Join(biz.ErrEventInvalid, err)
 		}
 		return msg, part, nil
-	})
+	}
+	return p.publish(ctx, p.events, len(events), parent, hold, build)
 }
 
 // Defer 原样转存信封、头部与追踪上下文。模拟来源使用专用的 .sim subject。
 func (p *Publisher) Defer(ctx context.Context, envs []biz.Envelope, pool string) []error {
-	parent := func(i int) *trace.SpanContext { return envs[i].TraceParent }
-	res := p.publish(ctx, p.retry, len(envs), parent, func(_ context.Context, i int) (*nats.Msg, int, error) {
-		e := &envs[i]
-		msg := &nats.Msg{Subject: mq.ScriptRetrySubject(pool, e.Simulated), Header: e.Headers, Data: e.Bytes}
-		return msg, 0, nil
-	})
+	res := p.deferEvents(ctx, envs, pool)
 	errs := make([]error, len(res))
 	for i := range res {
 		errs[i] = res[i].Err
@@ -130,9 +137,19 @@ func (p *Publisher) Defer(ctx context.Context, envs []biz.Envelope, pool string)
 	return errs
 }
 
+func (p *Publisher) deferEvents(ctx context.Context, envs []biz.Envelope, pool string) []biz.Published {
+	parent := func(i int) *trace.SpanContext { return envs[i].TraceParent }
+	return p.publish(ctx, p.retry, len(envs), parent, nil, func(_ context.Context, i int) (*nats.Msg, int, error) {
+		e := &envs[i]
+		msg := &nats.Msg{Subject: mq.ScriptRetrySubject(pool, e.Simulated), Header: e.Headers, Data: e.Bytes}
+		return msg, 0, nil
+	})
+}
+
 type receipt struct {
 	index int
 	at    time.Time
+	seq   int64
 	err   error
 }
 
@@ -151,7 +168,8 @@ type publication struct {
 }
 
 func (p *Publisher) publish(ctx context.Context, streams *Streams, n int,
-	parent func(int) *trace.SpanContext, build func(context.Context, int) (*nats.Msg, int, error),
+	parent func(int) *trace.SpanContext, hold func(int) func(),
+	build func(context.Context, int) (*nats.Msg, int, error),
 ) []biz.Published {
 	batch := &publication{
 		streams: streams, finished: make(chan receipt, n), result: make([]biz.Published, n),
@@ -173,7 +191,14 @@ func (p *Publisher) publish(ctx context.Context, streams *Streams, n int,
 			continue
 		}
 		batch.result[i].Bytes = msg.Data
-		if err = p.submit(child, msg, part, i, batch); err != nil {
+		var release func()
+		if hold != nil {
+			release = hold(i)
+		}
+		if err = p.submit(child, msg, part, i, batch, release); err != nil {
+			if release != nil {
+				release()
+			}
 			batch.record(receipt{index: i, at: p.clock.Now(), err: err})
 			continue
 		}
@@ -183,29 +208,36 @@ func (p *Publisher) publish(ctx context.Context, streams *Streams, n int,
 	return batch.result
 }
 
-func (p *Publisher) submit(ctx context.Context, msg *nats.Msg, part, i int, b *publication) error {
+func (p *Publisher) submit(ctx context.Context, msg *nats.Msg, part, i int, b *publication, release func()) error {
 	select {
 	case p.pending <- struct{}{}:
 	case <-ctx.Done():
 		return biz.ErrProcessing
 	}
 	// 先占位后检查，防止退出预算耗尽时仍在收尾的消费者越过屏障提交。
-	if p.draining.Load() {
+	if p.draining.Load() || p.blocked != nil && p.blocked() {
 		p.release(p.pending)
 		return biz.ErrProcessing
 	}
 	// 回调仅持有分区、完成通道与共享发布器。超时后不再引用这批消息的结果或原始数据。
 	streams, finished := b.streams, b.finished
-	done := func(_ mq.PubAck, err error) {
+	done := func(ack mq.PubAck, err error) {
 		defer p.release(p.pending)
+		if release != nil {
+			defer release()
+		}
 		at := p.clock.Now()
+		var seq int64
+		if err == nil {
+			seq, err = confirmedSequence(ack, streams.names[part])
+		}
 		switch {
 		case err == nil:
 			streams.ack(part)
 		case mq.IsStreamFull(err):
 			streams.trip()
 		}
-		finished <- receipt{index: i, at: at, err: err}
+		finished <- receipt{index: i, at: at, seq: seq, err: err}
 	}
 	_, err := p.pub.PublishMsgAsync(ctx, msg, mq.WithOnDone(done))
 	if err != nil {
@@ -220,6 +252,14 @@ func (p *Publisher) submit(ctx context.Context, msg *nats.Msg, part, i int, b *p
 	return err
 }
 
+// confirmedSequence 只在原业务键与消息体已由发布端确定后使用。条件写另走禁止 Duplicate 的通道。
+func confirmedSequence(ack mq.PubAck, want string) (int64, error) {
+	if ack.Stream != want || ack.Sequence == 0 || ack.Sequence > math.MaxInt64 {
+		return 0, biz.ErrProcessing
+	}
+	return int64(ack.Sequence), nil
+}
+
 func (b *publication) record(r receipt) {
 	result := &b.result[r.index]
 	result.Err = r.err
@@ -227,6 +267,7 @@ func (b *publication) record(r receipt) {
 	if r.err == nil {
 		part.ok = true
 		result.ConfirmedAt = r.at
+		result.Partition, result.Sequence = b.partition[r.index], r.seq
 	} else if mq.IsNoPubAck(r.err) && part.first.IsZero() {
 		part.first = r.at
 	}

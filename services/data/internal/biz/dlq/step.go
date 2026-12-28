@@ -1,6 +1,7 @@
 package dlq
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -51,7 +52,7 @@ func (u *Usecase) Prepare(ctx context.Context, t *Task) (*Prepared, error) {
 		return p, nil
 	}
 	for _, item := range cp.Planned {
-		if err := u.replayPlanned(ctx, t.Params.Consumer, item, p); err != nil {
+		if err := u.replayPlanned(ctx, t.Params, item, p); err != nil {
 			return nil, err
 		}
 	}
@@ -62,7 +63,7 @@ func (u *Usecase) Prepare(ctx context.Context, t *Task) (*Prepared, error) {
 	return p, nil
 }
 
-func (u *Usecase) replayPlanned(ctx context.Context, c Consumer, item Replay, p *Prepared) error {
+func (u *Usecase) replayPlanned(ctx context.Context, params Params, item Replay, p *Prepared) error {
 	m, err := u.stream.Get(ctx, item.Sequence)
 	switch {
 	case errors.Is(err, biz.ErrDLQMessageNotFound):
@@ -71,14 +72,18 @@ func (u *Usecase) replayPlanned(ctx context.Context, c Consumer, item Replay, p 
 	case err != nil:
 		return unavailable(err)
 	}
-	if !item.matches(m, c) {
-		u.reject(ctx, p, m)
-		return nil
+	record := Audit{Message: m.Metadata, ReplayCount: item.N, Creator: &params.Creator}
+	if m.VerificationErr != nil {
+		u.observe(ctx, "replay", false, m.VerificationErr)
+		return u.failed(ctx, record, "replay_failed", m.VerificationErr)
+	}
+	if !item.matches(m, params.Consumer) {
+		return u.reject(ctx, p, m, params)
 	}
 	dup, err := u.publish(ctx, m, item.N)
 	u.observe(ctx, "replay", dup, err)
 	if err != nil {
-		return unavailable(err)
+		return u.failed(ctx, record, "replay_failed", err)
 	}
 	p.Result.Replayed++
 	p.Checkpoint.Published = append(p.Checkpoint.Published, item.Sequence)
@@ -90,12 +95,18 @@ func (item Replay) matches(m *Message, c Consumer) bool {
 	return m.Consumer == c && m.Sequence == item.Sequence && m.CheckReplay() == nil && m.ReplayCount+1 == item.N
 }
 
-func (u *Usecase) reject(ctx context.Context, p *Prepared, m *Message) {
+func (u *Usecase) reject(ctx context.Context, p *Prepared, m *Message, params Params) error {
+	record := Audit{Message: m.Metadata, Creator: &params.Creator}
+	err := u.failed(ctx, record, "replay_failed", biz.ErrDLQMessageNotReplayable)
+	if errors.Is(err, biz.ErrUnavailable) {
+		return err
+	}
 	u.metrics.Operation(ctx, "replay", "failed")
 	p.Result.Rejected++
 	if len(p.Result.RejectedMessages) < 20 {
 		p.Result.RejectedMessages = append(p.Result.RejectedMessages, m.Name())
 	}
+	return nil
 }
 
 func (u *Usecase) plan(ctx context.Context, params Params, p *Prepared) error {
@@ -113,15 +124,16 @@ func (u *Usecase) plan(ctx context.Context, params Params, p *Prepared) error {
 		switch {
 		case params.Start != nil && m.CreateTime.Before(*params.Start):
 			p.Result.Skipped++
+		case m.VerificationErr != nil:
+			return m.VerificationErr
 		case m.Consumer != params.Consumer || m.CheckReplay() != nil:
-			u.reject(ctx, p, m)
+			if err := u.reject(ctx, p, m, params); err != nil {
+				return err
+			}
 		default:
 			item := Replay{Sequence: m.Sequence, N: m.ReplayCount + 1}
 			cp.Planned = append(cp.Planned, item)
-			tenant := m.Tenant
-			if tenant == "" {
-				tenant = u.platform
-			}
+			tenant := cmp.Or(m.Tenant, u.platform)
 			p.Audits[tenant] = append(p.Audits[tenant], BatchItem{Replay: item, MID: m.MID, Subject: m.Subject})
 		}
 	}

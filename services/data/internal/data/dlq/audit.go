@@ -30,6 +30,13 @@ func (r *Repository) Record(ctx context.Context, a dlq.Audit) error {
 			OriginTenantId: m.Tenant, Subject: m.Subject, ReplayCount: a.ReplayCount, DiscardReason: a.DiscardReason,
 		},
 	}
+	if a.Creator != nil {
+		// 分步任务由后台执行，操作主体与事前审计使用同一快照。
+		actor := audit.ActorFrom(a.Creator)
+		e.Actor = &actor
+		e.Method = datav1.DlqReplayTaskService_CreateDlqReplayTask_FullMethodName
+		e.Permission = "data:dlqReplayTask:create"
+	}
 	if e.TenantID == "" {
 		e.TenantID = audit.PlatformTenantID
 	}

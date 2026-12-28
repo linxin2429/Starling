@@ -50,6 +50,12 @@ const (
 	UpdateType_UPDATE_TYPE_COMMAND UpdateType = 3
 	// 长任务状态变化（TaskUpdate），按租户订阅，不需要设备列表。
 	UpdateType_UPDATE_TYPE_TASK UpdateType = 4
+	// 设备告警（AlarmUpdate），按有权查看的设备订阅。
+	UpdateType_UPDATE_TYPE_ALARM UpdateType = 5
+	// 平台安全告警（AlarmUpdate），需要租户全部数据范围和专门的读权限。
+	UpdateType_UPDATE_TYPE_PLATFORM_ALARM UpdateType = 6
+	// 本人站内信（InboxUpdate），没有角色也可订阅。
+	UpdateType_UPDATE_TYPE_INBOX UpdateType = 7
 )
 
 // Enum value maps for UpdateType.
@@ -60,13 +66,19 @@ var (
 		2: "UPDATE_TYPE_STATUS",
 		3: "UPDATE_TYPE_COMMAND",
 		4: "UPDATE_TYPE_TASK",
+		5: "UPDATE_TYPE_ALARM",
+		6: "UPDATE_TYPE_PLATFORM_ALARM",
+		7: "UPDATE_TYPE_INBOX",
 	}
 	UpdateType_value = map[string]int32{
-		"UPDATE_TYPE_UNSPECIFIED": 0,
-		"UPDATE_TYPE_PROPERTY":    1,
-		"UPDATE_TYPE_STATUS":      2,
-		"UPDATE_TYPE_COMMAND":     3,
-		"UPDATE_TYPE_TASK":        4,
+		"UPDATE_TYPE_UNSPECIFIED":    0,
+		"UPDATE_TYPE_PROPERTY":       1,
+		"UPDATE_TYPE_STATUS":         2,
+		"UPDATE_TYPE_COMMAND":        3,
+		"UPDATE_TYPE_TASK":           4,
+		"UPDATE_TYPE_ALARM":          5,
+		"UPDATE_TYPE_PLATFORM_ALARM": 6,
+		"UPDATE_TYPE_INBOX":          7,
 	}
 )
 
@@ -157,6 +169,136 @@ func (SessionStatus_State) EnumDescriptor() ([]byte, []int) {
 	return file_iot_push_v1_realtime_proto_rawDescGZIP(), []int{7, 0}
 }
 
+// Change 是需要重新读取告警的原因。
+type AlarmUpdate_Change int32
+
+const (
+	// 未指定，不会出现在合法消息中。
+	AlarmUpdate_CHANGE_UNSPECIFIED AlarmUpdate_Change = 0
+	// 新开告警。
+	AlarmUpdate_CHANGE_RAISED AlarmUpdate_Change = 1
+	// 已确认。
+	AlarmUpdate_CHANGE_ACKNOWLEDGED AlarmUpdate_Change = 2
+	// 处理中。
+	AlarmUpdate_CHANGE_HANDLING AlarmUpdate_Change = 3
+	// 已解除。
+	AlarmUpdate_CHANGE_CLEARED AlarmUpdate_Change = 4
+	// 已关闭。
+	AlarmUpdate_CHANGE_CLOSED AlarmUpdate_Change = 5
+	// 告警复发。
+	AlarmUpdate_CHANGE_RESUMED AlarmUpdate_Change = 6
+	// 重复命中，显示次数变化。
+	AlarmUpdate_CHANGE_COUNT AlarmUpdate_Change = 7
+)
+
+// Enum value maps for AlarmUpdate_Change.
+var (
+	AlarmUpdate_Change_name = map[int32]string{
+		0: "CHANGE_UNSPECIFIED",
+		1: "CHANGE_RAISED",
+		2: "CHANGE_ACKNOWLEDGED",
+		3: "CHANGE_HANDLING",
+		4: "CHANGE_CLEARED",
+		5: "CHANGE_CLOSED",
+		6: "CHANGE_RESUMED",
+		7: "CHANGE_COUNT",
+	}
+	AlarmUpdate_Change_value = map[string]int32{
+		"CHANGE_UNSPECIFIED":  0,
+		"CHANGE_RAISED":       1,
+		"CHANGE_ACKNOWLEDGED": 2,
+		"CHANGE_HANDLING":     3,
+		"CHANGE_CLEARED":      4,
+		"CHANGE_CLOSED":       5,
+		"CHANGE_RESUMED":      6,
+		"CHANGE_COUNT":        7,
+	}
+)
+
+func (x AlarmUpdate_Change) Enum() *AlarmUpdate_Change {
+	p := new(AlarmUpdate_Change)
+	*p = x
+	return p
+}
+
+func (x AlarmUpdate_Change) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (AlarmUpdate_Change) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_push_v1_realtime_proto_enumTypes[2].Descriptor()
+}
+
+func (AlarmUpdate_Change) Type() protoreflect.EnumType {
+	return &file_iot_push_v1_realtime_proto_enumTypes[2]
+}
+
+func (x AlarmUpdate_Change) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use AlarmUpdate_Change.Descriptor instead.
+func (AlarmUpdate_Change) EnumDescriptor() ([]byte, []int) {
+	return file_iot_push_v1_realtime_proto_rawDescGZIP(), []int{13, 0}
+}
+
+// Change 是站内信的变化类型。
+type InboxUpdate_Change int32
+
+const (
+	// 未指定，不会出现在合法消息中。
+	InboxUpdate_CHANGE_UNSPECIFIED InboxUpdate_Change = 0
+	// 收到站内信。
+	InboxUpdate_CHANGE_CREATED InboxUpdate_Change = 1
+	// 已读。
+	InboxUpdate_CHANGE_READ InboxUpdate_Change = 2
+	// 已删除。
+	InboxUpdate_CHANGE_DELETED InboxUpdate_Change = 3
+)
+
+// Enum value maps for InboxUpdate_Change.
+var (
+	InboxUpdate_Change_name = map[int32]string{
+		0: "CHANGE_UNSPECIFIED",
+		1: "CHANGE_CREATED",
+		2: "CHANGE_READ",
+		3: "CHANGE_DELETED",
+	}
+	InboxUpdate_Change_value = map[string]int32{
+		"CHANGE_UNSPECIFIED": 0,
+		"CHANGE_CREATED":     1,
+		"CHANGE_READ":        2,
+		"CHANGE_DELETED":     3,
+	}
+)
+
+func (x InboxUpdate_Change) Enum() *InboxUpdate_Change {
+	p := new(InboxUpdate_Change)
+	*p = x
+	return p
+}
+
+func (x InboxUpdate_Change) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (InboxUpdate_Change) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_push_v1_realtime_proto_enumTypes[3].Descriptor()
+}
+
+func (InboxUpdate_Change) Type() protoreflect.EnumType {
+	return &file_iot_push_v1_realtime_proto_enumTypes[3]
+}
+
+func (x InboxUpdate_Change) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use InboxUpdate_Change.Descriptor instead.
+func (InboxUpdate_Change) EnumDescriptor() ([]byte, []int) {
+	return file_iot_push_v1_realtime_proto_rawDescGZIP(), []int{14, 0}
+}
+
 // Cause 是丢失原因。
 type DataLoss_Cause int32
 
@@ -194,11 +336,11 @@ func (x DataLoss_Cause) String() string {
 }
 
 func (DataLoss_Cause) Descriptor() protoreflect.EnumDescriptor {
-	return file_iot_push_v1_realtime_proto_enumTypes[2].Descriptor()
+	return file_iot_push_v1_realtime_proto_enumTypes[4].Descriptor()
 }
 
 func (DataLoss_Cause) Type() protoreflect.EnumType {
-	return &file_iot_push_v1_realtime_proto_enumTypes[2]
+	return &file_iot_push_v1_realtime_proto_enumTypes[4]
 }
 
 func (x DataLoss_Cause) Number() protoreflect.EnumNumber {
@@ -207,7 +349,7 @@ func (x DataLoss_Cause) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use DataLoss_Cause.Descriptor instead.
 func (DataLoss_Cause) EnumDescriptor() ([]byte, []int) {
-	return file_iot_push_v1_realtime_proto_rawDescGZIP(), []int{13, 0}
+	return file_iot_push_v1_realtime_proto_rawDescGZIP(), []int{15, 0}
 }
 
 // ClientFrame 是客户端经 WebSocket 发送的请求帧。连接后的第一帧必须是 authenticate。
@@ -554,6 +696,8 @@ type ServerFrame struct {
 	//	*ServerFrame_DataLoss
 	//	*ServerFrame_Error
 	//	*ServerFrame_Heartbeat
+	//	*ServerFrame_Alarm
+	//	*ServerFrame_Inbox
 	Frame         isServerFrame_Frame `protobuf_oneof:"frame"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -684,6 +828,24 @@ func (x *ServerFrame) GetHeartbeat() *Heartbeat {
 	return nil
 }
 
+func (x *ServerFrame) GetAlarm() *AlarmUpdate {
+	if x != nil {
+		if x, ok := x.Frame.(*ServerFrame_Alarm); ok {
+			return x.Alarm
+		}
+	}
+	return nil
+}
+
+func (x *ServerFrame) GetInbox() *InboxUpdate {
+	if x != nil {
+		if x, ok := x.Frame.(*ServerFrame_Inbox); ok {
+			return x.Inbox
+		}
+	}
+	return nil
+}
+
 type isServerFrame_Frame interface {
 	isServerFrame_Frame()
 }
@@ -733,6 +895,16 @@ type ServerFrame_Heartbeat struct {
 	Heartbeat *Heartbeat `protobuf:"bytes,10,opt,name=heartbeat,proto3,oneof"`
 }
 
+type ServerFrame_Alarm struct {
+	// 设备或平台告警的显示状态变化。
+	Alarm *AlarmUpdate `protobuf:"bytes,11,opt,name=alarm,proto3,oneof"`
+}
+
+type ServerFrame_Inbox struct {
+	// 登录用户本人的站内信变化。
+	Inbox *InboxUpdate `protobuf:"bytes,12,opt,name=inbox,proto3,oneof"`
+}
+
 func (*ServerFrame_Session) isServerFrame_Frame() {}
 
 func (*ServerFrame_Subscription) isServerFrame_Frame() {}
@@ -750,6 +922,10 @@ func (*ServerFrame_DataLoss) isServerFrame_Frame() {}
 func (*ServerFrame_Error) isServerFrame_Frame() {}
 
 func (*ServerFrame_Heartbeat) isServerFrame_Frame() {}
+
+func (*ServerFrame_Alarm) isServerFrame_Frame() {}
+
+func (*ServerFrame_Inbox) isServerFrame_Frame() {}
 
 // Heartbeat 在 WebSocket 连接空闲（默认 30 秒没有写出任何帧）时发送。客户端 75 秒内没有收到任何数据时应主动关闭连接并退避重连。
 type Heartbeat struct {
@@ -1355,6 +1531,174 @@ func (x *TaskUpdate) GetUpdateTime() *timestamppb.Timestamp {
 	return nil
 }
 
+// AlarmUpdate 提示客户端按 alarm 保留显示修订较大的一条，并向 alarm 服务读取当前有权查看的详情。
+type AlarmUpdate struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 告警资源名（alarms/{id}）。
+	// (-- api-linter: core::0124::reference-same-package=disabled
+	//     aip.dev/not-precedent: push 仅提示其他服务资源的变化。 --)
+	Alarm string `protobuf:"bytes,1,opt,name=alarm,proto3" json:"alarm,omitempty"`
+	// 显示修订，重复命中也递增，不能用于控制操作的并发校验。
+	Revision int64 `protobuf:"varint,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	// 关联设备（devices/{id}），平台告警时为空。
+	Device string `protobuf:"bytes,3,opt,name=device,proto3" json:"device,omitempty"`
+	// 本条是否为平台安全告警。
+	Platform bool `protobuf:"varint,4,opt,name=platform,proto3" json:"platform,omitempty"`
+	// 变化类型。
+	Change AlarmUpdate_Change `protobuf:"varint,5,opt,name=change,proto3,enum=iot.push.v1.AlarmUpdate_Change" json:"change,omitempty"`
+	// 更新时刻。
+	UpdateTime    *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AlarmUpdate) Reset() {
+	*x = AlarmUpdate{}
+	mi := &file_iot_push_v1_realtime_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AlarmUpdate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AlarmUpdate) ProtoMessage() {}
+
+func (x *AlarmUpdate) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_push_v1_realtime_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AlarmUpdate.ProtoReflect.Descriptor instead.
+func (*AlarmUpdate) Descriptor() ([]byte, []int) {
+	return file_iot_push_v1_realtime_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *AlarmUpdate) GetAlarm() string {
+	if x != nil {
+		return x.Alarm
+	}
+	return ""
+}
+
+func (x *AlarmUpdate) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *AlarmUpdate) GetDevice() string {
+	if x != nil {
+		return x.Device
+	}
+	return ""
+}
+
+func (x *AlarmUpdate) GetPlatform() bool {
+	if x != nil {
+		return x.Platform
+	}
+	return false
+}
+
+func (x *AlarmUpdate) GetChange() AlarmUpdate_Change {
+	if x != nil {
+		return x.Change
+	}
+	return AlarmUpdate_CHANGE_UNSPECIFIED
+}
+
+func (x *AlarmUpdate) GetUpdateTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdateTime
+	}
+	return nil
+}
+
+// InboxUpdate 提示登录用户按 inbox_message 保留修订较大的一条，正文和未读数从 notify 服务查询。
+type InboxUpdate struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 本人的站内信资源名（inboxMessages/{id}）。
+	// (-- api-linter: core::0124::reference-same-package=disabled
+	//     aip.dev/not-precedent: push 仅提示其他服务资源的变化。 --)
+	InboxMessage string `protobuf:"bytes,1,opt,name=inbox_message,json=inboxMessage,proto3" json:"inbox_message,omitempty"`
+	// 当前站内信修订。
+	Revision int64 `protobuf:"varint,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	// 变化类型。
+	Change InboxUpdate_Change `protobuf:"varint,3,opt,name=change,proto3,enum=iot.push.v1.InboxUpdate_Change" json:"change,omitempty"`
+	// 更新时刻。
+	UpdateTime    *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InboxUpdate) Reset() {
+	*x = InboxUpdate{}
+	mi := &file_iot_push_v1_realtime_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InboxUpdate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InboxUpdate) ProtoMessage() {}
+
+func (x *InboxUpdate) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_push_v1_realtime_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InboxUpdate.ProtoReflect.Descriptor instead.
+func (*InboxUpdate) Descriptor() ([]byte, []int) {
+	return file_iot_push_v1_realtime_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *InboxUpdate) GetInboxMessage() string {
+	if x != nil {
+		return x.InboxMessage
+	}
+	return ""
+}
+
+func (x *InboxUpdate) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *InboxUpdate) GetChange() InboxUpdate_Change {
+	if x != nil {
+		return x.Change
+	}
+	return InboxUpdate_CHANGE_UNSPECIFIED
+}
+
+func (x *InboxUpdate) GetUpdateTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdateTime
+	}
+	return nil
+}
+
 // DataLoss 通知客户端部分更新没有送达。客户端应在 0～5 秒的随机延迟后重新读取受影响类型的最新值。
 type DataLoss struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1370,7 +1714,7 @@ type DataLoss struct {
 
 func (x *DataLoss) Reset() {
 	*x = DataLoss{}
-	mi := &file_iot_push_v1_realtime_proto_msgTypes[13]
+	mi := &file_iot_push_v1_realtime_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1382,7 +1726,7 @@ func (x *DataLoss) String() string {
 func (*DataLoss) ProtoMessage() {}
 
 func (x *DataLoss) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_push_v1_realtime_proto_msgTypes[13]
+	mi := &file_iot_push_v1_realtime_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1395,7 +1739,7 @@ func (x *DataLoss) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DataLoss.ProtoReflect.Descriptor instead.
 func (*DataLoss) Descriptor() ([]byte, []int) {
-	return file_iot_push_v1_realtime_proto_rawDescGZIP(), []int{13}
+	return file_iot_push_v1_realtime_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *DataLoss) GetCause() DataLoss_Cause {
@@ -1441,7 +1785,7 @@ type StreamError struct {
 
 func (x *StreamError) Reset() {
 	*x = StreamError{}
-	mi := &file_iot_push_v1_realtime_proto_msgTypes[14]
+	mi := &file_iot_push_v1_realtime_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1453,7 +1797,7 @@ func (x *StreamError) String() string {
 func (*StreamError) ProtoMessage() {}
 
 func (x *StreamError) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_push_v1_realtime_proto_msgTypes[14]
+	mi := &file_iot_push_v1_realtime_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1466,7 +1810,7 @@ func (x *StreamError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamError.ProtoReflect.Descriptor instead.
 func (*StreamError) Descriptor() ([]byte, []int) {
-	return file_iot_push_v1_realtime_proto_rawDescGZIP(), []int{14}
+	return file_iot_push_v1_realtime_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *StreamError) GetCode() int32 {
@@ -1530,7 +1874,7 @@ type PropertyUpdate_Value struct {
 
 func (x *PropertyUpdate_Value) Reset() {
 	*x = PropertyUpdate_Value{}
-	mi := &file_iot_push_v1_realtime_proto_msgTypes[15]
+	mi := &file_iot_push_v1_realtime_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1542,7 +1886,7 @@ func (x *PropertyUpdate_Value) String() string {
 func (*PropertyUpdate_Value) ProtoMessage() {}
 
 func (x *PropertyUpdate_Value) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_push_v1_realtime_proto_msgTypes[15]
+	mi := &file_iot_push_v1_realtime_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1664,7 +2008,7 @@ type PropertyUpdate_Sample struct {
 
 func (x *PropertyUpdate_Sample) Reset() {
 	*x = PropertyUpdate_Sample{}
-	mi := &file_iot_push_v1_realtime_proto_msgTypes[16]
+	mi := &file_iot_push_v1_realtime_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1676,7 +2020,7 @@ func (x *PropertyUpdate_Sample) String() string {
 func (*PropertyUpdate_Sample) ProtoMessage() {}
 
 func (x *PropertyUpdate_Sample) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_push_v1_realtime_proto_msgTypes[16]
+	mi := &file_iot_push_v1_realtime_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1727,16 +2071,16 @@ const file_iot_push_v1_realtime_proto_rawDesc = "" +
 	"\x13AuthenticateRequest\x125\n" +
 	"\faccess_token\x18\x01 \x01(\tB\x12\xe2A\x01\x02\xbaH\ar\x05\x10\x01(\x80@\xd8\xf3\x18\x01R\vaccessToken\"_\n" +
 	"\x12UnsubscribeRequest\x12I\n" +
-	"\x0fsubscription_id\x18\x01 \x01(\tB \xe2A\x01\x02\xbaH\x19r\x172\x15^[A-Za-z0-9_-]{1,64}$R\x0esubscriptionId\"\xf9\x03\n" +
+	"\x0fsubscription_id\x18\x01 \x01(\tB \xe2A\x01\x02\xbaH\x19r\x172\x15^[A-Za-z0-9_-]{1,64}$R\x0esubscriptionId\"\x8d\x04\n" +
 	"\fSubscription\x12I\n" +
 	"\x0fsubscription_id\x18\x01 \x01(\tB \xe2A\x01\x02\xbaH\x19r\x172\x15^[A-Za-z0-9_-]{1,64}$R\x0esubscriptionId\x12H\n" +
-	"\x05types\x18\x02 \x03(\x0e2\x17.iot.push.v1.UpdateTypeB\x19\xe2A\x01\x02\xbaH\x12\x92\x01\x0f\b\x01\x10\x04\x18\x01\"\a\x82\x01\x04\x10\x01 \x00R\x05types\x12\x8b\x01\n" +
+	"\x05types\x18\x02 \x03(\x0e2\x17.iot.push.v1.UpdateTypeB\x19\xe2A\x01\x02\xbaH\x12\x92\x01\x0f\b\x01\x10\a\x18\x01\"\a\x82\x01\x04\x10\x01 \x00R\x05types\x12\x8b\x01\n" +
 	"\adevices\x18\x03 \x03(\tBq\xe2A\x01\x01\xfaA\x13\n" +
-	"\x11device.iot/Device\xbaHT\x92\x01Q\x10\xf4\x03\x18\x01\"JrH2F^devices/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\adevices:\xc5\x01\xbaH\xc1\x01\x1a\xbe\x01\n" +
-	" subscription.devices_match_types\x12`订阅属性、状态或指令时 devices 至少一项，只订阅任务时 devices 必须为空\x1a8this.types.exists(t, t != 4) == (size(this.devices) > 0)\"\xd2\x01\n" +
+	"\x11device.iot/Device\xbaHT\x92\x01Q\x10\xf4\x03\x18\x01\"JrH2F^devices/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\adevices:\xd9\x01\xbaH\xd5\x01\x1a\xd2\x01\n" +
+	" subscription.devices_match_types\x12i订阅属性、状态、指令或设备告警时 devices 至少一项，其余情况 devices 必须为空\x1aCthis.types.exists(t, t in [1, 2, 3, 5]) == (size(this.devices) > 0)\"\xd2\x01\n" +
 	"\rStreamRequest\x12\xc0\x01\n" +
 	"\rsubscriptions\x18\x01 \x03(\v2\x19.iot.push.v1.SubscriptionB\x7f\xe2A\x01\x02\xbaHx\xba\x01n\n" +
-	"%stream_request.unique_subscription_id\x12\x1csubscription_id 不得重复\x1a'this.map(s, s.subscription_id).unique()\x92\x01\x04\b\x01\x10\x14R\rsubscriptions\"\xb4\x04\n" +
+	"%stream_request.unique_subscription_id\x12\x1csubscription_id 不得重复\x1a'this.map(s, s.subscription_id).unique()\x92\x01\x04\b\x01\x10\x14R\rsubscriptions\"\x98\x05\n" +
 	"\vServerFrame\x12&\n" +
 	"\x0fclient_frame_id\x18\x01 \x01(\tR\rclientFrameId\x126\n" +
 	"\asession\x18\x02 \x01(\v2\x1a.iot.push.v1.SessionStatusH\x00R\asession\x12E\n" +
@@ -1748,7 +2092,9 @@ const file_iot_push_v1_realtime_proto_rawDesc = "" +
 	"\tdata_loss\x18\b \x01(\v2\x15.iot.push.v1.DataLossH\x00R\bdataLoss\x120\n" +
 	"\x05error\x18\t \x01(\v2\x18.iot.push.v1.StreamErrorH\x00R\x05error\x126\n" +
 	"\theartbeat\x18\n" +
-	" \x01(\v2\x16.iot.push.v1.HeartbeatH\x00R\theartbeatB\a\n" +
+	" \x01(\v2\x16.iot.push.v1.HeartbeatH\x00R\theartbeat\x120\n" +
+	"\x05alarm\x18\v \x01(\v2\x18.iot.push.v1.AlarmUpdateH\x00R\x05alarm\x120\n" +
+	"\x05inbox\x18\f \x01(\v2\x18.iot.push.v1.InboxUpdateH\x00R\x05inboxB\a\n" +
 	"\x05frame\"\v\n" +
 	"\tHeartbeat\"\xfd\x02\n" +
 	"\rSessionStatus\x12<\n" +
@@ -1825,7 +2171,41 @@ const file_iot_push_v1_realtime_proto_rawDesc = "" +
 	"\x10progress_percent\x18\x05 \x01(\x05R\x0fprogressPercent\x12!\n" +
 	"\ferror_reason\x18\x06 \x01(\tR\verrorReason\x12;\n" +
 	"\vupdate_time\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"updateTime\"\x81\x02\n" +
+	"updateTime\"\xa6\x05\n" +
+	"\vAlarmUpdate\x12G\n" +
+	"\x05alarm\x18\x01 \x01(\tB1\xfaA\x11\n" +
+	"\x0falarm.iot/Alarm\xbaH\x1ar\x182\x16^alarms/[0-9a-f-]{36}$R\x05alarm\x12#\n" +
+	"\brevision\x18\x02 \x01(\x03B\a\xbaH\x04\"\x02 \x00R\brevision\x12O\n" +
+	"\x06device\x18\x03 \x01(\tB7\xfaA\x13\n" +
+	"\x11device.iot/Device\xbaH\x1e\xd8\x01\x01r\x192\x17^devices/[0-9a-f-]{36}$R\x06device\x12\x1a\n" +
+	"\bplatform\x18\x04 \x01(\bR\bplatform\x12C\n" +
+	"\x06change\x18\x05 \x01(\x0e2\x1f.iot.push.v1.AlarmUpdate.ChangeB\n" +
+	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\x06change\x12C\n" +
+	"\vupdate_time\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\n" +
+	"updateTime\"\xae\x01\n" +
+	"\x06Change\x12\x16\n" +
+	"\x12CHANGE_UNSPECIFIED\x10\x00\x12\x11\n" +
+	"\rCHANGE_RAISED\x10\x01\x12\x17\n" +
+	"\x13CHANGE_ACKNOWLEDGED\x10\x02\x12\x13\n" +
+	"\x0fCHANGE_HANDLING\x10\x03\x12\x12\n" +
+	"\x0eCHANGE_CLEARED\x10\x04\x12\x11\n" +
+	"\rCHANGE_CLOSED\x10\x05\x12\x12\n" +
+	"\x0eCHANGE_RESUMED\x10\x06\x12\x10\n" +
+	"\fCHANGE_COUNT\x10\a:\x80\x01\xbaH}\x1a{\n" +
+	"\x18push_alarm_update.object\x129平台告警不得带设备，设备告警必须带设备\x1a$this.platform == (this.device == '')\"\xfe\x02\n" +
+	"\vInboxUpdate\x12e\n" +
+	"\rinbox_message\x18\x01 \x01(\tB@\xfaA\x19\n" +
+	"\x17notify.iot/InboxMessage\xbaH!r\x1f2\x1d^inboxMessages/[0-9a-f-]{36}$R\finboxMessage\x12#\n" +
+	"\brevision\x18\x02 \x01(\x03B\a\xbaH\x04\"\x02 \x00R\brevision\x12C\n" +
+	"\x06change\x18\x03 \x01(\x0e2\x1f.iot.push.v1.InboxUpdate.ChangeB\n" +
+	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\x06change\x12C\n" +
+	"\vupdate_time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\n" +
+	"updateTime\"Y\n" +
+	"\x06Change\x12\x16\n" +
+	"\x12CHANGE_UNSPECIFIED\x10\x00\x12\x12\n" +
+	"\x0eCHANGE_CREATED\x10\x01\x12\x0f\n" +
+	"\vCHANGE_READ\x10\x02\x12\x12\n" +
+	"\x0eCHANGE_DELETED\x10\x03\"\x81\x02\n" +
 	"\bDataLoss\x121\n" +
 	"\x05cause\x18\x01 \x01(\x0e2\x1b.iot.push.v1.DataLoss.CauseR\x05cause\x12-\n" +
 	"\x05types\x18\x02 \x03(\x0e2\x17.iot.push.v1.UpdateTypeR\x05types\x129\n" +
@@ -1844,14 +2224,17 @@ const file_iot_push_v1_realtime_proto_rawDesc = "" +
 	"\rconnection_id\x18\x06 \x01(\tR\fconnectionId\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01*\x8a\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01*\xd8\x01\n" +
 	"\n" +
 	"UpdateType\x12\x1b\n" +
 	"\x17UPDATE_TYPE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14UPDATE_TYPE_PROPERTY\x10\x01\x12\x16\n" +
 	"\x12UPDATE_TYPE_STATUS\x10\x02\x12\x17\n" +
 	"\x13UPDATE_TYPE_COMMAND\x10\x03\x12\x14\n" +
-	"\x10UPDATE_TYPE_TASK\x10\x04B\xac\x01\n" +
+	"\x10UPDATE_TYPE_TASK\x10\x04\x12\x15\n" +
+	"\x11UPDATE_TYPE_ALARM\x10\x05\x12\x1e\n" +
+	"\x1aUPDATE_TYPE_PLATFORM_ALARM\x10\x06\x12\x15\n" +
+	"\x11UPDATE_TYPE_INBOX\x10\aB\xac\x01\n" +
 	"\x0fcom.iot.push.v1B\rRealtimeProtoP\x01Z<github.com/linxin2429/Starling/api/gen/go/iot/push/v1;pushv1\xa2\x02\x03IPX\xaa\x02\vIot.Push.V1\xca\x02\vIot\\Push\\V1\xe2\x02\x17Iot\\Push\\V1\\GPBMetadata\xea\x02\rIot::Push::V1b\x06proto3"
 
 var (
@@ -1866,74 +2249,84 @@ func file_iot_push_v1_realtime_proto_rawDescGZIP() []byte {
 	return file_iot_push_v1_realtime_proto_rawDescData
 }
 
-var file_iot_push_v1_realtime_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_iot_push_v1_realtime_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
+var file_iot_push_v1_realtime_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
+var file_iot_push_v1_realtime_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_iot_push_v1_realtime_proto_goTypes = []any{
 	(UpdateType)(0),                  // 0: iot.push.v1.UpdateType
 	(SessionStatus_State)(0),         // 1: iot.push.v1.SessionStatus.State
-	(DataLoss_Cause)(0),              // 2: iot.push.v1.DataLoss.Cause
-	(*ClientFrame)(nil),              // 3: iot.push.v1.ClientFrame
-	(*AuthenticateRequest)(nil),      // 4: iot.push.v1.AuthenticateRequest
-	(*UnsubscribeRequest)(nil),       // 5: iot.push.v1.UnsubscribeRequest
-	(*Subscription)(nil),             // 6: iot.push.v1.Subscription
-	(*StreamRequest)(nil),            // 7: iot.push.v1.StreamRequest
-	(*ServerFrame)(nil),              // 8: iot.push.v1.ServerFrame
-	(*Heartbeat)(nil),                // 9: iot.push.v1.Heartbeat
-	(*SessionStatus)(nil),            // 10: iot.push.v1.SessionStatus
-	(*SubscriptionStatus)(nil),       // 11: iot.push.v1.SubscriptionStatus
-	(*PropertyUpdate)(nil),           // 12: iot.push.v1.PropertyUpdate
-	(*StatusUpdate)(nil),             // 13: iot.push.v1.StatusUpdate
-	(*CommandUpdate)(nil),            // 14: iot.push.v1.CommandUpdate
-	(*TaskUpdate)(nil),               // 15: iot.push.v1.TaskUpdate
-	(*DataLoss)(nil),                 // 16: iot.push.v1.DataLoss
-	(*StreamError)(nil),              // 17: iot.push.v1.StreamError
-	(*PropertyUpdate_Value)(nil),     // 18: iot.push.v1.PropertyUpdate.Value
-	(*PropertyUpdate_Sample)(nil),    // 19: iot.push.v1.PropertyUpdate.Sample
-	nil,                              // 20: iot.push.v1.StreamError.MetadataEntry
-	(*timestamppb.Timestamp)(nil),    // 21: google.protobuf.Timestamp
-	(v1.DeviceConnectivity_State)(0), // 22: iot.device.v1.DeviceConnectivity.State
-	(v11.Command_Type)(0),            // 23: iot.command.v1.Command.Type
-	(v11.Command_State)(0),           // 24: iot.command.v1.Command.State
-	(v12.TaskUpdate_State)(0),        // 25: iot.event.v1.TaskUpdate.State
+	(AlarmUpdate_Change)(0),          // 2: iot.push.v1.AlarmUpdate.Change
+	(InboxUpdate_Change)(0),          // 3: iot.push.v1.InboxUpdate.Change
+	(DataLoss_Cause)(0),              // 4: iot.push.v1.DataLoss.Cause
+	(*ClientFrame)(nil),              // 5: iot.push.v1.ClientFrame
+	(*AuthenticateRequest)(nil),      // 6: iot.push.v1.AuthenticateRequest
+	(*UnsubscribeRequest)(nil),       // 7: iot.push.v1.UnsubscribeRequest
+	(*Subscription)(nil),             // 8: iot.push.v1.Subscription
+	(*StreamRequest)(nil),            // 9: iot.push.v1.StreamRequest
+	(*ServerFrame)(nil),              // 10: iot.push.v1.ServerFrame
+	(*Heartbeat)(nil),                // 11: iot.push.v1.Heartbeat
+	(*SessionStatus)(nil),            // 12: iot.push.v1.SessionStatus
+	(*SubscriptionStatus)(nil),       // 13: iot.push.v1.SubscriptionStatus
+	(*PropertyUpdate)(nil),           // 14: iot.push.v1.PropertyUpdate
+	(*StatusUpdate)(nil),             // 15: iot.push.v1.StatusUpdate
+	(*CommandUpdate)(nil),            // 16: iot.push.v1.CommandUpdate
+	(*TaskUpdate)(nil),               // 17: iot.push.v1.TaskUpdate
+	(*AlarmUpdate)(nil),              // 18: iot.push.v1.AlarmUpdate
+	(*InboxUpdate)(nil),              // 19: iot.push.v1.InboxUpdate
+	(*DataLoss)(nil),                 // 20: iot.push.v1.DataLoss
+	(*StreamError)(nil),              // 21: iot.push.v1.StreamError
+	(*PropertyUpdate_Value)(nil),     // 22: iot.push.v1.PropertyUpdate.Value
+	(*PropertyUpdate_Sample)(nil),    // 23: iot.push.v1.PropertyUpdate.Sample
+	nil,                              // 24: iot.push.v1.StreamError.MetadataEntry
+	(*timestamppb.Timestamp)(nil),    // 25: google.protobuf.Timestamp
+	(v1.DeviceConnectivity_State)(0), // 26: iot.device.v1.DeviceConnectivity.State
+	(v11.Command_Type)(0),            // 27: iot.command.v1.Command.Type
+	(v11.Command_State)(0),           // 28: iot.command.v1.Command.State
+	(v12.TaskUpdate_State)(0),        // 29: iot.event.v1.TaskUpdate.State
 }
 var file_iot_push_v1_realtime_proto_depIdxs = []int32{
-	4,  // 0: iot.push.v1.ClientFrame.authenticate:type_name -> iot.push.v1.AuthenticateRequest
-	6,  // 1: iot.push.v1.ClientFrame.subscribe:type_name -> iot.push.v1.Subscription
-	5,  // 2: iot.push.v1.ClientFrame.unsubscribe:type_name -> iot.push.v1.UnsubscribeRequest
+	6,  // 0: iot.push.v1.ClientFrame.authenticate:type_name -> iot.push.v1.AuthenticateRequest
+	8,  // 1: iot.push.v1.ClientFrame.subscribe:type_name -> iot.push.v1.Subscription
+	7,  // 2: iot.push.v1.ClientFrame.unsubscribe:type_name -> iot.push.v1.UnsubscribeRequest
 	0,  // 3: iot.push.v1.Subscription.types:type_name -> iot.push.v1.UpdateType
-	6,  // 4: iot.push.v1.StreamRequest.subscriptions:type_name -> iot.push.v1.Subscription
-	10, // 5: iot.push.v1.ServerFrame.session:type_name -> iot.push.v1.SessionStatus
-	11, // 6: iot.push.v1.ServerFrame.subscription:type_name -> iot.push.v1.SubscriptionStatus
-	12, // 7: iot.push.v1.ServerFrame.property:type_name -> iot.push.v1.PropertyUpdate
-	13, // 8: iot.push.v1.ServerFrame.status:type_name -> iot.push.v1.StatusUpdate
-	14, // 9: iot.push.v1.ServerFrame.command:type_name -> iot.push.v1.CommandUpdate
-	15, // 10: iot.push.v1.ServerFrame.task:type_name -> iot.push.v1.TaskUpdate
-	16, // 11: iot.push.v1.ServerFrame.data_loss:type_name -> iot.push.v1.DataLoss
-	17, // 12: iot.push.v1.ServerFrame.error:type_name -> iot.push.v1.StreamError
-	9,  // 13: iot.push.v1.ServerFrame.heartbeat:type_name -> iot.push.v1.Heartbeat
-	1,  // 14: iot.push.v1.SessionStatus.state:type_name -> iot.push.v1.SessionStatus.State
-	21, // 15: iot.push.v1.SessionStatus.expire_time:type_name -> google.protobuf.Timestamp
-	21, // 16: iot.push.v1.SessionStatus.reauthentication_deadline_time:type_name -> google.protobuf.Timestamp
-	0,  // 17: iot.push.v1.SubscriptionStatus.active_types:type_name -> iot.push.v1.UpdateType
-	0,  // 18: iot.push.v1.SubscriptionStatus.denied_types:type_name -> iot.push.v1.UpdateType
-	19, // 19: iot.push.v1.PropertyUpdate.samples:type_name -> iot.push.v1.PropertyUpdate.Sample
-	22, // 20: iot.push.v1.StatusUpdate.state:type_name -> iot.device.v1.DeviceConnectivity.State
-	21, // 21: iot.push.v1.StatusUpdate.change_time:type_name -> google.protobuf.Timestamp
-	23, // 22: iot.push.v1.CommandUpdate.type:type_name -> iot.command.v1.Command.Type
-	24, // 23: iot.push.v1.CommandUpdate.state:type_name -> iot.command.v1.Command.State
-	21, // 24: iot.push.v1.CommandUpdate.update_time:type_name -> google.protobuf.Timestamp
-	25, // 25: iot.push.v1.TaskUpdate.state:type_name -> iot.event.v1.TaskUpdate.State
-	21, // 26: iot.push.v1.TaskUpdate.update_time:type_name -> google.protobuf.Timestamp
-	2,  // 27: iot.push.v1.DataLoss.cause:type_name -> iot.push.v1.DataLoss.Cause
-	0,  // 28: iot.push.v1.DataLoss.types:type_name -> iot.push.v1.UpdateType
-	21, // 29: iot.push.v1.DataLoss.start_time:type_name -> google.protobuf.Timestamp
-	20, // 30: iot.push.v1.StreamError.metadata:type_name -> iot.push.v1.StreamError.MetadataEntry
-	18, // 31: iot.push.v1.PropertyUpdate.Sample.value:type_name -> iot.push.v1.PropertyUpdate.Value
-	32, // [32:32] is the sub-list for method output_type
-	32, // [32:32] is the sub-list for method input_type
-	32, // [32:32] is the sub-list for extension type_name
-	32, // [32:32] is the sub-list for extension extendee
-	0,  // [0:32] is the sub-list for field type_name
+	8,  // 4: iot.push.v1.StreamRequest.subscriptions:type_name -> iot.push.v1.Subscription
+	12, // 5: iot.push.v1.ServerFrame.session:type_name -> iot.push.v1.SessionStatus
+	13, // 6: iot.push.v1.ServerFrame.subscription:type_name -> iot.push.v1.SubscriptionStatus
+	14, // 7: iot.push.v1.ServerFrame.property:type_name -> iot.push.v1.PropertyUpdate
+	15, // 8: iot.push.v1.ServerFrame.status:type_name -> iot.push.v1.StatusUpdate
+	16, // 9: iot.push.v1.ServerFrame.command:type_name -> iot.push.v1.CommandUpdate
+	17, // 10: iot.push.v1.ServerFrame.task:type_name -> iot.push.v1.TaskUpdate
+	20, // 11: iot.push.v1.ServerFrame.data_loss:type_name -> iot.push.v1.DataLoss
+	21, // 12: iot.push.v1.ServerFrame.error:type_name -> iot.push.v1.StreamError
+	11, // 13: iot.push.v1.ServerFrame.heartbeat:type_name -> iot.push.v1.Heartbeat
+	18, // 14: iot.push.v1.ServerFrame.alarm:type_name -> iot.push.v1.AlarmUpdate
+	19, // 15: iot.push.v1.ServerFrame.inbox:type_name -> iot.push.v1.InboxUpdate
+	1,  // 16: iot.push.v1.SessionStatus.state:type_name -> iot.push.v1.SessionStatus.State
+	25, // 17: iot.push.v1.SessionStatus.expire_time:type_name -> google.protobuf.Timestamp
+	25, // 18: iot.push.v1.SessionStatus.reauthentication_deadline_time:type_name -> google.protobuf.Timestamp
+	0,  // 19: iot.push.v1.SubscriptionStatus.active_types:type_name -> iot.push.v1.UpdateType
+	0,  // 20: iot.push.v1.SubscriptionStatus.denied_types:type_name -> iot.push.v1.UpdateType
+	23, // 21: iot.push.v1.PropertyUpdate.samples:type_name -> iot.push.v1.PropertyUpdate.Sample
+	26, // 22: iot.push.v1.StatusUpdate.state:type_name -> iot.device.v1.DeviceConnectivity.State
+	25, // 23: iot.push.v1.StatusUpdate.change_time:type_name -> google.protobuf.Timestamp
+	27, // 24: iot.push.v1.CommandUpdate.type:type_name -> iot.command.v1.Command.Type
+	28, // 25: iot.push.v1.CommandUpdate.state:type_name -> iot.command.v1.Command.State
+	25, // 26: iot.push.v1.CommandUpdate.update_time:type_name -> google.protobuf.Timestamp
+	29, // 27: iot.push.v1.TaskUpdate.state:type_name -> iot.event.v1.TaskUpdate.State
+	25, // 28: iot.push.v1.TaskUpdate.update_time:type_name -> google.protobuf.Timestamp
+	2,  // 29: iot.push.v1.AlarmUpdate.change:type_name -> iot.push.v1.AlarmUpdate.Change
+	25, // 30: iot.push.v1.AlarmUpdate.update_time:type_name -> google.protobuf.Timestamp
+	3,  // 31: iot.push.v1.InboxUpdate.change:type_name -> iot.push.v1.InboxUpdate.Change
+	25, // 32: iot.push.v1.InboxUpdate.update_time:type_name -> google.protobuf.Timestamp
+	4,  // 33: iot.push.v1.DataLoss.cause:type_name -> iot.push.v1.DataLoss.Cause
+	0,  // 34: iot.push.v1.DataLoss.types:type_name -> iot.push.v1.UpdateType
+	25, // 35: iot.push.v1.DataLoss.start_time:type_name -> google.protobuf.Timestamp
+	24, // 36: iot.push.v1.StreamError.metadata:type_name -> iot.push.v1.StreamError.MetadataEntry
+	22, // 37: iot.push.v1.PropertyUpdate.Sample.value:type_name -> iot.push.v1.PropertyUpdate.Value
+	38, // [38:38] is the sub-list for method output_type
+	38, // [38:38] is the sub-list for method input_type
+	38, // [38:38] is the sub-list for extension type_name
+	38, // [38:38] is the sub-list for extension extendee
+	0,  // [0:38] is the sub-list for field type_name
 }
 
 func init() { file_iot_push_v1_realtime_proto_init() }
@@ -1956,8 +2349,10 @@ func file_iot_push_v1_realtime_proto_init() {
 		(*ServerFrame_DataLoss)(nil),
 		(*ServerFrame_Error)(nil),
 		(*ServerFrame_Heartbeat)(nil),
+		(*ServerFrame_Alarm)(nil),
+		(*ServerFrame_Inbox)(nil),
 	}
-	file_iot_push_v1_realtime_proto_msgTypes[15].OneofWrappers = []any{
+	file_iot_push_v1_realtime_proto_msgTypes[17].OneofWrappers = []any{
 		(*PropertyUpdate_Value_IntValue)(nil),
 		(*PropertyUpdate_Value_DoubleValue)(nil),
 		(*PropertyUpdate_Value_BoolValue)(nil),
@@ -1969,8 +2364,8 @@ func file_iot_push_v1_realtime_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_push_v1_realtime_proto_rawDesc), len(file_iot_push_v1_realtime_proto_rawDesc)),
-			NumEnums:      3,
-			NumMessages:   18,
+			NumEnums:      5,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

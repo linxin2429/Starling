@@ -69,15 +69,22 @@ func (w *wiring) openPool(ctx context.Context, cfg db.Config, name string) (*db.
 func requiredStreams(cfg *conf.Config) []jetstream.StreamConfig {
 	o := mq.StreamOptions{}
 	out := []jetstream.StreamConfig{mq.DomainStream(o), mq.AuditStream(o), mq.DLQStream(o), mq.TasksStream(o)}
+	ingestEnabled := cfg.Has(conf.UnitWriter) && cfg.Writer.Ingest.SourceEpoch != ""
+	if ingestEnabled {
+		out = append(out, mq.IngestReceiptsStream(o), mq.RuleExecStream(o))
+	}
 	if cfg.Has(conf.UnitAPI) {
-		out = append(out, mq.TimerStream(o), mq.ScriptRetryStream(o))
+		out = append(out, mq.TimerStream(o))
+	}
+	if cfg.Has(conf.UnitAPI) || ingestEnabled {
+		out = append(out, mq.ScriptRetryStream(o))
 	}
 	for p := range cfg.NATS.Partitions {
 		out = append(out, mq.EventsStream(p, o))
 		if cfg.Has(conf.UnitWriter) {
 			out = append(out, mq.TraceStream(p, o))
 		}
-		if cfg.Has(conf.UnitAPI) {
+		if cfg.Has(conf.UnitAPI) || ingestEnabled {
 			out = append(out, mq.UplinkStream(p, o))
 		}
 	}

@@ -84,6 +84,10 @@ type AppRateLimit struct {
 type AccessKeyGrant struct {
 	// AccessKey 为 AK 字符串。
 	AccessKey string
+	// AccessKeyRef 为密钥记录的内部 UUID，不含 AK 或 SK。
+	AccessKeyRef string
+	// AppRevision 是解析时的应用修订，供后端核对密钥与授权。
+	AppRevision int64
 	// TenantID 为应用所属租户（与 AK 的租户段一致）。
 	TenantID uuid.UUID
 	// AppID 为应用 ID（应用主体的 ID）。
@@ -179,14 +183,16 @@ func ClientIPKey(client netip.Addr) string {
 // AppPrincipal 构造应用主体（设计第 5.2 节、iam ResolveAccessKey 契约）：ID 取 app_id（不是 AK），PermVersion 为 0。
 func AppPrincipal(g AccessKeyGrant) *principal.Principal {
 	return &principal.Principal{
-		Type:      principal.TypeApp,
-		ID:        g.AppID,
-		Name:      g.AppName,
-		TenantID:  g.TenantID.String(),
-		Roles:     slices.Clone(g.Roles),
-		DataScope: g.DataScope,
-		OrgIDs:    slices.Clone(g.OrgIDs),
-		Scopes:    slices.Clone(g.Scopes),
+		Type:         principal.TypeApp,
+		AccessKeyRef: g.AccessKeyRef,
+		AppRevision:  g.AppRevision,
+		ID:           g.AppID,
+		Name:         g.AppName,
+		TenantID:     g.TenantID.String(),
+		Roles:        slices.Clone(g.Roles),
+		DataScope:    g.DataScope,
+		OrgIDs:       slices.Clone(g.OrgIDs),
+		Scopes:       slices.Clone(g.Scopes),
 	}
 }
 

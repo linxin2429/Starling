@@ -54,8 +54,12 @@ func newTenantSvcEnv(t *testing.T) *tenantSvcEnv {
 	hasher.EXPECT().Hash(gomock.Any(), gomock.Any()).Return("h", nil).AnyTimes()
 	e.pager, err = pagination.NewPager(strings.Repeat("k", 32), "")
 	require.NoError(t, err)
+	versionRepo := mock.NewMockVersionRepo(ctrl)
+	versionRepo.EXPECT().AdvanceEpochs(gomock.Any(), gomock.Any(), biz.EpochGrant, gomock.Any()).
+		DoAndReturn(epochAdvanced).AnyTimes()
 	e.uc = biz.NewTenantUsecase(biz.TenantDeps{
-		Tx: snapshotTx{}, Tenants: e.reader, Repo: e.repo, Catalog: cat, Features: biz.NewFeatureGate(cat, e.reader, nil),
+		Versions: biz.NewVersions(versionRepo, nil, nil, nil, nil),
+		Tx:       snapshotTx{}, Tenants: e.reader, Repo: e.repo, Catalog: cat, Features: biz.NewFeatureGate(cat, e.reader, nil),
 		Templates: biz.NewCatalogSyncer(snapshotTx{}, cat, e.reader, e.builtin, nil, auditor, idgen.V7{}, nil),
 		Roles:     e.roles, Users: e.users, Passwords: biz.NewPasswords(hasher, weak), Sealer: mock.NewMockPIISealer(ctrl),
 		Bounds: biz.DefaultPolicyBounds(), Events: events, Auditor: auditor, Clock: clock.NewFake(tenantTestNow),
@@ -212,7 +216,9 @@ func TestTenantServiceDisableEnable(t *testing.T) {
 	e := newTenantSvcEnv(t)
 	name := "tenants/" + userTestTenant.String()
 	cur := tenantSvcRow(userTestTenant, "acme")
+	cur.TenantEpoch = 1
 	disabled := cur.Clone()
+	disabled.TenantEpoch = 2
 	disabled.State, disabled.Revision = biz.TenantDisabled, 4
 	disabled.DisabledAt, disabled.SessionsNotBefore = &tenantTestNow, &tenantTestNow
 	e.repo.EXPECT().LockTenantRow(gomock.Any(), userTestTenant).Return(cur, nil)
@@ -222,7 +228,9 @@ func TestTenantServiceDisableEnable(t *testing.T) {
 	assert.Equal(t, iamv1.Tenant_STATE_DISABLED, got.GetState())
 
 	e.repo.EXPECT().LockTenantRow(gomock.Any(), userTestTenant).Return(disabled, nil)
-	e.repo.EXPECT().MarkTenantEnabled(gomock.Any(), userTestTenant).Return(cur, nil)
+	enabled := cur.Clone()
+	enabled.TenantEpoch = disabled.TenantEpoch
+	e.repo.EXPECT().MarkTenantEnabled(gomock.Any(), userTestTenant).Return(enabled, nil)
 	got, err = e.svc.EnableTenant(e.ctx, &iamv1.EnableTenantRequest{Name: name})
 	require.NoError(t, err)
 	assert.Equal(t, iamv1.Tenant_STATE_ACTIVE, got.GetState())

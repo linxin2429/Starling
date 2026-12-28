@@ -1,0 +1,386 @@
+syntax = "proto3";
+
+package iot.alarm.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "google/rpc/status.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Alarm API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// AlarmExportTaskService 管理告警导出任务。文件内容不含备注、联系方式或设备原值。
+service AlarmExportTaskService {
+  // CreateAlarmExportTask 创建异步 CSV 任务，仅限直接用户及全部范围，另验告警导出和查询权限。
+  rpc CreateAlarmExportTask(CreateAlarmExportTaskRequest) returns (AlarmExportTask) {
+    option (google.api.http) = {
+      post: "/api/v1/alarmExportTasks"
+      body: "alarm_export_task"
+    };
+    option (google.api.method_signature) = "alarm_export_task";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmExportTask:create"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // GetAlarmExportTask 获取本人或拥有全部范围的任务元数据。
+  rpc GetAlarmExportTask(GetAlarmExportTaskRequest) returns (AlarmExportTask) {
+    option (google.api.http) = {get: "/api/v1/{name=alarmExportTasks/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmExportTask:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListAlarmExportTasks 按创建时间降序列出可见的导出任务，支持 state 过滤。
+  rpc ListAlarmExportTasks(ListAlarmExportTasksRequest) returns (ListAlarmExportTasksResponse) {
+    option (google.api.http) = {get: "/api/v1/alarmExportTasks"};
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmExportTask:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // CancelAlarmExportTask 请求取消，已经成功或失败的任务不能再取消。
+  rpc CancelAlarmExportTask(CancelAlarmExportTaskRequest) returns (AlarmExportTask) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=alarmExportTasks/*}:cancel"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmExportTask:cancel"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // GenerateAlarmExportTaskDownloadUrl 重新验证数据及创建权限后签发最长 15 分钟的下载地址，写入审计。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 路径中已有任务资源，后缀省略同名部分。 --)
+  rpc GenerateAlarmExportTaskDownloadUrl(GenerateAlarmExportTaskDownloadUrlRequest) returns (GenerateAlarmExportTaskDownloadUrlResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=alarmExportTasks/*}:generateDownloadUrl"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmExportTask:read"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// AlarmExportTask 导出记录或统计的异步任务。
+message AlarmExportTask {
+  option (google.api.resource) = {
+    type: "alarm.iot/AlarmExportTask"
+    pattern: "alarmExportTasks/{alarm_export_task}"
+    singular: "alarmExportTask"
+    plural: "alarmExportTasks"
+  };
+  // State 导出任务状态。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 排队中。
+    STATE_QUEUED = 1;
+    // 运行中。
+    STATE_RUNNING = 2;
+    // 已完成。
+    STATE_SUCCEEDED = 3;
+    // 失败，原因见 error。
+    STATE_FAILED = 4;
+    // 已取消。
+    STATE_CANCELED = 5;
+  }
+  // 资源名，格式 alarmExportTasks/{alarm_export_task}，ID 为 UUIDv7。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 导出类别 RECORDS 或 STATISTICS。
+  string kind = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      in: [
+        "RECORDS",
+        "STATISTICS"
+      ]
+    }
+  ];
+  // 固定的查询范围。
+  AlarmExportQuery query = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 任务状态。
+  State state = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 进度 0～100。
+  int32 progress_percent = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 开始时间。
+  google.protobuf.Timestamp start_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 结束时间。
+  google.protobuf.Timestamp end_time = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 文件元数据，未成功时为空。
+  AlarmExportResult result = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失败详情，不含敏感信息。
+  google.rpc.Status error = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已请求取消。
+  bool cancel_requested = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 任务创建主体。
+  string creator = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// AlarmExportQuery 导出明细或统计所需的冻结参数。
+message AlarmExportQuery {
+  // 开始时刻，含。
+  google.protobuf.Timestamp start_time = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 结束时刻，不含，区间最长 31 天。
+  google.protobuf.Timestamp end_time = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 观察点，默认当前时间。
+  google.protobuf.Timestamp snapshot_time = 3 [(google.api.field_behavior) = OPTIONAL];
+  // IANA 时区，缺省 UTC。
+  string time_zone = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 128
+    }
+  ];
+  // 分组维度，默认只给合计。
+  string group_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      in: [
+        "",
+        "LEVEL",
+        "PRODUCT",
+        "POLICY",
+        "DEVICE",
+        "HOUR",
+        "DAY"
+      ]
+    }
+  ];
+  // Top N，零表示不截取。
+  int32 top_n = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 100
+    }
+  ];
+  // 按命中数排序，默认按实例数。
+  bool rank_hits = 7 [(google.api.field_behavior) = OPTIONAL];
+  // 过滤，支持文档所列字段的 AND 子集。
+  string filter = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 设备范围，受限调用者查询时必须显式指定。
+  repeated string device_ids = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      min_items: 0
+      max_items: 1000
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+  // 仅选择平台对象，需要额外安全权限和全部范围。
+  bool platform = 10 [(google.api.field_behavior) = OPTIONAL];
+  // 实例 UUID。
+  string alarm_id = 11 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 输入 UUID。
+  string mid = 12 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 根输入 UUID。
+  string root_mid = 13 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 动作 UUID。
+  string action_id = 14 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// AlarmExportResult 导出文件摘要及有效期。
+message AlarmExportResult {
+  // 实际数据行数。
+  int32 row_count = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 文件长度。
+  int64 size_bytes = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 完整文件 SHA-256。
+  bytes sha256 = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 可下载的最晚时刻。
+  google.protobuf.Timestamp expire_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 首步采用的观察点。
+  google.protobuf.Timestamp snapshot_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// CreateAlarmExportTaskRequest 创建导出任务。
+message CreateAlarmExportTaskRequest {
+  // 任务定义。
+  AlarmExportTask alarm_export_task = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetAlarmExportTaskRequest 读取导出任务。
+message GetAlarmExportTaskRequest {
+  // 资源名，格式 alarmExportTasks/{alarm_export_task}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmExportTasks/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmExportTask"
+  ];
+}
+
+// ListAlarmExportTasksRequest 列出导出任务。
+message ListAlarmExportTasksRequest {
+  // 每页条数，默认 20，上限 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 前页令牌，绑定租户、主体、范围和过滤条件。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 4096
+    }
+  ];
+  // 跳过条数，上限 10000。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤，支持文档所列字段的 AND 子集。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+}
+
+// ListAlarmExportTasksResponse 任务列表。
+message ListAlarmExportTasksResponse {
+  // 本页任务。
+  repeated AlarmExportTask alarm_export_tasks = 1;
+  // 下一页令牌，空表示结束。
+  string next_page_token = 2;
+  // 过滤后的总数。
+  int32 total_size = 3;
+}
+
+// CancelAlarmExportTaskRequest 取消导出任务。
+message CancelAlarmExportTaskRequest {
+  // 资源名，格式 alarmExportTasks/{alarm_export_task}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmExportTasks/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmExportTask"
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateAlarmExportTaskDownloadUrlRequest 申请一次短期下载地址，相同请求 ID 不得回放地址。
+message GenerateAlarmExportTaskDownloadUrlRequest {
+  // 资源名，格式 alarmExportTasks/{alarm_export_task}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmExportTasks/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmExportTask"
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateAlarmExportTaskDownloadUrlResponse 短期签名地址。
+message GenerateAlarmExportTaskDownloadUrlResponse {
+  // 仅限受权用户的预签名链接。
+  string download_url = 1 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 过期时刻。
+  google.protobuf.Timestamp expire_time = 2;
+}

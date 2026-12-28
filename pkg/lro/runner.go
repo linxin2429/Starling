@@ -32,6 +32,9 @@ type RunnerOptions struct {
 	// task.<svc>.<kind>，Handler 由 Runner 提供（必须为空）。
 	// 最后一次投递按 NumDelivered ≥ MaxDeliver 判定；MaxDeliver、AckWait、HandlerTimeout 的默认值同 pkg/mq。
 	Consumer mq.ConsumerSpec
+	// SettleTimeout 可缩短失败置终态事务与 AfterTerminal 各自的时限。
+	// 零值保留原有默认值，负值或大于默认值的配置拒绝启动。
+	SettleTimeout time.Duration
 }
 
 // Runner 是一种任务的执行者（实现 app.Component）：基于 mq.Consumer，一条 TaskStep 消息执行一步。
@@ -95,10 +98,17 @@ func newRunner(store *Store, tx Transactor, opts RunnerOptions) (*Runner, mq.Con
 		return nil, spec, fmt.Errorf("lro: Consumer.FilterSubjects 只能是 %s", subject)
 	}
 	spec = consumerDefaults(spec, store.svc, opts.Kind)
+	limit := max((spec.AckWait-spec.HandlerTimeout)/3, time.Second)
+	if opts.SettleTimeout < 0 || opts.SettleTimeout > limit {
+		return nil, spec, fmt.Errorf("lro: SettleTimeout 必须在 0 到 %s 之间", limit)
+	}
+	if opts.SettleTimeout > 0 {
+		limit = opts.SettleTimeout
+	}
 	r := &Runner{
 		store: store, tx: tx, kind: opts.Kind, steps: opts.Steps, finalizer: opts.Finalizer,
 		maxDeliver:    uint64(spec.MaxDeliver), //nolint:gosec // consumerDefaults 保证 MaxDeliver 为正数
-		settleTimeout: max((spec.AckWait-spec.HandlerTimeout)/3, time.Second),
+		settleTimeout: limit,
 	}
 	return r, spec, nil
 }
@@ -216,6 +226,8 @@ func (r *Runner) run(ctx context.Context, msg stepMsg, delivered uint64) (string
 		if step, err = r.pick(snap); err != nil {
 			return r.fail(ctx, msg, delivered, err)
 		}
+		// 快照保存上一条已提交消息的投递次数，准备阶段需要当前消息的实际次数。
+		snap.Attempt = attemptOf(delivered)
 		if prepared, err = step.Prepare(ctx, snap); err == nil {
 			err = ctx.Err() // Prepare 超过 HandlerTimeout 后不再进入事务
 		}
@@ -324,7 +336,7 @@ func (r *Runner) outcome(ctx context.Context, tx *gorm.DB, t *Task, sc *stepCont
 		if sc.result != nil {
 			t.Result = sc.result
 		}
-		return t, resultAdvanced, r.advance(ctx, tx, t, sc.progress)
+		return t, resultAdvanced, r.advance(ctx, tx, t, sc.progress, sc.notBefore)
 	case outSucceed:
 		if sc.result != nil {
 			t.Result = sc.result
@@ -348,7 +360,7 @@ func (r *Runner) outcome(ctx context.Context, tx *gorm.DB, t *Task, sc *stepCont
 }
 
 // advance 推进到下一步并经 outbox 写入下一步的消息。
-func (r *Runner) advance(ctx context.Context, tx *gorm.DB, t *Task, progress int) error {
+func (r *Runner) advance(ctx context.Context, tx *gorm.DB, t *Task, progress int, at time.Time) error {
 	s := r.store
 	now := s.clock.Now().UTC()
 	t.Step++
@@ -356,7 +368,7 @@ func (r *Runner) advance(ctx context.Context, tx *gorm.DB, t *Task, progress int
 	if err := s.repo.update(ctx, tx, t, now, s.actor); err != nil {
 		return err
 	}
-	return s.schedule(ctx, tx, t)
+	return s.schedule(ctx, tx, t, at)
 }
 
 // finish 以目标终态 to 结束：注册了收尾步骤时写入 pending_state（与 error）并排入收尾步骤，否则直接进入终态。
@@ -369,7 +381,7 @@ func (r *Runner) finish(ctx context.Context, tx *gorm.DB, t *Task, to State, cau
 	if cause != nil {
 		t.Error = s.status(cause)
 	}
-	return r.advance(ctx, tx, t, t.ProgressPercent)
+	return r.advance(ctx, tx, t, t.ProgressPercent, time.Time{})
 }
 
 // fail 处理步骤出错：永久错误或最后一次投递时把任务置为失败（不经收尾），否则交给 pkg/mq 退避重投。

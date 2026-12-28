@@ -141,10 +141,14 @@ func (l *link) end(ctx context.Context, reason biz.Reason, publishWill bool, cod
 	l.state = finished
 	l.probeDone()
 	s := l.session
-	event := biz.NewEnvelope(s, biz.DisconnectEvent, l.closeTime)
+	authenticated, closed := l.authenticated, l.closeTime
+	event := biz.NewEnvelope(s, biz.DisconnectEvent, closed)
 	event.Reason = reason
 	h.table.remove(l, &s)
 	l.mu.Unlock()
+	if h.Security != nil {
+		h.Security.Close(s.TenantID, authenticated, closed, reason)
+	}
 	h.Metrics.Disconnects.WithLabelValues(string(reason)).Inc()
 	h.Traces.Connection(ctx, event, "", code)
 	enqueue := func() {

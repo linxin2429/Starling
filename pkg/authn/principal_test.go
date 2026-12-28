@@ -46,6 +46,10 @@ func TestPrincipalTokenRoundTrip(t *testing.T) {
 		{name: "app", p: &principal.Principal{
 			Type: principal.TypeApp, ID: "AK123", TenantID: "t1", Scopes: []string{"device:device:read"},
 		}},
+		{name: "app_bound", p: &principal.Principal{
+			Type: principal.TypeApp, ID: "app1", TenantID: "t1",
+			AccessKeyRef: "0190f3c2-7a4b-7c3d-8e5f-000000000001", AppRevision: 9,
+		}},
 		{name: "service", p: &principal.Principal{Type: principal.TypeService, ID: "rule", Name: "rule"}},
 		{name: "device", p: &principal.Principal{Type: principal.TypeDevice, ID: "d1", TenantID: "t2"}},
 		{name: "platform_admin", p: &principal.Principal{Type: principal.TypeUser, ID: "root", PlatformAdmin: true}},
@@ -67,7 +71,33 @@ func TestPrincipalTokenValidation(t *testing.T) {
 	t.Parallel()
 	e := newPrincipalEnv(t)
 	for name, p := range map[string]*principal.Principal{
-		"nil":            nil,
+		"nil":         nil,
+		"missing_key": {Type: principal.TypeApp, ID: "a", TenantID: "t", AppRevision: 1},
+		"invalid_key": {Type: principal.TypeApp, ID: "a", TenantID: "t", AppRevision: 1, AccessKeyRef: "x"},
+		"zero_key": {
+			Type: principal.TypeApp, ID: "a", TenantID: "t", AppRevision: 1,
+			AccessKeyRef: "00000000-0000-0000-0000-000000000000",
+		},
+		"missing_revision": {
+			Type: principal.TypeApp, ID: "a", TenantID: "t",
+			AccessKeyRef: "0190f3c2-7a4b-7c3d-8e5f-000000000001",
+		},
+		"acting_for_other": {
+			Type: principal.TypeApp, ID: "a", TenantID: "t", HomeTenantID: "other", AppRevision: 1,
+			AccessKeyRef: "0190f3c2-7a4b-7c3d-8e5f-000000000001",
+		},
+		"platform_privilege": {
+			Type: principal.TypeApp, ID: "a", PlatformAdmin: true, AppRevision: 1,
+			AccessKeyRef: "0190f3c2-7a4b-7c3d-8e5f-000000000001",
+		},
+		"noncanonical_key": {
+			Type: principal.TypeApp, ID: "a", TenantID: "t", AppRevision: 1,
+			AccessKeyRef: "0190F3C2-7A4B-7C3D-8E5F-000000000001",
+		},
+		"not_an_app": {
+			Type: principal.TypeUser, ID: "a", TenantID: "t", AppRevision: 1,
+			AccessKeyRef: "0190f3c2-7a4b-7c3d-8e5f-000000000001",
+		},
 		"no_id":          {Type: principal.TypeService},
 		"unknown_type":   {Type: principal.TypeUnspecified, ID: "x"},
 		"user_no_tenant": {Type: principal.TypeUser, ID: "u1"},

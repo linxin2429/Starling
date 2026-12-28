@@ -1,0 +1,116 @@
+# P3 固定序列测试，按服务、等级、路由及实际告警条数断言。
+rule_files:
+  - ../scheduler.rules.yaml
+evaluation_interval: 15s
+fuzzy_compare: true
+
+tests:
+  - name: 持有分片巡检延迟五分钟才告警，恢复或卸任后清除
+    interval: 15s
+    input_series:
+      - series: 'iot_scheduler_cron_inspection_failed{instance="a"}'
+        values: '1x23 0x4'
+      - series: 'iot_scheduler_cron_inspection_failed{instance="b"}'
+        values: '0x27'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotSchedulerCronInspectionFailed"})'
+        eval_time: 4m45s
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotSchedulerCronInspectionFailed"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{alertname="IotSchedulerCronInspectionFailed",service="scheduler",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotSchedulerCronInspectionFailed"})'
+        eval_time: 6m
+        exp_samples: []
+
+  - name: 即时故障与最老待发、阻塞定义分开，边界值和恢复不告警
+    interval: 15s
+    input_series:
+      - series: 'iot_scheduler_cron_queries_total{method="list",result="truncated"}'
+        values: '0x4 1x40'
+      - series: 'iot_scheduler_cron_orphans'
+        values: '0x4 1x9 0x60'
+      - series: 'iot_scheduler_cron_blocked'
+        values: '0x4 1x9 0x60'
+      - series: 'iot_scheduler_cron_future_partitions'
+        values: '2x4 1x9 2x60'
+      - series: 'iot_scheduler_clock_skew_seconds'
+        values: '1x4 1.1x9 1x60'
+      - series: 'iot_scheduler_cron_oldest_pending_seconds'
+        values: '30x4 31x9 30x60'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotSchedulerClockSkew|IotSchedulerCronBlocked|IotSchedulerCronOrphan|IotSchedulerCronPartitionLow|IotSchedulerCronStalled|IotSchedulerCronTruncated"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotSchedulerClockSkew|IotSchedulerCronBlocked|IotSchedulerCronOrphan|IotSchedulerCronPartitionLow|IotSchedulerCronStalled|IotSchedulerCronTruncated"})'
+        eval_time: 1m15s
+        exp_samples:
+          - labels: '{alertname="IotSchedulerCronTruncated",service="scheduler",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotSchedulerCronOrphan",service="scheduler",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotSchedulerCronPartitionLow",service="scheduler",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotSchedulerClockSkew",service="scheduler",severity="critical"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotSchedulerClockSkew|IotSchedulerCronBlocked|IotSchedulerCronOrphan|IotSchedulerCronPartitionLow|IotSchedulerCronStalled|IotSchedulerCronTruncated"})'
+        eval_time: 2m15s
+        exp_samples:
+          - labels: '{alertname="IotSchedulerCronTruncated",service="scheduler",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotSchedulerCronOrphan",service="scheduler",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotSchedulerCronPartitionLow",service="scheduler",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotSchedulerClockSkew",service="scheduler",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotSchedulerCronStalled",service="scheduler",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotSchedulerCronBlocked",service="scheduler",severity="critical"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotSchedulerClockSkew|IotSchedulerCronBlocked|IotSchedulerCronOrphan|IotSchedulerCronPartitionLow|IotSchedulerCronStalled|IotSchedulerCronTruncated"})'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{alertname="IotSchedulerCronTruncated",service="scheduler",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotSchedulerClockSkew|IotSchedulerCronBlocked|IotSchedulerCronOrphan|IotSchedulerCronPartitionLow|IotSchedulerCronStalled|IotSchedulerCronTruncated"})'
+        eval_time: 7m
+        exp_samples: []
+
+  - name: 已决定且全部发布不能掩盖尚未决定的计划滞后
+    interval: 15s
+    input_series:
+      - series: 'iot_scheduler_cron_oldest_pending_seconds'
+        values: '0x16'
+      - series: 'iot_scheduler_cron_due_lag_seconds'
+        values: '30x4 31x9 30x60'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotSchedulerCronStalled"})'
+        eval_time: 1m15s
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotSchedulerCronStalled"})'
+        eval_time: 2m15s
+        exp_samples:
+          - labels: '{alertname="IotSchedulerCronStalled",service="scheduler",severity="critical"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotSchedulerCronStalled"})'
+        eval_time: 4m
+        exp_samples: []
+
+  - name: 周期和内部回查不改变既有单次登记与取消的错误预算
+    interval: 15s
+    input_series:
+      - series: 'grpc_server_handled_total{grpc_service="iot.scheduler.v1.InternalService",grpc_method="GetTimer",grpc_code="Internal"}'
+        values: '0+1x12'
+      - series: 'grpc_server_handled_total{grpc_service="iot.scheduler.v1.InternalService",grpc_method="UpsertCron",grpc_code="Internal"}'
+        values: '0+1x12'
+      - series: 'grpc_server_handling_seconds_count{grpc_service="iot.scheduler.v1.InternalService",grpc_method="UpsertCron"}'
+        values: '0+1x12'
+      - series: 'grpc_server_handling_seconds_bucket{grpc_service="iot.scheduler.v1.InternalService",grpc_method="UpsertCron",le="0.1"}'
+        values: '0x12'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotSchedulerInternalAvailabilityBudgetBurn|IotSchedulerInternalLatencyBudgetBurn"})'
+        eval_time: 2m
+        exp_samples: []

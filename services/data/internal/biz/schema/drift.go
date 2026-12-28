@@ -127,14 +127,13 @@ func (t actualTable) drift(db string, expected map[string]string) []Drift {
 			add(col.Name, "width")
 		}
 	}
-	tags := make(map[string]Column)
-	for _, c := range Tags() {
-		tags[c.Name] = c
-	}
-	for _, tag := range t.tags {
-		want, ok := tags[tag.Name]
-		if !ok || want.Kind != tag.Kind || tag.Width > want.Width {
-			add(tag.Name, "tag")
+	wantTags := Target{Stable: t.name}.Tags()
+	for i := 0; i < max(len(t.tags), len(wantTags)); i++ {
+		switch {
+		case i >= len(t.tags):
+			add(wantTags[i].Name, "tag")
+		case i >= len(wantTags) || t.tags[i] != wantTags[i]:
+			add(t.tags[i].Name, "tag")
 		}
 	}
 	return found

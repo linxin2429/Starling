@@ -58,21 +58,32 @@ func (r LatestRequest) query(prefix string) *tdx.Query {
 		Limit(1)
 }
 
-// Latest 分列读取最新非空采样。只在全库结果完整时返回，避免回填误写完整标记。
+// Latest 分列读取最新非空采样。普通展示允许尚未建表的子表和未完成 DDL 的新列返回空值。
 func Latest(ctx context.Context, db ReadHandle, req LatestRequest) (map[string]latest.Value, error) {
-	if !req.valid() {
+	read := latestRead{LatestRequest: req}
+	return read.values(ctx, db)
+}
+
+// clipped 汇总本次读取所有分块和扩展属性遇到的物理缺失，与已读列的值是否为空无关。
+type latestRead struct {
+	LatestRequest
+	clipped bool
+}
+
+func (r *latestRead) values(ctx context.Context, db ReadHandle) (map[string]latest.Value, error) {
+	if !r.valid() {
 		return nil, tdx.ErrInvalidQuery
 	}
-	result := make(map[string]latest.Value, len(req.Directory))
+	result := make(map[string]latest.Value, len(r.Directory))
 	var fields []schema.Field
-	ids := slices.Sorted(maps.Keys(req.Directory))
+	ids := slices.Sorted(maps.Keys(r.Directory))
 	for _, id := range ids {
-		p := req.Directory[id]
+		p := r.Directory[id]
 		if p.Ext == 0 {
 			fields = append(fields, p.Columns...)
 			continue
 		}
-		v, err := req.extension(ctx, db, p)
+		v, err := r.extension(ctx, db, p)
 		if err != nil {
 			return nil, fmt.Errorf("读取扩展属性: %w", err)
 		}
@@ -82,14 +93,14 @@ func Latest(ctx context.Context, db ReadHandle, req LatestRequest) (map[string]l
 	}
 	samples := make(map[string]sample, len(fields))
 	for cols := range slices.Chunk(fields, 100) {
-		chunk, err := req.chunk(ctx, db, cols)
+		chunk, err := r.chunk(ctx, db, cols)
 		if err != nil {
 			return nil, fmt.Errorf("读取属性最新值: %w", err)
 		}
 		maps.Copy(samples, chunk)
 	}
 	for _, id := range ids {
-		p := req.Directory[id]
+		p := r.Directory[id]
 		if p.Ext != 0 {
 			continue
 		}
@@ -104,7 +115,7 @@ func Latest(ctx context.Context, db ReadHandle, req LatestRequest) (map[string]l
 	return result, nil
 }
 
-func (r LatestRequest) extension(ctx context.Context, db ReadHandle, p schema.Property) (latest.Value, error) {
+func (r *latestRead) extension(ctx context.Context, db ReadHandle, p schema.Property) (latest.Value, error) {
 	q := r.query("px").Select(tdx.Col("ts"), tdx.Col("value")).Where("prop_id", tdx.OpEq, p.ID).
 		OrderByKey(tdx.OrderDesc, "mid")
 	rows, done, err := tdx.QueryRows(ctx, db, q, func(rows *sql.Rows) (latest.Value, error) {
@@ -127,6 +138,7 @@ func (r LatestRequest) extension(ctx context.Context, db ReadHandle, p schema.Pr
 	if err != nil {
 		r.pending(done)
 		if errors.Is(err, tdx.ErrTableNotFound) {
+			r.clipped = true
 			return latest.Value{}, nil
 		}
 		return latest.Value{}, err
@@ -137,12 +149,13 @@ func (r LatestRequest) extension(ctx context.Context, db ReadHandle, p schema.Pr
 	return rows[0], nil
 }
 
-func (r LatestRequest) chunk(ctx context.Context, db ReadHandle, fields []schema.Field) (map[string]sample, error) {
+func (r *latestRead) chunk(ctx context.Context, db ReadHandle, fields []schema.Field) (map[string]sample, error) {
 	values, err := r.read(ctx, db, fields)
 	if !errors.Is(err, tdx.ErrColumnNotFound) {
 		return values, err
 	}
-	// 发布至 DDL 落地期间，按实际列重建一次；缺失列等同于该属性从未上报。
+	// 和普通展示共用发布至 DDL 落地期间的兼容重读，回填须另记首次列缺失。
+	r.clipped = true
 	actual, done, err := db.SuperTableColumnsWithDone(ctx, r.Database.Name, "prop_"+idgen.Compact(r.ProductID))
 	if err != nil {
 		r.pending(done)
@@ -162,7 +175,7 @@ func (r LatestRequest) chunk(ctx context.Context, db ReadHandle, fields []schema
 	return r.read(ctx, db, fields)
 }
 
-func (r LatestRequest) read(ctx context.Context, db ReadHandle, fields []schema.Field) (map[string]sample, error) {
+func (r *latestRead) read(ctx context.Context, db ReadHandle, fields []schema.Field) (map[string]sample, error) {
 	q := r.query("p")
 	for i, f := range fields {
 		q.Select(tdx.LastWithTime(f.Name, "t"+strconv.Itoa(i))...)
@@ -173,6 +186,7 @@ func (r LatestRequest) read(ctx context.Context, db ReadHandle, fields []schema.
 	if err != nil {
 		r.pending(done)
 		if errors.Is(err, tdx.ErrTableNotFound) {
+			r.clipped = true
 			return nil, nil
 		}
 		return nil, err

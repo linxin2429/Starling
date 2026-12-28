@@ -31,6 +31,7 @@ type Metrics struct {
 	redelivered    *prometheus.CounterVec
 	replayed       *prometheus.CounterVec
 	paused         *prometheus.GaugeVec
+	streamPaused   *prometheus.GaugeVec
 	dlq            *prometheus.CounterVec
 	ensureErrors   *prometheus.CounterVec
 	publishSeconds *prometheus.HistogramVec
@@ -40,6 +41,12 @@ type Metrics struct {
 	outboxPrioLag  *prometheus.GaugeVec
 	outboxDead     *prometheus.GaugeVec
 	outboxRelayed  *prometheus.CounterVec
+}
+
+func streamConsumerGauge(name, help string) *prometheus.GaugeVec {
+	return prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: metrics.Namespace, Subsystem: metricsSubsystem, Name: name, Help: help,
+	}, []string{"stream", "consumer"})
 }
 
 // NewMetrics 创建并注册指标；reg 为 nil 时只创建不注册（测试或不需要导出时使用）。
@@ -54,14 +61,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Namespace: ns, Subsystem: sub, Name: "connected",
 			Help: "NATS 连接是否处于已连接状态（1 / 0）。",
 		}),
-		pending: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Namespace: ns, Subsystem: sub, Name: "consumer_pending_messages",
-			Help: "consumer 尚未投递的积压消息数。",
-		}, []string{"stream", "consumer"}),
-		ackPending: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Namespace: ns, Subsystem: sub, Name: "consumer_ack_pending_messages",
-			Help: "consumer 已投递、未确认的消息数。",
-		}, []string{"stream", "consumer"}),
+		pending: streamConsumerGauge("consumer_pending_messages",
+			"consumer 尚未投递的积压消息数。"),
+		ackPending: streamConsumerGauge("consumer_ack_pending_messages",
+			"consumer 已投递、未确认的消息数。"),
 		handled: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: ns, Subsystem: sub, Name: "messages_handled_total",
 			Help: "消息处理结果计数（ack / nak / term / dlq / skipped）。",
@@ -82,6 +85,8 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Namespace: ns, Subsystem: sub, Name: "consumer_paused",
 			Help: "消费者是否暂停拉取（1 为暂停，0 为运行）。",
 		}, []string{"consumer"}),
+		streamPaused: streamConsumerGauge("consumer_stream_paused",
+			"本实例在该流上是否暂停拉取，同名 durable 按流区分（1 为暂停）。"),
 		dlq: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: ns, Subsystem: sub, Name: "dlq_messages_total",
 			Help: "转入 DLQ 的消息数。",
@@ -98,31 +103,36 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Namespace: ns, Subsystem: sub, Name: "publish_errors_total",
 			Help: "发布失败次数。",
 		}, []string{"stream", "kind"}),
-		outboxPending: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Namespace: ns, Subsystem: sub, Name: "outbox_pending_records",
-			Help: "待发布的 outbox 记录数（不含被隔离的记录）。",
-		}, []string{"svc"}),
-		outboxLag: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Namespace: ns, Subsystem: sub, Name: "outbox_lag_seconds",
-			Help: "最老未发布 outbox 记录的年龄（秒），不含被隔离的记录。",
-		}, []string{"svc"}),
-		outboxPrioLag: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Namespace: ns, Subsystem: sub, Name: "outbox_priority_lag_seconds",
-			Help: "优先 subject（outbox.priority_subjects）中最老未发布记录的年龄（秒），不含被隔离的记录；只在配置了优先 subject 时输出。",
-		}, []string{"svc"}),
-		outboxDead: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Namespace: ns, Subsystem: sub, Name: "outbox_dead_records",
-			Help: "因无法发布而被隔离（dead_at）的 outbox 记录数。",
-		}, []string{"svc"}),
-		outboxRelayed: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: ns, Subsystem: sub, Name: "outbox_relayed_total",
-			Help: "outbox relay 处理的记录数（published / duplicate / failed / dead）。",
-		}, []string{"svc", "result"}),
 	}
+	m.newOutboxCollectors()
 	if reg != nil {
 		m.registerAll(reg)
 	}
 	return m
+}
+
+func (m *Metrics) newOutboxCollectors() {
+	ns, sub := metrics.Namespace, metricsSubsystem
+	m.outboxPending = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: ns, Subsystem: sub, Name: "outbox_pending_records",
+		Help: "待发布的 outbox 记录数（不含被隔离的记录）。",
+	}, []string{"svc"})
+	m.outboxLag = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: ns, Subsystem: sub, Name: "outbox_lag_seconds",
+		Help: "最老未发布 outbox 记录的年龄（秒），不含被隔离的记录。",
+	}, []string{"svc"})
+	m.outboxPrioLag = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: ns, Subsystem: sub, Name: "outbox_priority_lag_seconds",
+		Help: "优先 subject（outbox.priority_subjects）中最老未发布记录的年龄（秒），不含被隔离的记录；只在配置了优先 subject 时输出。",
+	}, []string{"svc"})
+	m.outboxDead = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: ns, Subsystem: sub, Name: "outbox_dead_records",
+		Help: "因无法发布而被隔离（dead_at）的 outbox 记录数。",
+	}, []string{"svc"})
+	m.outboxRelayed = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: ns, Subsystem: sub, Name: "outbox_relayed_total",
+		Help: "outbox relay 处理的记录数（published / duplicate / failed / dead）。",
+	}, []string{"svc", "result"})
 }
 
 // registerAll 注册全部收集器；已注册过的同名收集器改用已有实例。
@@ -136,6 +146,7 @@ func (m *Metrics) registerAll(reg prometheus.Registerer) {
 	m.redelivered = register(reg, m.redelivered)
 	m.replayed = register(reg, m.replayed)
 	m.paused = register(reg, m.paused)
+	m.streamPaused = register(reg, m.streamPaused)
 	m.dlq = register(reg, m.dlq)
 	m.ensureErrors = register(reg, m.ensureErrors)
 	m.publishSeconds = register(reg, m.publishSeconds)
@@ -160,6 +171,18 @@ func register[T prometheus.Collector](reg prometheus.Registerer, c T) T {
 		panic(err)
 	}
 	return c
+}
+
+// observePause 保留按 durable 汇总的 P2 指标，新增序列用于同名消费者的分流判断。
+func (m *Metrics) observePause(durable string, streams []string, paused bool) {
+	var value float64
+	if paused {
+		value = 1
+	}
+	m.paused.WithLabelValues(durable).Set(value)
+	for _, stream := range streams {
+		m.streamPaused.WithLabelValues(stream, durable).Set(value)
+	}
 }
 
 // OutboxPending 返回 outbox 积压记录数指标（供 mq/outbox 使用）。

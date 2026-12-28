@@ -9,8 +9,8 @@ import (
 
 // 本文件是三类版本的递增（设计文档第 5.3 节）与令牌失效、负责人应用联动的编排（T1 共享写端口）。
 // 全部方法必须在调用方的 Transactor.InTx 事务内调用，并遵守全局锁顺序：
-// tenant → tenant_setting → 被引用的 role / department → iam_user → session → app / app_access_key。
-// tenant 行锁：TenantService 的写路径 FOR UPDATE（该事务内不再取其他锁）；登录、过期改密与刷新以 FOR SHARE 作为事务的第一把锁（T4）。
+// tenant_setting → tenant（若涉及）→ 被引用的 role / department → iam_user → session → app / app_access_key。
+// 登录、过期改密与刷新仅对 tenant 加 FOR SHARE，读取 tenant_setting 时不加锁。
 
 // TenantSetting 是 tenant_setting 的版本部分。
 type TenantSetting struct {
@@ -18,10 +18,13 @@ type TenantSetting struct {
 	PermVersion    int64
 	OrgTreeVersion int64
 	CatalogVersion int
+	GrantEpoch     int64
 }
 
 // VersionRepo 是版本仓储（data 实现）。
 type VersionRepo interface {
+	// AdvanceEpochs 递增共享或主体授权代次。EpochOwner 在用户之后按应用 ID 顺序锁定关联行。
+	AdvanceEpochs(ctx context.Context, tenantID uuid.UUID, kind EpochKind, id uuid.UUID) ([]EpochStep, error)
 	// LockTenantSetting 对租户设置行 FOR UPDATE（租户级串行的第一步）；不存在时返回 ErrTenantNotFound。
 	LockTenantSetting(ctx context.Context, tenantID uuid.UUID) (*TenantSetting, error)
 	// GetTenantSetting 读取（不加锁）。
@@ -90,7 +93,7 @@ func NewVersions(repo VersionRepo, sessions SessionRevokeRepo, apps AppOwnerRepo
 	return &Versions{repo: repo, sessions: sessions, apps: apps, events: events, metrics: metrics}
 }
 
-// LockTenant 对租户设置行加锁（租户级串行，必须是事务内除 tenant 行外的第一把锁）。
+// LockTenant 对租户设置行加锁（租户级串行，必须是事务内第一把锁）。
 func (v *Versions) LockTenant(ctx context.Context, tenantID uuid.UUID) (*TenantSetting, error) {
 	return v.repo.LockTenantSetting(ctx, tenantID)
 }

@@ -1,0 +1,13 @@
+# 保留 Prometheus 规则与 Grafana 看板的唯一源文件，测试夹具和本地依赖不打入生产 Chart。
+alertmanager/
+grafana/provisioning/
+grafana/dashboards/iot-load-test.json
+grafana/dashboards/iot-obsdemo.json
+loki/
+otel-collector/
+prometheus/file_sd/
+prometheus/prometheus.yaml
+prometheus/load-nats.yaml
+prometheus/rules/tests/
+slo/
+tempo/

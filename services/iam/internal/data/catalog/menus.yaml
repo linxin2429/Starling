@@ -341,6 +341,31 @@ menus:
       - {code: data-message-log, kind: page, name: {zh: 报文日志, en: "Message logs"}, permission: data:messageLog:read, path: /data/message-logs, sort_order: 40}
       - {code: data-connection-log, kind: page, name: {zh: 连接日志, en: "Connection logs"}, permission: data:connectionLog:read, path: /data/connection-logs, sort_order: 50}
       - {code: data-message-trace, kind: page, name: {zh: 消息追踪, en: "Message traces"}, permission: data:messageTrace:read, path: /data/message-traces, sort_order: 60}
+      - code: data-device-state
+        kind: page
+        name: {zh: 设备状态, en: "Device states"}
+        permission: data:deviceState:read
+        path: /data/device-states
+        sort_order: 70
+      - code: data-rollup-policy
+        kind: page
+        name: {zh: 降采样策略, en: "Rollup policies"}
+        permission: data:rollupPolicy:read
+        path: /data/rollup-policies
+        sort_order: 80
+        children:
+          - {code: data-rollup-policy-create, kind: action, name: {zh: 新建, en: "Create"}, permission: data:rollupPolicy:create, sort_order: 10}
+          - {code: data-rollup-policy-update, kind: action, name: {zh: 编辑, en: "Update"}, permission: data:rollupPolicy:update, sort_order: 20}
+      - code: data-data-export-task
+        kind: page
+        name: {zh: 数据导出任务, en: "Data export tasks"}
+        permission: data:dataExportTask:read
+        path: /data/data-export-tasks
+        sort_order: 90
+        children:
+          - {code: data-data-export-task-cancel, kind: action, name: {zh: 取消, en: "Cancel"}, permission: data:dataExportTask:cancel, sort_order: 10}
+          - {code: data-data-export-task-create, kind: action, name: {zh: 新建, en: "Create"}, permission: data:dataExportTask:create, sort_order: 20}
+          - {code: data-data-export-task-generate-download-url, kind: action, name: {zh: 生成下载地址, en: "Generate download URL"}, permission: data:dataExportTask:generateDownloadUrl, sort_order: 30}
   - code: platform-ops
     kind: directory
     name: {zh: 平台运维, en: "Platform operations"}
@@ -366,3 +391,321 @@ menus:
         children:
           - {code: platform-ops-dlq-replay-task-create, kind: action, name: {zh: 新建, en: "Create"}, permission: data:dlqReplayTask:create, sort_order: 10}
           - {code: platform-ops-dlq-replay-task-cancel, kind: action, name: {zh: 取消, en: "Cancel"}, permission: data:dlqReplayTask:cancel, sort_order: 20}
+  - code: rule
+    kind: directory
+    name: {zh: 规则引擎, en: "Rule engine"}
+    icon: rule
+    sort_order: 90
+    children:
+      - code: rule-rule
+        kind: page
+        name: {zh: 规则, en: "Rules"}
+        permission: rule:rule:read
+        path: /rule/rules
+        sort_order: 10
+        children:
+          - {code: rule-rule-compare-versions, kind: action, name: {zh: 对比版本, en: "Compare versions"}, permission: rule:rule:compareVersions, sort_order: 10}
+          - {code: rule-rule-create, kind: action, name: {zh: 新建, en: "Create"}, permission: rule:rule:create, sort_order: 20}
+          - {code: rule-rule-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: rule:rule:delete, sort_order: 30}
+          - {code: rule-rule-disable, kind: action, name: {zh: 停用, en: "Disable"}, permission: rule:rule:disable, sort_order: 40}
+          - {code: rule-rule-enable, kind: action, name: {zh: 启用, en: "Enable"}, permission: rule:rule:enable, sort_order: 50}
+          - {code: rule-rule-preview, kind: action, name: {zh: 预览, en: "Preview"}, permission: rule:rule:preview, sort_order: 60}
+          - {code: rule-rule-publish, kind: action, name: {zh: 发布, en: "Publish"}, permission: rule:rule:publish, sort_order: 70}
+          - {code: rule-rule-recompute-aggregate, kind: action, name: {zh: 更正聚合, en: "Recompute aggregate"}, permission: rule:rule:recomputeAggregate, sort_order: 80}
+          - {code: rule-rule-rollback, kind: action, name: {zh: 回滚, en: "Rollback"}, permission: rule:rule:rollback, sort_order: 90}
+          - {code: rule-rule-run, kind: action, name: {zh: 执行, en: "Run"}, permission: rule:rule:run, sort_order: 100}
+          - {code: rule-rule-test, kind: action, name: {zh: 测试, en: "Test"}, permission: rule:rule:test, sort_order: 110}
+          - {code: rule-rule-test-script, kind: action, name: {zh: 试跑脚本, en: "Test script"}, permission: rule:rule:testScript, sort_order: 120}
+          - {code: rule-rule-trigger-webhook, kind: action, name: {zh: 触发 Webhook, en: "Trigger webhook"}, permission: rule:rule:triggerWebhook, feature: open_api, sort_order: 130}
+          - {code: rule-rule-update, kind: action, name: {zh: 编辑, en: "Update"}, permission: rule:rule:update, sort_order: 140}
+          - {code: rule-rule-validate, kind: action, name: {zh: 校验, en: "Validate"}, permission: rule:rule:validate, sort_order: 150}
+      - code: rule-version
+        kind: page
+        name: {zh: 规则版本, en: "Rule versions"}
+        permission: rule:version:read
+        path: /rule/versions
+        sort_order: 20
+      - code: rule-binding
+        kind: page
+        name: {zh: 规则绑定, en: "Bindings"}
+        permission: rule:binding:read
+        path: /rule/bindings
+        sort_order: 30
+        children:
+          - {code: rule-binding-create, kind: action, name: {zh: 新建, en: "Create"}, permission: rule:binding:create, sort_order: 10}
+          - {code: rule-binding-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: rule:binding:delete, sort_order: 20}
+          - {code: rule-binding-update, kind: action, name: {zh: 编辑, en: "Update"}, permission: rule:binding:update, sort_order: 30}
+      - code: rule-component
+        kind: page
+        name: {zh: 组件目录, en: "Components"}
+        permission: rule:component:read
+        path: /rule/components
+        sort_order: 40
+      - code: rule-diagnostic
+        kind: page
+        name: {zh: 诊断会话, en: "Diagnostics"}
+        permission: rule:diagnostic:read
+        path: /rule/diagnostics
+        sort_order: 50
+        children:
+          - {code: rule-diagnostic-create, kind: action, name: {zh: 新建, en: "Create"}, permission: rule:diagnostic:create, sort_order: 10}
+          - {code: rule-diagnostic-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: rule:diagnostic:delete, sort_order: 20}
+      - code: rule-execution
+        kind: page
+        name: {zh: 执行记录, en: "Executions"}
+        permission: rule:execution:read
+        path: /rule/executions
+        sort_order: 60
+        children:
+          - {code: rule-execution-action-retry, kind: action, name: {zh: 重试动作, en: "Retry action"}, permission: rule:action:retry, sort_order: 10}
+      - code: rule-release
+        kind: page
+        name: {zh: 发布记录, en: "Releases"}
+        permission: rule:release:read
+        path: /rule/releases
+        sort_order: 70
+      - code: rule-publish-task
+        kind: page
+        name: {zh: 发布任务, en: "Publish tasks"}
+        permission: rule:publishTask:read
+        path: /rule/publish-tasks
+        sort_order: 80
+        children:
+          - {code: rule-publish-task-cancel, kind: action, name: {zh: 取消, en: "Cancel"}, permission: rule:publishTask:cancel, sort_order: 10}
+      - code: rule-recompute-task
+        kind: page
+        name: {zh: 聚合更正任务, en: "Recompute tasks"}
+        permission: rule:recomputeTask:read
+        path: /rule/recompute-tasks
+        sort_order: 90
+        children:
+          - {code: rule-recompute-task-cancel, kind: action, name: {zh: 取消, en: "Cancel"}, permission: rule:recomputeTask:cancel, sort_order: 10}
+      - code: rule-sink
+        kind: page
+        name: {zh: 数据目的地, en: "Sinks"}
+        permission: rule:sink:read
+        path: /rule/sinks
+        sort_order: 100
+        children:
+          - {code: rule-sink-activate-credential, kind: action, name: {zh: 启用凭据, en: "Activate credential"}, permission: rule:sink:activateCredential, sort_order: 10}
+          - {code: rule-sink-create, kind: action, name: {zh: 新建, en: "Create"}, permission: rule:sink:create, sort_order: 20}
+          - {code: rule-sink-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: rule:sink:delete, sort_order: 30}
+          - {code: rule-sink-disable, kind: action, name: {zh: 停用, en: "Disable"}, permission: rule:sink:disable, sort_order: 40}
+          - {code: rule-sink-enable, kind: action, name: {zh: 启用, en: "Enable"}, permission: rule:sink:enable, sort_order: 50}
+          - {code: rule-sink-publish, kind: action, name: {zh: 发布, en: "Publish"}, permission: rule:sink:publish, sort_order: 60}
+          - {code: rule-sink-reconcile, kind: action, name: {zh: 对账, en: "Reconcile"}, permission: rule:sink:reconcile, sort_order: 70}
+          - {code: rule-sink-reset-circuit, kind: action, name: {zh: 重置熔断器, en: "Reset circuit"}, permission: rule:sink:resetCircuit, sort_order: 80}
+          - {code: rule-sink-revoke-credential, kind: action, name: {zh: 吊销凭据, en: "Revoke credential"}, permission: rule:sink:revokeCredential, sort_order: 90}
+          - {code: rule-sink-stage-credential, kind: action, name: {zh: 暂存凭据, en: "Stage credential"}, permission: rule:sink:stageCredential, sort_order: 100}
+          - {code: rule-sink-test-connection, kind: action, name: {zh: 测试连接, en: "Test connection"}, permission: rule:sink:testConnection, sort_order: 110}
+          - {code: rule-sink-update, kind: action, name: {zh: 编辑, en: "Update"}, permission: rule:sink:update, sort_order: 120}
+          - {code: rule-sink-use, kind: action, name: {zh: 使用, en: "Use"}, permission: rule:sink:use, sort_order: 130}
+      - code: rule-subscription
+        kind: page
+        name: {zh: 订阅, en: "Subscriptions"}
+        permission: rule:subscription:read
+        path: /rule/subscriptions
+        sort_order: 110
+        children:
+          - {code: rule-subscription-create, kind: action, name: {zh: 新建, en: "Create"}, permission: rule:subscription:create, sort_order: 10}
+          - {code: rule-subscription-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: rule:subscription:delete, sort_order: 20}
+          - {code: rule-subscription-disable, kind: action, name: {zh: 停用, en: "Disable"}, permission: rule:subscription:disable, sort_order: 30}
+          - {code: rule-subscription-enable, kind: action, name: {zh: 启用, en: "Enable"}, permission: rule:subscription:enable, sort_order: 40}
+          - {code: rule-subscription-update, kind: action, name: {zh: 编辑, en: "Update"}, permission: rule:subscription:update, sort_order: 50}
+          - {code: rule-subscription-use, kind: action, name: {zh: 使用, en: "Use"}, permission: rule:subscription:use, sort_order: 60}
+      - code: rule-subscription-group
+        kind: page
+        name: {zh: 订阅消费组, en: "Subscription groups"}
+        permission: rule:subscriptionGroup:read
+        path: /rule/subscription-groups
+        sort_order: 120
+        children:
+          - {code: rule-subscription-group-ack, kind: action, name: {zh: 确认, en: "Ack"}, permission: rule:subscriptionGroup:ack, feature: open_api, sort_order: 10}
+          - {code: rule-subscription-group-create, kind: action, name: {zh: 新建, en: "Create"}, permission: rule:subscriptionGroup:create, sort_order: 20}
+          - {code: rule-subscription-group-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: rule:subscriptionGroup:delete, sort_order: 30}
+          - {code: rule-subscription-group-extend, kind: action, name: {zh: 续期, en: "Extend"}, permission: rule:subscriptionGroup:extend, feature: open_api, sort_order: 40}
+          - {code: rule-subscription-group-issue-ticket, kind: action, name: {zh: 签发票据, en: "Issue ticket"}, permission: rule:subscriptionGroup:issueTicket, feature: open_api, sort_order: 50}
+          - {code: rule-subscription-group-nack, kind: action, name: {zh: 拒收, en: "Nack"}, permission: rule:subscriptionGroup:nack, feature: open_api, sort_order: 60}
+          - {code: rule-subscription-group-pause, kind: action, name: {zh: 暂停, en: "Pause"}, permission: rule:subscriptionGroup:pause, sort_order: 70}
+          - {code: rule-subscription-group-pull, kind: action, name: {zh: 拉取, en: "Pull"}, permission: rule:subscriptionGroup:pull, feature: open_api, sort_order: 80}
+          - {code: rule-subscription-group-resume, kind: action, name: {zh: 恢复, en: "Resume"}, permission: rule:subscriptionGroup:resume, sort_order: 90}
+          - {code: rule-subscription-group-seek, kind: action, name: {zh: 重置游标, en: "Seek"}, permission: rule:subscriptionGroup:seek, sort_order: 100}
+          - {code: rule-subscription-group-update, kind: action, name: {zh: 编辑, en: "Update"}, permission: rule:subscriptionGroup:update, sort_order: 110}
+  - code: alarm
+    kind: directory
+    name: {zh: 告警管理, en: "Alarms"}
+    icon: alarm
+    sort_order: 100
+    children:
+      - code: alarm-alarm
+        kind: page
+        name: {zh: 告警实例, en: "Alarms"}
+        permission: alarm:alarm:read
+        path: /alarm/alarms
+        sort_order: 10
+        children:
+          - {code: alarm-alarm-acknowledge, kind: action, name: {zh: 确认, en: "Acknowledge"}, permission: alarm:alarm:acknowledge, sort_order: 10}
+          - {code: alarm-alarm-add-note, kind: action, name: {zh: 添加备注, en: "Add note"}, permission: alarm:alarm:addNote, sort_order: 20}
+          - {code: alarm-alarm-clear, kind: action, name: {zh: 恢复, en: "Clear"}, permission: alarm:alarm:clear, sort_order: 30}
+          - {code: alarm-alarm-close, kind: action, name: {zh: 关闭, en: "Close"}, permission: alarm:alarm:close, sort_order: 40}
+          - {code: alarm-alarm-export, kind: action, name: {zh: 导出, en: "Export"}, permission: alarm:alarm:export, sort_order: 50}
+          - {code: alarm-alarm-read-note, kind: action, name: {zh: 查看备注, en: "Read note"}, permission: alarm:alarm:readNote, sort_order: 60}
+          - {code: alarm-alarm-statistics, kind: action, name: {zh: 统计, en: "Statistics"}, permission: alarm:alarm:statistics, sort_order: 70}
+          - {code: alarm-alarm-security-read, kind: action, name: {zh: 查看安全告警, en: "View security alarms"}, permission: alarm:security:read, sort_order: 80}
+          - {code: alarm-alarm-alarm-notification-retry, kind: action, name: {zh: 重试通知, en: "Retry notification"}, permission: alarm:alarmNotification:retry, sort_order: 90}
+      - code: alarm-alarm-policy
+        kind: page
+        name: {zh: 告警策略, en: "Alarm policies"}
+        permission: alarm:alarmPolicy:read
+        path: /alarm/alarm-policies
+        sort_order: 20
+        children:
+          - {code: alarm-alarm-policy-create, kind: action, name: {zh: 新建, en: "Create"}, permission: alarm:alarmPolicy:create, sort_order: 10}
+          - {code: alarm-alarm-policy-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: alarm:alarmPolicy:delete, sort_order: 20}
+          - {code: alarm-alarm-policy-disable, kind: action, name: {zh: 停用, en: "Disable"}, permission: alarm:alarmPolicy:disable, sort_order: 30}
+          - {code: alarm-alarm-policy-publish, kind: action, name: {zh: 发布, en: "Publish"}, permission: alarm:alarmPolicy:publish, sort_order: 40}
+          - {code: alarm-alarm-policy-reconcile-signal, kind: action, name: {zh: 校正信号, en: "Reconcile signal"}, permission: alarm:alarmPolicy:reconcileSignal, sort_order: 50}
+          - {code: alarm-alarm-policy-rollback, kind: action, name: {zh: 回滚, en: "Rollback"}, permission: alarm:alarmPolicy:rollback, sort_order: 60}
+          - {code: alarm-alarm-policy-test, kind: action, name: {zh: 测试, en: "Test"}, permission: alarm:alarmPolicy:test, sort_order: 70}
+          - {code: alarm-alarm-policy-update, kind: action, name: {zh: 编辑, en: "Update"}, permission: alarm:alarmPolicy:update, sort_order: 80}
+          - {code: alarm-alarm-policy-update-overrides, kind: action, name: {zh: 调整覆盖项, en: "Update overrides"}, permission: alarm:alarmPolicy:updateOverrides, sort_order: 90}
+      - code: alarm-alarm-template
+        kind: page
+        name: {zh: 告警模板, en: "Alarm templates"}
+        permission: alarm:alarmTemplate:read
+        path: /alarm/alarm-templates
+        sort_order: 30
+        children:
+          - {code: alarm-alarm-template-create, kind: action, name: {zh: 新建, en: "Create"}, permission: alarm:alarmTemplate:create, sort_order: 10}
+          - {code: alarm-alarm-template-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: alarm:alarmTemplate:delete, sort_order: 20}
+          - {code: alarm-alarm-template-publish, kind: action, name: {zh: 发布, en: "Publish"}, permission: alarm:alarmTemplate:publish, sort_order: 30}
+          - {code: alarm-alarm-template-update, kind: action, name: {zh: 编辑, en: "Update"}, permission: alarm:alarmTemplate:update, sort_order: 40}
+      - code: alarm-alarm-silence
+        kind: page
+        name: {zh: 告警静默, en: "Silences"}
+        permission: alarm:alarmSilence:read
+        path: /alarm/alarm-silences
+        sort_order: 40
+        children:
+          - {code: alarm-alarm-silence-create, kind: action, name: {zh: 新建, en: "Create"}, permission: alarm:alarmSilence:create, sort_order: 10}
+          - {code: alarm-alarm-silence-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: alarm:alarmSilence:delete, sort_order: 20}
+          - {code: alarm-alarm-silence-update, kind: action, name: {zh: 编辑, en: "Update"}, permission: alarm:alarmSilence:update, sort_order: 30}
+      - code: alarm-on-call-group
+        kind: page
+        name: {zh: 值班组, en: "On-call groups"}
+        permission: alarm:onCallGroup:read
+        path: /alarm/on-call-groups
+        sort_order: 50
+        children:
+          - {code: alarm-on-call-group-create, kind: action, name: {zh: 新建, en: "Create"}, permission: alarm:onCallGroup:create, sort_order: 10}
+          - {code: alarm-on-call-group-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: alarm:onCallGroup:delete, sort_order: 20}
+          - {code: alarm-on-call-group-publish, kind: action, name: {zh: 发布, en: "Publish"}, permission: alarm:onCallGroup:publish, sort_order: 30}
+          - {code: alarm-on-call-group-update, kind: action, name: {zh: 编辑, en: "Update"}, permission: alarm:onCallGroup:update, sort_order: 40}
+      - code: alarm-alarm-export-task
+        kind: page
+        name: {zh: 告警导出任务, en: "Alarm export tasks"}
+        permission: alarm:alarmExportTask:read
+        path: /alarm/alarm-export-tasks
+        sort_order: 60
+        children:
+          - {code: alarm-alarm-export-task-cancel, kind: action, name: {zh: 取消, en: "Cancel"}, permission: alarm:alarmExportTask:cancel, sort_order: 10}
+          - {code: alarm-alarm-export-task-create, kind: action, name: {zh: 新建, en: "Create"}, permission: alarm:alarmExportTask:create, sort_order: 20}
+  - code: notify
+    kind: directory
+    name: {zh: 通知管理, en: "Notifications"}
+    icon: notify
+    sort_order: 110
+    children:
+      - code: notify-announcement
+        kind: page
+        name: {zh: 公告, en: "Announcements"}
+        permission: notify:announcement:read
+        path: /notify/announcements
+        sort_order: 10
+        children:
+          - {code: notify-announcement-create, kind: action, name: {zh: 新建, en: "Create"}, permission: notify:announcement:create, sort_order: 10}
+          - {code: notify-announcement-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: notify:announcement:delete, sort_order: 20}
+          - {code: notify-announcement-publish, kind: action, name: {zh: 发布, en: "Publish"}, permission: notify:announcement:publish, sort_order: 30}
+          - {code: notify-announcement-reject, kind: action, name: {zh: 驳回, en: "Reject"}, permission: notify:announcement:reject, sort_order: 40}
+          - {code: notify-announcement-submit, kind: action, name: {zh: 提交, en: "Submit"}, permission: notify:announcement:submit, sort_order: 50}
+          - {code: notify-announcement-update, kind: action, name: {zh: 编辑, en: "Update"}, permission: notify:announcement:update, sort_order: 60}
+          - {code: notify-announcement-withdraw, kind: action, name: {zh: 撤回, en: "Withdraw"}, permission: notify:announcement:withdraw, sort_order: 70}
+      - code: notify-channel
+        kind: page
+        name: {zh: 渠道, en: "Channels"}
+        permission: notify:channel:read
+        path: /notify/channels
+        sort_order: 20
+        children:
+          - {code: notify-channel-create, kind: action, name: {zh: 新建, en: "Create"}, permission: notify:channel:create, sort_order: 10}
+          - {code: notify-channel-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: notify:channel:delete, sort_order: 20}
+          - {code: notify-channel-disable, kind: action, name: {zh: 停用, en: "Disable"}, permission: notify:channel:disable, sort_order: 30}
+          - {code: notify-channel-publish, kind: action, name: {zh: 发布, en: "Publish"}, permission: notify:channel:publish, sort_order: 40}
+          - {code: notify-channel-reject, kind: action, name: {zh: 驳回, en: "Reject"}, permission: notify:channel:reject, sort_order: 50}
+          - {code: notify-channel-rotate-secret, kind: action, name: {zh: 轮换密钥, en: "Rotate secret"}, permission: notify:channel:rotateSecret, sort_order: 60}
+          - {code: notify-channel-send-test, kind: action, name: {zh: 试发, en: "Send test"}, permission: notify:channel:sendTest, sort_order: 70}
+          - {code: notify-channel-submit, kind: action, name: {zh: 提交, en: "Submit"}, permission: notify:channel:submit, sort_order: 80}
+          - {code: notify-channel-test, kind: action, name: {zh: 测试, en: "Test"}, permission: notify:channel:test, sort_order: 90}
+          - {code: notify-channel-update, kind: action, name: {zh: 编辑, en: "Update"}, permission: notify:channel:update, sort_order: 100}
+      - code: notify-channel-tests
+        kind: page
+        name: {zh: 渠道试发记录, en: "Channel tests"}
+        permission: notify:channelTest:read
+        path: /notify/channel-tests
+        sort_order: 30
+      - code: notify-contact
+        kind: page
+        name: {zh: 联系人, en: "Contacts"}
+        permission: notify:contact:read
+        path: /notify/contacts
+        sort_order: 40
+        children:
+          - {code: notify-contact-create, kind: action, name: {zh: 新建, en: "Create"}, permission: notify:contact:create, sort_order: 10}
+          - {code: notify-contact-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: notify:contact:delete, sort_order: 20}
+          - {code: notify-contact-disable, kind: action, name: {zh: 停用, en: "Disable"}, permission: notify:contact:disable, sort_order: 30}
+          - {code: notify-contact-reject, kind: action, name: {zh: 驳回, en: "Reject"}, permission: notify:contact:reject, sort_order: 40}
+          - {code: notify-contact-request-verification, kind: action, name: {zh: 申请验证, en: "Request verification"}, permission: notify:contact:requestVerification, sort_order: 50}
+          - {code: notify-contact-submit, kind: action, name: {zh: 提交, en: "Submit"}, permission: notify:contact:submit, sort_order: 60}
+          - {code: notify-contact-update, kind: action, name: {zh: 编辑, en: "Update"}, permission: notify:contact:update, sort_order: 70}
+          - {code: notify-contact-verify, kind: action, name: {zh: 验证, en: "Verify"}, permission: notify:contact:verify, sort_order: 80}
+      - code: notify-delivery
+        kind: page
+        name: {zh: 投递记录, en: "Deliveries"}
+        permission: notify:delivery:read
+        path: /notify/deliveries
+        sort_order: 50
+      - code: notify-notification
+        kind: page
+        name: {zh: 通知记录, en: "Notifications"}
+        permission: notify:notification:read
+        path: /notify/notifications
+        sort_order: 60
+      - code: notify-route
+        kind: page
+        name: {zh: 通知路由, en: "Routes"}
+        permission: notify:route:read
+        path: /notify/routes
+        sort_order: 70
+        children:
+          - {code: notify-route-create, kind: action, name: {zh: 新建, en: "Create"}, permission: notify:route:create, sort_order: 10}
+          - {code: notify-route-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: notify:route:delete, sort_order: 20}
+          - {code: notify-route-disable, kind: action, name: {zh: 停用, en: "Disable"}, permission: notify:route:disable, sort_order: 30}
+          - {code: notify-route-publish, kind: action, name: {zh: 发布, en: "Publish"}, permission: notify:route:publish, sort_order: 40}
+          - {code: notify-route-reject, kind: action, name: {zh: 驳回, en: "Reject"}, permission: notify:route:reject, sort_order: 50}
+          - {code: notify-route-submit, kind: action, name: {zh: 提交, en: "Submit"}, permission: notify:route:submit, sort_order: 60}
+          - {code: notify-route-update, kind: action, name: {zh: 编辑, en: "Update"}, permission: notify:route:update, sort_order: 70}
+          - {code: notify-route-use, kind: action, name: {zh: 使用, en: "Use"}, permission: notify:route:use, sort_order: 80}
+      - code: notify-template
+        kind: page
+        name: {zh: 通知模板, en: "Templates"}
+        permission: notify:template:read
+        path: /notify/templates
+        sort_order: 80
+        children:
+          - {code: notify-template-create, kind: action, name: {zh: 新建, en: "Create"}, permission: notify:template:create, sort_order: 10}
+          - {code: notify-template-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: notify:template:delete, sort_order: 20}
+          - {code: notify-template-disable, kind: action, name: {zh: 停用, en: "Disable"}, permission: notify:template:disable, sort_order: 30}
+          - {code: notify-template-publish, kind: action, name: {zh: 发布, en: "Publish"}, permission: notify:template:publish, sort_order: 40}
+          - {code: notify-template-reject, kind: action, name: {zh: 驳回, en: "Reject"}, permission: notify:template:reject, sort_order: 50}
+          - {code: notify-template-submit, kind: action, name: {zh: 提交, en: "Submit"}, permission: notify:template:submit, sort_order: 60}
+          - {code: notify-template-update, kind: action, name: {zh: 编辑, en: "Update"}, permission: notify:template:update, sort_order: 70}

@@ -50,7 +50,11 @@ func (q *Query) bounds(now time.Time, retention time.Duration, restrict bool) er
 }
 
 func (u *UseCase) visible(ctx context.Context, a actor, id uuid.UUID, replay bool) (Command, error) {
-	c, err := u.Store.Get(ctx, Ref{TenantID: a.tenant, ID: id})
+	read := u.Store.History
+	if replay {
+		read = u.Store.Get
+	}
+	c, err := read(ctx, Ref{TenantID: a.tenant, ID: id})
 	if err != nil {
 		return Command{}, err
 	}

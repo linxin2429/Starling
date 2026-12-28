@@ -76,7 +76,13 @@ func TestRegisterDocs(t *testing.T) {
 		"DeviceService", "DeviceGroupService", "DeviceImportTaskService", "DeviceExportTaskService",
 		"DeviceCertificateService", "DeviceSessionService", "ProcessorScriptCircuitService",
 		"PropertyService", "DeviceLogService", "MessageTraceService", "DlqMessageService", "DlqReplayTaskService",
+		"AnalysisService", "RollupPolicyService", "DataExportTaskService",
 		"CommandService", "BroadcastService", "CommandScriptCircuitService",
+		"RuleService", "SinkService", "SubscriptionService",
+		"AlarmTemplateService", "AlarmPolicyService", "AlarmSilenceService", "OnCallGroupService",
+		"AlarmService", "AlarmExportTaskService",
+		"ChannelService", "ContactService", "TemplateService", "RouteService", "AnnouncementService",
+		"NotificationService", "PreferenceService", "InboxService", "MyAnnouncementService",
 	}, tags, "只含已登记服务，按登记顺序")
 
 	// 操作与路由表一一对应：operationId 为 <服务>_<方法>，与路由的 RPC 全名对应
@@ -148,6 +154,17 @@ func TestRegisterDocs(t *testing.T) {
 		"DeviceCertificateService_IssueDeviceCertificate":    {bearer, accessKey},
 		"DeviceCertificateService_GenerateDeviceCertificate": {bearer},
 		"DeviceCertificateService_RevokeDeviceCertificate":   {bearer, accessKey},
+		"AnalysisService_AnalyzeDeviceStates":                {bearer, accessKey},
+		"RuleService_TriggerRuleWebhook":                     {accessKey},
+		"SubscriptionService_IssueSubscriptionGroupTicket":   {accessKey},
+		"SubscriptionService_PullSubscriptionMessages":       {accessKey},
+		"SubscriptionService_AckSubscriptionMessages":        {accessKey},
+		"SubscriptionService_NackSubscriptionMessages":       {accessKey},
+		"SubscriptionService_ExtendSubscriptionLeases":       {accessKey},
+		"SubscriptionService_GetSubscriptionGroupStats":      {bearer, accessKey},
+		"AlarmService_GetAlarm":                              {bearer, accessKey},
+		"AlarmService_GetAlarmNote":                          {bearer},
+		"InboxService_GetInboxMessage":                       {bearer},
 	} {
 		assert.Equal(t, sec, security[op], op)
 		assert.NotNil(t, security[op], "%s 显式写入 security", op)

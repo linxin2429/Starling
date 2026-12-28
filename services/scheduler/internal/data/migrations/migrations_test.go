@@ -13,5 +13,5 @@ func TestRoles(t *testing.T) {
 	}
 	gm, err := GoMigrations(Roles{"scheduler_app", "scheduler_platform"})
 	require.NoError(t, err)
-	require.Len(t, gm, 2)
+	require.Len(t, gm, 3)
 }

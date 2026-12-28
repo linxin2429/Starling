@@ -125,3 +125,34 @@ func TestRotateErrors(t *testing.T) {
 	_, err = l.latest()
 	require.NoError(t, err)
 }
+
+func TestMergeAlarmAndInbox(t *testing.T) {
+	for _, order := range [][]int64{{1, 2, 3, 1}, {3, 2, 1}, {2, 3, 3, 2}} {
+		s := NewState()
+		for _, rev := range order {
+			a := &pushv1.AlarmUpdate{Alarm: "alarms/b", Revision: rev, Change: pushv1.AlarmUpdate_CHANGE_RAISED}
+			m := &pushv1.InboxUpdate{InboxMessage: "inboxMessages/b", Revision: rev, Change: pushv1.InboxUpdate_CHANGE_CREATED}
+			if rev == 3 {
+				a.Change = pushv1.AlarmUpdate_CHANGE_CLEARED
+				m.Change = pushv1.InboxUpdate_CHANGE_DELETED
+			}
+			s.Merge(&pushv1.ServerFrame{Frame: &pushv1.ServerFrame_Alarm{Alarm: a}})
+			s.Merge(&pushv1.ServerFrame{Frame: &pushv1.ServerFrame_Inbox{Inbox: m}})
+		}
+		// 相同修订的旧基线必须幂等，另一资源的首个修订可独立更新。
+		for _, id := range []string{"a", "b"} {
+			s.Merge(&pushv1.ServerFrame{Frame: &pushv1.ServerFrame_Alarm{Alarm: &pushv1.AlarmUpdate{
+				Alarm: "alarms/" + id, Revision: 3, Change: pushv1.AlarmUpdate_CHANGE_ACKNOWLEDGED,
+			}}})
+			s.Merge(&pushv1.ServerFrame{Frame: &pushv1.ServerFrame_Inbox{Inbox: &pushv1.InboxUpdate{
+				InboxMessage: "inboxMessages/" + id, Revision: 3, Change: pushv1.InboxUpdate_CHANGE_READ,
+			}}})
+		}
+		require.Len(t, s.Alarms, 2)
+		require.Len(t, s.Inbox, 2)
+		require.Equal(t, pushv1.AlarmUpdate_CHANGE_ACKNOWLEDGED, s.Alarms["alarms/a"].GetChange())
+		require.Equal(t, pushv1.AlarmUpdate_CHANGE_CLEARED, s.Alarms["alarms/b"].GetChange())
+		require.Equal(t, pushv1.InboxUpdate_CHANGE_READ, s.Inbox["inboxMessages/a"].GetChange())
+		require.Equal(t, pushv1.InboxUpdate_CHANGE_DELETED, s.Inbox["inboxMessages/b"].GetChange())
+	}
+}

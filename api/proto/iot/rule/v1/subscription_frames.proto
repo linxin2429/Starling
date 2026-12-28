@@ -1,0 +1,184 @@
+syntax = "proto3";
+
+// WSS /ws/v1/ruleSubscriptions/{subscription_id}/groups/{group_id}，子协议 iot.rule.subscription.v1。
+// 单个文本帧只承载一个 protojson 对象，禁止二进制、压缩与拼帧。每次重连必须重新签票。
+package iot.rule.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/rule/v1/subscription_service.proto";
+
+// ClientFrame 的首帧只能是 open，之后每次操作都要提供新的 UUIDv4 请求 ID。
+// 绑定的订阅、消费组和授权修订取自握手，不接受客户端覆盖。
+message ClientFrame {
+  option (buf.validate.message).cel = {
+    id: "subscription_frame.request_id"
+    message: "认证后每个操作须提供请求 ID"
+    expression: "has(this.open) || this.request_id != ''"
+  };
+
+  // Open 在升级后 3 秒内提交一次性票据。
+  message Open {
+    // 在相同来源、应用和消费组下经 HTTPS 换取。
+    string ticket = 1 [
+      (google.api.field_behavior) = REQUIRED,
+      (buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{43}$",
+      (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+    ];
+  }
+
+  // Pull 申请临时领取消息，一次至多一个未完成的拉取。
+  message Pull {
+    // 默认 16。
+    int32 max_messages = 1 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).int32 = {
+        gte: 0
+        lte: 64
+      }
+    ];
+    // 默认立即返回。等待期间仍可发送回执。
+    google.protobuf.Duration wait_duration = 2 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).duration = {
+        gte: {}
+        lte: {seconds: 20}
+      }
+    ];
+  }
+
+  // Ack 按位置确认消息。
+  message Ack {
+    // 消费代次。
+    int64 generation = 1 [
+      (google.api.field_behavior) = REQUIRED,
+      (buf.validate.field).int64.gt = 0
+    ];
+    // 同一批内位置不可重复。
+    repeated SubscriptionReceipt receipts = 2 [
+      (google.api.field_behavior) = REQUIRED,
+      (buf.validate.field).repeated = {
+        min_items: 1
+        max_items: 64
+      }
+    ];
+  }
+
+  // Nack 使指定位置在延迟后重新可见。
+  message Nack {
+    // 消费代次。
+    int64 generation = 1 [
+      (google.api.field_behavior) = REQUIRED,
+      (buf.validate.field).int64.gt = 0
+    ];
+    // 同一批内位置不可重复。
+    repeated SubscriptionNack receipts = 2 [
+      (google.api.field_behavior) = REQUIRED,
+      (buf.validate.field).repeated = {
+        min_items: 1
+        max_items: 64
+      }
+    ];
+  }
+
+  // Extend 在原内容期限内延长指定位置租期。
+  message Extend {
+    // 消费代次。
+    int64 generation = 1 [
+      (google.api.field_behavior) = REQUIRED,
+      (buf.validate.field).int64.gt = 0
+    ];
+    // 同一批内位置不可重复。
+    repeated SubscriptionExtension receipts = 2 [
+      (google.api.field_behavior) = REQUIRED,
+      (buf.validate.field).repeated = {
+        min_items: 1
+        max_items: 64
+      }
+    ];
+  }
+
+  // 操作关联 ID。认证后的每次操作均参与与 HTTP 共享的幂等校验。
+  string request_id = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+
+  // 仅允许一种操作。
+  oneof operation {
+    option (buf.validate.oneof).required = true;
+    // 首帧认证。
+    Open open = 2;
+    // 领取有限数量消息。
+    Pull pull = 3;
+    // 逐条确认。
+    Ack ack = 4;
+    // 逐条请求重投。
+    Nack nack = 5;
+    // 逐条续租。
+    Extend extend = 6;
+  }
+}
+
+// ServerFrame 是与请求一一对应的响应，服务端不自行连续推送。
+message ServerFrame {
+  // Ready 在单次消费票据且强复核成功后发出。
+  message Ready {
+    // 会话标识，仅用于排障。
+    string session_id = 1;
+    // 绑定的成员授权修订。
+    int64 group_revision = 2;
+    // 当前消费代次。
+    int64 generation = 3;
+    // 到期后必须重新换票。
+    google.protobuf.Timestamp expire_time = 4;
+    // 会话上限。
+    Limits limits = 5;
+  }
+
+  // Limits 表示支持的消息与帧上限。
+  message Limits {
+    // 单次拉取的条数上限。
+    int32 max_messages = 1;
+    // 组的消费窗口。
+    int32 max_inflight = 2;
+    // 客户端单帧上限。
+    int32 max_frame_bytes = 3;
+    // 单次拉取最长等待时长。
+    google.protobuf.Duration max_wait_duration = 4;
+  }
+
+  // Error 是脱敏的错误，客户端按 reason 判定是否可重试。
+  message Error {
+    // 标准状态码。
+    int32 code = 1;
+    // 稳定错误原因。
+    string reason = 2;
+    // 不含载荷、凭据或原始依赖错误的说明。
+    string message = 3;
+    // 请求 ID。
+    string request_id = 4 [(google.api.field_info).format = UUID4];
+    // 仅包含可公开的处置依据。
+    map<string, string> details = 5;
+  }
+
+  // 响应关联 ID。
+  string request_id = 1 [(google.api.field_info).format = UUID4];
+  // 响应内容。
+  oneof response {
+    // 已完成认证。
+    Ready ready = 2;
+    // 本批消息及进度。
+    PullSubscriptionMessagesResponse messages = 3 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+    // 回执逐项处理结果。
+    SubscriptionReceiptBatch result = 4;
+    // 协议或操作错误。
+    Error error = 5;
+  }
+}

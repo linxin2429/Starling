@@ -4,10 +4,10 @@
 # ACL 按 key 前缀授权（设计文档 §5.5「Valkey key 归属」）：
 #   connector     读写 iot:sess:*、iot:node:*、iot:rl:connector:*（会话、节点、限流）
 #   processor     读写 iot:proc:*（去重与熔断），只读会话
-#   data-writer   读写 iot:dp:*（最新值）
+#   data-writer   读写 iot:dp:*、iot:dp-proof:*（最新值与逐点来源证明）
 #   data-api      只读 iot:dp:*（最新值）
 #   command       读写 iot:cq:*、iot:rl:command:*（离线指令队列与限流），只读会话与节点
-#   rule          读写 iot:rs:*（规则状态），只读最新值
+#   rule          读写 iot:rs:*、iot:rl:rule:*（规则状态、票据与限流），只读最新值及其证明
 #   scheduler     读写 iot:sch:*（定时器）
 #   reader        只读会话、节点、最新值（其他服务经 pkg/session、pkg/latest 访问）
 #   iam           读写 iot:iam:*（登录失败计数、锁定标记、验证码）、iot:rl:iam:*（登录限流）
@@ -56,10 +56,10 @@ maxmemory ${IOT_VALKEY_MAXMEMORY}
 requirepass ${IOT_VALKEY_PASSWORD}
 user connector on >${IOT_VALKEY_CONNECTOR_PASSWORD} resetkeys ~iot:sess:* ~iot:node:* ~iot:rl:connector:* ${APP_CMDS}
 user processor on >${IOT_VALKEY_PROCESSOR_PASSWORD} resetkeys ~iot:proc:* %R~iot:sess:* ${APP_CMDS}
-user data-writer on >${IOT_VALKEY_DATA_WRITER_PASSWORD} resetkeys ~iot:dp:* ${APP_CMDS}
+user data-writer on >${IOT_VALKEY_DATA_WRITER_PASSWORD} resetkeys ~iot:dp:* ~iot:dp-proof:* ${APP_CMDS}
 user data-api on >${IOT_VALKEY_DATA_API_PASSWORD} resetkeys %R~iot:dp:* resetchannels -@all +@read +@connection -@dangerous ${NO_KEYSPACE_SCAN}
 user command on >${IOT_VALKEY_COMMAND_PASSWORD} resetkeys ~iot:cq:* ~iot:rl:command:* %R~iot:sess:* %R~iot:node:* ${APP_CMDS}
-user rule on >${IOT_VALKEY_RULE_PASSWORD} resetkeys ~iot:rs:* %R~iot:dp:* ${APP_CMDS}
+user rule on >${IOT_VALKEY_RULE_PASSWORD} resetkeys ~iot:rs:* ~iot:rl:rule:* %R~iot:dp:* %R~iot:dp-proof:* ${APP_CMDS}
 user scheduler on >${IOT_VALKEY_SCHEDULER_PASSWORD} resetkeys ~iot:sch:* ${APP_CMDS}
 user iam on >${IOT_VALKEY_IAM_PASSWORD} resetkeys ~iot:iam:* ~iot:rl:iam:* ${APP_CMDS}
 user apigw on >${IOT_VALKEY_APIGW_PASSWORD} resetkeys ~iot:apigw:* ~iot:rl:apigw:* ~iot:nonce:apigw:* ${APP_CMDS}

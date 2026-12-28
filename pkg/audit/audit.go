@@ -153,11 +153,21 @@ func newRecorder(service string, opts []Option) (*Recorder, error) {
 
 // Record 构造审计记录并在 tx（业务事务）中写入 outbox，与业务数据一起提交或回滚。
 func (r *Recorder) Record(ctx context.Context, tx *gorm.DB, e Entry) error {
+	_, err := r.RecordID(ctx, tx, e)
+	return err
+}
+
+// RecordID 写入审计并返回同一条 outbox 事件的 ID，供当前事务内需要留存审计引用的业务使用。
+// 返回成功只代表写入当前事务，调用方仍须提交事务。
+func (r *Recorder) RecordID(ctx context.Context, tx *gorm.DB, e Entry) (string, error) {
 	ev, err := r.event(ctx, e)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return r.writer.Add(ctx, tx, ev)
+	if err := r.writer.Add(ctx, tx, ev); err != nil {
+		return "", err
+	}
+	return ev.ID.String(), nil
 }
 
 func (r *Recorder) event(ctx context.Context, e Entry) (mq.Event, error) {

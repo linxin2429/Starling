@@ -1,18 +1,19 @@
 # Starling
 
-Starling 是用 Go 构建的 IoT 云平台后端。设备可通过 MQTT 上报属性和事件、接收指令。应用可经 REST 管理租户、产品、物模型、设备和证书，查询历史数据和最新值，并通过 WebSocket 或 SSE 订阅实时更新。
+Starling 是用 Go 构建的 IoT 云平台后端。设备可通过 MQTT 上报属性和事件、接收指令。应用可经 REST 管理租户、产品、物模型、设备和证书，查询历史数据和最新值，并通过 WebSocket 或 SSE 订阅实时更新。规则引擎能按测点、设备事件或时间条件触发动作，告警与通知服务记录处置过程和送达结果。
 
 - **代码组织** 采用多模块工作区（`go.work`），模块路径为 `github.com/linxin2429/Starling/<目录>`
 - **Go 版本** 为 1.27.5，低版本可用 `GOTOOLCHAIN=auto` 自动下载，见 [0079](docs/0079-go-security-patch.md)
 - **设计容量目标** 为 100 万设备连接、峰值 10 万 msg/s，扩展目标为千万级连接
 - **P1 身份与模型** 已完成本地验收。[0093](docs/0093-p1-completion-handoff.md) 汇总五个服务的验收、待评审项和 P2 接手范围。[0097](docs/0097-p1-schema-compatibility-acceptance.md) 记录数据库滚动升级与全栈复测。已有环境须先核对[计数列升级顺序](docs/ops/p1-counts-upgrade.md)。
 - **P2 核心数据链路** 的代码已合并，10 万连接、每秒 1 万条的基线已通过，但阶段验收尚未完成，不能用于生产。[0243](docs/0243-p2-merge-open-verification.md) 列出待验证问题，[0184](docs/0184-p2-acceptance.md) 记录已有结果，[实施计划](docs/0124-p2-implementation-plan.md)列出组件与验收顺序。从 P1 升级前请先阅读[升级手册](docs/ops/p2-upgrade.md)。
+- **P3 规则、告警与通知** 包含规则和场景、转发和托管订阅、告警处置、通知、数据分析与导出。功能验证和开放限制见[验收记录](docs/ops/p3-acceptance.md#实际执行结果)。从 P2 升级前先阅读[升级与回退手册](docs/ops/p3-upgrade.md)。本次不含压测、生产放量和真实渠道签收。
 
 > 仓库级工作约定见 [AGENTS.md](AGENTS.md)。它同时适用于人类贡献者和 AI 编码代理，优先级高于 `docs/standards/` 和其他文档。
 
 ## 架构总览
 
-下图展示总体设计。本机全栈运行 iam、apigw、product、device、pki，以及 scheduler、script、connector、processor、command、data 和 push。data 分为读、写两个进程，两个 connector 实例提供 MQTT 3.1.1 和 5.0 接入。其他接入协议、规则引擎和扩展模块的实施次序见[路线图](#当前阶段)。
+下图展示总体设计。本机全栈运行 15 个服务。iam、apigw、product、device、pki 提供管理能力，scheduler、script、connector、processor、command、data、push 承接数据链路，rule、alarm 和 notify 负责自动化处置。两个 connector 实例提供 MQTT 3.1.1 和 5.0 接入。data 的读写、rule 的求值和转发、notify 的接管和外发分别部署，规则脚本使用独立进程池。其他接入协议和扩展模块的实施次序见[路线图](#当前阶段)。
 
 ```mermaid
 flowchart TB
@@ -164,14 +165,17 @@ make help    # 查看全部 make 目标
 
 ### 本地验收
 
-在开发机独立的 Compose 项目中运行。首次启动会生成本地配置和密钥，后续启动保留已生成的材料。已有环境先核对[端口、目录和升级步骤](docs/ops/local-environment.md)，切勿将示例口令和本机密钥带入共享环境。
+仅在独立、可回收的 Compose 项目中执行全量验收。首次启动会生成本地配置和密钥，后续启动保留已生成的材料。已有环境先核对[端口、目录和升级步骤](docs/ops/local-environment.md)，切勿将示例口令和本机密钥带入共享环境。
+
+**全量 `make e2e` 最后会注入截断事件，留下来源证明缺口。** 在此之前按 [P3 功能验收](docs/ops/p3-acceptance.md)完成要求连续上行记录的周期聚合、控制和订阅专项。日常开发可单独运行指定用例。
 
 ```bash
 make up UP_TIMEOUT=600
+make partitions
 make seed
 make smoke
 make verify-obs
-make e2e E2E_FLAGS='-p 1 -timeout 15m'
+make e2e E2E_FLAGS='-p 1 -timeout 30m'
 ```
 
 默认网关在 `http://127.0.0.1:18082/docs/` 提供 Swagger UI。全量测试包含创建和停用测试租户、导入设备、签发和吊销测试证书等写操作。[全栈验收手册](docs/ops/p1-e2e.md) 给出了重复执行种子和排除跳过用例的复现方法。结束后可用 `make down` 停止本地服务并保留数据卷。
@@ -199,10 +203,12 @@ make e2e E2E_FLAGS='-p 1 -timeout 15m'
 | `make next-change-id` / `make changes` | 下一个改动记录编号 / 列出全部改动记录 |
 | `make up` / `make smoke` / `make down` | 构建业务服务、iotctl 和示例服务镜像并启动本地全栈（infra + observability + demo），等待全部 healthy / 冒烟验证 / 停止（另有 `up-infra`、`up-obs`、`docker-demo`、`ps`、`logs`、`clean-data`，见 [本地全栈环境](docs/ops/local-environment.md)） |
 | `make verify-obs` | 可观测性关联验证：示例服务 obsdemo 的指标 exemplar → Tempo 追踪 → Loki 日志，以及 Grafana 数据源关联配置（需先 `make up`） |
-| `make build` / `make iotctl` | 构建全部服务与应用二进制到 `bin/`（12 个服务、`iotctl` 和 `simulator`）/ 只构建 `bin/iotctl` |
+| `make build` / `make iotctl` | 构建全部服务与应用二进制到 `bin/`（15 个服务、`iotctl` 和 `simulator`）/ 只构建 `bin/iotctl` |
 | `make docker` | 构建镜像（`SVC=iotctl` / `SVC=obsdemo` 只构建单个；多阶段、distroless nonroot、最小上下文，见 [容器镜像](docs/ops/container-images.md)） |
 | `make seed` | 用 iotctl 初始化本地全栈的 TDengine 库并写入演示租户、用户、产品与设备（需先 `make up`，见 [iotctl](docs/ops/iotctl.md)） |
-| `make e2e` | 覆盖 MQTT、脚本、遥测、指令、推送、身份与设备管理、服务边界和可观测性，需要先执行 `make up` 和 `make seed` |
+| `make partitions` | 执行 scheduler、rule、alarm、notify 的独立分区维护作业 |
+| `make verify-obs-p3` | 按业务链路核对指标、追踪与日志，见[受控验收](docs/ops/p3-acceptance.md#可观测性与收尾) |
+| `make e2e` | 在隔离项目中验证 MQTT、脚本、遥测、指令、推送、权限、规则、告警、通知与分析。需先执行 `make up` 和 `make seed`，末项会注入截断事件 |
 | `make load SCENARIO=smoke` | 使用日常全栈的演示租户运行模拟器小规模读写核对，清理与切换步骤见[压测手册](docs/ops/load-test.md) |
 
 `make generate`（含 `proto`、`gogen`）也已可执行：`make proto` 生成 api 模块的 Go 代码与 OpenAPI，`make gogen` 在各模块执行 `go generate`（mock 等），`make check-generated` 检查生成代码与 proto 一致。PostgreSQL 数据访问使用手写的 GORM 模型（ADR-0029），没有 SQL 代码生成步骤。
@@ -236,6 +242,7 @@ make e2e E2E_FLAGS='-p 1 -timeout 15m'
 | P0 工程基座与技术验证 | 多模块、共享库、CI、Compose、协议规范与四项技术验证 | [0019](docs/0019-p0-acceptance.md)、[0021](docs/0021-p0-completion-handoff.md) |
 | P1 身份与模型 | 登录、授权与数据隔离，AK/SK，物模型发布和兼容性检查，设备导入，证书签发与吊销 | [0093](docs/0093-p1-completion-handoff.md) |
 | P2 核心数据链路 | MQTT 接入、脚本转换、指令、任务调度、遥测写入与查询、实时推送、设备 SDK、模拟器 | [端到端](docs/0165-p2-e2e.md)、[负载与故障](docs/0166-p2-load.md)、[阶段验收](docs/0184-p2-acceptance.md)、[待验证问题](docs/0243-p2-merge-open-verification.md) |
+| P3 规则、告警和通知 | 统一运行时、转发、托管订阅、分级处置、公告与回执、时间窗口分析、降采样和导出 | [功能与边界](docs/ops/p3-acceptance.md)、[部署与回退](docs/ops/p3-upgrade.md)、[模拟器](docs/ops/p3-simulator.md) |
 
 P2 的验收目标为 10 万连接、每秒 1 万条消息持续 30 分钟零丢失。按设备、分钟和报文类型核对持久化结果。另需验证进程中断后的会话回收、重投和死信重放、时序库停机补写与脚本资源隔离。实测条件与结果见上表的专项记录。
 
@@ -249,7 +256,7 @@ gantt
   section 核心链路
   P1 身份与模型 :done, p1, 2026-11-08, 2026-12-17
   P2 核心数据链路 :active, p2, after p1, 42d
-  P3 规则 / 告警 / 通知 :p3, after p2, 28d
+  P3 规则 / 告警 / 通知 :active, p3, after p2, 28d
   P4 设备运维能力 :p4, after p3, 42d
   P5 生产化 :p5, after p4, 28d
   section 扩展模块

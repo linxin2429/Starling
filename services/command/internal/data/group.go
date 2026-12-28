@@ -155,12 +155,13 @@ func fail(group []*write, err error) {
 
 // locked 是事务内持有行锁的指令，先后作用于同一指令的写入在内存中累积，最后写回一次。
 type locked struct {
+	blocked error
 	command biz.Command
 	by      string
 	dirty   bool
 }
 
-// flush 用两次网络往返提交一组写入：锁定全部指令，然后写回并提交。单个写入的业务错误只记入该写入。
+// flush 先锁定全部指令，有规则来源时批量锁定映射，再写回并提交。单个写入的业务错误只记入该写入。
 func (r *Repository) flush(ctx context.Context, tenant uuid.UUID, group []*write) error {
 	return r.pipeline(ctx, tenant, func(ctx context.Context, p *db.Pipeline) error {
 		rows, err := lockCommands(ctx, p, tenant, group)
@@ -190,6 +191,9 @@ func (w *write) attempt(p *db.Pipeline, rows map[uuid.UUID]*locked) error {
 	row := rows[w.ref.ID]
 	if row == nil || (w.ref.DeviceID != uuid.Nil && w.ref.DeviceID != row.command.DeviceID) {
 		return missingCommand(w.ref.ID)
+	}
+	if row.blocked != nil {
+		return row.blocked
 	}
 	next := row.command
 	changed, err := w.apply(p, &next)
@@ -222,5 +226,8 @@ func lockCommands(ctx context.Context, p *db.Pipeline, tenant uuid.UUID, group [
 		return nil
 	}, commandSelect+"WHERE tenant_id=? AND id=ANY(?) AND created_at=ANY(?) ORDER BY id FOR UPDATE",
 		tenant, db.Array(ids), db.Array(created))
-	return rows, err
+	if err != nil {
+		return nil, err
+	}
+	return rows, loadRules(ctx, p, tenant, rows, true)
 }

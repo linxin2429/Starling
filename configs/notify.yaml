@@ -1,0 +1,81 @@
+# notify-api 的开发配置。运行账号与迁移账号独立，*_FILE 只挂本单元所需材料。
+app:
+  env: dev
+  telemetry:
+    enabled: true
+    endpoint: otel-collector:4317
+    insecure: true
+    sample_ratio: 1
+  shutdown:
+    drain_delay: 5s
+    timeout: 30s
+
+grpc:
+  addr: ":9000"
+db:
+  dsn: postgres://notify_app@postgres:5432/iot_notify?sslmode=disable
+  max_conns: 24
+db_platform:
+  dsn: postgres://notify_platform@postgres:5432/iot_notify?sslmode=disable
+  max_conns: 2
+dek_db:
+  dsn: postgres://notify_app@postgres:5432/iot_notify?sslmode=disable
+  max_conns: 2
+migrate:
+  dsn: postgres://notify_migrator@postgres:5432/iot_notify?sslmode=disable
+  app_role: notify_app
+  platform_role: notify_platform
+
+nats:
+  servers: ["nats://nats:4222"]
+  user: notify-api
+leader: {}
+outbox:
+  batch_size: 500
+kms:
+  provider: local
+  local:
+    primary: 1
+
+service_token:
+  active: notifydev1
+principal_token:
+  keys:
+    apigwdev1:
+      service: apigw
+      principal_types: [user, app, service]
+    ruledev1:
+      service: rule
+      principal_types: [service]
+    alarmdev1:
+      service: alarm
+      principal_types: [service]
+    notifyegressdev1:
+      service: notify-egress
+      principal_types: [service]
+
+internal:
+  callers:
+    rule:
+      - notify:routeSnapshot:read
+      - notify:notificationResult:read
+      - notify:notification:retry
+    alarm:
+      - notify:routeSnapshot:read
+      - notify:notificationResult:read
+      - notify:notification:retry
+    notify-egress:
+      - notify:dispatchOffer:read
+      - notify:dispatch:arm
+      - notify:dispatchMaterial:read
+      - notify:dispatch:report
+
+iam:
+  target: dns:///iam:9000
+  timeout: 2s
+alarm:
+  target: dns:///alarm:9000
+  timeout: 2s
+rule:
+  target: dns:///rule-eval:9000
+  timeout: 2s

@@ -11,7 +11,7 @@
   "graphTooltip": 1,
   "refresh": "30s",
   "schemaVersion": 41,
-  "version": 1,
+  "version": 2,
   "time": {
     "from": "now-1h",
     "to": "now"
@@ -22,7 +22,7 @@
   "annotations": {
     "list": []
   },
-  "links": [],
+  "links": [{"title": "P3 总览", "type": "link", "url": "/d/iot-p3", "keepTime": true, "targetBlank": false}, {"title": "通知", "type": "link", "url": "/d/iot-notify", "keepTime": true, "targetBlank": false}, {"title": "规则", "type": "link", "url": "/d/iot-rule", "keepTime": true, "targetBlank": false}, {"title": "告警", "type": "link", "url": "/d/iot-alarm", "keepTime": true, "targetBlank": false}],
   "panels": [
     {
       "type": "row",
@@ -2066,6 +2066,55 @@
           "expr": "sum by (election) (iot_leader_is_leader{election=~\".+[.]iam\"})",
           "legendFormat": "{{election}}"
         }
+      ]
+    },
+    {"type": "row", "title": "P3 即时授权与登录安全", "id": 43, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 102}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "授权复核请求",
+      "id": 44,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 103},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (caller,result) (rate(iot_iam_grant_checks_total[5m]))", "legendFormat": "{{caller}} · {{result}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "依赖错误比例",
+      "id": 45,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 103},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (caller) (rate(iot_iam_grant_checks_total{result=\"error\"}[5m])) / (sum by (caller) (rate(iot_iam_grant_checks_total[5m])) > 0)", "legendFormat": "{{caller}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "通知解析结果",
+      "id": 46,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 111},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (rate(iot_iam_notification_resolutions_total[5m]))", "legendFormat": "{{result}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "5 分钟登录安全样本",
+      "id": 47,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 111},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (increase(iot_iam_security_samples_total[5m]))", "legendFormat": "{{result}}", "exemplar": true, "range": true}
       ]
     }
   ]

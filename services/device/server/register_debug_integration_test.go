@@ -150,11 +150,6 @@ func assertDebugPrincipals(t *testing.T, e *devEnv, tenant uuid.UUID, req *devic
 func TestDebugDevicePublishFailures(t *testing.T) {
 	url := startBareNATS(t)
 	streams := requiredStreams(mq.DefaultPartitions)
-	for i := range streams {
-		if strings.HasPrefix(streams[i].Name, mq.StreamUplink+"_") {
-			streams[i].MaxMsgs = 1
-		}
-	}
 	require.NoError(t, ensureStreams(t.Context(), url, streams...))
 	nc, err := nats.Connect(url)
 	require.NoError(t, err)
@@ -164,6 +159,18 @@ func TestDebugDevicePublishFailures(t *testing.T) {
 	e := newDevEnv(t, func(c *conf.Config) {
 		c.NATS.Servers = []string{url}
 	})
+	// 启动时会核对流的部署配置，因此就绪后再收紧容量。
+	for _, cfg := range streams {
+		if !strings.HasPrefix(cfg.Name, mq.StreamUplink+"_") {
+			continue
+		}
+		stream, getErr := js.Stream(t.Context(), cfg.Name)
+		require.NoError(t, getErr)
+		limited := stream.CachedInfo().Config
+		limited.MaxMsgs = 1
+		_, getErr = js.UpdateStream(t.Context(), limited)
+		require.NoError(t, getErr)
+	}
 	tenant := idgen.New()
 	product := e.putProduct(tenant, debugProductKey, productv1.NodeType_NODE_TYPE_SUB_DEVICE)
 	ctx := e.user(t, tenant, "", principal.ScopeAll)

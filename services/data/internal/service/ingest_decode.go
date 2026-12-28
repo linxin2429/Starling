@@ -1,6 +1,7 @@
 package service
 
 import (
+	"crypto/sha256"
 	"encoding/json/jsontext"
 	"errors"
 	"math"
@@ -19,18 +20,22 @@ import (
 
 // 写入组及领域事件订阅的 durable。
 const (
-	WriterTD      = "data-writer-tdengine"
-	WriterTrace   = "data-writer-trace"
-	WriterCommand = "data-writer-cmdlog"
-	WriterLatest  = "data-writer-latest"
-	DomainTSL     = "data-dom-tsl"
-	DomainTenant  = "data-dom-tenant"
+	WriterTD       = "data-writer-tdengine"
+	WriterTrace    = "data-writer-trace"
+	WriterCommand  = "data-writer-cmdlog"
+	WriterLatest   = "data-writer-latest"
+	WriterRuleExec = "data-rule-exec"
+	WriterReceipt  = "data-ingest-receipt"
+	DomainTSL      = "data-dom-tsl"
+	DomainTenant   = "data-dom-tenant"
 )
 
 // Decoder 在传输边界检查信封、主体、事件类型和设备分区。
 type Decoder struct {
-	Partitions int
-	Validator  protovalidate.Validator
+	Partitions  int
+	Validator   protovalidate.Validator
+	SourceEpoch uuid.UUID
+	UplinkBase  []int64
 }
 
 var errEnvelope = errors.New("消息信封、主体或分区不一致")
@@ -72,6 +77,12 @@ func eventType(t eventv1.DeviceEventType) (token, name string) {
 		return mq.EventTypeEvent, mq.CETypeEventReported
 	case eventv1.DeviceEventType_DEVICE_EVENT_TYPE_STATUS:
 		return mq.EventTypeStatus, mq.CETypeStatusChanged
+	case eventv1.DeviceEventType_DEVICE_EVENT_TYPE_REPLY:
+		return mq.EventTypeReply, mq.CETypeServiceReplied
+	case eventv1.DeviceEventType_DEVICE_EVENT_TYPE_DELIVERY:
+		return mq.EventTypeDelivery, mq.CETypeCommandDelivered
+	case eventv1.DeviceEventType_DEVICE_EVENT_TYPE_RAW:
+		return mq.EventTypeRaw, mq.CETypeRawReported
 	case eventv1.DeviceEventType_DEVICE_EVENT_TYPE_COMMAND:
 		return mq.EventTypeCmd, mq.CETypeCommandStateChanged
 	default:
@@ -85,59 +96,160 @@ func (c Decoder) Append(dst []ingest.Message, d *mq.Message, durable string) []i
 		return c.messageTraces(dst, d)
 	}
 	m, err := c.Decode(d, durable)
-	m.Invalid = err
+	if errors.Is(err, mq.ErrSkip) {
+		m.Unproven, m.NoWrite = true, true
+	} else {
+		m.Invalid = err
+	}
 	return append(dst, m)
+}
+
+// 已知类型但信封不匹配仍走永久错误。未知类型由 MQ-51 跳过，不承认其为已完成的 EVENTS。
+func recognized(kind, durable string) bool {
+	if kind == "" || durable == WriterTrace {
+		return true
+	}
+	switch kind {
+	case mq.CETypePropertyReported, mq.CETypeEventReported, mq.CETypeStatusChanged,
+		mq.CETypeServiceReplied, mq.CETypeCommandDelivered, mq.CETypeRawReported,
+		mq.CETypeCommandStateChanged, mq.CETypeRuleExecutionRecorded:
+		return true
+	default:
+		return false
+	}
 }
 
 // Decode 解析只含一条记录的消息，不向错误中拼入敏感原文。
 func (c Decoder) Decode(d *mq.Message, durable string) (ingest.Message, error) {
-	if durable == WriterTrace {
+	if c.SourceEpoch != uuid.Nil && !recognized(d.Type(), durable) {
+		return ingest.Message{}, mq.ErrSkip
+	}
+	switch durable {
+	case WriterTrace:
 		return c.connectionTrace(d)
+	case WriterRuleExec:
+		return c.ruleExecution(d)
 	}
 	e := new(eventv1.DeviceEvent)
 	if d.Unmarshal(e) != nil || c.Validator.Validate(e) != nil {
 		return ingest.Message{}, ingest.ErrInvalid
 	}
+	return c.decodeDevice(d, e, durable)
+}
+
+func (c Decoder) decodeDevice(d *mq.Message, e *eventv1.DeviceEvent, durable string) (ingest.Message, error) {
 	m, err := envelope(d, e.GetMid(), e.GetTenantId(), e.GetProductId(), e.GetDeviceId())
 	if err != nil {
 		return ingest.Message{}, err
 	}
 	token, ceType := eventType(e.GetType())
 	expected := mq.EventSubject(mq.Partition(m.DeviceID, c.Partitions), token, m.TenantID, m.ProductID)
-	if token == "" || ceType != d.Type() || d.Subject != expected ||
-		(token == mq.EventTypeCmd) != (durable == WriterCommand) ||
-		durable == WriterLatest && token != mq.EventTypeProp {
-		return ingest.Message{}, errEnvelope
+	if token == "" || ceType != d.Type() || d.Subject != expected || !c.accepts(token, durable) {
+		return m, errEnvelope
 	}
 	if e.GetReceiveTime().CheckValid() != nil || e.GetEventTime().CheckValid() != nil {
-		return ingest.Message{}, ingest.ErrInvalid
+		return m, ingest.ErrInvalid
 	}
-	m.Received, m.At, m.Simulated = e.GetReceiveTime().AsTime(), e.GetEventTime().AsTime(), e.GetSimulated()
-	if m.Simulated {
+	m.Received, m.At = e.GetReceiveTime().AsTime(), e.GetEventTime().AsTime()
+	m.Simulated, m.Backfill = e.GetSimulated(), e.GetBackfill()
+	if c.SourceEpoch != uuid.Nil {
+		if !trustedDevice(d, e, &m, token, durable) {
+			return m, errEnvelope
+		}
+	} else if m.Simulated {
 		return m, nil
 	}
-	if err := payload(&m, e, token); err != nil {
-		return ingest.Message{}, err
+	err = c.decodePayload(&m, e, token, durable)
+	return m, err
+}
+
+func (c Decoder) decodePayload(m *ingest.Message, e *eventv1.DeviceEvent, token, durable string) error {
+	if err := payload(m, e, token); err != nil {
+		return err
 	}
-	return m, nil
+	if token == mq.EventTypeProp && c.SourceEpoch != uuid.Nil {
+		return c.qualification(m, e.GetProperty())
+	}
+	if durable == WriterTD && token == mq.EventTypeCmd {
+		m.NoWrite = true
+	}
+	return nil
+}
+
+func canonicalV7(id uuid.UUID, text string) bool {
+	return id.Version() == 7 && id.Variant() == uuid.RFC4122 && id.String() == text
+}
+
+func trustedDevice(d *mq.Message, e *eventv1.DeviceEvent, m *ingest.Message, token, durable string) bool {
+	if !canonicalV7(m.DeviceID, e.GetDeviceId()) || !canonicalV7(m.TenantID, e.GetTenantId()) ||
+		!canonicalV7(m.ProductID, e.GetProductId()) || !canonicalV7(m.Mid, d.ID()) {
+		return false
+	}
+	src := "processor"
+	if token == mq.EventTypeCmd {
+		src = "command"
+	}
+	if !trustedEnvelope(d, src, m.At) {
+		return false
+	}
+	if durable == WriterTD || durable == WriterLatest {
+		m.WireDigest = sha256.Sum256(d.Data)
+	}
+	return true
+}
+
+func (c Decoder) accepts(token, durable string) bool {
+	switch durable {
+	case WriterCommand:
+		return token == mq.EventTypeCmd
+	case WriterLatest:
+		return token == mq.EventTypeProp
+	case WriterTD:
+		return c.SourceEpoch != uuid.Nil || token == mq.EventTypeProp || token == mq.EventTypeStatus ||
+			token == mq.EventTypeEvent
+	default:
+		return false
+	}
+}
+
+func (c Decoder) qualification(m *ingest.Message, p *eventv1.PropertyReport) error {
+	part := p.GetSourcePartition()
+	if p.GetSourceEpoch() != "" && p.GetSourceEpoch() != c.SourceEpoch.String() ||
+		part > math.MaxInt32 || int(part) >= c.Partitions || p.GetSourceSeq() < 0 {
+		return ingest.ErrInvalid
+	}
+	if p.GetSourceEpoch() == "" || p.SourcePartition == nil || p.GetSourceSeq() == 0 || m.Version <= 0 {
+		m.Unproven = true
+		for i := range m.Points {
+			m.Points[i].Eligible = nil
+		}
+		return nil
+	}
+	if c.UplinkBase != nil {
+		if int(part) >= len(c.UplinkBase) || p.GetSourceSeq() <= c.UplinkBase[part] {
+			return ingest.ErrInvalid
+		}
+	}
+	m.Source = &ingest.Source{Epoch: c.SourceEpoch, Partition: int32(part), Sequence: p.GetSourceSeq()}
+	return validateEligibility(m)
+}
+
+func validateEligibility(m *ingest.Message) error {
+	for _, pt := range m.Points {
+		if pt.Eligible == nil {
+			m.Unproven = true
+		}
+		if m.Simulated && pt.Eligible != nil && *pt.Eligible {
+			return ingest.ErrInvalid
+		}
+	}
+	return m.ValidateSource()
 }
 
 func payload(m *ingest.Message, e *eventv1.DeviceEvent, token string) error {
 	switch token {
 	case mq.EventTypeProp:
-		report := e.GetProperty()
-		if len(report.GetPoints()) == 0 {
-			return ingest.ErrInvalid
-		}
-		m.Version = report.GetThingModelVersion()
-		m.Points = make([]ingest.Point, 0, len(report.GetPoints()))
-		for _, p := range report.GetPoints() {
-			value, err := point(p)
-			if err != nil {
-				return err
-			}
-			m.Points = append(m.Points, value)
-		}
+		return propertyPayload(m, e)
 	case mq.EventTypeEvent:
 		ev := e.GetEvent()
 		if ev.GetEventId() == "" || !jsontext.Value(ev.GetParamsJson()).IsValid() {
@@ -151,7 +263,7 @@ func payload(m *ingest.Message, e *eventv1.DeviceEvent, token string) error {
 	case mq.EventTypeStatus:
 		s := e.GetConnectivity()
 		state := enum(s.GetState().String(), "CONNECTIVITY_STATE_")
-		if s.GetEpoch() < 1 || (state != "online" && state != "offline") {
+		if s.GetEpoch() < 1 || (state != "online" && state != "offline" && state != "sleep") {
 			return ingest.ErrInvalid
 		}
 		m.Stable = schema.Status
@@ -161,8 +273,37 @@ func payload(m *ingest.Message, e *eventv1.DeviceEvent, token string) error {
 		}
 	case mq.EventTypeCmd:
 		return command(m, e.GetCommand())
+	case mq.EventTypeReply, mq.EventTypeDelivery, mq.EventTypeRaw:
+		if !completePayload(token, e) {
+			return ingest.ErrInvalid
+		}
+		m.NoWrite = true
 	}
 	return nil
+}
+
+func propertyPayload(m *ingest.Message, e *eventv1.DeviceEvent) error {
+	report := e.GetProperty()
+	if len(report.GetPoints()) == 0 {
+		return ingest.ErrInvalid
+	}
+	m.Version = report.GetThingModelVersion()
+	m.Points = make([]ingest.Point, 0, len(report.GetPoints()))
+	for _, p := range report.GetPoints() {
+		value, err := point(p)
+		if err != nil {
+			return err
+		}
+		m.Points = append(m.Points, value)
+	}
+
+	return nil
+}
+
+func completePayload(token string, e *eventv1.DeviceEvent) bool {
+	return token == mq.EventTypeReply && e.GetReply() != nil ||
+		token == mq.EventTypeDelivery && e.GetDelivery() != nil ||
+		token == mq.EventTypeRaw && e.GetRaw() != nil
 }
 
 func propertyID(id string) bool {
@@ -173,7 +314,7 @@ func point(p *eventv1.PropertyPoint) (ingest.Point, error) {
 	if p.GetSampleTime().CheckValid() != nil || !propertyID(p.GetPropertyId()) {
 		return ingest.Point{}, ingest.ErrInvalid
 	}
-	result := ingest.Point{ID: p.GetPropertyId(), Time: p.GetSampleTime().AsTime()}
+	result := ingest.Point{ID: p.GetPropertyId(), Time: p.GetSampleTime().AsTime(), Eligible: p.RuleEligible}
 	switch value := p.GetValue().GetValue().(type) {
 	case *eventv1.PropertyValue_IntValue:
 		result.Value = value.IntValue

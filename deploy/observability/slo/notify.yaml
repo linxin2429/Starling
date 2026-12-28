@@ -1,0 +1,88 @@
+# 使用 generate.sh 生成 30 天多窗口预算规则。
+version: "prometheus/v1"
+service: "notify"
+labels:
+  team: platform
+# 使用原始事件计权，避免把流量相差悬殊的短窗按相同权重平均。
+slo_plugins:
+  overridePrevious: true
+  chain:
+    - id: sloth.dev/core/sli_rules/v1
+      config:
+        disableOptimized: true
+    - id: sloth.dev/core/metadata_rules/v1
+    - id: sloth.dev/core/alert_rules/v1
+slos:
+  # P3 由 Sloth 生成，已有预算规则保持原有记录名称。
+  - name: "availability"
+    objective: 99.9
+    description: "通知公开接口可用性的比例"
+    sli:
+      events:
+        error_query: >-
+          (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]notify[.]v1[.].+", grpc_service!="iot.notify.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded|ResourceExhausted"}[{{.window}}])) or vector(0))
+        total_query: >-
+          (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]notify[.]v1[.].+", grpc_service!="iot.notify.v1.InternalService", grpc_code=~"OK|Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded|ResourceExhausted"}[{{.window}}])) > 0)
+    alerting:
+      name: IotNotifyAvailabilityBudgetBurn
+      labels:
+        service: notify
+      annotations:
+        title: "{{ $labels.sloth_service }} {{ $labels.sloth_slo }} 预算告警"
+        summary: "通知公开接口可用性的错误预算消耗过快"
+        description: "滚动 30 天目标为 99.9%，当前短窗错误比例为 {{ $value | humanizePercentage }}。请核对快慢窗口及未完成项。"
+        runbook_url: "docs/ops/runbooks/notify/iot-notify-availability-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+  - name: "inbox"
+    objective: 99
+    description: "合法单目标站内信在 2 秒内入箱的比例"
+    sli:
+      events:
+        error_query: >-
+          (sum(rate(iot_notify_sli_total{objective="inbox", result="bad"}[{{.window}}])) or vector(0))
+        total_query: >-
+          (sum(rate(iot_notify_sli_total{objective="inbox", result=~"good|bad"}[{{.window}}])) > 0)
+    alerting:
+      name: IotNotifyInboxBudgetBurn
+      labels:
+        service: notify
+      annotations:
+        title: "{{ $labels.sloth_service }} {{ $labels.sloth_slo }} 预算告警"
+        summary: "合法单目标站内信在 2 秒内入箱的错误预算消耗过快"
+        description: "滚动 30 天目标为 99%，当前短窗错误比例为 {{ $value | humanizePercentage }}。请核对快慢窗口及未完成项。"
+        runbook_url: "docs/ops/runbooks/notify/iot-notify-inbox-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning
+  - name: "dispatch"
+    objective: 99
+    description: "到计划时刻的合法通知在 5 秒内首次写出的比例"
+    sli:
+      events:
+        error_query: >-
+          (sum(rate(iot_notify_sli_total{objective="dispatch", result="bad"}[{{.window}}])) or vector(0))
+        total_query: >-
+          (sum(rate(iot_notify_sli_total{objective="dispatch", result=~"good|bad"}[{{.window}}])) > 0)
+    alerting:
+      name: IotNotifyDispatchBudgetBurn
+      labels:
+        service: notify
+      annotations:
+        title: "{{ $labels.sloth_service }} {{ $labels.sloth_slo }} 预算告警"
+        summary: "到计划时刻的合法通知在 5 秒内首次写出的错误预算消耗过快"
+        description: "滚动 30 天目标为 99%，当前短窗错误比例为 {{ $value | humanizePercentage }}。请核对快慢窗口及未完成项。"
+        runbook_url: "docs/ops/runbooks/notify/iot-notify-dispatch-budget-burn.md"
+      page_alert:
+        labels:
+          severity: critical
+      ticket_alert:
+        labels:
+          severity: warning

@@ -22,6 +22,10 @@ func properties(m load.Message, i int) device.Properties {
 	seq := m.Seq + int64(i)
 	p := make(device.Properties, m.Width)
 	p["seq"] = seq
+	if m.PlannedMS != 0 {
+		p["temp"] = m.Temperature
+		return p
+	}
 	for n := 1; n < m.Width; n++ {
 		p["v"+strconv.Itoa(n)] = value(seq, n)
 	}

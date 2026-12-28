@@ -1,4 +1,4 @@
-// Package scriptclient 供 processor、command 与 product 调用 script-runner。
+// Package scriptclient 供 processor、command、product 与 rule 调用 script-runner。
 // 按租户路由，按产品脚本版本隔离在途中断，按池探测平台故障。重试由调用方的消息层处理。
 package scriptclient
 
@@ -20,6 +20,8 @@ import (
 
 // Config 是脚本客户端的配置。所有调用方使用相同的池名与专属表。
 type Config struct {
+	// DraftTimeout 为单次草稿调用设定截止时间。零值使用 5 秒，禁止延长。
+	DraftTimeout time.Duration `koanf:"draft_timeout"`
 	// Pools 由池名映射到 gRPC 地址。每个调用只尝试一次。
 	Pools map[string]grpcx.ClientConfig `koanf:"pools"`
 	// Dedicated 指定独占池的租户。这些池不参与共享池路由。
@@ -49,6 +51,7 @@ type PoolBreaker struct {
 }
 
 func (c Config) defaults() Config {
+	c.DraftTimeout = cmp.Or(c.DraftTimeout, draftTimeout)
 	c.MaxInFlightPerTenant = cmp.Or(c.MaxInFlightPerTenant, 2)
 	c.TenantWait = cmp.Or(c.TenantWait, 200*time.Millisecond)
 	b := &c.PoolBreaker
@@ -69,6 +72,8 @@ func (c Config) Validate() error {
 func (c Config) routing() (router, error) {
 	b := c.PoolBreaker
 	switch {
+	case c.DraftTimeout <= 0 || c.DraftTimeout > draftTimeout:
+		return router{}, errors.New("scriptclient: draft_timeout 须为正且不超过 5 秒")
 	case c.MaxInFlightPerTenant < 1 || c.MaxInFlightPerTenant > 16:
 		return router{}, errors.New("scriptclient: max_in_flight_per_tenant 须为 1 至 16")
 	case c.MaxInFlightPerPool < 0 || c.TenantWait <= 0:
@@ -78,6 +83,10 @@ func (c Config) routing() (router, error) {
 	case b.ProbeInterval <= 0 || b.MaxProbeInterval < b.ProbeInterval:
 		return router{}, errors.New("scriptclient: 探测间隔必须为正且不超过退避上限")
 	}
+	return c.routes()
+}
+
+func (c Config) routes() (router, error) {
 	for name, cfg := range c.Pools {
 		if strings.TrimSpace(cfg.Target) == "" {
 			return router{}, fmt.Errorf("scriptclient: 池 %q 的 target 为空", name)
@@ -105,9 +114,17 @@ type router struct {
 
 var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
+var rulePoolName = regexp.MustCompile(`^r\d+(-[a-z0-9-]+)?$`)
+
+// IsRulePool 区分 r0、r1 等规则专池与原产品脚本池，独占池可附加连字符和小写后缀。
+func IsRulePool(name string) bool { return rulePoolName.MatchString(name) }
+
 func newRouter(names []string, dedicated map[uuid.UUID]string) (router, error) {
 	pools := make(map[string]bool, len(names))
 	for _, name := range names {
+		if IsRulePool(name) != IsRulePool(names[0]) {
+			return router{}, errors.New("scriptclient: 规则和产品脚本禁止混用同一路由表")
+		}
 		if !validName.MatchString(name) || pools[name] {
 			return router{}, fmt.Errorf("scriptclient: 脚本池名 %q 非法或重复", name)
 		}

@@ -45,6 +45,12 @@ type TargetsInput struct {
 	TenantID uuid.UUID
 	// Scope 为发起者的范围快照。
 	Scope ScopeSnapshot
+	// RequireCurrentScope 指定需要按当前主库快照展开部门。
+	RequireCurrentScope bool
+	// ExpectedOrgTreeVersion 为授权复核时取得的组织树版本。
+	ExpectedOrgTreeVersion int64
+	// IncludeConnectivity 仅 data 的明确 ID 列表可用。
+	IncludeConnectivity bool
 	// Kind 为目标种类，决定下列哪一项有效。
 	Kind TargetKind
 	// Filter 为 ParseFilter 的结果；nil 表示不过滤（范围内的全部设备）。
@@ -75,6 +81,7 @@ type InternalTargetsDeps struct {
 	// QueryTx 为查询池的事务入口；Targets、Groups、FilterRefs 绑定查询池。
 	QueryTx      Transactor
 	Scope        ScopeResolver
+	Current      CurrentDepartments
 	QueryLimiter QueryLimiter
 	Targets      TargetRepo
 	Groups       TargetGroupReader
@@ -112,11 +119,8 @@ func (uc *InternalTargetsUsecase) countFilterRejection(err error) {
 // 展开 → 按租户的 targets 并发名额 → 查询池的快照事务内按目标读取。语句超时返回 TIMEOUT 并计数（StatementTimedOut）；
 // DSL 引用的分组不存在为 group_not_found（*dsl.Error）；分组目标不存在返回 DEVICE_GROUP_NOT_FOUND。
 func (uc *InternalTargetsUsecase) Resolve(ctx context.Context, in TargetsInput) (*TargetPage, error) {
-	scope, err := in.Scope.Filter(in.TenantID)
+	scope, err := uc.targetScope(ctx, in)
 	if err != nil {
-		return nil, err
-	}
-	if scope, err = uc.d.Scope.Resolve(ctx, scope); err != nil {
 		return nil, err
 	}
 	release, err := uc.d.QueryLimiter.Acquire(ctx, in.TenantID, QueryOpTargets)
@@ -139,6 +143,35 @@ func (uc *InternalTargetsUsecase) Resolve(ctx context.Context, in TargetsInput) 
 		return nil, err
 	}
 	return page, nil
+}
+
+// targetScope 在进入设备事务前完成强复核。部门树已变时，旧授权不能继续扫描。
+func (uc *InternalTargetsUsecase) targetScope(ctx context.Context, in TargetsInput) (authz.ScopeFilter, error) {
+	if in.IncludeConnectivity && (!in.RequireCurrentScope || in.Kind != TargetDeviceIDs) {
+		return authz.ScopeFilter{}, InvalidField("include_connectivity", "请按设备 ID 批量强复核")
+	}
+	scope, err := in.Scope.Filter(in.TenantID)
+	if err != nil {
+		return authz.ScopeFilter{}, err
+	}
+	if !in.RequireCurrentScope || !scope.IncludeSubOrgs {
+		return uc.d.Scope.Resolve(ctx, scope)
+	}
+	if in.ExpectedOrgTreeVersion <= 0 {
+		return authz.ScopeFilter{}, InvalidField("expected_org_tree_version", "复核下级部门必须提供有效的组织树版本")
+	}
+	if len(scope.OrgIDs) == 0 {
+		return authz.ScopeFilter{TenantID: scope.TenantID}, nil
+	}
+	ids, version, err := uc.d.Current.ExpandDepartments(ctx, scope.TenantID, scope.OrgIDs)
+	if err != nil {
+		return authz.ScopeFilter{}, fmt.Errorf("复核部门范围: %w", err)
+	}
+	if version != in.ExpectedOrgTreeVersion {
+		return authz.ScopeFilter{}, ErrOrgTreeChanged
+	}
+	scope.OrgIDs, scope.IncludeSubOrgs = ids, false
+	return scope, nil
 }
 
 // resolve 按目标种类读取一页（在查询池的事务内）。
@@ -259,7 +292,11 @@ func (uc *InternalTargetsUsecase) byIDs(ctx context.Context, in TargetsInput, sc
 		return nil, err
 	}
 	ids := in.DeviceIDs[start:end]
-	found, err := uc.d.Targets.DevicesByIDs(ctx, in.TenantID, ids, scope)
+	read := uc.d.Targets.DevicesByIDs
+	if in.IncludeConnectivity {
+		read = uc.d.Targets.ConnectedTargets
+	}
+	found, err := read(ctx, in.TenantID, ids, scope)
 	if err != nil {
 		return nil, err
 	}

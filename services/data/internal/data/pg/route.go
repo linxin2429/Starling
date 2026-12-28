@@ -24,10 +24,12 @@ type Routes struct {
 }
 
 type tenantRow struct {
-	ID               uuid.UUID
-	StorageTier      string
-	Periods          []byte
-	AggregateVersion int64
+	ID                                    uuid.UUID
+	StorageTier                           string
+	Periods                               []byte
+	AggregateVersion                      int64
+	RouteRevision                         int64
+	RawPrunedThrough, MirrorPrunedThrough time.Time
 }
 
 func (row tenantRow) storage() (route.Storage, error) {
@@ -37,11 +39,13 @@ func (row tenantRow) storage() (route.Storage, error) {
 	}
 	return route.Storage{
 		State:   route.State{TenantID: row.ID, Tier: row.StorageTier, Version: row.AggregateVersion},
-		Periods: periods,
+		Periods: periods, Revision: row.RouteRevision,
+		RawPrunedThrough: row.RawPrunedThrough, MirrorPrunedThrough: row.MirrorPrunedThrough,
 	}, nil
 }
 
-const listRoutes = "SELECT id, storage_tier, periods, aggregate_version FROM tenant_storage"
+const listRoutes = `SELECT id, storage_tier, periods, aggregate_version,
+ route_revision,raw_pruned_through,mirror_pruned_through FROM tenant_storage`
 
 // List 仅列出平台路由数据，无需平台账号。
 func (s Routes) List(ctx context.Context) ([]route.Storage, error) {
@@ -53,8 +57,8 @@ func (s Routes) List(ctx context.Context) ([]route.Storage, error) {
 		return nil, fmt.Errorf("读取 tenant_storage: %w", err)
 	}
 	result := make([]route.Storage, 0, len(rows))
-	for _, row := range rows {
-		r, err := row.storage()
+	for i := range rows {
+		r, err := rows[i].storage()
 		if err != nil {
 			return nil, err
 		}
@@ -105,7 +109,10 @@ func (s Routes) Apply(ctx context.Context, state route.State, catalog route.Cata
 		if !changed {
 			return nil
 		}
-		return s.update(ctx, tx, old, next)
+		if err := s.update(ctx, tx, old, next); err != nil {
+			return err
+		}
+		return retainBounds(tx, &next, catalog, now)
 	})
 	if err != nil {
 		return route.Storage{}, fmt.Errorf("更新 tenant_storage: %w", err)
@@ -118,9 +125,11 @@ func (s Routes) update(ctx context.Context, tx *gorm.DB, old, next route.Storage
 	if err != nil {
 		return fmt.Errorf("编码历史档位: %w", err)
 	}
-	const stmt = `UPDATE tenant_storage SET storage_tier=?, periods=?::jsonb, aggregate_version=?, updated_at=now()
-  WHERE id=? AND aggregate_version=?`
-	result := tx.Exec(stmt, next.Tier, string(raw), next.Version, next.TenantID, old.Version)
+	const stmt = `UPDATE tenant_storage SET storage_tier=?, periods=?::jsonb, aggregate_version=?,
+ route_revision=?,raw_pruned_through=?,mirror_pruned_through=?, updated_at=now()
+ WHERE id=? AND aggregate_version=? AND route_revision=?`
+	result := tx.Exec(stmt, next.Tier, string(raw), next.Version, next.Revision,
+		next.RawPrunedThrough, next.MirrorPrunedThrough, next.TenantID, old.Version, old.Revision)
 	if result.Error != nil || old.Tier == next.Tier {
 		return result.Error
 	}

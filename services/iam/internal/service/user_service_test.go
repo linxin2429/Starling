@@ -79,6 +79,8 @@ func newUserSvcEnv(t *testing.T) *userSvcEnv {
 	e.ctx = principal.WithPrincipal(t.Context(), &principal.Principal{
 		Type: principal.TypeUser, ID: uuid.NewString(), TenantID: userTestTenant.String(), PlatformAdmin: true,
 	})
+	e.vrepo.EXPECT().AdvanceEpochs(gomock.Any(), gomock.Any(), biz.EpochOwner, gomock.Any()).
+		DoAndReturn(epochAdvanced).AnyTimes()
 	return e
 }
 
@@ -235,6 +237,8 @@ func TestUserServiceDelete(t *testing.T) {
 	e.roles.EXPECT().DeleteSubjectBindings(gomock.Any(), userTestTenant, biz.SubjectUser, userTestID).Return(nil, nil)
 	e.sessions.EXPECT().RevokeUserSessions(gomock.Any(), userTestTenant, userTestID, gomock.Any(), uuid.Nil).
 		Return(nil, nil)
+	e.vrepo.EXPECT().BumpPermVersion(gomock.Any(), userTestTenant).
+		Return(&biz.TenantSetting{TenantID: userTestTenant, PermVersion: 2, OrgTreeVersion: 1}, nil)
 	e.apps.EXPECT().DisableAppsByOwner(gomock.Any(), userTestTenant, userTestID).Return(nil, nil)
 	e.login.EXPECT().Unlock(gomock.Any(), biz.LoginSubject{TenantID: userTestTenant, Username: "zhang"}).Return(nil)
 	// etag 取自 if-match。

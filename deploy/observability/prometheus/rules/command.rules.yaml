@@ -401,3 +401,17 @@ groups:
           summary: "command 对脚本版本打开熔断或多次标记疑似"
           description: "{{ $labels.job }} 的 {{ $labels.pool }} 近 10 分钟发生 {{ $value | humanize }} 次租户熔断或疑似标记。优先报告熔断次数，疑似标记至少 5 次才告警。"
           runbook_url: "docs/ops/runbooks/command/iot-script-circuit-open.md"
+  - name: iot-command-p3
+    interval: 15s
+    rules:
+      - alert: IotCommandRuleDispatchConflict
+        expr: |
+          sum by (trigger,result) (increase(iot_command_rule_dispatch_total{result=~"hash_mismatch|epoch_regression"}[5m])) > 0
+        labels:
+          severity: critical
+          service: command
+          team: security
+        annotations:
+          summary: "规则命令的意图摘要或代次不一致"
+          description: "{{ $labels.trigger }} 近 5 分钟出现 {{ $value | humanize }} 次 {{ $labels.result }}。"
+          runbook_url: "docs/ops/runbooks/command/iot-command-rule-dispatch-conflict.md"

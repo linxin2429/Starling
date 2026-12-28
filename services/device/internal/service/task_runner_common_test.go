@@ -71,7 +71,8 @@ func newRunnerEnv(t *testing.T) *runnerEnv {
 		logs: &bytes.Buffer{},
 	}
 	e.uc = biz.NewTaskUsecase(biz.TaskDeps{
-		Tx: directTx{}, Rows: e.rows, Objects: e.objects, Auditor: e.auditor, Scope: passScope{},
+		Journal: &scopeRecorder{},
+		Tx:      directTx{}, Rows: e.rows, Objects: e.objects, Auditor: e.auditor, Scope: passScope{},
 		Clock: clock.NewFake(convNow), IDs: &seqIDs{}, Metrics: nopMetrics{},
 		Limits: biz.TaskLimits{ImportMaxRows: 10, ImportMaxBytes: 1 << 10},
 	})

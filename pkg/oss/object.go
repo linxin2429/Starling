@@ -3,6 +3,7 @@ package oss
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"math"
@@ -56,8 +57,27 @@ func (b *Bucket) Head(ctx context.Context, key Key) (ObjectInfo, error) {
 // Get 读取整个对象。对象超过 maxBytes 时不读取内容，返回 FAILED_PRECONDITION（ErrTooLarge）；
 // 对象不存在时返回 NOT_FOUND（ErrNotFound）。maxBytes 必须为正数。
 func (b *Bucket) Get(ctx context.Context, key Key, maxBytes int64) ([]byte, error) {
-	var data []byte
-	err := b.do(ctx, "get", func(ctx context.Context) error {
+	var dst bytes.Buffer
+	if err := b.readInto(ctx, key, maxBytes, &dst); err != nil {
+		return nil, err
+	}
+	return dst.Bytes(), nil
+}
+
+// Digest 以固定大小的内存缓冲区流式读取对象并计算 SHA-256。
+// 上限与 Get 一致，包括存储返回分块传输时的校验，任何错误都不返回部分摘要。
+func (b *Bucket) Digest(ctx context.Context, key Key, maxBytes int64) ([sha256.Size]byte, error) {
+	var digest [sha256.Size]byte
+	h := sha256.New()
+	if err := b.readInto(ctx, key, maxBytes, h); err != nil {
+		return digest, err
+	}
+	h.Sum(digest[:0])
+	return digest, nil
+}
+
+func (b *Bucket) readInto(ctx context.Context, key Key, maxBytes int64, dst io.Writer) error {
+	return b.do(ctx, "get", func(ctx context.Context) error {
 		if err := checkKey(key); err != nil {
 			return err
 		}
@@ -77,17 +97,15 @@ func (b *Bucket) Get(ctx context.Context, key Key, maxBytes int64) ([]byte, erro
 		if limit < math.MaxInt64 {
 			limit++
 		}
-		data, err = io.ReadAll(io.LimitReader(out.Body, limit))
+		n, err := io.Copy(dst, io.LimitReader(out.Body, limit))
 		if err != nil {
 			return fmt.Errorf("读取对象内容: %w", err)
 		}
-		if int64(len(data)) > maxBytes {
-			data = nil
+		if n > maxBytes {
 			return tooLarge(maxBytes)
 		}
 		return nil
 	})
-	return data, err
 }
 
 func tooLarge(limit int64) error {

@@ -175,3 +175,36 @@ func TestIndependentProbe(t *testing.T) {
 		e.Close()
 	})
 }
+
+func TestExecutorWorkloadBudgets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := NewExecutor(8, 4, NewBreaker(BreakerOptions{Clock: clock.Real(), Failures: 5}), nil)
+		done := make(chan struct{})
+		hold := func(_ context.Context, _ int, track Pending) error { track(done); return nil }
+		run := func(key workKey, n int) error {
+			return FirstError(e.Run(WithWorkload(t.Context(), key.class), key.tenant, n, hold))
+		}
+		for range 4 {
+			key := workKey{idgen.New(), ArchiveCheck}
+			require.NoError(t, run(key, 1))
+			require.ErrorIs(t, run(key, 1), biz.ErrRateLimited)
+		}
+		require.ErrorIs(t, run(workKey{idgen.New(), ArchiveCheck}, 1), biz.ErrRateLimited)
+		for range 2 {
+			id := idgen.New()
+			for _, w := range []Workload{RuleAggregate, Export, Rollup} {
+				key := workKey{id, w}
+				require.NoError(t, run(key, w.limit()))
+				require.ErrorIs(t, run(key, 1), biz.ErrRateLimited)
+			}
+		}
+		require.ErrorIs(t, run(workKey{idgen.New(), Rollup}, 1), biz.ErrRateLimited)
+		require.NoError(t, run(workKey{idgen.New(), Interactive}, 1))
+		close(done)
+		synctest.Wait()
+		e.Close()
+		require.Empty(t, e.classes)
+		require.Zero(t, e.background)
+		require.Zero(t, e.checks)
+	})
+}

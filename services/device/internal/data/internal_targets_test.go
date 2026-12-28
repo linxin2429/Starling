@@ -23,7 +23,7 @@ func TestTargetsSQL(t *testing.T) {
 
 	query, args, err := targetsSQL(testTenant, &biz.DeviceFilter{Expr: f}, scope, cursor, 11)
 	require.NoError(t, err)
-	assert.Contains(t, query, "SELECT d.id, d.product_id, d.created_at, d.name FROM device d WHERE d.tenant_id = ? AND "+
+	assert.Contains(t, query, "SELECT d.id, d.product_id, d.created_at, d.name, NOT d.enabled AS disabled FROM device d WHERE d.tenant_id = ? AND "+
 		"d.deleted_at IS NULL AND (d.created_by = ?) AND (")
 	assert.Contains(t, query, "AND (d.created_at, d.id) > (?, ?) ORDER BY d.created_at, d.id LIMIT ?")
 	_, n := rebind(query)
@@ -87,4 +87,23 @@ func TestTargetRepoOutsideTx(t *testing.T) {
 	require.Error(t, err)
 	_, err = r.DevicesByNames(ctx, testTenant, testTenant, nil, unresolved)
 	require.Error(t, err)
+}
+
+func TestConnectivityProofRejectsPartialState(t *testing.T) {
+	t.Parallel()
+	empty, err := proofState(nil, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, &biz.Connectivity{}, empty)
+	_, err = proofState(nil, new(int64(1)), &testStart)
+	require.ErrorIs(t, err, biz.ErrUnavailable)
+	_, err = proofState(new("unknown"), new(int64(1)), &testStart)
+	require.ErrorIs(t, err, biz.ErrUnavailable)
+	_, err = proofState(new("offline"), new(int64(0)), &testStart)
+	require.ErrorIs(t, err, biz.ErrUnavailable)
+	d, _ := newFakeData(t)
+	r := NewTargetRepo(d)
+	_, err = r.ConnectedTargets(t.Context(), testTenant, nil, authz.ScopeFilter{IncludeSubOrgs: true, OrgIDs: []string{"x"}})
+	require.ErrorIs(t, err, errScopeNotResolved)
+	_, err = r.ConnectedTargets(t.Context(), testTenant, nil, authz.ScopeFilter{Unrestricted: true})
+	require.ErrorIs(t, err, errNotInTx)
 }

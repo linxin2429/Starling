@@ -50,9 +50,14 @@ func GoMigrations(r Roles) ([]*goose.Migration, error) {
  DROP POLICY IF EXISTS rls_timer_platform ON timer;
  DROP POLICY IF EXISTS rls_timer_tenant ON timer;
  `, r.Platform)
+	cron, err := cronAccess(r)
+	if err != nil {
+		return nil, err
+	}
 	return []*goose.Migration{
 		goose.NewGoMigration(20261224161000, exec(outbox.SchemaUp), exec(outbox.SchemaDown)),
 		goose.NewGoMigration(20261224161002, exec(up), exec(down)),
+		cron,
 	}, nil
 }
 

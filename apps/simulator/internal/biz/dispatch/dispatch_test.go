@@ -81,6 +81,11 @@ func TestClockBoundaries(t *testing.T) {
 			require.Equal(t, offset > -1000 && offset < 1000, Clocks(t.Context(), devices, p, clk))
 		}
 		require.True(t, Clocks(t.Context(), nil, p, clk))
+		require.False(t, SampleClocks(t.Context(), nil, p, clk))
+		for _, offset := range []int64{-11, -10, 0, 10, 11} {
+			p.at = 2000 + offset
+			require.Equal(t, offset >= -10 && offset <= 10, SampleClocks(t.Context(), devices[:1], p, clk))
+		}
 		x := int64(3)
 		devices[0].AcceptedMS = func() int64 { return x }
 		p.change = func() { x++ }
@@ -90,5 +95,19 @@ func TestClockBoundaries(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		require.False(t, Clocks(ctx, devices, p, clk))
+	})
+}
+
+func TestObserveClock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clk := clock.Real()
+		ctx, cancel := context.WithTimeout(t.Context(), 65*time.Second)
+		defer cancel()
+		got := ObserveClock(ctx, clk)
+		require.Len(t, got, 4)
+		for i, ms := range []int64{0, 30000, 60000, 65000} {
+			require.Equal(t, ms, got[i].ElapsedMS)
+			require.Equal(t, ms, got[i].AtMS-got[0].AtMS)
+		}
 	})
 }

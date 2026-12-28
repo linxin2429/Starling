@@ -98,6 +98,31 @@ func TestResume(t *testing.T) {
 	require.Error(t, do())
 }
 
+func TestP3DistinctTenants(t *testing.T) {
+	sc := spec()
+	sc.Tenants = []string{"a", "b"}
+	sc.Groups[0].Profile = "json2"
+	sc.Groups[0].Count = 2
+	tenants := map[string]string{"a": idgen.NewString(), "b": idgen.NewString()}
+	c := Catalog{Meta: Metadata{Complete: true}, Devices: map[string][]Credential{}}
+	for _, d := range sc.Demands() {
+		id := idgen.NewString()
+		c.Meta.Products = append(c.Meta.Products, Product{
+			Key: d.Key, ProductID: id, TenantID: tenants[d.Tenant],
+			Profile: d.Profile, LateThresholdMS: scenario.SampleThreshold.Milliseconds(),
+		})
+		c.Devices[id] = []Credential{{DeviceID: idgen.NewString()}}
+	}
+	require.NoError(t, c.Check(sc, tenants))
+	tenants["b"] = tenants["a"]
+	c.Meta.Products[1].TenantID = tenants["a"]
+	require.Error(t, c.Check(sc, tenants))
+	tenants["b"] = idgen.NewString()
+	c.Meta.Products[1].TenantID = tenants["b"]
+	c.Meta.Products[0].LateThresholdMS = 0
+	require.Error(t, c.Check(sc, tenants))
+}
+
 func TestPersistFailures(t *testing.T) {
 	g := gateway{tenant: idgen.NewString()}
 	tenants := map[string]string{"a": g.tenant}

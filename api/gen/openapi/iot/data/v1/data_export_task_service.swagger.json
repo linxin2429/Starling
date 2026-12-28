@@ -1,0 +1,755 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Data API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "DataExportTaskService",
+      "description": "DataExportTaskService 将已授权的数据异步导出为 CSV 或 XLSX。创建后设备和时间范围固定。\n只有全部范围或任务创建者可以查看和取消，签发前还要复核原创建者、当前申请者与全部源数据权限。\n终态元数据保留 30 天。结果对象最多保留 7 天，暂存文件不能下载。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/dataExportTasks": {
+      "get": {
+        "summary": "ListDataExportTasks 分页列出可见任务。过滤支持 state、create_time、creator。",
+        "operationId": "DataExportTaskService_ListDataExportTasks",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.ListDataExportTasksResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "默认 20，最大 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应的签名令牌。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "最多跳过 10000 个结果。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "AIP-160 的 AND 子集。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "create_time 升序或降序，默认降序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DataExportTaskService"
+        ]
+      },
+      "post": {
+        "summary": "CreateDataExportTask 登记异步任务。原始数据和事件或状态流水最长 90 天，其他选择器沿用源查询范围。\n不接受代租户管理员的短期授权。后台按当前授权及创建时固定的设备集合复核每一步。",
+        "operationId": "DataExportTaskService_CreateDataExportTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.DataExportTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "dataExportTask",
+            "description": "格式和查询必填。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.DataExportTask"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "客户端生成的幂等 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DataExportTaskService"
+        ]
+      }
+    },
+    "/api/v1/dataExportTasks/{dataExportTask}": {
+      "get": {
+        "summary": "GetDataExportTask 获取任务元数据。不可见的任务返回 DATA_EXPORT_TASK_NOT_FOUND。",
+        "operationId": "DataExportTaskService_GetDataExportTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.DataExportTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "dataExportTask",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "DataExportTaskService"
+        ]
+      }
+    },
+    "/api/v1/dataExportTasks/{dataExportTask}:cancel": {
+      "post": {
+        "summary": "CancelDataExportTask 取消未结束的任务。已取消时幂等返回，已完成或失败返回 DATA_EXPORT_TASK_FINISHED。",
+        "operationId": "DataExportTaskService_CancelDataExportTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.DataExportTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "dataExportTask",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.DataExportTaskService.CancelDataExportTaskBody"
+            }
+          }
+        ],
+        "tags": [
+          "DataExportTaskService"
+        ]
+      }
+    },
+    "/api/v1/dataExportTasks/{dataExportTask}:generateDownloadUrl": {
+      "post": {
+        "summary": "GenerateDataExportTaskDownloadUrl 在复核授权、对象存在性并提交审计后返回短期预签名 GET 地址。\n不可用的成品返回 DATA_EXPORT_FILE_UNAVAILABLE。地址既不入库也不缓存，成功后重复请求号返回 CONFLICT。",
+        "operationId": "DataExportTaskService_GenerateDataExportTaskDownloadUrl",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.GenerateDataExportTaskDownloadUrlResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "dataExportTask",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.DataExportTaskService.GenerateDataExportTaskDownloadUrlBody"
+            }
+          }
+        ],
+        "tags": [
+          "DataExportTaskService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "google.protobuf.Any": {
+      "type": "object",
+      "properties": {
+        "@type": {
+          "type": "string",
+          "description": "Identifies the type of the serialized Protobuf message with a URI reference\nconsisting of a prefix ending in a slash and the fully-qualified type name.\n\nExample: type.googleapis.com/google.protobuf.StringValue\n\nThis string must contain at least one `/` character, and the content after\nthe last `/` must be the fully-qualified name of the type in canonical\nform, without a leading dot. Do not write a scheme on these URI references\nso that clients do not attempt to contact them.\n\nThe prefix is arbitrary and Protobuf implementations are expected to\nsimply strip off everything up to and including the last `/` to identify\nthe type. `type.googleapis.com/` is a common default prefix that some\nlegacy implementations require. This prefix does not indicate the origin of\nthe type, and URIs containing it are not expected to respond to any\nrequests.\n\nAll type URL strings must be legal URI references with the additional\nrestriction (for the text format) that the content of the reference\nmust consist only of alphanumeric characters, percent-encoded escapes, and\ncharacters in the following set (not including the outer backticks):\n`/-.~_!$\u0026()*+,;=`. Despite our allowing percent encodings, implementations\nshould not unescape them to prevent confusion with existing parsers. For\nexample, `type.googleapis.com%2FFoo` should be rejected.\n\nIn the original design of `Any`, the possibility of launching a type\nresolution service at these type URLs was considered but Protobuf never\nimplemented one and considers contacting these URLs to be problematic and\na potential security issue. Do not attempt to contact type URLs."
+        }
+      },
+      "additionalProperties": true,
+      "description": "`Any` contains an arbitrary serialized protocol buffer message along with a\nURL that describes the type of the serialized message.\n\nIn its binary encoding, an `Any` is an ordinary message; but in other wire\nforms like JSON, it has a special encoding. The format of the type URL is\ndescribed on the `type_url` field.\n\nProtobuf APIs provide utilities to interact with `Any` values:\n\n- A 'pack' operation accepts a message and constructs a generic `Any` wrapper\n  around it.\n- An 'unpack' operation reads the content of an `Any` message, either into an\n  existing message or a new one. Unpack operations must check the type of the\n  value they unpack against the declared `type_url`.\n- An 'is' operation decides whether an `Any` contains a message of the given\n  type, i.e. whether it can 'unpack' that type.\n\nThe JSON format representation of an `Any` follows one of these cases:\n\n- For types without special-cased JSON encodings, the JSON format\n  representation of the `Any` is the same as that of the message, with an\n  additional `@type` field which contains the type URL.\n- For types with special-cased JSON encodings (typically called 'well-known'\n  types, listed in https://protobuf.dev/programming-guides/json/#any), the\n  JSON format representation has a key `@type` which contains the type URL\n  and a key `value` which contains the JSON-serialized value.\n\nThe text format representation of an `Any` is like a message with one field\nwhose name is the type URL in brackets. For example, an `Any` containing a\n`foo.Bar` message may be written `[type.googleapis.com/foo.Bar] { a: 2 }`."
+    },
+    "google.rpc.Status": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32",
+          "description": "The status code, which should be an enum value of\n[google.rpc.Code][google.rpc.Code]."
+        },
+        "message": {
+          "type": "string",
+          "description": "A developer-facing error message, which should be in English. Any\nuser-facing error message should be localized and sent in the\n[google.rpc.Status.details][google.rpc.Status.details] field, or localized\nby the client."
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/google.protobuf.Any"
+          },
+          "description": "A list of messages that carry the error details.  There is a common set of\nmessage types for APIs to use."
+        }
+      },
+      "description": "The `Status` type defines a logical error model that is suitable for\ndifferent programming environments, including REST APIs and RPC APIs. It is\nused by [gRPC](https://github.com/grpc). Each `Status` message contains\nthree pieces of data: error code, error message, and error details.\n\nYou can find out more about this error model and how to work with it in the\n[API Design Guide](https://cloud.google.com/apis/design/errors)."
+    },
+    "iot.data.v1.AggregateExport": {
+      "type": "object",
+      "properties": {
+        "propertyPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "数值路径或其他函数允许的类型。"
+        },
+        "functions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/iot.data.v1.AggregateFunction"
+          },
+          "title": "互异函数，按请求顺序输出。"
+        },
+        "interval": {
+          "type": "string",
+          "title": "窗口长度，整秒。"
+        },
+        "fill": {
+          "$ref": "#/definitions/iot.data.v1.AggregatePropertyRecordsRequest.FillMode",
+          "title": "空窗填充模式。"
+        },
+        "timeZone": {
+          "type": "string",
+          "title": "固定起点偏移的 IANA 时区名称，默认 UTC。"
+        }
+      },
+      "title": "AggregateExport 参数语义同 AggregatePropertyRecords。",
+      "required": [
+        "propertyPaths",
+        "functions",
+        "interval"
+      ]
+    },
+    "iot.data.v1.AggregateFunction": {
+      "type": "string",
+      "enum": [
+        "AGGREGATE_FUNCTION_UNSPECIFIED",
+        "AGGREGATE_FUNCTION_AVG",
+        "AGGREGATE_FUNCTION_MIN",
+        "AGGREGATE_FUNCTION_MAX",
+        "AGGREGATE_FUNCTION_SUM",
+        "AGGREGATE_FUNCTION_COUNT",
+        "AGGREGATE_FUNCTION_FIRST",
+        "AGGREGATE_FUNCTION_LAST",
+        "AGGREGATE_FUNCTION_TWA",
+        "AGGREGATE_FUNCTION_SPREAD",
+        "AGGREGATE_FUNCTION_DIFF"
+      ],
+      "default": "AGGREGATE_FUNCTION_UNSPECIFIED",
+      "description": "- AGGREGATE_FUNCTION_UNSPECIFIED: 未指定，不是有效取值。\n - AGGREGATE_FUNCTION_AVG: 平均值。\n - AGGREGATE_FUNCTION_MIN: 最小值。\n - AGGREGATE_FUNCTION_MAX: 最大值。\n - AGGREGATE_FUNCTION_SUM: 合计。\n - AGGREGATE_FUNCTION_COUNT: 非空取值的个数。\n - AGGREGATE_FUNCTION_FIRST: 窗口内最早的取值。\n - AGGREGATE_FUNCTION_LAST: 窗口内最晚的取值。\n - AGGREGATE_FUNCTION_TWA: 时间加权平均。\n - AGGREGATE_FUNCTION_SPREAD: 最大值与最小值之差。\n - AGGREGATE_FUNCTION_DIFF: 窗口内最晚取值减最早取值（变化量），不处理计数器归零。",
+      "title": "AggregateFunction 是窗口聚合函数。数值类型（int、long、float、double）支持全部函数；date 支持 COUNT、FIRST、LAST、MIN、MAX；\nbool、enum、text 支持 COUNT、FIRST、LAST。\n结果使用的 PropertyValue 字段：COUNT 为 int_value；MIN、MAX、FIRST、LAST 与属性取值相同；AVG、SUM、TWA、SPREAD、DIFF 为\ndouble_value，整数属性也是，绝对值超过 2^53 时不再精确。填充出的取值使用同一字段。"
+    },
+    "iot.data.v1.AggregatePropertyRecordsRequest.FillMode": {
+      "type": "string",
+      "enum": [
+        "FILL_MODE_UNSPECIFIED",
+        "FILL_MODE_NONE",
+        "FILL_MODE_NULL",
+        "FILL_MODE_PREVIOUS",
+        "FILL_MODE_NEXT",
+        "FILL_MODE_LINEAR"
+      ],
+      "default": "FILL_MODE_UNSPECIFIED",
+      "description": "- FILL_MODE_UNSPECIFIED: 未指定，按 NONE 处理。\n - FILL_MODE_NONE: 不返回空窗口。\n - FILL_MODE_NULL: 返回空窗口，取值为空。\n - FILL_MODE_PREVIOUS: 用前面最近一个有数据的窗口的取值填充。\n - FILL_MODE_NEXT: 用后面最近一个有数据的窗口的取值填充。\n - FILL_MODE_LINEAR: 在前后两个有数据的窗口之间按窗口起始时间线性插值，结果字段为 int_value 时四舍五入。",
+      "title": "FillMode 是没有数据的窗口的填充方式。COUNT 始终为实际个数，空窗口为 0，不参与填充；PREVIOUS、NEXT、LINEAR 在时间范围的首尾\n找不到可参照的窗口时，取值为空。"
+    },
+    "iot.data.v1.DataExportQuery": {
+      "type": "object",
+      "properties": {
+        "product": {
+          "type": "string",
+          "title": "产品资源名。"
+        },
+        "devices": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "设备资源名列表。"
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "数据起点，UTC 毫秒，含。"
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "数据终点，UTC 毫秒，不含。"
+        },
+        "raw": {
+          "$ref": "#/definitions/iot.data.v1.RawExport",
+          "title": "原始属性，最多 20 个。"
+        },
+        "aggregate": {
+          "$ref": "#/definitions/iot.data.v1.AggregateExport",
+          "title": "普通窗口聚合。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.data.v1.StateExport",
+          "title": "离散状态段及切换。"
+        },
+        "interpolation": {
+          "$ref": "#/definitions/iot.data.v1.InterpolationExport",
+          "title": "插值点与来源。"
+        },
+        "rollup": {
+          "$ref": "#/definitions/iot.data.v1.RollupExport",
+          "title": "已发布整窗汇总与覆盖质量。"
+        },
+        "event": {
+          "$ref": "#/definitions/iot.data.v1.EventExport",
+          "title": "事件流水，不含参数正文。"
+        },
+        "status": {
+          "type": "boolean",
+          "title": "为 true 时导出状态流水，不含地址等接入信息。"
+        }
+      },
+      "title": "DataExportQuery 设备清单限定为同一产品内的显式 ID，禁止后台扩展。",
+      "required": [
+        "product",
+        "devices",
+        "startTime",
+        "endTime"
+      ]
+    },
+    "iot.data.v1.DataExportResult": {
+      "type": "object",
+      "properties": {
+        "rowCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "数据行数，不含表头。",
+          "readOnly": true
+        },
+        "sizeBytes": {
+          "type": "string",
+          "format": "int64",
+          "title": "成品字节数。",
+          "readOnly": true
+        },
+        "readStartTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "首次实际取数时间。",
+          "readOnly": true
+        },
+        "readEndTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后一次取数完成时间。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最晚签发时刻。",
+          "readOnly": true
+        },
+        "expired": {
+          "type": "boolean",
+          "title": "已过期的文件不可签发。",
+          "readOnly": true
+        },
+        "consistency": {
+          "type": "string",
+          "title": "固定为 CURSOR，已提交的行不会被后到数据改写。",
+          "readOnly": true
+        }
+      },
+      "title": "DataExportResult 已确认成品的非敏感元数据，不含 URL、对象键和原始数据。"
+    },
+    "iot.data.v1.DataExportTask": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "任务资源名 dataExportTasks/{data_export_task}。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.data.v1.DataExportTask.State",
+          "title": "任务状态。",
+          "readOnly": true
+        },
+        "progressPercent": {
+          "type": "integer",
+          "format": "int32",
+          "title": "已提交的进度百分比。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "任务开始执行时间。",
+          "readOnly": true
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "任务终止时间。",
+          "readOnly": true
+        },
+        "format": {
+          "$ref": "#/definitions/iot.data.v1.DataExportTask.Format",
+          "title": "结果格式，创建后不变。"
+        },
+        "query": {
+          "$ref": "#/definitions/iot.data.v1.DataExportQuery",
+          "title": "创建请求的范围和选择器，响应不回显设备清单。"
+        },
+        "result": {
+          "$ref": "#/definitions/iot.data.v1.DataExportResult",
+          "title": "仅成功后提供结果元数据。",
+          "readOnly": true
+        },
+        "error": {
+          "$ref": "#/definitions/google.rpc.Status",
+          "title": "失败时提供的脱敏状态。",
+          "readOnly": true
+        },
+        "cancelRequested": {
+          "type": "boolean",
+          "title": "是否已请求取消。",
+          "readOnly": true
+        },
+        "creator": {
+          "type": "string",
+          "title": "创建者标识 user:\u003cID\u003e 或 app:\u003cID\u003e。",
+          "readOnly": true
+        }
+      },
+      "title": "DataExportTask 记录导出任务生命周期，输出不包含设备、对象键和地址。",
+      "required": [
+        "format",
+        "query"
+      ]
+    },
+    "iot.data.v1.DataExportTask.Format": {
+      "type": "string",
+      "enum": [
+        "FORMAT_UNSPECIFIED",
+        "FORMAT_CSV",
+        "FORMAT_XLSX"
+      ],
+      "default": "FORMAT_UNSPECIFIED",
+      "description": "- FORMAT_UNSPECIFIED: 未指定。\n - FORMAT_CSV: UTF-8 编码的 CSV，每个单元格均引用并转义，最多 50 万条数据行。\n - FORMAT_XLSX: 单一工作表、所有内容为内联文本，最多 10 万条数据行。",
+      "title": "Format 规定导出文件编码。"
+    },
+    "iot.data.v1.DataExportTask.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_QUEUED",
+        "STATE_RUNNING",
+        "STATE_SUCCEEDED",
+        "STATE_FAILED",
+        "STATE_CANCELED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_QUEUED: 等待执行。\n - STATE_RUNNING: 执行中。\n - STATE_SUCCEEDED: 成品已经确认。\n - STATE_FAILED: 导出失败。\n - STATE_CANCELED: 已取消，禁止下载。",
+      "title": "State 是长任务状态。"
+    },
+    "iot.data.v1.DataExportTaskService.CancelDataExportTaskBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "客户端生成的幂等 UUIDv4。"
+        }
+      },
+      "title": "CancelDataExportTaskRequest 请求取消任务。"
+    },
+    "iot.data.v1.DataExportTaskService.GenerateDataExportTaskDownloadUrlBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "客户端生成的 UUIDv4；同号不能重复签发。"
+        }
+      },
+      "title": "GenerateDataExportTaskDownloadUrlRequest 签发已确认文件的短期下载凭证。"
+    },
+    "iot.data.v1.EventExport": {
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "type": "string",
+          "title": "事件标识。"
+        },
+        "level": {
+          "type": "string",
+          "title": "级别。"
+        }
+      },
+      "title": "EventExport 事件日志筛选条件，省略时输出所有级别及标识。"
+    },
+    "iot.data.v1.EventPair": {
+      "type": "object",
+      "properties": {
+        "startEventId": {
+          "type": "string",
+          "title": "开始事件标识。"
+        },
+        "stopEventId": {
+          "type": "string",
+          "title": "结束事件标识。"
+        }
+      },
+      "title": "EventPair 选择同一产品中两个不同的事件标识。相同时间结束优先。",
+      "required": [
+        "startEventId",
+        "stopEventId"
+      ]
+    },
+    "iot.data.v1.GenerateDataExportTaskDownloadUrlResponse": {
+      "type": "object",
+      "properties": {
+        "downloadUrl": {
+          "type": "string",
+          "title": "最长 5 分钟有效的下载地址。"
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "签发凭证的精确失效时刻。"
+        }
+      },
+      "title": "GenerateDataExportTaskDownloadUrlResponse 不能写入日志或回放缓存。"
+    },
+    "iot.data.v1.InterpolationExport": {
+      "type": "object",
+      "properties": {
+        "propertyPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "数值路径。"
+        },
+        "step": {
+          "type": "string",
+          "title": "网格步长，整秒。"
+        },
+        "maxGap": {
+          "type": "string",
+          "title": "最大锚点间隔。"
+        },
+        "mode": {
+          "$ref": "#/definitions/iot.data.v1.InterpolationMode",
+          "title": "插值方式。"
+        }
+      },
+      "title": "InterpolationExport 以同一网格导出多台设备的插值与锚点。",
+      "required": [
+        "propertyPaths",
+        "step",
+        "maxGap",
+        "mode"
+      ]
+    },
+    "iot.data.v1.InterpolationMode": {
+      "type": "string",
+      "enum": [
+        "INTERPOLATION_MODE_UNSPECIFIED",
+        "INTERPOLATION_MODE_PREVIOUS",
+        "INTERPOLATION_MODE_NEXT",
+        "INTERPOLATION_MODE_LINEAR"
+      ],
+      "default": "INTERPOLATION_MODE_UNSPECIFIED",
+      "description": "- INTERPOLATION_MODE_UNSPECIFIED: 未指定。\n - INTERPOLATION_MODE_PREVIOUS: 最近左值。\n - INTERPOLATION_MODE_NEXT: 最近右值。\n - INTERPOLATION_MODE_LINEAR: 双侧相邻点间线性插值。",
+      "title": "InterpolationMode 规定缺测时允许使用的锚点。"
+    },
+    "iot.data.v1.ListDataExportTasksResponse": {
+      "type": "object",
+      "properties": {
+        "dataExportTasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.DataExportTask"
+          },
+          "title": "当前页。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，空表示没有后续。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "满足条件的可见任务数。"
+        }
+      },
+      "title": "ListDataExportTasksResponse 可见任务列表。"
+    },
+    "iot.data.v1.RawExport": {
+      "type": "object",
+      "properties": {
+        "propertyIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "属性标识，扩展属性按原精度 JSON 导出。"
+        }
+      },
+      "title": "RawExport 原始属性输出选择器。",
+      "required": [
+        "propertyIds"
+      ]
+    },
+    "iot.data.v1.RollupExport": {
+      "type": "object",
+      "properties": {
+        "propertyPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "数值路径。"
+        },
+        "granularity": {
+          "$ref": "#/definitions/iot.data.v1.RollupGranularity",
+          "title": "UTC 整点或整日。"
+        }
+      },
+      "title": "RollupExport 查询已发布汇总。",
+      "required": [
+        "propertyPaths",
+        "granularity"
+      ]
+    },
+    "iot.data.v1.RollupGranularity": {
+      "type": "string",
+      "enum": [
+        "ROLLUP_GRANULARITY_UNSPECIFIED",
+        "ROLLUP_GRANULARITY_HOUR",
+        "ROLLUP_GRANULARITY_DAY"
+      ],
+      "default": "ROLLUP_GRANULARITY_UNSPECIFIED",
+      "description": "- ROLLUP_GRANULARITY_UNSPECIFIED: 未指定。\n - ROLLUP_GRANULARITY_HOUR: 小时。\n - ROLLUP_GRANULARITY_DAY: 日。",
+      "title": "RollupGranularity 只在 UTC 边界聚合。"
+    },
+    "iot.data.v1.StateExport": {
+      "type": "object",
+      "properties": {
+        "maxGap": {
+          "type": "string",
+          "title": "证据最长有效间隔。"
+        },
+        "property": {
+          "$ref": "#/definitions/iot.data.v1.StateProperty",
+          "title": "离散属性。"
+        },
+        "connectivity": {
+          "type": "boolean",
+          "title": "连接状态。"
+        },
+        "eventPair": {
+          "$ref": "#/definitions/iot.data.v1.EventPair",
+          "title": "配对事件。"
+        }
+      },
+      "title": "StateExport 只输出状态段和切换，参数同 AnalyzeDeviceStates。",
+      "required": [
+        "maxGap"
+      ]
+    },
+    "iot.data.v1.StateProperty": {
+      "type": "object",
+      "properties": {
+        "propertyPath": {
+          "type": "string",
+          "title": "物模型属性路径，支持模块和数值字段。"
+        },
+        "runningValues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "被视为运行的离散值。按原类型给规范十进制整数或 true、false，避免 URL 中长整数丢失精度。省略时只统计原始状态。"
+        }
+      },
+      "title": "StateProperty 选择 bool、enum、int 或 long 类型属性。",
+      "required": [
+        "propertyPath"
+      ]
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

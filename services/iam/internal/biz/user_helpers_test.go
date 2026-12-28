@@ -33,14 +33,6 @@ var (
 	errUserBoom  = errors.New("boom")
 )
 
-// userAdminPerms 是测试调用方（系统管理员）的有效权限，覆盖目录版本 7 的 tenant_admin。
-var userAdminPerms = []string{
-	"iam:*:*", "device:*:*", "pki:deviceCertificate:*",
-	"product:product:*", "product:thingModel:*", "product:topicClass:*", "product:script:*", "product:category:read",
-	"connector:deviceSession:*", "command:command:*", "command:property:*", "command:service:*", "command:message:*", "command:broadcast:*",
-	"data:property:read", "data:eventLog:read", "data:statusLog:read", "data:messageLog:read", "data:connectionLog:read", "data:messageTrace:read",
-}
-
 // userFakeSealer 以「enc:<值>」作为密文，可注入错误。
 type userFakeSealer struct {
 	sealErr, openErr error
@@ -138,7 +130,7 @@ func (e *userEnv) admin() context.Context {
 	return e.as(&principal.Principal{
 		Type: principal.TypeUser, ID: userAdminID.String(), TenantID: tenantA.String(), Roles: []string{"admin"},
 		DataScope: principal.ScopeAll,
-	}, userAdminPerms...)
+	}, e.template(biz.TemplateTenantAdmin).Permissions...)
 }
 
 // deptAdmin 返回只看部门 A（本部门）的管理员调用方。
@@ -146,7 +138,7 @@ func (e *userEnv) deptAdmin() context.Context {
 	return e.as(&principal.Principal{
 		Type: principal.TypeUser, ID: userAdminID.String(), TenantID: tenantA.String(), Roles: []string{"dept"},
 		DataScope: principal.ScopeOrg, OrgIDs: []string{userDeptA.String()},
-	}, userAdminPerms...)
+	}, e.template(biz.TemplateTenantAdmin).Permissions...)
 }
 
 // self 返回 SELF 范围（只看自己创建的数据）的管理员调用方。
@@ -154,7 +146,7 @@ func (e *userEnv) self() context.Context {
 	return e.as(&principal.Principal{
 		Type: principal.TypeUser, ID: userAdminID.String(), TenantID: tenantA.String(), Roles: []string{"self"},
 		DataScope: principal.ScopeSelf,
-	}, userAdminPerms...)
+	}, e.template(biz.TemplateTenantAdmin).Permissions...)
 }
 
 // subtree 返回「部门 A 及下级」范围的管理员调用方（可见性判定需要展开子树）。
@@ -162,7 +154,7 @@ func (e *userEnv) subtree() context.Context {
 	return e.as(&principal.Principal{
 		Type: principal.TypeUser, ID: userAdminID.String(), TenantID: tenantA.String(), Roles: []string{"subtree"},
 		DataScope: principal.ScopeOrgAndBelow, OrgIDs: []string{userDeptA.String()},
-	}, userAdminPerms...)
+	}, e.template(biz.TemplateTenantAdmin).Permissions...)
 }
 
 // expectExpandFails 登记「部门 A 及下级」展开失败。
@@ -207,6 +199,13 @@ func (e *userEnv) template(code string) *biz.Role {
 func (e *userEnv) expectLocked(u *biz.User, roles ...*biz.Role) {
 	e.users.EXPECT().GetUser(gomock.Any(), tenantA, u.ID, biz.LockUpdate).Return(u, nil)
 	e.roles.EXPECT().SubjectRoles(gomock.Any(), tenantA, biz.SubjectUser, u.ID).Return(roles, nil)
+}
+
+// expectGrantBroadcast 登记无会话用户撤权时的权限版本推进。
+func (e *userEnv) expectGrantBroadcast() {
+	e.t.Helper()
+	e.vrepo.EXPECT().BumpPermVersion(gomock.Any(), tenantA).
+		Return(&biz.TenantSetting{TenantID: tenantA, PermVersion: 2, OrgTreeVersion: 1}, nil)
 }
 
 // expectLockTenant 登记租户级锁。

@@ -74,6 +74,16 @@ func peerAddr(remoteAddr string) netip.Addr {
 	return a
 }
 
+// IsHTTPS 在删除转发头前判定客户端入口是否为 HTTPS。只接受可信直连代理覆盖的单个
+// X-Forwarded-Proto，避免把代理到服务的 TLS 或不可信客户端自报的协议当作外部 HTTPS。
+func IsHTTPS(r *http.Request, trusted TrustedProxies) bool {
+	if len(trusted) > 0 && trusted.contains(peerAddr(r.RemoteAddr)) {
+		values := r.Header.Values("X-Forwarded-Proto")
+		return len(values) == 1 && strings.EqualFold(values[0], "https")
+	}
+	return r.TLS != nil
+}
+
 // ResolveClientIP 按 SEC-67 还原客户端 IP（apigw 设计第 8.3 节）：对端不在可信代理内时取对端；否则把全部 X-Forwarded-For
 // 头按出现顺序拼接后自右向左扫描：跳过可信代理地址，取第一个不可信地址；遇到无法解析的条目即停止并取最近一个已跳过的
 // 可信地址；全部可信时取最左一项；最多检查 maxForwardedEntries 项。对端无法解析时返回零值。
@@ -121,7 +131,16 @@ func sanitizeUserAgent(ua string) string {
 	return b.String()
 }
 
-type clientAddrKey struct{}
+type (
+	clientAddrKey  struct{}
+	clientHTTPSKey struct{}
+)
+
+// ClientHTTPSFrom 返回 ClientIP 中间件按可信代理配置核实的入口协议，缺少核实结果时返回 false。
+func ClientHTTPSFrom(ctx context.Context) bool {
+	secure, _ := ctx.Value(clientHTTPSKey{}).(bool)
+	return secure
+}
 
 // ClientAddrFrom 返回 ClientIP 中间件还原的客户端 IP（限流等使用）；没有经过该中间件或对端无法解析时返回零值。
 func ClientAddrFrom(ctx context.Context) netip.Addr {
@@ -136,6 +155,7 @@ func ClientIP(trusted TrustedProxies) Middleware {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ip := ResolveClientIP(r.RemoteAddr, r.Header.Values("X-Forwarded-For"), trusted)
 			ctx := context.WithValue(r.Context(), clientAddrKey{}, ip)
+			ctx = context.WithValue(ctx, clientHTTPSKey{}, IsHTTPS(r, trusted))
 			ci := grpcx.ClientInfo{UserAgent: sanitizeUserAgent(r.UserAgent()), Trusted: true}
 			if ip.IsValid() {
 				ci.IP = ip.String()

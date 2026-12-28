@@ -180,16 +180,18 @@ func (s *Store) Update(ctx context.Context, ts []*biz.Timer) error {
 	return nil
 }
 
-// CountPending 只计到配额上限加一，使用待投递部分索引。
+// CountPending 同一快照合计待投递一次性行与已占用周期名额。一次性行只计至上限加一。
 func (s *Store) CountPending(ctx context.Context, tenant uuid.UUID, owner string, limit int64) (int64, error) {
 	tx, err := s.tenantTx(ctx, tenant)
 	if err != nil {
 		return 0, err
 	}
 	var n int64
-	err = tx.Raw(`SELECT count(*) FROM (
+	err = tx.Raw(`SELECT count(*) + COALESCE((
+  SELECT held FROM cron_capacity WHERE tenant_id = ? AND owner = ?
+ ), 0) FROM (
   SELECT 1 FROM timer WHERE tenant_id = ? AND owner = ? AND state = 'pending' LIMIT ?
- ) AS p`, tenant, owner, limit).Scan(&n).Error
+ ) AS p`, tenant, owner, tenant, owner, limit).Scan(&n).Error
 	return n, db.MapError(err)
 }
 
@@ -221,4 +223,34 @@ func (s *Store) DeleteEnded(ctx context.Context, tenant uuid.UUID, ids []uuid.UU
  )
  DELETE FROM timer t USING locked WHERE t.id = locked.id AND t.tenant_id = ?`, tenant, db.Array(ids), before, tenant)
 	return result.RowsAffected, db.MapError(result.Error)
+}
+
+// ReadTimer 按完整身份在同一主库快照核对版本、发布路径与原载荷，原文不离开此方法。
+func (s *Store) ReadTimer(ctx context.Context, key biz.TimerKey) (*biz.TimerProof, error) {
+	tx, err := s.tenantTx(ctx, key.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	var row struct {
+		Version                      int64
+		State                        biz.State
+		FireID                       uuid.UUID
+		FireAt, ScheduledAt, EndedAt *time.Time
+		Payload                      []byte
+		UpdatedBy                    string
+	}
+	r := tx.Raw(`SELECT version, state, fire_id, fire_at, scheduled_at, ended_at, payload, updated_by
+		FROM timer WHERE tenant_id = ? AND owner = ? AND kind = ? AND timer_key = ?`,
+		key.TenantID, key.Owner, key.Kind, key.Name).Scan(&row)
+	if r.Error != nil || r.RowsAffected == 0 {
+		return nil, db.MapError(r.Error)
+	}
+	p := &biz.TimerProof{
+		TimerKey: key, Version: row.Version, State: row.State, FireID: row.FireID, FireAt: row.FireAt,
+		ScheduledAt: row.ScheduledAt, EndedAt: row.EndedAt,
+	}
+	if err := p.Prove(row.UpdatedBy, row.Payload); err != nil {
+		return nil, err
+	}
+	return p, nil
 }

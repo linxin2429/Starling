@@ -42,9 +42,11 @@ type (
 
 type server struct {
 	scriptv1.UnimplementedInternalServiceServer
-	run    batchHandler
-	draft  draftHandler
-	health *health.Server
+	run       batchHandler
+	draft     draftHandler
+	health    *health.Server
+	rule      func(*scriptv1.BatchTransformRuleRequest) (*scriptv1.BatchTransformRuleResponse, error)
+	draftRule func(*scriptv1.RunDraftRuleScriptRequest) (*scriptv1.RunDraftRuleScriptResponse, error)
 }
 
 func (s *server) DecodeRaw(ctx context.Context, req *scriptv1.DecodeRawRequest) (*scriptv1.DecodeRawResponse, error) {

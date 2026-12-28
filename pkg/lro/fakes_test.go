@@ -178,27 +178,27 @@ func (r memRepo) listStuck(_ context.Context, _ *gorm.DB, before time.Time, limi
 
 func (r memRepo) deleteExpired(_ context.Context, _ *gorm.DB, tenantID uuid.UUID, ids []uuid.UUID,
 	before time.Time,
-) (int64, error) {
+) ([]ExpiredTask, error) {
 	r.db.mu.Lock()
 	defer r.db.mu.Unlock()
 	if r.db.deleteErr != nil {
-		return 0, r.db.deleteErr
+		return nil, r.db.deleteErr
 	}
-	var n int64
+	var tasks []ExpiredTask
 	for _, id := range ids {
 		t, ok := r.db.tasks[id]
 		if ok && t.TenantID == tenantID && t.State.Terminal() && t.EndTime.Before(before) {
 			delete(r.db.tasks, id)
-			n++
+			tasks = append(tasks, ExpiredTask{ID: t.ID, Kind: t.Kind})
 		}
 	}
-	return n, nil
+	return tasks, nil
 }
 
 // memEvents 实现 eventWriter，写入 memDB（随事务回滚）。
 type memEvents struct{ db *memDB }
 
-func (w memEvents) Add(_ context.Context, _ *gorm.DB, ev mq.Event) error {
+func (w memEvents) AddAt(_ context.Context, _ *gorm.DB, ev mq.Event, _ time.Time) error {
 	w.db.mu.Lock()
 	defer w.db.mu.Unlock()
 	if w.db.addErr != nil {

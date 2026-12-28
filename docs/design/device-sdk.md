@@ -437,6 +437,8 @@ sequenceDiagram
 
 场景是一份 YAML（第 11.3 节），定义设备分组、阶段与动作。解析时拒绝未知字段，校验失败列出全部问题。
 
+P3 的 `json2` 场景采用固定周期和错相计划，固定发送温度与序号两列。采样时刻、有效性检查和逐行核对见 [P3 双属性采样与对账](../ops/p3-simulator.md)。本节以下的按权重轮转与半列采样用于原有场景。
+
 ```mermaid
 flowchart LR
   A["读取场景与凭据"] --> B["按分片选取设备"]
@@ -581,6 +583,8 @@ sequenceDiagram
 - 异步指令按 `downlink.ttl` 设置有效期，默认 10 分钟，使未完成的指令在核对的等待时间内到达终态。
 
 ### 6.11 上行核对
+
+`verify uplink` 读取运行清单。含 `sampling` 的分片以发送计划为依据，分别核对普通表和合格镜像的两列，明细见 [P3 模拟器核对](../ops/p3-simulator.md)。原有场景按以下分钟窗口核对。
 
 ```mermaid
 sequenceDiagram
@@ -912,7 +916,8 @@ erDiagram
 | `complete` | bool | 全部设备已建立 |
 | `products[].tenant`、`tenant_id` | string | 账号别名与租户 ID |
 | `products[].product`、`product_id`、`product_key` | string | 产品别名与平台分配的标识 |
-| `products[].profile` | string | 压测产品类型：`json4`、`json8`、`json16`、`json32`、`raw4` |
+| `products[].profile` | string | 产品类型包括 `json2`、`json4`、`json8`、`json16`、`json32`、`raw4` |
+| `products[].late_threshold_ms` | int64 | `json2` 产品的迟到阈值，发布时固定为 60000 毫秒 |
 | `products[].script_version` | int64 | 透传产品发布的脚本版本，其他产品为 0 |
 | `products[].offline_debounce_ms` | int64 | 离线防抖，供 `verify presence`、`verify offline` 使用 |
 
@@ -1250,6 +1255,8 @@ phases:
 | `groups[].name`、`profile`、`count` | 必填 | 最多 16 个分组；`count` 为设备数 |
 | `groups[].mqtt` | `"5"` | `"5"`、`"3.1.1"` |
 | `groups[].tenant` | 全部租户均分 | `tenants` 中的别名 |
+| `groups[].tenant_counts` | 省略 | 仅 `json2`，将设备数按别名分配，与 `tenant` 互斥 |
+| `groups[].temperature` | 20.0 | 仅 `json2`，分组固定温度（℃） |
 | `groups[].product` | 同 `profile` | 产品别名；同一租户内一个别名只对应一种 `profile` |
 | `groups[].auth` | `secret` | `secret`、`x509` |
 | `groups[].on_connection_lost.stay_offline_ratio` | 0 | 0～1，非主动断开后不再重连的设备比例 |
@@ -1257,6 +1264,7 @@ phases:
 | `groups[].mix` | 同 `load.mix` | 该组自己的消息类别配比，格式与 `load.mix` 相同 |
 | `groups[].column_sets` | 省略 | DA-10 列集合验证。仅限 `json8` 纯属性分组，取 2～5。每台设备从 8 列开始，每次减少 1 列，达到指定集合数后循环。省略时仍按第 6.6 节的 80% 全列、20% 半列生成 |
 | `load.rate` | 0 | 全部设备合计的每秒上行数，按 `weight` 分到每台设备 |
+| `load.sample_interval` | 10s | 仅 `json2`，每设备的基准采样周期，若 `rate` 非零则校验速率一致 |
 | `load.mix` | `rate` 大于 0 时必填 | `property`、`event`、`batch`、`reply` 的百分比，合计 100 |
 | `load.batch.time_groups`、`event_points` | 3、2 | 每条批量上报的属性时间组数与事件数 |
 | `load.offline` | `buffer` | `buffer`、`skip` |
@@ -1293,6 +1301,7 @@ phases:
 | 文件 | 设备与负载 | 关键取值 |
 |---|---|---|
 | `p2-baseline.yaml` | 10 万台，1 万条/秒，下行 100 条/秒 | 上例 |
+| `p3-m1-10k.yaml`、`p3-m1.yaml` | 10 租户，分别为 1 万、10 万台设备，每设备每 10 秒两列 | [M1 驱动模板](../ops/p3-simulator.md)，按计划归属阶段，分别核对普通表和合格镜像 |
 | `p2-connector-kill.yaml` | 同基线 | `expect_server_disconnect: true`；各组 `stay_offline_ratio: 0.2`；计量阶段 15 分钟 |
 | `p2-debounce-kill.yaml` | 1 万台 JSON，1000 条/秒，无下行 | 三种 `mode` 的 `disconnect` 各一组设备，`hold` 为 `{min: 1s, max: 20s}`，跨过默认防抖 5 秒；另有一组 `never`。`mute` 在预热结束前 25 秒开始，平台在稳态第 15～70 秒断开这些设备，跨过第 63 秒的故障注入；其余三组在稳态第 60 秒断开 |
 | `p2-redelivery.yaml` | 5000 台 JSON 与 500 台透传，550 条/秒，下行 10 条/秒 | JSON 分组 `resend`，`ratio: 0.2`；`reset` 断开 5% 的设备，`hold: 20s`，产生状态事件、定时器与上线补发；计量阶段 10 分钟 |

@@ -7,44 +7,44 @@ groups:
       # query-availability 目标 99.9%，北向 gRPC 请求未返回服务端错误的比例。
       - record: service:data_query_availability:ratio_rate5m
         expr: |
-          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[5m])) or vector(0)))
-            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+"}[5m])) > 0)
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_service!="iot.data.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[5m])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_service!="iot.data.v1.InternalService"}[5m])) > 0)
         labels:
           service: data
       - record: service:data_query_availability:ratio_rate30m
         expr: |
-          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[30m])) or vector(0)))
-            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+"}[30m])) > 0)
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_service!="iot.data.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[30m])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_service!="iot.data.v1.InternalService"}[30m])) > 0)
         labels:
           service: data
       - record: service:data_query_availability:ratio_rate1h
         expr: |
-          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1h])) or vector(0)))
-            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+"}[1h])) > 0)
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_service!="iot.data.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_service!="iot.data.v1.InternalService"}[1h])) > 0)
         labels:
           service: data
       - record: service:data_query_availability:ratio_rate2h
         expr: |
-          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[2h])) or vector(0)))
-            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+"}[2h])) > 0)
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_service!="iot.data.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[2h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_service!="iot.data.v1.InternalService"}[2h])) > 0)
         labels:
           service: data
       - record: service:data_query_availability:ratio_rate6h
         expr: |
-          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[6h])) or vector(0)))
-            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+"}[6h])) > 0)
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_service!="iot.data.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[6h])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_service!="iot.data.v1.InternalService"}[6h])) > 0)
         labels:
           service: data
       - record: service:data_query_availability:ratio_rate1d
         expr: |
-          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1d])) or vector(0)))
-            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+"}[1d])) > 0)
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_service!="iot.data.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[1d])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_service!="iot.data.v1.InternalService"}[1d])) > 0)
         labels:
           service: data
       - record: service:data_query_availability:ratio_rate3d
         expr: |
-          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[3d])) or vector(0)))
-            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+"}[3d])) > 0)
+          ((sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_service!="iot.data.v1.InternalService", grpc_code=~"Unknown|Internal|Unavailable|DataLoss|DeadlineExceeded"}[3d])) or vector(0)))
+            / (sum(rate(grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+", grpc_service!="iot.data.v1.InternalService"}[3d])) > 0)
         labels:
           service: data
       # latest-latency 目标 99%，最新值查询在 100 ms 内完成的比例。
@@ -592,3 +592,172 @@ groups:
           summary: "时序结构核对长期未完成或监控缺失"
           description: "距上次全量结构核对已过 {{ $value | humanizeDuration }}，超过 3 小时。"
           runbook_url: "docs/ops/runbooks/data/iot-data-schema-check-stale.md"
+  - name: iot-data-p3
+    interval: 15s
+    rules:
+      - alert: IotDataRuleExecGap
+        expr: |
+          sum by (result) (increase(iot_data_rule_exec_records_total{result=~"expired|gap"}[5m])) > 0
+        labels:
+          severity: critical
+          service: data
+        annotations:
+          summary: "执行记录过期或出现不可恢复缺口"
+          description: "过去 5 分钟 {{ $labels.result }} 新增 {{ $value | humanize }} 条，保护原执行证据。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-rule-exec-gap.md"
+
+      - alert: IotDataCheckpointStalled
+        expr: |
+          max(iot_data_ingest_checkpoint_age_seconds) > 15
+        for: 1m
+        labels:
+          severity: warning
+          service: data
+        annotations:
+          summary: "可用时序检查点推进缓慢"
+          description: "最近可用切点滞后 {{ $value | humanizeDuration }}，连续 1 分钟超过 15 秒。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-checkpoint-stalled.md"
+
+      - alert: IotDataCheckpointStalled
+        expr: |
+          max(iot_data_ingest_checkpoint_age_seconds) > 300
+          or sum by (cause) (increase(iot_data_coverage_gaps_total{source="ingest",cause=~"epoch|missing"}[5m])) > 0
+        labels:
+          severity: critical
+          service: data
+        annotations:
+          summary: "时序检查点不可证明或超过 5 分钟"
+          description: "年龄秒数或 {{ $labels.cause }} 缺位增量为 {{ $value | humanize }}。立即冻结依赖该前缀的计算。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-checkpoint-stalled.md"
+
+      - alert: IotDataStatusPrefixAtRisk
+        expr: |
+          max(iot_data_status_prefix_at_risk) > 0
+        labels:
+          severity: warning
+          service: data
+        annotations:
+          summary: "状态基线临近保留边界"
+          description: "有 {{ $value | humanize }} 个状态序列距离失去完整前缀不足一小时，且下一基线尚未就绪。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-status-prefix-at-risk.md"
+
+      - alert: IotDataMirrorCoverageLost
+        expr: |
+          sum by (cause) (increase(iot_data_coverage_gaps_total{source="mirror"}[5m])) > 0
+        labels:
+          severity: critical
+          service: data
+        annotations:
+          summary: "镜像出现新的时序覆盖缺口"
+          description: "近 5 分钟镜像因 {{ $labels.cause }} 新增 {{ $value | humanize }} 个缺口。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-mirror-coverage-lost.md"
+
+      - alert: IotDataArchiveMismatch
+        expr: |
+          sum(increase(iot_data_archive_checks_total{result="conflict"}[5m])) > 0
+        labels:
+          severity: critical
+          service: data
+        annotations:
+          summary: "权威执行记录与原始摘要冲突"
+          description: "近 5 分钟有 {{ $value | humanize }} 项核销返回 CONFLICT，禁止自动补发。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-archive-mismatch.md"
+
+      - alert: IotDataRollupLate
+        expr: |
+          max by (granularity) (
+            (iot_data_rollup_overdue > 0) and (time() - iot_data_rollup_scan_timestamp_seconds < 300)
+          )
+        for: 10m
+        labels:
+          severity: warning
+          service: data
+          condition: overdue
+        annotations:
+          summary: "近期汇总窗口持续逾期"
+          description: "{{ $labels.granularity }} 有 {{ $value | humanize }} 个窗口逾期，连续 10 分钟非零。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-rollup-late.md"
+
+      - alert: IotDataRollupLate
+        expr: |
+          (
+            label_replace(vector(1), "granularity", "hour", "", "")
+            or label_replace(vector(1), "granularity", "day", "", "")
+          )
+          and on () count(up{service="data-api"} offset 1m)
+          unless on (granularity) (
+            time() - max by (granularity) (iot_data_rollup_scan_timestamp_seconds) < 60
+          )
+        for: 4m
+        labels:
+          severity: warning
+          service: data
+          condition: missing
+        annotations:
+          summary: "汇总巡检未提供近期统计"
+          description: "{{ $labels.granularity }} 未完成近期扫描，连续 5 分钟缺样标志为 {{ $value }}。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-rollup-late.md"
+
+      - alert: IotDataBatchIntegrityFailure
+        expr: |
+          sum by (kind) (increase(iot_data_rollup_integrity_errors_total[5m])) > 0
+        labels:
+          severity: critical
+          service: data
+        annotations:
+          summary: "汇总批次未通过完整性检查"
+          description: "过去 5 分钟 {{ $labels.kind }} 异常新增 {{ $value | humanize }} 次。暂停异常代次发布。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-batch-integrity-failure.md"
+
+      - alert: IotDataExportFailureHigh
+        expr: |
+          (
+            sum(increase(iot_data_export_duration_seconds_count{result="failed_dependency"}[15m]))
+            / (sum(increase(iot_data_export_duration_seconds_count{result=~"succeeded|failed_dependency|failed_business"}[15m])) >= 10)
+          ) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          service: data
+        annotations:
+          summary: "分析导出的依赖故障率持续偏高"
+          description: "15 分钟内至少 10 个非取消终态，依赖失败率 {{ $value | humanizePercentage }}，连续 5 分钟超过 10%。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-export-failure-high.md"
+
+      - alert: IotDataGrantCheckUnavailable
+        expr: |
+          sum(increase(iot_data_grants_total{result="unavailable"}[1m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: data
+        annotations:
+          summary: "分析数据的主库授权复核持续失败"
+          description: "近 1 分钟有 {{ $value | humanize }} 次依赖错误，已连续 5 分钟非零。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-grant-check-unavailable.md"
+
+      - alert: IotDataOrphanFound
+        expr: |
+          sum by (kind) (increase(iot_data_orphan_findings_total[1h])) > 0
+        labels:
+          severity: warning
+          service: data
+          condition: orphan
+        annotations:
+          summary: "分析巡检发现孤儿引用"
+          description: "过去一小时 {{ $labels.kind }} 类新增孤儿 {{ $value | humanize }} 个。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-orphan-found.md"
+
+      - alert: IotDataOrphanFound
+        expr: |
+          time() - max(iot_data_last_inspection_timestamp_seconds) > 26 * 3600
+           or (max(up{service="data-api"} == 1) unless max(iot_data_last_inspection_timestamp_seconds))
+        for: 10m
+        labels:
+          severity: warning
+          service: data
+          condition: stale
+        annotations:
+          summary: "分析巡检超过每日完成时限"
+          description: "连续 10 分钟无法核实最近 26 小时内的完整巡检，检查启动追赶与双侧核对进度。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-orphan-found.md"

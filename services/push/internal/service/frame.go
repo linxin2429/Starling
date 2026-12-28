@@ -106,6 +106,12 @@ func subscription(s *pushv1.Subscription) (biz.Subscription, error) {
 			out.Types |= biz.Command
 		case pushv1.UpdateType_UPDATE_TYPE_TASK:
 			out.Types |= biz.Task
+		case pushv1.UpdateType_UPDATE_TYPE_ALARM:
+			out.Types |= biz.Alarm
+		case pushv1.UpdateType_UPDATE_TYPE_PLATFORM_ALARM:
+			out.Types |= biz.PlatformAlarm
+		case pushv1.UpdateType_UPDATE_TYPE_INBOX:
+			out.Types |= biz.Inbox
 		case pushv1.UpdateType_UPDATE_TYPE_UNSPECIFIED:
 		}
 	}
@@ -130,6 +136,9 @@ func typesFor(kinds biz.Kind) []pushv1.UpdateType {
 		{biz.Status, pushv1.UpdateType_UPDATE_TYPE_STATUS},
 		{biz.Command, pushv1.UpdateType_UPDATE_TYPE_COMMAND},
 		{biz.Task, pushv1.UpdateType_UPDATE_TYPE_TASK},
+		{biz.Alarm, pushv1.UpdateType_UPDATE_TYPE_ALARM},
+		{biz.PlatformAlarm, pushv1.UpdateType_UPDATE_TYPE_PLATFORM_ALARM},
+		{biz.Inbox, pushv1.UpdateType_UPDATE_TYPE_INBOX},
 	} {
 		if kinds&pair.k != 0 {
 			out = append(out, pair.typ)

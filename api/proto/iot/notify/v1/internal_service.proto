@@ -1,0 +1,196 @@
+syntax = "proto3";
+
+package iot.notify.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/protobuf/duration.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/event/v1/notification.proto";
+import "iot/notify/v1/dispatch.proto";
+import "iot/notify/v1/events.proto";
+import "iot/notify/v1/types.proto";
+
+// InternalService 只供固定服务身份请求。读写验证来源和租户，派发仅允许 notify-egress。
+// 所有内部方法禁止在 apigw 注册，使用认证的 gRPC 内部通道。
+service InternalService {
+  // GetRoute 供 rule、alarm 检查固定路由及其依赖。无地址、密钥或收件人。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0131::method-signature=disabled
+  //     api-linter: core::0131::response-message-name=disabled
+  //     aip.dev/not-precedent: 内部使用契约不对外提供 REST 资源。 --)
+  rpc GetRoute(GetRouteRequest) returns (GetRouteResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "notify:routeSnapshot:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+  // GetNotificationResult 仅对原来源返回完整结果和查证上界。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0131::method-signature=disabled
+  //     api-linter: core::0131::response-message-name=disabled
+  //     aip.dev/not-precedent: 内部反查与领域事件共用同一份快照，无 HTTP 路由。 --)
+  rpc GetNotificationResult(GetNotificationResultRequest) returns (DeliveryChanged) {
+    option (iot.common.v1.auth) = {
+      permission: "notify:notificationResult:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+  // RetryNotification 由原来源发起补偿，只处理确定未受理的单成员可重试目标。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 受审计的内部补偿返回结果事件同形快照，无 HTTP 路由。 --)
+  rpc RetryNotification(RetryNotificationRequest) returns (DeliveryChanged) {
+    option (iot.common.v1.auth) = {
+      permission: "notify:notification:retry"
+      internal: true
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+  // GetDispatchOffer 只取下一项无密提示，提示本身不具备外发权限。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0131::method-signature=disabled
+  //     api-linter: core::0131::response-message-name=disabled
+  //     aip.dev/not-precedent: 出口工作进程拉取内部任务，不提供 HTTP 入口。 --)
+  rpc GetDispatchOffer(GetDispatchOfferRequest) returns (GetDispatchOfferResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "notify:dispatchOffer:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+  // ArmDispatch 以持有证明绑定一份短期许可。SEC-120 内部派发例外，保留尝试证据、指标与拒绝告警。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部出口身份签领，无 HTTP 映射。 --)
+  rpc ArmDispatch(ArmDispatchRequest) returns (ArmDispatchResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "notify:dispatch:arm"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+  // GetDispatchMaterial 验明持有证明后提供仅本次操作所需的材料。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0131::method-signature=disabled
+  //     api-linter: core::0131::response-message-name=disabled
+  //     aip.dev/not-precedent: 敏感材料仅在内部受控链路传输。 --)
+  rpc GetDispatchMaterial(GetDispatchMaterialRequest) returns (GetDispatchMaterialResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "notify:dispatchMaterial:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+  // ReportDispatch 复核同一次尝试的结论。SEC-120 内部报告例外，保留结果、证据及拒绝告警。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 封闭工作面无 HTTP 映射。 --)
+  rpc ReportDispatch(ReportDispatchRequest) returns (ReportDispatchResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "notify:dispatch:report"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+}
+
+// GetRouteRequest 查询路由确切修订，禁止使用默认值表示最新版。
+// (-- api-linter: core::0131::request-name-required=disabled
+//     api-linter: core::0131::request-required-fields=disabled
+//     api-linter: core::0131::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 内部查询按租户、ID 和修订复合定位，不能用一个资源名代替。 --)
+message GetRouteRequest {
+  // 业务租户。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 路由 ID。
+  string route_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 已发布修订。
+  int64 route_revision = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+}
+
+// GetRouteResponse 只返回可供来源检查的使用约束。
+message GetRouteResponse {
+  // 路由及依赖均有效。
+  bool enabled = 1;
+  // 允许来源。
+  repeated iot.event.v1.NotificationSource sources = 2;
+  // 业务分类。
+  Category category = 3;
+  // 模板允许的变量声明。
+  repeated Variable variables = 4;
+  // 能接受的最长发送期限。
+  google.protobuf.Duration max_age = 5;
+  // 所有分支都能核验送达。
+  bool delivery_capable = 6;
+  // 批准时的内容摘要，32 字节。
+  bytes digest = 7;
+  // 被查询的确切路由。
+  string route_id = 8;
+  // 被查询的确切修订。
+  int64 route_revision = 9;
+}
+
+// GetNotificationResultRequest 反查原动作，主体不匹配与记录缺失均返回未找到。
+// (-- api-linter: core::0131::request-name-required=disabled
+//     api-linter: core::0131::request-required-fields=disabled
+//     api-linter: core::0131::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 反查必须绑定原始动作与通知，缺少任何键都不授权。 --)
+message GetNotificationResultRequest {
+  // 业务租户。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 通知 ID。
+  string notification_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原动作 ID。
+  string action_id = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+}
+
+// RetryNotificationRequest 必须携带当前修订并在重试时保持原请求 ID。
+message RetryNotificationRequest {
+  // 业务租户。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 通知 ID。
+  string notification_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原动作 ID。
+  string action_id = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 调用方最后读取的聚合修订。
+  int64 expected_revision = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 由来源生成的幂等请求 ID，实际补偿时强制非空。
+  string request_id = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true
+  ];
+}

@@ -49,3 +49,12 @@ WebSocket 在 HTTP 101 之后认证，SSE 访问日志在流结束时才输出�
 | [`IotPushRevocationMissed`](iot-push-revocation-missed.md) | warning | push 可能漏掉吊销或租户停用 |
 
 [服务设计](../../../design/push.md) · [SLO](../../../../deploy/observability/slo/push.yaml) · [规则](../../../../deploy/observability/prometheus/rules/push.rules.yaml)
+
+## P3 交接与告警
+
+发布、隔离、审批和恢复顺序见 [P3 升级与恢复](../../p3-upgrade.md)。规则源文件见 [push.rules.yaml](../../../../deploy/observability/prometheus/rules/push.rules.yaml)。
+
+| 告警 | 级别 | 路由 | 现象 |
+|---|---|---|---|
+| [IotPushUpdateDelayed](iot-push-update-delayed.md) | warning | 平台值班 | 业务实时提示写出延迟偏高 |
+| [IotPushUpdateDropped](iot-push-update-dropped.md) | warning | 平台值班 | 实时业务提示被丢弃 |

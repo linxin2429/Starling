@@ -1,0 +1,209 @@
+# P3 固定序列测试，按服务、等级、路由及实际告警条数断言。
+rule_files:
+  - ../alarm.rules.yaml
+evaluation_interval: 15s
+fuzzy_compare: true
+
+tests:
+  - name: 边界可用，超时、缺分区和隔离即告警，原记录处理后恢复
+    interval: 15s
+    input_series:
+      - series: 'iot_mq_outbox_lag_seconds{svc="alarm"}'
+        values: '60x4 61x9 60x60'
+      - series: 'iot_alarm_future_partitions'
+        values: '2x4 1x9 2x60'
+      - series: 'iot_mq_outbox_dead_records{svc="alarm"}'
+        values: '0x4 1x9 0x60'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotAlarmDeadLetter|IotAlarmOutboxStalled|IotAlarmPartitionMissing"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotAlarmDeadLetter|IotAlarmOutboxStalled|IotAlarmPartitionMissing"})'
+        eval_time: 1m15s
+        exp_samples:
+          - labels: '{alertname="IotAlarmOutboxStalled",service="alarm",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotAlarmPartitionMissing",service="alarm",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotAlarmDeadLetter",service="alarm",severity="critical"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotAlarmDeadLetter|IotAlarmOutboxStalled|IotAlarmPartitionMissing"})'
+        eval_time: 4m
+        exp_samples: []
+
+  - name: 无抓取样本不推断故障或接管结果
+    interval: 15s
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotAlarmDeadLetter|IotAlarmDeliveryUnconfirmed|IotAlarmDispatchStalled|IotAlarmTimerReview|IotAlarmIntegrityViolation|IotAlarmInternalCallsBurst|IotAlarmInternalCallsDenied|IotAlarmNoOnCall|IotAlarmOutboxStalled|IotAlarmPartitionMissing|IotAlarmReleaseStalled|IotAlarmSignalGap"})'
+        eval_time: 1m
+        exp_samples: []
+
+  - name: 按最老年龄区分缺号、准备、计时、封桶和应核实回执
+    interval: 15s
+    input_series:
+      - series: 'iot_alarm_pending_age_seconds{kind="gap"}'
+        values: '60x4 61x21 60x60'
+      - series: 'iot_alarm_pending_age_seconds{kind="release"}'
+        values: '60x4 61x21 60x60'
+      - series: 'iot_alarm_pending_age_seconds{kind="timer"}'
+        values: '10x4 11x21 10x60'
+      - series: 'iot_alarm_pending_age_seconds{kind="bucket"}'
+        values: '10x4 11x21 10x60'
+      - series: 'iot_alarm_pending_age_seconds{kind="receipt"}'
+        values: '900x4 901x21 900x60'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotAlarmDeliveryUnconfirmed|IotAlarmDispatchStalled|IotAlarmReleaseStalled|IotAlarmSignalGap"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotAlarmDeliveryUnconfirmed|IotAlarmDispatchStalled|IotAlarmReleaseStalled|IotAlarmSignalGap"})'
+        eval_time: 2m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotAlarmDeliveryUnconfirmed|IotAlarmDispatchStalled|IotAlarmReleaseStalled|IotAlarmSignalGap"})'
+        eval_time: 2m15s
+        exp_samples:
+          - labels: '{alertname="IotAlarmSignalGap",service="alarm",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotAlarmReleaseStalled",service="alarm",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotAlarmDispatchStalled",service="alarm",severity="critical"}'
+            value: 2
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotAlarmDeliveryUnconfirmed|IotAlarmDispatchStalled|IotAlarmReleaseStalled|IotAlarmSignalGap"})'
+        eval_time: 6m15s
+        exp_samples:
+          - labels: '{alertname="IotAlarmSignalGap",service="alarm",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotAlarmReleaseStalled",service="alarm",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotAlarmDispatchStalled",service="alarm",severity="critical"}'
+            value: 2
+          - labels: '{alertname="IotAlarmDeliveryUnconfirmed",service="alarm",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotAlarmDeliveryUnconfirmed|IotAlarmDispatchStalled|IotAlarmReleaseStalled|IotAlarmSignalGap"})'
+        eval_time: 7m
+        exp_samples: []
+
+  - name: 拒绝调用送安全值班，缺岗、完整性失败及死信自首次增量触发
+    interval: 15s
+    input_series:
+      - series: 'iot_alarm_notification_total{state="suppressed",reason="no_on_call"}'
+        values: '0x4 1x40'
+      - series: 'iot_alarm_integrity_errors_total{kind="digest"}'
+        values: '0x4 1x40'
+      - series: 'iot_alarm_internal_calls_total{caller="unknown",method="unknown",result="denied"}'
+        values: '0x4 1x40'
+      - series: 'iot_mq_dlq_messages_total{consumer="alarm-timer",reason="permanent",svc="alarm"}'
+        values: '0x4 1x40'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotAlarmDeadLetter|IotAlarmIntegrityViolation|IotAlarmInternalCallsDenied|IotAlarmNoOnCall"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotAlarmDeadLetter|IotAlarmIntegrityViolation|IotAlarmInternalCallsDenied|IotAlarmNoOnCall"})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{alertname="IotAlarmNoOnCall",service="alarm",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotAlarmIntegrityViolation",service="alarm",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotAlarmInternalCallsDenied",service="alarm",severity="warning",team="security"}'
+            value: 1
+          - labels: '{alertname="IotAlarmDeadLetter",service="alarm",severity="critical"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotAlarmDeadLetter|IotAlarmIntegrityViolation|IotAlarmInternalCallsDenied|IotAlarmNoOnCall"})'
+        eval_time: 7m
+        exp_samples: []
+
+  - name: 按方法合并活动副本而不混入其他方法的吞吐量
+    interval: 15s
+    input_series:
+      - series: 'iot_alarm_internal_calls_total{instance="a",method="applysignal"}'
+        values: '0+2250x48 108000x30'
+      - series: 'iot_alarm_internal_calls_total{instance="b",method="applysignal"}'
+        values: '0+2265x48 108720x30'
+      - series: 'iot_alarm_internal_calls_total{instance="a",method="other"}'
+        values: '0+4400x65'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotAlarmInternalCallsBurst"})'
+        eval_time: 5m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotAlarmInternalCallsBurst"})'
+        eval_time: 11m
+        exp_samples:
+          - labels: '{alertname="IotAlarmInternalCallsBurst",service="alarm",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotAlarmInternalCallsBurst"})'
+        eval_time: 14m
+        exp_samples: []
+
+  - name: 升级和封桶进入人工复核按类别分别触发，跨副本汇总，历史值和重启清零不触发
+    interval: 15s
+    input_series:
+      - series: 'iot_alarm_timer_total{kind="escalate",result="error",job="alarm",instance="a"}'
+        values: '8x2 0x2 1x40'
+      - series: 'iot_alarm_timer_total{kind="escalate",result="error",job="alarm",instance="b"}'
+        values: '0x5 1x40'
+      - series: 'iot_alarm_timer_total{kind="bucket",result="error",job="alarm",instance="a"}'
+        values: '0x9 2x40'
+      - series: 'iot_alarm_timer_total{kind="bucket",result="stale"}'
+        values: '0+1x40'
+      - series: 'iot_alarm_timer_total{kind="escalate",result="scheduled"}'
+        values: '0+1x40'
+      - series: 'iot_alarm_timer_total{kind="escalate",result="canceled"}'
+        values: '0+1x40'
+      - series: 'iot_alarm_timer_total{kind="handoff",result="error"}'
+        values: '0+1x40'
+      - series: 'iot_alarm_timer_total{kind="other",result="error"}'
+        values: '0+1x40'
+    promql_expr_test:
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotAlarmTimerReview"}'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotAlarmTimerReview"}'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: 'ALERTS{alertname="IotAlarmTimerReview",alertstate="firing",severity="critical",service="alarm",kind="escalate"}'
+            value: 1
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotAlarmTimerReview"}'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: 'ALERTS{alertname="IotAlarmTimerReview",alertstate="firing",severity="critical",service="alarm",kind="escalate"}'
+            value: 1
+          - labels: 'ALERTS{alertname="IotAlarmTimerReview",alertstate="firing",severity="critical",service="alarm",kind="bucket"}'
+            value: 1
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotAlarmTimerReview"}'
+        eval_time: 6m30s
+        exp_samples:
+          - labels: 'ALERTS{alertname="IotAlarmTimerReview",alertstate="firing",severity="critical",service="alarm",kind="bucket"}'
+            value: 1
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotAlarmTimerReview"}'
+        eval_time: 8m
+        exp_samples: []
+
+  - name: 启动后首次抓取前已有隔离，临近五分钟时仍报告，历史进程和未来时间不套用兜底
+    interval: 15s
+    input_series:
+      - series: 'iot_alarm_timer_total{kind="escalate",result="error",job="alarm",instance="new"}'
+        values: '1x24'
+      - series: 'process_start_time_seconds{job="alarm",instance="new"}'
+        values: '0x24'
+      - series: 'iot_alarm_timer_total{kind="bucket",result="error",job="alarm",instance="old"}'
+        values: '1x24'
+      - series: 'process_start_time_seconds{job="alarm",instance="old"}'
+        values: '-900x24'
+      - series: 'iot_alarm_timer_total{kind="bucket",result="error",job="alarm",instance="future"}'
+        values: '1x24'
+      - series: 'process_start_time_seconds{job="alarm",instance="future"}'
+        values: '900x24'
+    promql_expr_test:
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotAlarmTimerReview"}'
+        eval_time: 15s
+        exp_samples:
+          - labels: 'ALERTS{alertname="IotAlarmTimerReview",alertstate="firing",severity="critical",service="alarm",kind="escalate"}'
+            value: 1
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotAlarmTimerReview"}'
+        eval_time: 4m45s
+        exp_samples:
+          - labels: 'ALERTS{alertname="IotAlarmTimerReview",alertstate="firing",severity="critical",service="alarm",kind="escalate"}'
+            value: 1
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotAlarmTimerReview"}'
+        eval_time: 5m
+        exp_samples: []

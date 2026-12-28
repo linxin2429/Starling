@@ -78,6 +78,12 @@ const (
 	// 任务的结果文件不可下载。metadata：file（failures、result、devices）、rule：not_ready（任务尚未结束，稍后再试）、
 	// absent（任务已结束但没有该文件：导入没有对应的行或终态路径不生成文件，导出未成功）、expired（已按生命周期过期）。
 	DeviceErrorReason_DEVICE_ERROR_REASON_DEVICE_TASK_FILE_UNAVAILABLE DeviceErrorReason = 25
+	// 规则范围增量超过保留水位、版本回退或事务分量不连续。重新建立基线，隔离不能证明的历史输入。
+	DeviceErrorReason_DEVICE_ERROR_REASON_DEVICE_RULE_SCOPE_GAP DeviceErrorReason = 30
+	// 当前组织树与请求预期的版本不同，调用方须重新取得授权快照。
+	DeviceErrorReason_DEVICE_ERROR_REASON_DEVICE_ORG_TREE_CHANGED DeviceErrorReason = 31
+	// 上报时已经超过分钟桶的封口时间，不再修改最终样本。
+	DeviceErrorReason_DEVICE_ERROR_REASON_DEVICE_SECURITY_WINDOW_CLOSED DeviceErrorReason = 32
 )
 
 // Enum value maps for DeviceErrorReason.
@@ -100,6 +106,9 @@ var (
 		23: "DEVICE_ERROR_REASON_DEVICE_IMPORT_FILE_INVALID",
 		24: "DEVICE_ERROR_REASON_DEVICE_EXPORT_LIMIT_EXCEEDED",
 		25: "DEVICE_ERROR_REASON_DEVICE_TASK_FILE_UNAVAILABLE",
+		30: "DEVICE_ERROR_REASON_DEVICE_RULE_SCOPE_GAP",
+		31: "DEVICE_ERROR_REASON_DEVICE_ORG_TREE_CHANGED",
+		32: "DEVICE_ERROR_REASON_DEVICE_SECURITY_WINDOW_CLOSED",
 	}
 	DeviceErrorReason_value = map[string]int32{
 		"DEVICE_ERROR_REASON_UNSPECIFIED":                    0,
@@ -119,6 +128,9 @@ var (
 		"DEVICE_ERROR_REASON_DEVICE_IMPORT_FILE_INVALID":     23,
 		"DEVICE_ERROR_REASON_DEVICE_EXPORT_LIMIT_EXCEEDED":   24,
 		"DEVICE_ERROR_REASON_DEVICE_TASK_FILE_UNAVAILABLE":   25,
+		"DEVICE_ERROR_REASON_DEVICE_RULE_SCOPE_GAP":          30,
+		"DEVICE_ERROR_REASON_DEVICE_ORG_TREE_CHANGED":        31,
+		"DEVICE_ERROR_REASON_DEVICE_SECURITY_WINDOW_CLOSED":  32,
 	}
 )
 
@@ -153,7 +165,7 @@ var File_iot_device_v1_errors_proto protoreflect.FileDescriptor
 
 const file_iot_device_v1_errors_proto_rawDesc = "" +
 	"\n" +
-	"\x1aiot/device/v1/errors.proto\x12\riot.device.v1\x1a\x1fiot/common/v1/annotations.proto*\x9e\a\n" +
+	"\x1aiot/device/v1/errors.proto\x12\riot.device.v1\x1a\x1fiot/common/v1/annotations.proto*\xb5\b\n" +
 	"\x11DeviceErrorReason\x12#\n" +
 	"\x1fDEVICE_ERROR_REASON_UNSPECIFIED\x10\x00\x12.\n" +
 	"$DEVICE_ERROR_REASON_DEVICE_NOT_FOUND\x10\x01\x1a\x04\xd0\xf3\x18\x05\x12'\n" +
@@ -172,7 +184,10 @@ const file_iot_device_v1_errors_proto_rawDesc = "" +
 	"(DEVICE_ERROR_REASON_DEVICE_TASK_FINISHED\x10\x16\x128\n" +
 	".DEVICE_ERROR_REASON_DEVICE_IMPORT_FILE_INVALID\x10\x17\x1a\x04\xd0\xf3\x18\x03\x124\n" +
 	"0DEVICE_ERROR_REASON_DEVICE_EXPORT_LIMIT_EXCEEDED\x10\x18\x124\n" +
-	"0DEVICE_ERROR_REASON_DEVICE_TASK_FILE_UNAVAILABLE\x10\x19\x1a\x04\xc8\xf3\x18\tB\xb8\x01\n" +
+	"0DEVICE_ERROR_REASON_DEVICE_TASK_FILE_UNAVAILABLE\x10\x19\x12-\n" +
+	")DEVICE_ERROR_REASON_DEVICE_RULE_SCOPE_GAP\x10\x1e\x12/\n" +
+	"+DEVICE_ERROR_REASON_DEVICE_ORG_TREE_CHANGED\x10\x1f\x125\n" +
+	"1DEVICE_ERROR_REASON_DEVICE_SECURITY_WINDOW_CLOSED\x10 \x1a\x04\xc8\xf3\x18\tB\xb8\x01\n" +
 	"\x11com.iot.device.v1B\vErrorsProtoP\x01Z@github.com/linxin2429/Starling/api/gen/go/iot/device/v1;devicev1\xa2\x02\x03IDX\xaa\x02\rIot.Device.V1\xca\x02\rIot\\Device\\V1\xe2\x02\x19Iot\\Device\\V1\\GPBMetadata\xea\x02\x0fIot::Device::V1b\x06proto3"
 
 var (

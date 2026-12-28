@@ -1,0 +1,581 @@
+syntax = "proto3";
+
+package iot.data.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/data/v1/types.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Data API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// AnalysisService 从已落库、当前可见的数据计算状态、插值与小时或日汇总。
+// 交互分析上限为 4 秒、2 MiB，数据可能不完整时拒绝计算，禁止用缺口推断设备恢复。
+service AnalysisService {
+  // AnalyzeDeviceStates 统计设备的离散状态、连接变化或配对事件形成的段。
+  // 调用者还须具备相应属性、状态流水或事件流水的读取权限。
+  // (-- api-linter: core::0136::http-method=disabled
+  //     aip.dev/not-precedent: 只读分析按 API-20 使用 GET。 --)
+  rpc AnalyzeDeviceStates(AnalyzeDeviceStatesRequest) returns (AnalyzeDeviceStatesResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=devices/*}/deviceStates:analyze"};
+    option (iot.common.v1.auth) = {
+      permission: "data:deviceState:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+  // InterpolatePropertyRecords 在指定时间网格按设备、路径比较数值。
+  // 无合格锚点时保留 MISSING 网格点。结果不落库，也不参加实时规则。
+  // (-- api-linter: core::0136::http-method=disabled
+  //     aip.dev/not-precedent: 只读查询按 API-20 使用 GET。 --)
+  rpc InterpolatePropertyRecords(InterpolatePropertyRecordsRequest) returns (InterpolatePropertyRecordsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=products/*}/propertyRecords:interpolate"};
+    option (iot.common.v1.auth) = {
+      permission: "data:property:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+  // QueryPropertyRollups 查询已发布的 UTC 整点或整日窗口，并给出每一窗的证据质量。
+  // 不回退到原始表，单次查询名册超限返回 DATA_ROSTER_BUDGET_EXCEEDED。
+  // (-- api-linter: core::0136::http-method=disabled
+  //     aip.dev/not-precedent: 只读查询按 API-20 使用 GET。 --)
+  rpc QueryPropertyRollups(QueryPropertyRollupsRequest) returns (QueryPropertyRollupsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=products/*}/propertyRollups:query"};
+    option (iot.common.v1.auth) = {
+      permission: "data:property:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+}
+
+// AnalyzeDeviceStatesRequest 按连续有效观测分析设备状态，最长 31 天。
+message AnalyzeDeviceStatesRequest {
+  // 设备资源名 devices/{device}。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f-]{36}$"
+  ];
+  // UTC 毫秒起点，含。
+  google.protobuf.Timestamp start_time = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // UTC 毫秒终点，不含。
+  google.protobuf.Timestamp end_time = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 证据可持续的最大间隔，1 秒到 7 天。
+  google.protobuf.Duration max_gap = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {seconds: 1}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 三种来源必须且只能选择一种。
+  oneof source {
+    option (buf.validate.oneof).required = true;
+    // 离散属性。
+    StateProperty property = 5 [(google.api.field_behavior) = OPTIONAL];
+    // 设为 true 选择连接状态。按已证明的会话代次及状态秩归并。
+    bool connectivity = 6 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).bool.const = true
+    ];
+    // 由开始、结束事件形成的运行状态。
+    EventPair event_pair = 7 [(google.api.field_behavior) = OPTIONAL];
+  }
+  // 可选的计数滑窗，尾部不满一窗时不输出该窗。
+  CountWindow count_window = 8 [(google.api.field_behavior) = OPTIONAL];
+  option (buf.validate.message).cel = {
+    id: "state_range"
+    message: "区间须为正且不超过 31 天"
+    expression: "!has(this.start_time) || !has(this.end_time) || (this.start_time < this.end_time && this.end_time - this.start_time <= duration('744h'))"
+  };
+}
+
+// StateProperty 选择 bool、enum、int 或 long 类型属性。
+message StateProperty {
+  // 物模型属性路径，支持模块和数值字段。
+  string property_path = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      max_len: 129
+      pattern: "^[A-Za-z][A-Za-z0-9_]*(:[A-Za-z][A-Za-z0-9_]*)?([.][A-Za-z][A-Za-z0-9_]*)?$"
+    }
+  ];
+  // 被视为运行的离散值。按原类型给规范十进制整数或 true、false，避免 URL 中长整数丢失精度。省略时只统计原始状态。
+  repeated string running_values = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 32
+      unique: true
+      items: {
+        string: {pattern: "^(true|false|0|-?[1-9][0-9]{0,18})$"}
+      }
+    }
+  ];
+}
+
+// EventPair 选择同一产品中两个不同的事件标识。相同时间结束优先。
+message EventPair {
+  // 开始事件标识。
+  string start_event_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 129
+      pattern: "^[A-Za-z][A-Za-z0-9_]*(:[A-Za-z][A-Za-z0-9_]*)?$"
+    }
+  ];
+  // 结束事件标识。
+  string stop_event_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 129
+      pattern: "^[A-Za-z][A-Za-z0-9_]*(:[A-Za-z][A-Za-z0-9_]*)?$"
+    }
+  ];
+  option (buf.validate.message).cel = {
+    id: "distinct_events"
+    message: "开始和结束事件不得相同"
+    expression: "this.start_event_id != this.stop_event_id"
+  };
+}
+
+// CountWindow 只统计连续有效的区间内观测。
+message CountWindow {
+  // 窗口长度，按观测次数计。
+  int32 size = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 2
+      lte: 1000
+    }
+  ];
+  // 每次向前移动的观测次数，省略时等于 size。
+  optional int32 step = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gt = 0
+  ];
+  option (buf.validate.message).cel = {
+    id: "count_window_step"
+    message: "步长不得超过窗口长度"
+    expression: "!has(this.step) || this.step <= this.size"
+  };
+}
+
+// AnalyzeDeviceStatesResponse 完整覆盖请求区间。未知不计停机。
+message AnalyzeDeviceStatesResponse {
+  // 按时间排列的互不重叠的状态段，含未知段。
+  repeated StateSegment segments = 1;
+  // 各已知原值的累计时长。
+  repeated StateTotal totals = 2;
+  // 相邻且未过期的有效观测之间的真实切换。
+  repeated StateTransition transitions = 3;
+  // 切换总次数。
+  int32 transition_count = 4;
+  // 未知总时长。
+  google.protobuf.Duration unknown_duration = 5;
+  // 只有明确运行定义时提供。
+  google.protobuf.Duration running_duration = 6;
+  // 只有明确运行定义时提供。
+  google.protobuf.Duration stopped_duration = 7;
+  // 完整计数窗口。
+  repeated StateCountWindow count_windows = 8;
+  // 前置观测的回读范围因完整性下界而被裁切。
+  bool lookback_clipped = 9;
+  // 仅连接分析给出。缺少可信会话前缀时为 false，整窗标为未知。
+  optional bool prefix_verified = 10;
+  // 实际使用的会话前缀时刻。
+  google.protobuf.Timestamp prefix_time = 11;
+}
+
+// StateSegment 依原始取值归并的半开区间。
+message StateSegment {
+  // 区间起点，含。
+  google.protobuf.Timestamp start_time = 1;
+  // 区间终点，不含。
+  google.protobuf.Timestamp end_time = 2;
+  // 未知段缺席。连接状态为 ONLINE、SLEEP 或 OFFLINE，配对事件为布尔值。
+  PropertyValue state = 3;
+  // 区间长度。
+  google.protobuf.Duration duration = 4;
+  // 区间内观测数，不含前置点。
+  int32 observation_count = 5;
+  // 是否由请求起点前的有效证据延续而来。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: carried_in 表示在区间开始前已经建立的状态证据。 --)
+  bool carried_in = 6;
+  // 是否为未知段。
+  bool unknown = 7;
+}
+
+// StateTotal 一个已知原始状态的统计。
+message StateTotal {
+  // 原始状态。
+  PropertyValue state = 1;
+  // 整窗内总持续时间。
+  google.protobuf.Duration duration = 2;
+}
+
+// StateTransition 不含跨未知区间的变化。
+message StateTransition {
+  // 变化时刻。
+  google.protobuf.Timestamp change_time = 1;
+  // 切换前原始状态。
+  PropertyValue previous_state = 2;
+  // 切换后原始状态。
+  PropertyValue current_state = 3;
+}
+
+// StateCountWindow 计数窗口的统计，重叠窗口不能累加时长。
+message StateCountWindow {
+  // 首次有效观测时刻。
+  google.protobuf.Timestamp start_time = 1;
+  // 最后有效观测时刻，含。
+  google.protobuf.Timestamp end_time = 2;
+  // 末次观测值。
+  PropertyValue last_value = 3;
+  // 窗内切换次数。
+  int32 transition_count = 4;
+  // 首末观测时间差。
+  google.protobuf.Duration duration = 5;
+  // 每个原始状态的次数。
+  repeated StateFrequency frequencies = 6;
+}
+
+// StateFrequency 计数窗口中的观测次数。
+message StateFrequency {
+  // 原始值。
+  PropertyValue value = 1;
+  // 观测次数。
+  int32 count = 2;
+}
+
+// InterpolatePropertyRecordsRequest 按相同网格比较多个设备。网格从 start_time 开始，不含 end_time。
+message InterpolatePropertyRecordsRequest {
+  // 产品资源名 products/{product}。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$"
+  ];
+  // 同一产品下可见设备的资源名。
+  repeated string devices = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+      unique: true
+      items: {
+        string: {pattern: "^devices/[0-9a-f-]{36}$"}
+      }
+    }
+  ];
+  // 互异数值路径。
+  repeated string property_paths = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 10
+      unique: true
+      items: {
+        string: {
+          max_len: 129
+          pattern: "^[A-Za-z][A-Za-z0-9_]*(:[A-Za-z][A-Za-z0-9_]*)?([.][A-Za-z][A-Za-z0-9_]*)?$"
+        }
+      }
+    }
+  ];
+  // UTC 毫秒起点，含。
+  google.protobuf.Timestamp start_time = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // UTC 毫秒终点，不含。
+  google.protobuf.Timestamp end_time = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 网格间隔，1 秒到 1 天的整秒数。
+  google.protobuf.Duration step = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {seconds: 1}
+      lte: {seconds: 86400}
+    }
+  ];
+  // 锚点最大间隔，线性插值限制左右点的总间隔。
+  google.protobuf.Duration max_gap = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {seconds: 1}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 缺测时如何选取锚点。
+  InterpolationMode mode = 8 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  option (buf.validate.message).cel = {
+    id: "interpolate_range"
+    message: "区间须为正且不超过 31 天"
+    expression: "!has(this.start_time) || !has(this.end_time) || (this.start_time < this.end_time && this.end_time - this.start_time <= duration('744h'))"
+  };
+}
+
+// InterpolatePropertyRecordsResponse 插值结果。
+message InterpolatePropertyRecordsResponse {
+  // 按设备、路径的请求顺序排列。
+  repeated InterpolatedSeries series = 1;
+}
+
+// InterpolatedSeries 单台设备、单条数值路径的时间序列。
+message InterpolatedSeries {
+  // 设备资源名。
+  string device = 1 [(google.api.resource_reference).type = "device.iot/Device"];
+  // 属性路径。
+  string property_path = 2;
+  // 网格点，含缺测项。
+  repeated InterpolatedPoint points = 3;
+  // 前向回读被可信历史起点裁切。
+  bool lookback_clipped = 4;
+  // 后向回读被读取时刻裁切。
+  bool lookahead_clipped = 5;
+}
+
+// InterpolatedPoint 记录实际使用的锚点。缺测点没有值和锚点。
+message InterpolatedPoint {
+  // UTC Unix 毫秒。
+  int64 ts = 1;
+  // 取值，整数线性插值四舍五入，恰半时远离零。
+  PropertyValue value = 2;
+  // 取值来源。
+  InterpolationQuality quality = 3;
+  // 左侧锚点，精确命中时即当前点。
+  optional int64 left_ts = 4;
+  // 右侧锚点，精确命中时即当前点。
+  optional int64 right_ts = 5;
+}
+
+// QueryPropertyRollupsRequest 明确选择已配置过的整小时或整日汇总。
+message QueryPropertyRollupsRequest {
+  // 产品资源名 products/{product}。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$"
+  ];
+  // 同一产品下可见设备的资源名。
+  repeated string devices = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+      unique: true
+      items: {
+        string: {pattern: "^devices/[0-9a-f-]{36}$"}
+      }
+    }
+  ];
+  // 互异数值路径。
+  repeated string property_paths = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 10
+      unique: true
+      items: {
+        string: {
+          max_len: 129
+          pattern: "^[A-Za-z][A-Za-z0-9_]*(:[A-Za-z][A-Za-z0-9_]*)?([.][A-Za-z][A-Za-z0-9_]*)?$"
+        }
+      }
+    }
+  ];
+  // UTC 整点或零点起始，含。
+  google.protobuf.Timestamp start_time = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // UTC 整点或零点终止，不含。
+  google.protobuf.Timestamp end_time = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 精确粒度。
+  RollupGranularity granularity = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  option (buf.validate.message).cel = {
+    id: "rollup_range"
+    message: "时间范围必须为正"
+    expression: "!has(this.start_time) || !has(this.end_time) || this.start_time < this.end_time"
+  };
+}
+
+// QueryPropertyRollupsResponse 查询时已发布的整窗结果。
+message QueryPropertyRollupsResponse {
+  // 按设备、路径的请求顺序排列。
+  repeated RollupSeries series = 1;
+}
+
+// RollupSeries 一台设备一个路径的窗口列表。
+message RollupSeries {
+  // 设备资源名。
+  string device = 1 [(google.api.resource_reference).type = "device.iot/Device"];
+  // 属性路径。
+  string property_path = 2;
+  // 按窗口时刻正序，包含未覆盖和缺口的质量记录。
+  repeated RollupWindow windows = 3;
+}
+
+// RollupWindow 汇总代次和证据。未发布或空窗口不提供统计值。
+message RollupWindow {
+  // 窗口起点，UTC Unix 毫秒。
+  int64 ts = 1;
+  // 窗口已发布修订。
+  int64 revision = 2;
+  // 最后成功计算时刻。
+  google.protobuf.Timestamp compute_time = 3;
+  // 覆盖和质量。
+  RollupQuality quality = 4;
+  // 后台正在重算旧代。
+  bool recomputing = 5;
+  // 去重后的采样数。
+  int64 sample_count = 6;
+  // 双精度总和，超过 2^53 的整数和可能损失精度。
+  optional double value_sum = 7;
+  // 总和除以样本数。
+  optional double average = 8;
+  // 最小值。
+  PropertyValue minimum = 9;
+  // 最大值。
+  PropertyValue maximum = 10;
+  // 首个有效值。
+  PropertyValue first_value = 11;
+  // 末个有效值。
+  PropertyValue last_value = 12;
+  // 首个采样时间。
+  optional int64 first_ts = 13;
+  // 末个采样时间。
+  optional int64 last_ts = 14;
+}
+
+// InterpolationMode 规定缺测时允许使用的锚点。
+enum InterpolationMode {
+  // 未指定。
+  INTERPOLATION_MODE_UNSPECIFIED = 0;
+  // 最近左值。
+  INTERPOLATION_MODE_PREVIOUS = 1;
+  // 最近右值。
+  INTERPOLATION_MODE_NEXT = 2;
+  // 双侧相邻点间线性插值。
+  INTERPOLATION_MODE_LINEAR = 3;
+}
+
+// InterpolationQuality 网格点的实际来源。
+enum InterpolationQuality {
+  // 未指定。
+  INTERPOLATION_QUALITY_UNSPECIFIED = 0;
+  // 精确观测。
+  INTERPOLATION_QUALITY_OBSERVED = 1;
+  // 无可用锚点。
+  INTERPOLATION_QUALITY_MISSING = 2;
+  // 使用左锚点。
+  INTERPOLATION_QUALITY_PREVIOUS = 3;
+  // 使用右锚点。
+  INTERPOLATION_QUALITY_NEXT = 4;
+  // 使用左右两侧。
+  INTERPOLATION_QUALITY_LINEAR = 5;
+}
+
+// RollupGranularity 只在 UTC 边界聚合。
+enum RollupGranularity {
+  // 未指定。
+  ROLLUP_GRANULARITY_UNSPECIFIED = 0;
+  // 小时。
+  ROLLUP_GRANULARITY_HOUR = 1;
+  // 日。
+  ROLLUP_GRANULARITY_DAY = 2;
+}
+
+// RollupQuality 每一窗口的证据状态。
+enum RollupQuality {
+  // 未指定。
+  ROLLUP_QUALITY_UNSPECIFIED = 0;
+  // 存在已发布的采样。
+  ROLLUP_QUALITY_OK = 1;
+  // 确认零采样。
+  ROLLUP_QUALITY_EMPTY = 2;
+  // 策略未启用、未选路径或设备不在当时范围。
+  ROLLUP_QUALITY_NOT_COVERED = 3;
+  // 尚无成功代次。
+  ROLLUP_QUALITY_PENDING = 4;
+  // 已确认缺口。
+  ROLLUP_QUALITY_GAP = 5;
+  // 保留旧结果，最近一次重算失败。
+  ROLLUP_QUALITY_STALE = 6;
+}

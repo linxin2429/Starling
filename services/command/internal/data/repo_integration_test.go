@@ -76,6 +76,11 @@ func TestRepository(t *testing.T) {
 	t.Run("rollback", f.rollback)
 	t.Run("isolation", f.isolation)
 	t.Run("plans", f.plans)
+	t.Run("ruleActions", f.ruleActions)
+	t.Run("ruleWriteRecovery", f.ruleWriteRecovery)
+	t.Run("ruleReceiver", f.ruleReceiver)
+	t.Run("ruleIsolation", f.ruleIsolation)
+	t.Run("resendCursor", f.resendCursor)
 }
 
 func seed(t *testing.T, now time.Time) (context.Context, biz.Command, biz.Request) {

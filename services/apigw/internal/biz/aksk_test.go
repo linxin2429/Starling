@@ -369,9 +369,11 @@ func TestCheckAppSource(t *testing.T) {
 func TestAppPrincipal(t *testing.T) {
 	t.Parallel()
 	g := grantFor(accessKeyOf(akTenant, "a"))
+	g.AccessKeyRef, g.AppRevision = "0190a6b2-6c1e-7cc0-8000-0000000000f2", 42
 	p := biz.AppPrincipal(g)
 	assert.Equal(t, &principal.Principal{
 		Type: principal.TypeApp, ID: g.AppID, Name: "demo", TenantID: akTenant.String(), Roles: []string{"reader"},
+		AccessKeyRef: g.AccessKeyRef, AppRevision: 42,
 		DataScope: principal.ScopeOrg, OrgIDs: []string{"d1"}, Scopes: []string{"*"},
 	}, p)
 	assert.Zero(t, p.PermVersion)

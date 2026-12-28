@@ -226,13 +226,71 @@ scrape_configs:
   - job_name: script
     scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
     dns_sd_configs:
-      - names: [script-p0, script-p1]
+      - names: [script-p0, script-p1, script-r0]
         type: A
         port: 9090
         refresh_interval: 15s
     relabel_configs:
       - target_label: service
         replacement: script
+      - source_labels: [__meta_dns_name]
+        target_label: workload
+
+  # P3 各角色独立抓取。增加 sink 组时按部署清单登记对应的服务名。
+  - job_name: rule-eval
+    scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
+    dns_sd_configs:
+      - names: [rule-eval]
+        type: A
+        port: 9090
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: service
+
+  - job_name: rule-sink-default
+    scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
+    dns_sd_configs:
+      - names: [rule-sink-default]
+        type: A
+        port: 9090
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: service
+
+  - job_name: alarm
+    scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
+    dns_sd_configs:
+      - names: [alarm]
+        type: A
+        port: 9090
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: service
+
+  - job_name: notify-api
+    scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
+    dns_sd_configs:
+      - names: [notify-api]
+        type: A
+        port: 9090
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: service
+
+  - job_name: notify-egress
+    scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
+    dns_sd_configs:
+      - names: [notify-egress]
+        type: A
+        port: 9090
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: service
 
   - job_name: iot-demo
     scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]

@@ -34,6 +34,10 @@ func TestMetrics(t *testing.T) {
 	m.QuotaRejected(biz.QuotaDevicesPerTenant)
 	m.QueryTimedOut(QueryTimeoutExport)
 	m.QueryRejected(biz.QueryOpTargets)
+	assert.Equal(t, 2, testutil.CollectAndCount(m.securityWindows))
+	m.SecurityWindow(true)
+	m.SecurityWindow(false)
+	assert.InDelta(t, 1, testutil.ToFloat64(m.securityWindows.WithLabelValues("complete")), 0)
 	assert.Equal(t, 2, testutil.CollectAndCount(m.internalCalls), "denied 预置 + allowed")
 	assert.InDelta(t, 1, testutil.ToFloat64(m.quotaRejections.WithLabelValues(biz.QuotaDevicesPerTenant)), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(m.queryTimeouts.WithLabelValues(QueryTimeoutExport)), 0)
@@ -41,7 +45,7 @@ func TestMetrics(t *testing.T) {
 
 	names := []string{
 		"iot_device_quota_rejections_total", "iot_device_query_timeouts_total", "iot_device_query_rejections_total",
-		"iot_device_internal_calls_total",
+		"iot_device_internal_calls_total", "iot_device_security_windows_total",
 	}
 	mfs, err := reg.Gather()
 	require.NoError(t, err)
@@ -58,6 +62,7 @@ func TestMetrics(t *testing.T) {
 	nilM.QuotaRejected("x")
 	nilM.QueryTimedOut("x")
 	nilM.QueryRejected("x")
+	nilM.SecurityWindow(true)
 	_, err = NewMetrics(nil)
 	require.NoError(t, err)
 }

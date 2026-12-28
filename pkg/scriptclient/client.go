@@ -52,12 +52,13 @@ func WithDialOptions(opts ...grpc.DialOption) Option {
 
 // Client 是并发安全的脚本客户端。每个调用方进程共用一个实例。
 type Client struct {
-	route   router
-	pools   map[string]*pool
-	quota   quota
-	scripts circuits
-	closed  atomic.Bool
-	stop    func() error
+	draftTimeout time.Duration
+	route        router
+	pools        map[string]*pool
+	quota        quota
+	scripts      circuits
+	closed       atomic.Bool
+	stop         func() error
 }
 
 type pool struct {
@@ -97,7 +98,7 @@ func NewWithContext(ctx context.Context, cfg Config, ts grpcx.TokenSource, reg p
 	}
 	m := newSignals()
 	c := &Client{
-		route: route, pools: make(map[string]*pool, len(cfg.Pools)),
+		draftTimeout: cfg.DraftTimeout, route: route, pools: make(map[string]*pool, len(cfg.Pools)),
 		quota: quota{
 			clock: o.clock, wait: cfg.TenantWait, limit: cfg.MaxInFlightPerTenant,
 			users: make(map[uuid.UUID]*lane),

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
@@ -16,8 +17,12 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 
 	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
+	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/apigw/internal/biz"
 )
+
+// RegisterHandler 是 grpc-gateway 生成的服务注册函数签名。
+type RegisterHandler func(context.Context, *runtime.ServeMux, *grpc.ClientConn) error
 
 // ServiceSpec 是后端登记表中的一个 gRPC 服务。
 type ServiceSpec struct { //nolint:revive // 名称沿用设计第 8.2 节的后端登记表约定（BackendSpec / ServiceSpec）
@@ -25,7 +30,16 @@ type ServiceSpec struct { //nolint:revive // 名称沿用设计第 8.2 节的后
 	// FullName 为服务描述符全名，如 iot.iam.v1.UserService（apigw 须 import 其生成包，使描述符进入全局注册表）。
 	FullName protoreflect.FullName
 	// Register 为生成的 grpc-gateway 注册函数，如 iamv1.RegisterUserServiceHandler。
-	Register func(context.Context, *runtime.ServeMux, *grpc.ClientConn) error
+	Register RegisterHandler
+	// RequireAppIdentity 标记要求完整签名主体的服务，不接受旧版 iam 的无密钥引用结果。
+	RequireAppIdentity bool
+	// GroupRequests 将请求计数器按后端分组，控制网关指标基数。
+	GroupRequests bool
+}
+
+// NewServiceSpec 登记新服务，默认要求完整签名身份并合并计数器。已上线的旧服务保留兼容入口。
+func NewServiceSpec(name protoreflect.FullName, register RegisterHandler) ServiceSpec {
+	return ServiceSpec{FullName: name, Register: register, RequireAppIdentity: true, GroupRequests: true}
 }
 
 // BackendSpec 是后端登记表的一项（设计第 8.2 节）：新服务接入只追加一项，并在配置 backends.<名> 中给出地址。
@@ -109,6 +123,10 @@ func serviceRoutes(files DescriptorResolver, backend string, s ServiceSpec) ([]b
 			errs = append(errs, err)
 			continue
 		}
+		r.RequireAppIdentity = s.RequireAppIdentity
+		if s.GroupRequests {
+			r.RequestGroup = "/api/v1/" + backend + "/*"
+		}
 		routes = append(routes, r)
 	}
 	return routes, errors.Join(errs...)
@@ -145,8 +163,31 @@ func methodRoute(backend string, md protoreflect.MethodDescriptor) (biz.Route, e
 	}
 	if r.Anonymous {
 		r.AnonymousClass = biz.AnonymousClassOf(rpc)
+	} else if r.RequiredType, err = requiredType(rule); err != nil {
+		return biz.Route{}, fmt.Errorf("%s: %w", rpc, err)
 	}
 	return r, nil
+}
+
+// requiredType 在启动时校验 API-121，认证与 OpenAPI 使用同一份主体限制。
+func requiredType(rule *commonv1.AuthRule) (principal.Type, error) {
+	types := rule.GetPrincipalTypes()
+	if rule.GetPermission() == "" &&
+		(len(types) == 0 || slices.Contains(types, commonv1.PrincipalType_PRINCIPAL_TYPE_SERVICE)) {
+		return 0, errors.New("本人自助方法须显式声明不含 SERVICE 的主体类型（API-121）")
+	}
+	user := slices.Contains(types, commonv1.PrincipalType_PRINCIPAL_TYPE_USER)
+	app := slices.Contains(types, commonv1.PrincipalType_PRINCIPAL_TYPE_APP)
+	switch {
+	case len(types) == 0 || user && app:
+		return principal.TypeUnspecified, nil
+	case user:
+		return principal.TypeUser, nil
+	case app:
+		return principal.TypeApp, nil
+	default:
+		return 0, errors.New("北向无可用的认证方式")
+	}
 }
 
 // httpBinding 返回 HttpRule 的 HTTP 方法与路由模板；平台未使用的 additional_bindings、custom、response_body 一律报错，

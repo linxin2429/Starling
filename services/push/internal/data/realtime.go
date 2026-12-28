@@ -115,6 +115,10 @@ func (r route) kind(subject string) biz.Kind {
 		return biz.Command
 	case "task":
 		return biz.Task
+	case "alarm":
+		return biz.Alarm
+	case "inbox":
+		return biz.Inbox
 	default:
 		return 0
 	}
@@ -122,6 +126,8 @@ func (r route) kind(subject string) biz.Kind {
 
 type decoded struct {
 	device       uuid.UUID
+	recipient    uuid.UUID
+	platform     bool
 	task         biz.TaskKind
 	creator      string
 	platformTime time.Time
@@ -139,6 +145,9 @@ func (r Realtime) consume(ctx context.Context, scope route, m *mq.Message, handl
 	start := r.Clock.Now()
 	kind := scope.kind(m.Subject)
 	msg, result := scope.decode(kind, m)
+	if msg.platform {
+		kind = biz.PlatformAlarm
+	}
 	if result == "" {
 		if !msg.platformTime.IsZero() {
 			age := max(0, r.Clock.Since(msg.platformTime).Seconds())
@@ -146,7 +155,8 @@ func (r Realtime) consume(ctx context.Context, scope route, m *mq.Message, handl
 		}
 		result = unmatched
 		handle(&biz.Update{
-			Kind: kind, Device: msg.device, TaskKind: msg.task, Creator: msg.creator, Received: start,
+			Kind: kind, Device: msg.device, Recipient: msg.recipient, TaskKind: msg.task, Creator: msg.creator,
+			Changed: msg.platformTime, Received: start,
 			Origin: trace.SpanContextFromContext(ctx),
 			Encode: func() (biz.Frame, error) {
 				frame, err := msg.encode()
@@ -159,15 +169,32 @@ func (r Realtime) consume(ctx context.Context, scope route, m *mq.Message, handl
 		})
 	}
 	r.Metrics.messages.WithLabelValues(kind.String(), result).Inc()
+	if result == invalid && kind.BoundToGrant(msg.task) {
+		r.Metrics.UpdateDropped(kind.String(), invalid)
+	}
 }
 
 func (r route) decode(kind biz.Kind, m *mq.Message) (decoded, string) {
 	if kind == 0 || r.id == uuid.Nil() || uuid.UUID(m.Tenant()) != r.id {
 		return decoded{}, invalid
 	}
-	if kind == biz.Task {
+	switch kind {
+	case biz.Task:
 		return r.task(m)
+	case biz.Alarm:
+		return r.alarm(m)
+	case biz.Inbox:
+		return r.inbox(m)
+	case biz.PlatformAlarm:
+		// 平台标记从已校验的 alarm 载荷取得，不存在单独的上游 subject。
+		return decoded{}, invalid
+	case biz.Property, biz.Status, biz.Command:
+		return r.device(kind, m)
 	}
+	return decoded{}, invalid
+}
+
+func (r route) device(kind biz.Kind, m *mq.Message) (decoded, string) {
 	var e eventv1.DeviceEvent
 	if m.Unmarshal(&e) != nil || e.GetTenantId() != r.tenant {
 		return decoded{}, invalid
@@ -191,14 +218,21 @@ func (r route) decode(kind biz.Kind, m *mq.Message) (decoded, string) {
 
 func (r route) task(m *mq.Message) (decoded, string) {
 	var update eventv1.TaskUpdate
-	if m.Unmarshal(&update) != nil || update.GetTenantId() != r.tenant ||
-		m.Type() != mq.TaskUpdatedType(update.GetService(), update.GetKind()) ||
-		protovalidate.Validate(&update) != nil {
+	if m.Unmarshal(&update) != nil {
 		return decoded{}, invalid
 	}
 	kind := biz.LookupTask(update.GetService(), update.GetKind())
+	if update.GetTenantId() != r.tenant ||
+		m.Type() != mq.TaskUpdatedType(update.GetService(), update.GetKind()) ||
+		protovalidate.Validate(&update) != nil {
+		return decoded{task: kind}, invalid
+	}
 	if kind == 0 {
 		return decoded{}, unregistered
+	}
+	if !validTask(kind, &update) || biz.Task.BoundToGrant(kind) &&
+		!validHintHeaders(m, update.GetService(), update.GetUpdateTime().AsTime()) {
+		return decoded{task: kind}, invalid
 	}
 	return decoded{
 		task: kind, creator: update.GetCreatedBy(), platformTime: update.GetUpdateTime().AsTime(),
@@ -232,7 +266,7 @@ func deviceUpdate(kind biz.Kind, typ string, e *eventv1.DeviceEvent) (decoded, b
 			platformTime: e.GetEventTime().AsTime(),
 			encode:       func() (biz.Frame, error) { return encode(kind, frame) },
 		}, err == nil
-	case biz.Task:
+	case biz.Task, biz.Alarm, biz.PlatformAlarm, biz.Inbox:
 	}
 	return decoded{}, false
 }

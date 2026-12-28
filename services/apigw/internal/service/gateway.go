@@ -145,6 +145,9 @@ func (a *authenticator) middleware(next runtime.HandlerFunc) runtime.HandlerFunc
 			return
 		}
 		ctx := r.Context()
+		if !route.Replayable {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		httpx.AddLogAttrs(ctx, slog.String(logKeyRPC, route.RPC))
 		res, err := a.authenticate(r, route)
 		if err != nil {
@@ -153,6 +156,13 @@ func (a *authenticator) middleware(next runtime.HandlerFunc) runtime.HandlerFunc
 			return
 		}
 		annotate(ctx, res.Principal, "")
+		if route.RequiredType == principal.TypeApp {
+			if err := checkSignedBody(r, route.RPC, params["name"]); err != nil {
+				annotate(ctx, nil, errorx.ReasonOf(err))
+				a.cfg.ErrorWriter.Write(w, r, err)
+				return
+			}
+		}
 		r2 := r.WithContext(WithAuthResult(ctx, res))
 		r2.Header = r.Header.Clone()
 		stripCredentials(r2.Header, res.Anonymous())
@@ -198,6 +208,10 @@ func (a *authenticator) authenticate(r *http.Request, route biz.Route) (AuthResu
 	}
 	if err := a.cfg.Limiter.AllowPrincipal(ctx, p, app); err != nil {
 		return AuthResult{}, err
+	}
+	// 必须先校验主体类型再进入幂等层，避免不允许的调用方通过回放绕开后端的主体检查。
+	if route.RequiredType != principal.TypeUnspecified && route.RequiredType != p.Type {
+		return AuthResult{}, biz.ErrPrincipalType
 	}
 	return AuthResult{Auth: auth, Principal: p, Route: route}, nil
 }

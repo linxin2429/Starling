@@ -36,13 +36,18 @@ func (f *setup) isolation(t *testing.T) {
 		"DELETE FROM broadcast WHERE false",
 		"SELECT action FROM script_circuit_override LIMIT 1",
 		"SELECT request_hash FROM command_request LIMIT 1",
+		"SELECT grant_snapshot FROM command_rule_action LIMIT 1",
+		"DELETE FROM command_rule_action WHERE false",
+		"SELECT owner FROM command_resend_cursor LIMIT 1",
+		"DELETE FROM command_resend_cursor WHERE false",
 		"SELECT payload FROM mq_outbox LIMIT 1",
 	} {
 		err := f.r.platform(ctx, func(_ context.Context, tx *gorm.DB) error { return tx.Exec(query).Error })
 		require.Error(t, err, query)
 	}
 	const comments = `SELECT count(*) FROM pg_class c JOIN pg_attribute a ON c.oid=a.attrelid
-    WHERE c.relname IN ('command','broadcast','command_request','command_timer_intent','script_circuit_override')
+    WHERE c.relname IN ('command','broadcast','command_request','command_timer_intent','script_circuit_override','command_rule_action',
+        'command_resend_cursor')
       AND a.attnum>0 AND NOT a.attisdropped
       AND (obj_description(c.oid) IS NULL OR col_description(c.oid,a.attnum) IS NULL
          OR NOT c.relrowsecurity OR NOT c.relforcerowsecurity)`

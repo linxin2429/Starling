@@ -15,9 +15,9 @@ import (
 // 本文件实现应用用例的公共部分、读取、创建与状态变更（设计文档第 5.3、7.4、8.2、9.4 节，T5）。
 //
 // 每个用例先由 CallerResolver 构造调用方、要求租户开通 open_api（平台租户一律不开放），再在该租户的事务内按全局锁顺序
-// 执行（tenant_setting → 被引用的 role → iam_user → app / app_access_key）。CreateApp、EnableApp 与修改角色 / 负责人的
-// UpdateApp 先取租户级锁，与 UpdateRole、DisableUser、DeleteUser、调部门串行（应用的数据范围由「角色定义 + 负责人部门」
-// 决定）；其余写操作只锁应用行，之后只做无锁读取。按 ID 访问不可见的应用统一返回 APP_NOT_FOUND（BOLA）。
+// 执行（tenant_setting → 被引用的 role → iam_user → app / app_access_key）。创建、启停、删除、吊销密钥及修改角色、
+// scopes 或负责人的操作先取租户级锁，与修改角色、停用或删除用户、调部门串行。其余应用写入以应用行串行。
+// 按 ID 访问不可见的应用统一返回 APP_NOT_FOUND（BOLA）。
 
 // auditEntityApp 是应用审计的实体（subject audit.iam.app.<action>）。
 const auditEntityApp = "app"
@@ -464,9 +464,9 @@ func (uc *AppUsecase) changeState(ctx context.Context, c *Caller, id uuid.UUID, 
 	mode, action, change := ManageScopeOnly, "disabled", AppDisabled
 	if state == AppStateActive {
 		mode, action, change = ManageFull, "enabled", AppEnabled
-		if _, err := uc.d.Versions.LockTenant(ctx, tid); err != nil {
-			return nil, err
-		}
+	}
+	if _, err := uc.d.Versions.LockTenant(ctx, tid); err != nil {
+		return nil, err
 	}
 	st, err := uc.lockManagedApp(ctx, c, id, mode)
 	if err != nil {
@@ -484,6 +484,11 @@ func (uc *AppUsecase) changeState(ctx context.Context, c *Caller, id uuid.UUID, 
 	updated, err := uc.d.Apps.SetAppState(ctx, tid, id, state)
 	if err != nil {
 		return nil, err
+	}
+	if state == AppStateDisabled {
+		if err := uc.d.Versions.invalidate(ctx, uc.d.Auditor, tid, EpochApp, id, "app_disabled"); err != nil {
+			return nil, err
+		}
 	}
 	if err := uc.publishAppKeys(ctx, tid, id, change); err != nil {
 		return nil, err
@@ -504,6 +509,9 @@ func (uc *AppUsecase) Delete(ctx context.Context, id uuid.UUID, expected int64, 
 		return err
 	}
 	return uc.d.Tx.InTx(ctx, c.TenantID(), func(ctx context.Context) error {
+		if _, err := uc.d.Versions.LockTenant(ctx, c.TenantID()); err != nil {
+			return err
+		}
 		st, err := uc.lockManagedApp(ctx, c, id, ManageFull)
 		if err != nil {
 			return err
@@ -532,6 +540,9 @@ func (uc *AppUsecase) cascadeDelete(ctx context.Context, st *appState) error {
 		return err
 	}
 	if _, err := uc.d.Roles.DeleteSubjectBindings(ctx, tid, SubjectApp, id); err != nil {
+		return err
+	}
+	if err := uc.d.Versions.invalidate(ctx, uc.d.Auditor, tid, EpochApp, id, "app_deleted"); err != nil {
 		return err
 	}
 	if err := uc.d.Apps.DeleteApp(ctx, tid, id); err != nil {

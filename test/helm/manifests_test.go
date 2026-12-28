@@ -23,22 +23,41 @@ func workloads() []string {
 	return []string{
 		"iam", "product", "device", "pki", "apigw", "scheduler", "command",
 		"processor", "connector", "data-api", "data-writer", "script-p0", "script-p1", "push",
+		"script-r0", "rule-eval", "rule-sink-default", "alarm", "notify-api", "notify-egress",
 	}
 }
 
 func migrationServices() []string {
-	return []string{"iam", "product", "device", "pki", "scheduler", "command", "data"}
+	return []string{"iam", "product", "device", "pki", "scheduler", "command", "data", "rule", "alarm", "notify"}
 }
 
 func serviceName(workload string) string {
 	switch {
 	case strings.HasPrefix(workload, "script-"):
 		return "script"
+	case strings.HasPrefix(workload, "rule-"):
+		return "rule"
+	case strings.HasPrefix(workload, "notify-"):
+		return "notify"
 	case workload == "data-api", workload == "data-writer":
 		return "data"
 	default:
 		return workload
 	}
+}
+
+func issuer(workload string) string {
+	if workload == "script-r0" || workload == "notify-egress" || strings.HasPrefix(workload, "rule-sink-") {
+		return workload
+	}
+	return serviceName(workload)
+}
+
+func workloadKey(workload string) string {
+	if workload == "processor" {
+		return "StatefulSet/p1-processor"
+	}
+	return "Deployment/p1-" + workload
 }
 
 func renderObjects(t *testing.T, name string, flags ...string) map[string]object {
@@ -87,14 +106,14 @@ func field(t *testing.T, value any, path string) any {
 func TestWorkloads(t *testing.T) {
 	t.Parallel()
 	all := renderObjects(t, "p1")
-	// 每个常驻工作负载七个对象，另有七个迁移 Job、一个设备入口和一个北向入口。
-	// 每个工作负载只选一种扩缩方式，与对应的策略及 ServiceMonitor 一同登记。
-	require.Len(t, all, 7*len(workloads())+len(migrationServices())+2)
+	// 每个常驻工作负载七个对象，另有十个迁移 Job、四个分区维护 CronJob 和两个入口。
+	// 处理器的网络标识、槽凭据和维护连接额外独立投影。
+	require.Len(t, all, 7*len(workloads())+len(migrationServices())+4+2+3)
 	for _, workload := range workloads() {
 		name := "p1-" + workload
 		t.Run(workload, func(t *testing.T) {
 			t.Parallel()
-			deploy := all["Deployment/"+name]
+			deploy := all[workloadKey(workload)]
 			pod := checkPod(t, all, deploy, name)
 			svc := all["Service/"+name]
 			selector := field(t, deploy, "spec.selector.matchLabels")
@@ -112,6 +131,8 @@ func TestWorkloads(t *testing.T) {
 			require.Equal(t, shortName, field(t, svc, "metadata.labels").(object)[label])
 			require.Equal(t, shortName, field(t, monitor, "spec.endpoints.0.relabelings.0.replacement"))
 			require.Equal(t, "service", field(t, monitor, "spec.endpoints.0.relabelings.0.targetLabel"))
+			require.Equal(t, workload, field(t, monitor, "spec.endpoints.0.relabelings.1.replacement"))
+			require.Equal(t, "workload", field(t, monitor, "spec.endpoints.0.relabelings.1.targetLabel"))
 			require.Equal(t, "admin", field(t, monitor, "spec.endpoints.0.port"))
 			require.Equal(t, "/metrics", field(t, monitor, "spec.endpoints.0.path"))
 			require.NotContains(t, deploy["spec"], "replicas")
@@ -163,6 +184,7 @@ func TestMigrationAccess(t *testing.T) {
 func checkPod(t *testing.T, all map[string]object, workload object, name string) object {
 	t.Helper()
 	want := field(t, workload, "spec.template.metadata.labels")
+	require.Equal(t, "staging", want.(object)["starling.io/environment"])
 	policy := all["NetworkPolicy/"+name]
 	require.Equal(t, want, field(t, policy, "spec.podSelector.matchLabels"))
 	require.ElementsMatch(t, []string{"Ingress", "Egress"}, field(t, policy, "spec.policyTypes"))

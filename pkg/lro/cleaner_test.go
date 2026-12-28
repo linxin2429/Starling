@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // fakeElector 立即当选；fenceErr 控制 FencingToken 的结果。
@@ -240,4 +241,40 @@ func TestCleanerRunAndOptions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, DefaultRetention, c4.opts.Retention)
 	assert.Equal(t, DefaultStuckAfter, c4.opts.StuckAfter)
+}
+
+func TestCleanupTransactionalHook(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	old := t0.Add(-40 * 24 * time.Hour)
+	expired := seed(e, tenantA, StateFailed, old, &old)
+	kept := seed(e, tenantA, StateSucceeded, t0, &t0)
+	other := seed(e, tenantB, StateSucceeded, old, &old)
+	clean := newTestCleaner(t, e, &fakeElector{}, &auditLog{}, 100)
+	failed := errors.New("附表清理失败")
+	var batches [][]ExpiredTask
+	clean.opts.OnDeleteExpired = func(_ context.Context, _ *gorm.DB, tenant uuid.UUID, tasks []ExpiredTask) error {
+		require.Equal(t, tenantA, tenant)
+		batches = append(batches, tasks)
+		if len(batches) == 1 {
+			return failed
+		}
+		return nil
+	}
+	work := &tenantWork{expired: []uuid.UUID{expired.ID, kept.ID, other.ID}}
+	deleted, _, err := clean.cleanTenant(t.Context(), tenantA, work, t0, t0)
+	require.ErrorIs(t, err, failed)
+	assert.Zero(t, deleted)
+	assert.NotNil(t, e.db.task(expired.ID))
+	deleted, _, err = clean.cleanTenant(t.Context(), tenantA, work, t0, t0)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, deleted)
+	deleted, _, err = clean.cleanTenant(t.Context(), tenantA, work, t0, t0)
+	require.NoError(t, err)
+	assert.Zero(t, deleted)
+	want := []ExpiredTask{{ID: expired.ID, Kind: "import"}}
+	assert.Equal(t, [][]ExpiredTask{want, want}, batches)
+	assert.Nil(t, e.db.task(expired.ID))
+	assert.NotNil(t, e.db.task(kept.ID))
+	assert.NotNil(t, e.db.task(other.ID))
 }

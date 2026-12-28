@@ -6,6 +6,8 @@ package schedulerv1
 // Reason 返回去掉枚举名前缀后的错误原因（UPPER_SNAKE），用于 errorx 与 google.rpc.ErrorInfo.reason。
 func (x SchedulerErrorReason) Reason() string {
 	switch x {
+	case SchedulerErrorReason_SCHEDULER_ERROR_REASON_CRON_REVISION_CONFLICT:
+		return "CRON_REVISION_CONFLICT"
 	default:
 		return "UNKNOWN"
 	}
@@ -14,6 +16,8 @@ func (x SchedulerErrorReason) Reason() string {
 // Code 返回错误原因对应的错误类别（google.rpc.Code 数值）。
 func (x SchedulerErrorReason) Code() int32 {
 	switch x {
+	case SchedulerErrorReason_SCHEDULER_ERROR_REASON_CRON_REVISION_CONFLICT:
+		return 10 // ABORTED
 	default:
 		return 8 // RESOURCE_EXHAUSTED
 	}

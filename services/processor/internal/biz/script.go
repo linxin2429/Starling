@@ -94,7 +94,10 @@ func (p *Pipeline) runScripts(ctx context.Context, jobs []*work, encode, lagging
 		}
 	}
 	done()
-	p.transfer(ctx, jobs, pool)
+	// P3 必须先使转存成为唯一的持久决定，再由选中阶段派发。
+	if p.Ingest == nil {
+		p.transfer(ctx, jobs, pool)
+	}
 }
 
 func (p *Pipeline) invokeAll(ctx context.Context, calls []*invocation, pool string, encode bool) {

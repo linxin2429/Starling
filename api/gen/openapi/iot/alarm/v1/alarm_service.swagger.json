@@ -1,0 +1,1318 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Alarm API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "AlarmService",
+      "description": "AlarmService 按设备范围读取和处置告警。平台对象另验安全权限。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/alarmNotes/{alarmNote}": {
+      "get": {
+        "summary": "GetAlarmNote 按流水时刻和记录 ID 获取经授权的备注正文，并记审计。",
+        "operationId": "AlarmService_GetAlarmNote",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.AlarmNote"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "alarmNote",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "createTime",
+            "description": "流水创建时刻，限制到目标分区。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          }
+        ],
+        "tags": [
+          "AlarmService"
+        ]
+      }
+    },
+    "/api/v1/alarmNotifications/{alarmNotification}:retry": {
+      "post": {
+        "summary": "RetryAlarmNotification 按原始动作、路由和结果修订重试已明确失败的接收项。",
+        "operationId": "AlarmService_RetryAlarmNotification",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.RetryAlarmNotificationResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "alarmNotification",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.AlarmService.RetryAlarmNotificationBody"
+            }
+          }
+        ],
+        "tags": [
+          "AlarmService"
+        ]
+      }
+    },
+    "/api/v1/alarmRecords": {
+      "get": {
+        "summary": "ListAlarmRecords 按创建时刻、记录 ID 倒序读取最多 31 天流水，至少指定实例、输入、根输入或动作中的一种。",
+        "operationId": "AlarmService_ListAlarmRecords",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.ListAlarmRecordsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20，上限 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "前页令牌，绑定租户、主体、范围和过滤条件。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "startTime",
+            "description": "开始时刻，含。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "结束时刻，不含，区间最长 31 天。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "alarmId",
+            "description": "实例 UUID。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "mid",
+            "description": "输入 UUID。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "rootMid",
+            "description": "根输入 UUID。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "actionId",
+            "description": "动作 UUID。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "deviceIds",
+            "description": "设备范围，受限调用者查询时必须显式指定。",
+            "in": "query",
+            "required": false,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "platform",
+            "description": "仅选择平台对象，需要额外安全权限和全部范围。",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          }
+        ],
+        "tags": [
+          "AlarmService"
+        ]
+      }
+    },
+    "/api/v1/alarms": {
+      "get": {
+        "summary": "ListAlarms 查询当前实例。支持 state、level、product_id、policy_id、device_id、raise_time 过滤，按触发时间排序。",
+        "operationId": "AlarmService_ListAlarms",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.ListAlarmsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20，上限 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "前页令牌，绑定租户、主体、范围和过滤条件。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过条数，上限 10000。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤，支持文档所列字段的 AND 子集。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序字段与可选的 desc 后缀，默认按创建时间降序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "deviceIds",
+            "description": "设备范围，受限调用者查询时必须显式指定。",
+            "in": "query",
+            "required": false,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "platform",
+            "description": "仅选择平台对象，需要额外安全权限和全部范围。",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          }
+        ],
+        "tags": [
+          "AlarmService"
+        ]
+      }
+    },
+    "/api/v1/alarms/{alarm}": {
+      "get": {
+        "summary": "GetAlarm 查询告警状态，不可见时返回未找到。",
+        "operationId": "AlarmService_GetAlarm",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.Alarm"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "alarm",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AlarmService"
+        ]
+      }
+    },
+    "/api/v1/alarms/{alarm}:acknowledge": {
+      "post": {
+        "summary": "AcknowledgeAlarm 确认一条仍未接手的活动告警。",
+        "operationId": "AlarmService_AcknowledgeAlarm",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.Alarm"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "alarm",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.AlarmService.AcknowledgeAlarmBody"
+            }
+          }
+        ],
+        "tags": [
+          "AlarmService"
+        ]
+      }
+    },
+    "/api/v1/alarms/{alarm}:addNote": {
+      "post": {
+        "summary": "AddAlarmNote 为已确认、处理中或已清除的告警追加署名记录。",
+        "operationId": "AlarmService_AddAlarmNote",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.Alarm"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "alarm",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.AlarmService.AddAlarmNoteBody"
+            }
+          }
+        ],
+        "tags": [
+          "AlarmService"
+        ]
+      }
+    },
+    "/api/v1/alarms/{alarm}:clear": {
+      "post": {
+        "summary": "ClearAlarm 手工清除，不能冒充条件恢复。",
+        "operationId": "AlarmService_ClearAlarm",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.Alarm"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "alarm",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.AlarmService.ClearAlarmBody"
+            }
+          }
+        ],
+        "tags": [
+          "AlarmService"
+        ]
+      }
+    },
+    "/api/v1/alarms/{alarm}:close": {
+      "post": {
+        "summary": "CloseAlarm 关闭已清除的实例。",
+        "operationId": "AlarmService_CloseAlarm",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.Alarm"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "alarm",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.AlarmService.CloseAlarmBody"
+            }
+          }
+        ],
+        "tags": [
+          "AlarmService"
+        ]
+      }
+    },
+    "/api/v1/alarms:statistics": {
+      "get": {
+        "summary": "GetAlarmStatistics 按首次触发区间和观察点查询统计、趋势与 Top N，最多 1000 组。",
+        "operationId": "AlarmService_GetAlarmStatistics",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.AlarmStatistics"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "startTime",
+            "description": "开始时刻，含。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "结束时刻，不含，区间最长 31 天。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "snapshotTime",
+            "description": "观察点，默认当前时间。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "timeZone",
+            "description": "IANA 时区，缺省 UTC。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "groupBy",
+            "description": "分组维度，默认只给合计。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "topN",
+            "description": "Top N，零表示不截取。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "rankHits",
+            "description": "按命中数排序，默认按实例数。",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "name": "filter",
+            "description": "过滤，支持文档所列字段的 AND 子集。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "deviceIds",
+            "description": "设备范围，受限调用者查询时必须显式指定。",
+            "in": "query",
+            "required": false,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "platform",
+            "description": "仅选择平台对象，需要额外安全权限和全部范围。",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          }
+        ],
+        "tags": [
+          "AlarmService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.alarm.v1.Alarm": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 alarms/{alarm}，ID 为 UUIDv7。"
+        },
+        "policyId": {
+          "type": "string",
+          "title": "所属策略 UUID。",
+          "readOnly": true
+        },
+        "openingRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "首发策略修订。",
+          "readOnly": true
+        },
+        "lastSignalRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "最近的有效信号策略修订。",
+          "readOnly": true
+        },
+        "object": {
+          "$ref": "#/definitions/iot.alarm.v1.AlarmObject",
+          "title": "设备或安全对象。",
+          "readOnly": true
+        },
+        "dedupValues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "去重分量。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.alarm.v1.AlarmState",
+          "title": "当前处置状态。",
+          "readOnly": true
+        },
+        "level": {
+          "type": "integer",
+          "format": "int32",
+          "title": "首次等级，1～5。",
+          "readOnly": true
+        },
+        "hitCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "有效触发次数。",
+          "readOnly": true
+        },
+        "raiseTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "首次触发时刻。",
+          "readOnly": true
+        },
+        "lastHitTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近一次有效触发时刻。",
+          "readOnly": true
+        },
+        "acknowledgeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "首次接手时刻。",
+          "readOnly": true
+        },
+        "acknowledger": {
+          "type": "string",
+          "title": "首次接手人。",
+          "readOnly": true
+        },
+        "clearTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "清除时间。",
+          "readOnly": true
+        },
+        "clearMode": {
+          "type": "string",
+          "title": "清除方式 AUTO 或 MANUAL。",
+          "readOnly": true
+        },
+        "clearReason": {
+          "type": "string",
+          "title": "清除原因码。",
+          "readOnly": true
+        },
+        "closeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "关单时间。",
+          "readOnly": true
+        },
+        "conclusion": {
+          "type": "string",
+          "title": "关单结论码。",
+          "readOnly": true
+        },
+        "stage": {
+          "type": "integer",
+          "format": "int32",
+          "title": "已到达的最高升级阶段。",
+          "readOnly": true
+        },
+        "disposition": {
+          "type": "string",
+          "title": "处置分类。",
+          "readOnly": true
+        },
+        "reviewRequired": {
+          "type": "boolean",
+          "title": "是否需要人工核实。",
+          "readOnly": true
+        },
+        "firstEvidence": {
+          "$ref": "#/definitions/iot.alarm.v1.AlarmEvidence",
+          "title": "首次判定证据。",
+          "readOnly": true
+        },
+        "lastEvidence": {
+          "$ref": "#/definitions/iot.alarm.v1.AlarmEvidence",
+          "title": "最后判定证据。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "含计数等展示变化的修订。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "控制版本，不因重复计数而改变。",
+          "readOnly": true
+        },
+        "historyStartTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "当前实例可查询的最早流水时间，取首次触发与保留期下界中的较晚者。",
+          "readOnly": true
+        },
+        "historyTruncated": {
+          "type": "boolean",
+          "title": "首次触发早于流水保留期时为真，实例证据和累计次数仍完整。",
+          "readOnly": true
+        }
+      },
+      "title": "Alarm 一轮异常的处置实例。"
+    },
+    "iot.alarm.v1.AlarmDevice": {
+      "type": "object",
+      "properties": {
+        "productId": {
+          "type": "string",
+          "title": "产品 ID。"
+        },
+        "deviceId": {
+          "type": "string",
+          "title": "设备 ID。"
+        }
+      },
+      "title": "AlarmDevice 将设备与不可变产品一起核实。",
+      "required": [
+        "productId",
+        "deviceId"
+      ]
+    },
+    "iot.alarm.v1.AlarmEvidence": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/iot.alarm.v1.AlarmKind",
+          "title": "对应策略种类。"
+        },
+        "identifier": {
+          "type": "string",
+          "title": "触发的测点或事件。"
+        },
+        "firstTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "首个有效样本。"
+        },
+        "lastTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "末个有效样本。"
+        },
+        "sampleCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "有效观测数。"
+        },
+        "maxGap": {
+          "type": "string",
+          "title": "最大间隔。"
+        },
+        "deadline": {
+          "type": "string",
+          "format": "date-time",
+          "title": "业务截止。"
+        },
+        "watermark": {
+          "type": "string",
+          "format": "date-time",
+          "title": "已核实的观测水位。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "判定原因码。"
+        },
+        "unit": {
+          "type": "string",
+          "title": "测点单位。"
+        },
+        "windowRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "聚合窗口的修订。"
+        },
+        "reference": {
+          "type": "string",
+          "title": "样本或窗口发生标识。"
+        }
+      },
+      "title": "AlarmEvidence 最多 4 KiB 的结构化判定证据，禁止携带原始报文。",
+      "required": [
+        "kind"
+      ]
+    },
+    "iot.alarm.v1.AlarmKind": {
+      "type": "string",
+      "enum": [
+        "ALARM_KIND_UNSPECIFIED",
+        "ALARM_KIND_THRESHOLD",
+        "ALARM_KIND_EVENT",
+        "ALARM_KIND_OFFLINE_DURATION",
+        "ALARM_KIND_MISSING_POINT",
+        "ALARM_KIND_AGGREGATE",
+        "ALARM_KIND_SCENE",
+        "ALARM_KIND_PLATFORM"
+      ],
+      "default": "ALARM_KIND_UNSPECIFIED",
+      "description": "- ALARM_KIND_UNSPECIFIED: 未指定，发布时拒绝。\n - ALARM_KIND_THRESHOLD: 带迟滞的阈值。\n - ALARM_KIND_EVENT: 物模型事件。\n - ALARM_KIND_OFFLINE_DURATION: 防抖后的持续离线。\n - ALARM_KIND_MISSING_POINT: 单个测点超过上报间隔。\n - ALARM_KIND_AGGREGATE: 已完成的周期聚合窗口。\n - ALARM_KIND_SCENE: 场景直接下发信号，不创建托管判定。\n - ALARM_KIND_PLATFORM: 租户内的安全样本。",
+      "title": "AlarmKind 控制托管运行时可以使用的证据来源。"
+    },
+    "iot.alarm.v1.AlarmNote": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 alarmNotes/{alarm_note}，ID 为 UUIDv7。"
+        },
+        "alarmId": {
+          "type": "string",
+          "title": "所属实例 UUID。",
+          "readOnly": true
+        },
+        "author": {
+          "type": "string",
+          "title": "操作用户。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "添加时刻。",
+          "readOnly": true
+        },
+        "content": {
+          "type": "string",
+          "title": "解密后的备注，仅用于本次显示。",
+          "readOnly": true
+        }
+      },
+      "title": "AlarmNote 只读加密备注，仅限受权查询。"
+    },
+    "iot.alarm.v1.AlarmObject": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "$ref": "#/definitions/iot.alarm.v1.AlarmDevice",
+          "title": "设备。"
+        },
+        "platform": {
+          "$ref": "#/definitions/iot.alarm.v1.AlarmPlatform",
+          "title": "平台对象。"
+        }
+      },
+      "title": "AlarmObject 设备与平台对象不能混用。"
+    },
+    "iot.alarm.v1.AlarmPlatform": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "title": "来源服务，限 iam、device、pki。"
+        },
+        "kind": {
+          "type": "string",
+          "title": "样本类型。"
+        },
+        "scope": {
+          "type": "string",
+          "title": "来源范围。"
+        },
+        "subjectId": {
+          "type": "string",
+          "title": "租户或证书 UUID。策略模板不填，由实际样本给出。"
+        }
+      },
+      "title": "AlarmPlatform 只能引用已登记的平台安全来源。",
+      "required": [
+        "source",
+        "kind",
+        "scope"
+      ]
+    },
+    "iot.alarm.v1.AlarmRecord": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 alarmRecords/{alarm_record}，ID 为 UUIDv7。"
+        },
+        "alarmId": {
+          "type": "string",
+          "title": "实例 UUID，未形成实例时为空。",
+          "readOnly": true
+        },
+        "policyId": {
+          "type": "string",
+          "title": "策略 UUID。",
+          "readOnly": true
+        },
+        "policyRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "信号策略修订。",
+          "readOnly": true
+        },
+        "bindingId": {
+          "type": "string",
+          "title": "规则绑定。",
+          "readOnly": true
+        },
+        "versionId": {
+          "type": "string",
+          "title": "规则版本。",
+          "readOnly": true
+        },
+        "actionId": {
+          "type": "string",
+          "title": "原动作 ID。",
+          "readOnly": true
+        },
+        "mid": {
+          "type": "string",
+          "title": "输入 ID。",
+          "readOnly": true
+        },
+        "rootMid": {
+          "type": "string",
+          "title": "根输入。",
+          "readOnly": true
+        },
+        "causationMid": {
+          "type": "string",
+          "title": "直接上游 ID。",
+          "readOnly": true
+        },
+        "hop": {
+          "type": "integer",
+          "format": "int32",
+          "title": "因果跳数。",
+          "readOnly": true
+        },
+        "change": {
+          "type": "string",
+          "title": "处置动作或业务结果。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "动作结果原因码。",
+          "readOnly": true
+        },
+        "actor": {
+          "type": "string",
+          "title": "操作者。",
+          "readOnly": true
+        },
+        "hitCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "累计有效触发次数。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "处置后的控制修订。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "记录时间。",
+          "readOnly": true
+        },
+        "notificationId": {
+          "type": "string",
+          "title": "关联通知。",
+          "readOnly": true
+        },
+        "note": {
+          "type": "string",
+          "title": "备注资源名，无正文。",
+          "readOnly": true
+        },
+        "object": {
+          "$ref": "#/definitions/iot.alarm.v1.AlarmObject",
+          "title": "设备或安全对象。",
+          "readOnly": true
+        },
+        "level": {
+          "type": "integer",
+          "format": "int32",
+          "title": "该记录对应的首次告警等级。",
+          "readOnly": true
+        },
+        "stage": {
+          "type": "integer",
+          "format": "int32",
+          "title": "首次阶段为 0，升级阶段为 1 到 5，解除阶段为 -1。",
+          "readOnly": true
+        },
+        "disposition": {
+          "type": "string",
+          "title": "本次决策主因，独立于首次报警时的原因。",
+          "readOnly": true
+        },
+        "matches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.alarm.v1.SuppressionMatch"
+          },
+          "title": "命中的静默和父策略。受限范围只展示原因，隐藏关联对象和时间。",
+          "readOnly": true
+        },
+        "recheckTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "等待再次检查的时间，无待办时为空。",
+          "readOnly": true
+        },
+        "matchesTruncated": {
+          "type": "boolean",
+          "title": "超过单条公开流水预算时只展示前 100 个命中原因。",
+          "readOnly": true
+        }
+      },
+      "title": "AlarmRecord 只追加的告警业务流水。"
+    },
+    "iot.alarm.v1.AlarmService.AcknowledgeAlarmBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "待修改资源的当前版本。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID，使用 UUIDv4。"
+        }
+      },
+      "title": "AcknowledgeAlarmRequest 确认一条仍未接手的活动告警的请求。",
+      "required": [
+        "etag"
+      ]
+    },
+    "iot.alarm.v1.AlarmService.AddAlarmNoteBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "待修改资源的当前版本。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID，使用 UUIDv4。"
+        },
+        "content": {
+          "type": "string",
+          "title": "备注正文，仅存密文。"
+        }
+      },
+      "title": "AddAlarmNoteRequest 为已确认、处理中或已清除的告警追加署名记录的请求。",
+      "required": [
+        "etag",
+        "content"
+      ]
+    },
+    "iot.alarm.v1.AlarmService.ClearAlarmBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "待修改资源的当前版本。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID，使用 UUIDv4。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "清除原因码。"
+        }
+      },
+      "title": "ClearAlarmRequest 手工清除，不能冒充条件恢复的请求。",
+      "required": [
+        "etag",
+        "reason"
+      ]
+    },
+    "iot.alarm.v1.AlarmService.CloseAlarmBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "待修改资源的当前版本。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID，使用 UUIDv4。"
+        },
+        "conclusion": {
+          "type": "string",
+          "title": "结论码。"
+        }
+      },
+      "title": "CloseAlarmRequest 关闭已清除的实例的请求。",
+      "required": [
+        "etag",
+        "conclusion"
+      ]
+    },
+    "iot.alarm.v1.AlarmService.RetryAlarmNotificationBody": {
+      "type": "object",
+      "properties": {
+        "expectedRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "已确认的交付结果修订。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID，使用 UUIDv4。"
+        }
+      },
+      "title": "RetryAlarmNotificationRequest 请求重试原通知。",
+      "required": [
+        "expectedRevision"
+      ]
+    },
+    "iot.alarm.v1.AlarmState": {
+      "type": "string",
+      "enum": [
+        "ALARM_STATE_UNSPECIFIED",
+        "ALARM_STATE_FIRING",
+        "ALARM_STATE_ACKNOWLEDGED",
+        "ALARM_STATE_HANDLING",
+        "ALARM_STATE_CLEARED",
+        "ALARM_STATE_CLOSED"
+      ],
+      "default": "ALARM_STATE_UNSPECIFIED",
+      "description": "- ALARM_STATE_UNSPECIFIED: 未指定。\n - ALARM_STATE_FIRING: 仍在活动且未接手。\n - ALARM_STATE_ACKNOWLEDGED: 已接手，停止升级。\n - ALARM_STATE_HANDLING: 正在处理。\n - ALARM_STATE_CLEARED: 已清除，释放活动键。\n - ALARM_STATE_CLOSED: 已结案。",
+      "title": "AlarmState 反映一次事故的处置状态。"
+    },
+    "iot.alarm.v1.AlarmStatisticGroup": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "title": "分组标识或时间桶的 RFC3339 起点。"
+        },
+        "instanceCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "触发实例数。"
+        },
+        "activeCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "仍活动的实例数。"
+        },
+        "hitCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "有效命中总数。"
+        },
+        "acknowledgedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "已接手样本数。"
+        },
+        "clearedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "已清除样本数。"
+        },
+        "automaticCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "自动清除数。"
+        },
+        "manualCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "手工清除数。"
+        },
+        "unacknowledgedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "缺少确认时间的样本数。"
+        },
+        "acknowledgeSumMs": {
+          "type": "string",
+          "format": "int64",
+          "title": "接手耗时累计毫秒。"
+        },
+        "clearSumMs": {
+          "type": "string",
+          "format": "int64",
+          "title": "清除耗时累计毫秒。"
+        },
+        "mttaMs": {
+          "type": "number",
+          "format": "double",
+          "title": "平均接手耗时毫秒，分母为零时缺省。"
+        },
+        "mttrMs": {
+          "type": "number",
+          "format": "double",
+          "title": "平均清除耗时毫秒，分母为零时缺省。"
+        }
+      },
+      "title": "AlarmStatisticGroup 一组可复算的统计值。"
+    },
+    "iot.alarm.v1.AlarmStatistics": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "$ref": "#/definitions/iot.alarm.v1.AlarmStatisticGroup",
+          "title": "汇总样本与分母。"
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.alarm.v1.AlarmStatisticGroup"
+          },
+          "title": "分组值或 Top N 集合。"
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "起始时间，含。",
+          "readOnly": true
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "结束时间，不含。",
+          "readOnly": true
+        },
+        "snapshotTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "查询观察点。",
+          "readOnly": true
+        },
+        "timeZone": {
+          "type": "string",
+          "title": "统计时区。"
+        }
+      },
+      "title": "AlarmStatistics 限定授权范围的告警统计。"
+    },
+    "iot.alarm.v1.ListAlarmRecordsResponse": {
+      "type": "object",
+      "properties": {
+        "alarmRecords": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.alarm.v1.AlarmRecord"
+          },
+          "title": "本页流水。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，空表示结束。"
+        }
+      },
+      "title": "ListAlarmRecordsResponse 告警流水。"
+    },
+    "iot.alarm.v1.ListAlarmsResponse": {
+      "type": "object",
+      "properties": {
+        "alarms": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.alarm.v1.Alarm"
+          },
+          "title": "本页告警实例。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，空表示结束。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "过滤后的总数。"
+        }
+      },
+      "title": "ListAlarmsResponse 告警实例列表。"
+    },
+    "iot.alarm.v1.RetryAlarmNotificationResponse": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "title": "最新聚合结果。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "结果修订。"
+        }
+      },
+      "title": "RetryAlarmNotificationResponse 通知重试后取得的权威状态。"
+    },
+    "iot.alarm.v1.SuppressionMatch": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string",
+          "title": "SILENCED、INHIBITED 或 SUPPRESSION_UNKNOWN。",
+          "readOnly": true
+        },
+        "referenceId": {
+          "type": "string",
+          "title": "静默规则或父策略 UUID，仅对具有完整数据范围的授权用户返回。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "静默规则或父告警首次触发时采用的策略修订。",
+          "readOnly": true
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "此次静默命中的结束时刻。",
+          "readOnly": true
+        }
+      },
+      "title": "SuppressionMatch 表示决策时确实命中的一项控制依据。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

@@ -8,10 +8,15 @@ import (
 )
 
 // Slice 是压测时间片长度。
-const Slice = 10 * time.Millisecond
+const Slice = scenario.Tick
 
 // Schedule 按同组同调速规则聚合设备。时间片开销只与速率和调速规则数有关。
 type Schedule struct {
+	Plan    *scenario.Sampling
+	Slots   []scenario.SampleSlot
+	cuts    []int64
+	buckets map[int64][]int
+	phase   int
 	lanes   []*lane
 	devices []scheduled
 	due     []int
@@ -34,6 +39,14 @@ type lane struct {
 // NewSchedule 按全局顺序建表，成员为本分片内下标。其他分片的设备保留空位置，使切片与分片数无关。
 func NewSchedule(sc *scenario.Scenario, shard scenario.Shard) *Schedule {
 	s := &Schedule{}
+	if sc.IsSampling() {
+		s.Plan, s.Slots = sc.SamplePlan(shard)
+		s.cuts = append(s.cuts, 0)
+		for i, p := range sc.Phases {
+			s.cuts = append(s.cuts, s.cuts[i]+p.Duration.Milliseconds())
+		}
+		return s
+	}
 	total := 0
 	for i := range sc.Groups {
 		g := &sc.Groups[i]
@@ -87,6 +100,10 @@ func (s *Schedule) group(shard scenario.Shard, count int, rate float64, scales [
 
 // Enable 让暂停、永久离线或 skip 策略下离线的设备同时退出负载目标和实际调度。
 func (s *Schedule) Enable(index int, enabled bool) {
+	if s.Plan != nil {
+		// 离线设备保留原时间片，少发将导致台账不完整。
+		return
+	}
 	d := &s.devices[index]
 	if d.enabled == enabled {
 		return
@@ -101,6 +118,10 @@ func (s *Schedule) Enable(index int, enabled bool) {
 
 // Step 返回当前时间片轮到的分片内设备下标和应产生的条数。返回切片仅在下次调用前有效。
 func (s *Schedule) Step(offset, duration time.Duration, ratio float64) ([]int, float64) {
+	if s.Plan != nil {
+		due := s.samples(offset.Milliseconds())
+		return due, float64(len(due))
+	}
 	var target float64
 	s.due = s.due[:0]
 	for _, l := range s.lanes {
@@ -123,4 +144,27 @@ func (s *Schedule) Step(offset, duration time.Duration, ratio float64) ([]int, f
 		}
 	}
 	return s.due, target
+}
+
+func (s *Schedule) samples(ms int64) []int {
+	if ms >= s.cuts[len(s.cuts)-1] {
+		return nil
+	}
+	for ms >= s.cuts[s.phase+1] {
+		s.phase++
+		s.buckets = nil
+	}
+	cycle := s.Plan.CyclesMS[s.phase]
+	if cycle == 0 {
+		return nil
+	}
+	if s.buckets == nil {
+		s.buckets = make(map[int64][]int)
+		timings := s.Plan.Timings(s.phase)
+		for i, slot := range s.Slots {
+			offset := timings[slot.Lane].OffsetMS(slot.Index)
+			s.buckets[offset] = append(s.buckets[offset], i)
+		}
+	}
+	return s.buckets[(ms-s.cuts[s.phase])%cycle]
 }

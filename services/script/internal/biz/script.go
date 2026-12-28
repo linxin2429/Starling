@@ -1,4 +1,4 @@
-// Package biz 编排同一租户、产品和版本的一批脚本调用，控制准入、时限和失败隔离。
+// Package biz 编排同一租户、来源和版本的一批脚本调用，控制准入、时限和失败隔离。
 package biz
 
 import (
@@ -16,16 +16,33 @@ const (
 	MaxMessage     = 256
 	MaxTopic       = 256
 	MaxItems       = 256
+	MaxRuleItems   = 16
+	MaxRuleInput   = 7 << 19
 	ExecutionTime  = 50 * time.Millisecond
 	HardTimeout    = 100 * time.Millisecond
 	MaxWallTime    = 250 * time.Millisecond
 	BatchTimeout   = 1500 * time.Millisecond
 )
 
-// Key 唯一标识一个不可变的已发布版本。草稿只含租户与产品。
+// Key 唯一标识一个不可变的已发布版本。产品键与规则键互斥，草稿不含版本。
 type Key struct {
 	TenantID, ProductID uuid.UUID
 	Version             int64
+	RuleID, VersionID   uuid.UUID
+	NodeID              string
+	SourceSHA256        [32]byte
+}
+
+// IsRule 判断是否为独立规则脚本键。
+func (k Key) IsRule() bool { return k.RuleID != uuid.Nil }
+
+// ValidRule 校验缓存键和来源互斥性，防止草稿从已发布缓存取值。
+func (k Key) ValidRule(draft bool) bool {
+	if !k.IsRule() || k.TenantID == uuid.Nil || k.ProductID != uuid.Nil || k.Version != 0 ||
+		k.NodeID == "" || len(k.NodeID) > 32 {
+		return false
+	}
+	return (k.VersionID == uuid.Nil) == draft && (k.SourceSHA256 == [32]byte{}) == draft
 }
 
 // Source 是已核对内容的脚本源码。
@@ -36,11 +53,12 @@ type Source struct {
 // Function 是一次请求调用的脚本入口。
 type Function uint8
 
-// 三个入口的顺序与协议枚举一致。
+// 前三个入口与产品协议枚举顺序一致。RuleTransform 只由规则专池调用。
 const (
 	Decode Function = iota + 1
 	Encode
 	Transform
+	RuleTransform
 )
 
 // String 返回入口函数名。
@@ -52,6 +70,8 @@ func (f Function) String() string {
 		return "protocolToRawData"
 	case Transform:
 		return "transformPayload"
+	case RuleTransform:
+		return "transform"
 	default:
 		return "unknown"
 	}

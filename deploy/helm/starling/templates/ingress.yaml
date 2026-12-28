@@ -11,8 +11,11 @@ metadata:
     nginx.org/ssl-redirect: "true"
     nginx.org/hsts: "true"
     nginx.org/hsts-max-age: "31536000"
-    {{- if $ingress.realtime }}
-    nginx.org/websocket-services: {{ printf "%s-push" $id | quote }}
+    {{- $services := list }}
+    {{- if $ingress.realtime }}{{ $services = append $services (printf "%s-push" $id) }}{{ end }}
+    {{- if $ingress.ruleSubscriptions }}{{ $services = append $services (printf "%s-rule-eval" $id) }}{{ end }}
+    {{- if $services }}
+    nginx.org/websocket-services: {{ join "," $services | quote }}
     {{- end }}
     nginx.org/proxy-buffering: "false"
     nginx.org/proxy-read-timeout: {{ printf "%ds" (int $ingress.idleTimeoutSeconds) | quote }}
@@ -28,6 +31,14 @@ spec:
     - host: {{ $ingress.host | quote }}
       http:
         paths:
+          {{- if $ingress.ruleSubscriptions }}
+          - path: /ws/v1/ruleSubscriptions/
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $id }}-rule-eval
+                port: {number: 8080}
+          {{- end }}
           {{- if $ingress.realtime }}
           - path: /api/v1/realtime/
             pathType: Prefix

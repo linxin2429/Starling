@@ -29,8 +29,9 @@ nats:
   user: iotctl
   partitions: 8
 
-# 每副本业务流预算 10 GiB（MQ-10），在本地 12 GiB 文件存储中为选主 KV 和存储开销预留 2 GiB。
-stream_budget_bytes: 10737418240
+# 每副本业务流预算 20 GiB，在本地 24 GiB 文件存储中保留 KV、日志及恢复空间。
+# P3 来源代、基线文件与转发租户组只由初始化作业注入，复跑必须使用原始基线。
+stream_budget_bytes: 21474836480
 domain_max_bytes: 2147483648
 audit_max_bytes: 2684354560
 dlq_max_bytes: 536870912
@@ -54,6 +55,18 @@ health:
       url: http://127.0.0.1:19093/readyz
     - name: apigw
       url: http://127.0.0.1:19092/readyz
+    - name: rule-eval
+      url: http://127.0.0.1:19130/readyz
+    - name: rule-sink-default
+      url: http://127.0.0.1:19131/readyz
+    - name: alarm
+      url: http://127.0.0.1:19132/readyz
+    - name: notify-api
+      url: http://127.0.0.1:19133/readyz
+    - name: notify-egress
+      url: http://127.0.0.1:19134/readyz
+    - name: script-r0
+      url: http://127.0.0.1:19135/readyz
   http:
     - name: s3
       url: http://127.0.0.1:8333/healthz
@@ -74,4 +87,4 @@ migrate:
   # make build 的输出目录；服务配置目录为空时使用服务自身的默认值
   bin_dir: bin
   # migrate all 的执行顺序
-  services: [iam, device, product]
+  services: [iam, device, product, pki, scheduler, command, data, rule, alarm, notify]

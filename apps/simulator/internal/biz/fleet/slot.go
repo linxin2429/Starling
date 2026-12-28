@@ -90,6 +90,11 @@ func (s *Slot) ClockMS() int64 { return s.owner.deps.Clock.Now().UnixMilli() }
 
 // Complete 提交一个已经到达最终状态的上行。
 func (s *Slot) Complete(p *ledger.Flight) {
+	if p.Message.PlannedMS != 0 && p.Outcome.SentMS > 0 {
+		lag := time.Duration(p.Outcome.SentMS-p.Message.PlannedMS) * time.Millisecond
+		s.owner.Stats.Lag(p.Phase, lag)
+		s.Metrics().Lag(lag)
+	}
 	s.owner.Stats.Complete(s.Device.Group, s.Book, p)
 	s.Metrics().Uplink(s.Group.Name, string(p.Message.Kind), p.Outcome.Result)
 	if p.Outcome.RepliedMS > 0 && p.Outcome.SentMS > 0 {

@@ -1,0 +1,452 @@
+syntax = "proto3";
+
+package iot.alarm.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Alarm API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// OnCallGroupService 管理值班组。仅直接租户用户且数据范围为全部时可用，跨租户资源不可见。
+service OnCallGroupService {
+  // GetOnCallGroup 查看值班组。
+  rpc GetOnCallGroup(GetOnCallGroupRequest) returns (OnCallGroup) {
+    option (google.api.http) = {get: "/api/v1/{name=onCallGroups/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:onCallGroup:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListOnCallGroups 分页查询值班组。按 display_name 精确匹配或前缀筛选，支持 create_time、update_time 排序。
+  rpc ListOnCallGroups(ListOnCallGroupsRequest) returns (ListOnCallGroupsResponse) {
+    option (google.api.http) = {get: "/api/v1/onCallGroups"};
+    option (iot.common.v1.auth) = {
+      permission: "alarm:onCallGroup:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // CreateOnCallGroup 创建值班组，名称与完整定义必填。
+  rpc CreateOnCallGroup(CreateOnCallGroupRequest) returns (OnCallGroup) {
+    option (google.api.http) = {
+      post: "/api/v1/onCallGroups"
+      body: "on_call_group"
+    };
+    option (google.api.method_signature) = "on_call_group";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:onCallGroup:create"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateOnCallGroup 修改值班组，必须携带 etag 与 update_mask。全量替换使用星号。
+  rpc UpdateOnCallGroup(UpdateOnCallGroupRequest) returns (OnCallGroup) {
+    option (google.api.http) = {
+      patch: "/api/v1/{on_call_group.name=onCallGroups/*}"
+      body: "on_call_group"
+    };
+    option (google.api.method_signature) = "on_call_group,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:onCallGroup:update"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DeleteOnCallGroup 删除未被引用的值班组，保留历史修订。
+  rpc DeleteOnCallGroup(DeleteOnCallGroupRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=onCallGroups/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:onCallGroup:delete"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // PublishOnCallGroup 发布值班组的不可变修订，后续编辑不改变已发布版本。
+  rpc PublishOnCallGroup(PublishOnCallGroupRequest) returns (OnCallGroup) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=onCallGroups/*}:publish"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "alarm:onCallGroup:publish"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // PreviewOnCallGroup 预览草稿在未来不超过 14 天的换班与缺岗区间。
+  rpc PreviewOnCallGroup(PreviewOnCallGroupRequest) returns (PreviewOnCallGroupResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=onCallGroups/*}:preview"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "alarm:onCallGroup:read"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// OnCallGroup 租户内的值班组。
+message OnCallGroup {
+  option (google.api.resource) = {
+    type: "alarm.iot/OnCallGroup"
+    pattern: "onCallGroups/{on_call_group}"
+    singular: "onCallGroup"
+    plural: "onCallGroups"
+  };
+  // 资源名，格式 onCallGroups/{on_call_group}，ID 为 UUIDv7。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 名称，创建时必填，最长 128 字符。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 排班日历 IANA 时区。
+  string time_zone = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 128
+    }
+  ];
+  // 时区库版本，非 UTC 时必填。
+  string tzdb_version = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 16
+    }
+  ];
+  // 轮转的首个当地日期，格式 YYYY-MM-DD。
+  // (-- api-linter: core::0142::time-field-type=disabled
+  //     aip.dev/not-precedent: 当地轮转年月日没有时刻，跨夏令时按日历日期计算，禁止换算为 UTC 瞬间。 --)
+  string anchor_date = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 10
+    }
+  ];
+  // 轮转周期，1～8 周。
+  int32 weeks = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 8
+    }
+  ];
+  // 常规班次。
+  repeated OnCallShift shifts = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 128
+  ];
+  // 高于常规班次的临时替班。
+  repeated OnCallInterval exceptions = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 128
+  ];
+  // 没有班次时的兜底用户。
+  repeated string fallback_user_ids = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      min_items: 0
+      max_items: 500
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+  // 最新发布修订。
+  int64 revision = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 生效时刻，按实际发布时间确定。
+  google.protobuf.Timestamp effective_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时刻。
+  google.protobuf.Timestamp create_time = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 变更时刻。
+  google.protobuf.Timestamp update_time = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观锁标记，修改时须匹配。
+  string etag = 14 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// GetOnCallGroupRequest 查看值班组的请求。
+message GetOnCallGroupRequest {
+  // 资源名，格式 onCallGroups/{on_call_group}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^onCallGroups/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/OnCallGroup"
+  ];
+}
+
+// ListOnCallGroupsRequest 分页查询值班组的请求。
+message ListOnCallGroupsRequest {
+  // 每页条数，默认 20，上限 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 前页令牌，绑定租户、主体、范围和过滤条件。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 4096
+    }
+  ];
+  // 跳过条数，上限 10000。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤，支持文档所列字段的 AND 子集。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 排序字段与可选的 desc 后缀，默认按创建时间降序。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 128
+    }
+  ];
+}
+
+// ListOnCallGroupsResponse 值班组列表。
+message ListOnCallGroupsResponse {
+  // 本页值班组。
+  repeated OnCallGroup on_call_groups = 1;
+  // 下一页令牌，空表示结束。
+  string next_page_token = 2;
+  // 过滤后的总数。
+  int32 total_size = 3;
+}
+
+// CreateOnCallGroupRequest 创建值班组，名称与完整定义必填的请求。
+message CreateOnCallGroupRequest {
+  // 新建的值班组。
+  OnCallGroup on_call_group = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// UpdateOnCallGroupRequest 修改值班组，必须携带 etag 与 update_mask的请求。
+message UpdateOnCallGroupRequest {
+  // 更新的值班组，name 和 etag 必填。
+  OnCallGroup on_call_group = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 受控字段路径，不能修改输出字段。
+  // (-- api-linter: core::0134::update-mask-optional-behavior=disabled
+  //     aip.dev/not-precedent: 告警配置包含实际设备动作和通知对象，按安全约定要求显式声明更新范围。 --)
+  google.protobuf.FieldMask update_mask = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// DeleteOnCallGroupRequest 删除未被引用的值班组，保留历史修订的请求。
+message DeleteOnCallGroupRequest {
+  // 资源名，格式 onCallGroups/{on_call_group}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^onCallGroups/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/OnCallGroup"
+  ];
+  // 乐观锁标记，修改时须匹配。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// PublishOnCallGroupRequest 发布值班组。
+message PublishOnCallGroupRequest {
+  // 资源名，格式 onCallGroups/{on_call_group}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^onCallGroups/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/OnCallGroup"
+  ];
+  // 待修改资源的当前版本。
+  string etag = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// PreviewOnCallGroupRequest 预览给定区间的当班人。
+message PreviewOnCallGroupRequest {
+  // 资源名，格式 onCallGroups/{on_call_group}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^onCallGroups/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/OnCallGroup"
+  ];
+  // 起点，含。
+  google.protobuf.Timestamp start_time = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 终点，不含。
+  google.protobuf.Timestamp end_time = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// PreviewOnCallGroupResponse 连续的值班区间。
+message PreviewOnCallGroupResponse {
+  // 实际 UTC 区间，依次覆盖整个预览窗口。
+  repeated OnCallInterval intervals = 1;
+}
+
+// OnCallInterval 临时替班或预览窗口，空的成员集合表示缺岗。
+message OnCallInterval {
+  // 开始时刻，含。
+  google.protobuf.Timestamp start_time = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 结束时刻，不含。
+  google.protobuf.Timestamp end_time = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 当班用户 UUID。
+  repeated string user_ids = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      min_items: 0
+      max_items: 500
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+}
+
+// OnCallShift 循环中的一段常规班次。
+message OnCallShift {
+  // 轮转内的周序号，从 1 起。
+  int32 week = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 8
+    }
+  ];
+  // 当地周一为 1，周日为 7。
+  int32 weekday = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 7
+    }
+  ];
+  // 起始分钟，含。
+  int32 start_minute = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 1439
+    }
+  ];
+  // 结束分钟，不含，早于起点表示跨午夜。
+  int32 end_minute = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 1440
+    }
+  ];
+  // 当班用户 UUID。
+  repeated string user_ids = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 500
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+}

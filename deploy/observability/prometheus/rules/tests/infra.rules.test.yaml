@@ -88,3 +88,25 @@ tests:
         exp_samples:
           - labels: '{alertname="IotInfraTdengineSubtablesSurge", severity="warning", service="infra", cluster_id="a"}'
             value: 1
+
+  # 历史累计值、其他拒收与重启均不误报。两个采集来源出现新丢弃时只发一条无租户标签的告警。
+  - interval: 1m
+    input_series:
+      - series: 'tempo_discarded_spans_total{reason="live_traces_exceeded",instance="one",tenant="sample-a"}'
+        values: '100 100 0 5 5x6'
+      - series: 'tempo_discarded_spans_total{reason="live_traces_exceeded",instance="two",tenant="sample-b"}'
+        values: '0 0 0 4 4x6'
+      - series: 'tempo_discarded_spans_total{reason="other"}'
+        values: '0+1x10'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="IotInfraTempoLiveTracesExceeded",alertstate="firing"}'
+        eval_time: 2m
+        exp_samples: []
+      - expr: 'ALERTS{alertname="IotInfraTempoLiveTracesExceeded",alertstate="firing"}'
+        eval_time: 4m
+        exp_samples:
+          - labels: 'ALERTS{alertname="IotInfraTempoLiveTracesExceeded",alertstate="firing",severity="warning",service="infra"}'
+            value: 1
+      - expr: 'ALERTS{alertname="IotInfraTempoLiveTracesExceeded",alertstate="firing"}'
+        eval_time: 9m
+        exp_samples: []

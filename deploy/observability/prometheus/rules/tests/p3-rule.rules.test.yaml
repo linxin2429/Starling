@@ -1,0 +1,321 @@
+# P3 固定序列测试，按服务、等级、路由及实际告警条数断言。
+rule_files:
+  - ../rule.rules.yaml
+evaluation_interval: 15s
+fuzzy_compare: true
+
+tests:
+  - name: 边界可用，超时、缺分区和隔离即告警，原记录处理后恢复
+    interval: 15s
+    input_series:
+      - series: 'iot_mq_outbox_lag_seconds{svc="rule"}'
+        values: '60x4 61x9 60x60'
+      - series: 'iot_rule_future_partitions'
+        values: '2x4 1x9 2x60'
+      - series: 'iot_mq_outbox_dead_records{svc="rule"}'
+        values: '0x4 1x9 0x60'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleDeadLetter|IotRuleOutboxStalled|IotRulePartitionMissing"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleDeadLetter|IotRuleOutboxStalled|IotRulePartitionMissing"})'
+        eval_time: 1m15s
+        exp_samples:
+          - labels: '{alertname="IotRuleOutboxStalled",service="rule",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotRulePartitionMissing",service="rule",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotRuleDeadLetter",service="rule",severity="critical"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleDeadLetter|IotRuleOutboxStalled|IotRulePartitionMissing"})'
+        eval_time: 4m
+        exp_samples: []
+
+  - name: 无抓取样本不推断故障或接管结果
+    interval: 15s
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleArchiveConflict|IotRuleArchiveUnverified|IotRuleCleanupBehind|IotRuleDeadLetter|IotRuleDecisionSlow|IotRuleDeliveryUncertain|IotRuleDispatchSlow|IotRuleOutboxStalled|IotRulePartitionMissing|IotRuleScopeStale|IotRuleAlarmHistoryGap|IotRuleSinkAuthorizationDenied|IotRuleSinkBudgetHigh|IotRuleSinkDispatchStalled|IotRuleSinkTargetRejected|IotRuleSinkNoSubscribers|IotRuleSinkUnknown|IotRuleSubscriptionAccessConflict|IotRuleSubscriptionGap|IotRuleWaitOverdue|IotRuleTimerProofExpired"})'
+        eval_time: 1m
+        exp_samples: []
+
+  - name: 新缺口立即告警，副本高龄与等待分别计时
+    interval: 15s
+    input_series:
+      - series: 'iot_rule_scope_lag_seconds{instance="a"}'
+        values: '9x4 10x9 9x60'
+      - series: 'iot_rule_scope_gaps_total{reason="truncated"}'
+        values: '0x4 1x40'
+      - series: 'iot_rule_pending_oldest_seconds{kind="wait"}'
+        values: '30x4 31x9 30x60'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleScopeStale|IotRuleWaitOverdue"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleScopeStale|IotRuleWaitOverdue"})'
+        eval_time: 1m15s
+        exp_samples:
+          - labels: '{alertname="IotRuleScopeStale",service="rule",severity="critical"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleScopeStale|IotRuleWaitOverdue"})'
+        eval_time: 1m45s
+        exp_samples:
+          - labels: '{alertname="IotRuleScopeStale",service="rule",severity="critical"}'
+            value: 2
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleScopeStale|IotRuleWaitOverdue"})'
+        eval_time: 2m15s
+        exp_samples:
+          - labels: '{alertname="IotRuleScopeStale",service="rule",severity="critical"}'
+            value: 2
+          - labels: '{alertname="IotRuleWaitOverdue",service="rule",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleScopeStale|IotRuleWaitOverdue"})'
+        eval_time: 7m
+        exp_samples: []
+
+  - name: 决定与首次派发各用独立目标桶
+    interval: 15s
+    input_series:
+      - series: 'iot_rule_decision_seconds_bucket{source="event",result="ok",le="0.5"}'
+        values: '0x4 0x40'
+      - series: 'iot_rule_decision_seconds_bucket{source="event",result="ok",le="1"}'
+        values: '0x4 100x40'
+      - series: 'iot_rule_decision_seconds_bucket{source="event",result="ok",le="+Inf"}'
+        values: '0x4 100x40'
+      - series: 'iot_rule_first_dispatch_seconds_bucket{kind="alarm",result="ok",le="2"}'
+        values: '0x4 0x40'
+      - series: 'iot_rule_first_dispatch_seconds_bucket{kind="alarm",result="ok",le="2.5"}'
+        values: '0x4 100x40'
+      - series: 'iot_rule_first_dispatch_seconds_bucket{kind="alarm",result="ok",le="+Inf"}'
+        values: '0x4 100x40'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleDecisionSlow|IotRuleDispatchSlow"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleDecisionSlow|IotRuleDispatchSlow"})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{alertname="IotRuleDecisionSlow",service="rule",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotRuleDispatchSlow",service="rule",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleDecisionSlow|IotRuleDispatchSlow"})'
+        eval_time: 7m
+        exp_samples: []
+
+  - name: 未知风险立即通知、普通未知 5 分钟，归档先看额度与逐项核销
+    interval: 15s
+    input_series:
+      - series: 'iot_rule_pending{kind="risk"}'
+        values: '0x4 1x9 0x60'
+      - series: 'iot_rule_pending_oldest_seconds{kind="unknown"}'
+        values: '300x4 301x9 300x60'
+      - series: 'iot_rule_pending_oldest_seconds{kind="archive"}'
+        values: '600x8 601x6 600x32'
+      - series: 'iot_rule_archive_pending_bytes'
+        values: '69x4 70x3 10x52'
+      - series: 'iot_rule_archive_reserved_bytes'
+        values: '100x60'
+      - series: 'iot_rule_archive_checks_total{result="conflict"}'
+        values: '0x4 1x40'
+      - series: 'iot_rule_archive_gaps'
+        values: '0x25 2x9 0x6'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleArchiveConflict|IotRuleArchiveUnverified|IotRuleDeliveryUncertain"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleArchiveConflict|IotRuleArchiveUnverified|IotRuleDeliveryUncertain"})'
+        eval_time: 1m15s
+        exp_samples:
+          - labels: '{alertname="IotRuleDeliveryUncertain",service="rule",severity="critical"}'
+            value: 2
+          - labels: '{alertname="IotRuleArchiveUnverified",service="rule",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotRuleArchiveConflict",service="rule",severity="critical"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleArchiveConflict|IotRuleArchiveUnverified|IotRuleDeliveryUncertain"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{alertname="IotRuleDeliveryUncertain",service="rule",severity="critical"}'
+            value: 2
+          - labels: '{alertname="IotRuleArchiveUnverified",service="rule",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotRuleArchiveConflict",service="rule",severity="critical"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleArchiveConflict|IotRuleArchiveUnverified|IotRuleDeliveryUncertain"})'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{alertname="IotRuleArchiveConflict",service="rule",severity="critical"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleArchiveConflict|IotRuleArchiveUnverified|IotRuleDeliveryUncertain"})'
+        eval_time: 9m
+        exp_samples: []
+
+  - name: 按可删队列连续增长计时，停止增长后恢复
+    interval: 15s
+    input_series:
+      - series: 'iot_rule_pending{kind="cleanup"}'
+        values: '0+1x124 124x28'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleCleanupBehind"})'
+        eval_time: 30m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleCleanupBehind"})'
+        eval_time: 30m15s
+        exp_samples:
+          - labels: '{alertname="IotRuleCleanupBehind",service="rule",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleCleanupBehind"})'
+        eval_time: 37m
+        exp_samples: []
+
+  - name: 按目标的拒绝、写出未知、撤权与订阅票据事件首次增量可见
+    interval: 15s
+    input_series:
+      - series: 'iot_rule_sink_dispatch_total{result="target_full",stage="publish"}'
+        values: '0x4 1x40'
+      - series: 'iot_rule_sink_attempts_total{protocol="mqtt",result="no_subscribers"}'
+        values: '0x4 1x40'
+      - series: 'iot_rule_sink_attempts_total{protocol="https",result="unknown"}'
+        values: '0x4 1x40'
+      - series: 'iot_rule_sink_authorization_total{result="denied"}'
+        values: '0x4 1x40'
+      - series: 'iot_rule_sub_gaps_total{reason="evicted"}'
+        values: '0x4 1x40'
+      - series: 'iot_rule_sub_requests_total{operation="connect",result="conflict"}'
+        values: '0x4 1x40'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleSinkAuthorizationDenied|IotRuleSinkTargetRejected|IotRuleSinkNoSubscribers|IotRuleSinkUnknown|IotRuleSubscriptionAccessConflict|IotRuleSubscriptionGap"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleSinkAuthorizationDenied|IotRuleSinkTargetRejected|IotRuleSinkNoSubscribers|IotRuleSinkUnknown|IotRuleSubscriptionAccessConflict|IotRuleSubscriptionGap"})'
+        eval_time: 1m15s
+        exp_samples:
+          - labels: '{alertname="IotRuleSinkTargetRejected",service="rule",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotRuleSinkNoSubscribers",service="rule",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotRuleSinkUnknown",service="rule",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotRuleSinkAuthorizationDenied",service="rule",severity="warning",team="security"}'
+            value: 1
+          - labels: '{alertname="IotRuleSubscriptionGap",service="rule",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotRuleSubscriptionAccessConflict",service="rule",severity="warning",team="security"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleSinkAuthorizationDenied|IotRuleSinkTargetRejected|IotRuleSinkNoSubscribers|IotRuleSinkUnknown|IotRuleSubscriptionAccessConflict|IotRuleSubscriptionGap"})'
+        eval_time: 7m
+        exp_samples: []
+
+  - name: 发布确认、接管、索引和组预算使用不同起始阈值
+    interval: 15s
+    input_series:
+      - series: 'iot_rule_sink_dispatch_oldest_seconds{stage="publish"}'
+        values: '9x4 10x21 9x60'
+      - series: 'iot_rule_sink_dispatch_oldest_seconds{stage="takeover"}'
+        values: '60x4 61x21 60x60'
+      - series: 'iot_rule_sink_budget_ratio{scope="group",unit="bytes"}'
+        values: '0.79x4 0.8x21 0.79x60'
+      - series: 'iot_rule_sub_index_oldest_seconds'
+        values: '60x4 61x21 60x60'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleSinkBudgetHigh|IotRuleSinkDispatchStalled|IotRuleSubscriptionGap"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleSinkBudgetHigh|IotRuleSinkDispatchStalled|IotRuleSubscriptionGap"})'
+        eval_time: 1m15s
+        exp_samples:
+          - labels: '{alertname="IotRuleSinkDispatchStalled",service="rule",severity="critical"}'
+            value: 2
+          - labels: '{alertname="IotRuleSubscriptionGap",service="rule",severity="critical"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleSinkBudgetHigh|IotRuleSinkDispatchStalled|IotRuleSubscriptionGap"})'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{alertname="IotRuleSinkDispatchStalled",service="rule",severity="critical"}'
+            value: 2
+          - labels: '{alertname="IotRuleSubscriptionGap",service="rule",severity="critical"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleSinkBudgetHigh|IotRuleSinkDispatchStalled|IotRuleSubscriptionGap"})'
+        eval_time: 6m15s
+        exp_samples:
+          - labels: '{alertname="IotRuleSinkDispatchStalled",service="rule",severity="critical"}'
+            value: 2
+          - labels: '{alertname="IotRuleSubscriptionGap",service="rule",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotRuleSinkBudgetHigh",service="rule",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleSinkBudgetHigh|IotRuleSinkDispatchStalled|IotRuleSubscriptionGap"})'
+        eval_time: 7m
+        exp_samples: []
+
+  - name: 告警变更断档与等待缺少到期证据各自触发，跨副本汇总，历史值和重启清零不触发
+    interval: 15s
+    input_series:
+      - series: 'iot_rule_catalog_blocked_total{reason="ALARM_HISTORY_GAP",job="rule",instance="a"}'
+        values: '8x2 0x2 1x40'
+      - series: 'iot_rule_catalog_blocked_total{reason="ALARM_HISTORY_GAP",job="rule",instance="b"}'
+        values: '0x5 1x40'
+      - series: 'iot_rule_catalog_blocked_total{reason="TIMER_PROOF_EXPIRED",job="rule",instance="a"}'
+        values: '0x9 2x40'
+      - series: 'iot_rule_catalog_blocked_total{reason="other"}'
+        values: '0+1x40'
+      - series: 'iot_rule_catalog_blocked_total{reason="epoch"}'
+        values: '0+1x40'
+      - series: 'iot_rule_catalog_blocked_total{reason="TIMER_NOT_FOUND"}'
+        values: '0+1x40'
+      - series: 'iot_rule_catalog_blocked_total{reason="TIMER_CONFLICT"}'
+        values: '0+1x40'
+    promql_expr_test:
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotRuleAlarmHistoryGap|IotRuleTimerProofExpired"}'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotRuleAlarmHistoryGap|IotRuleTimerProofExpired"}'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: 'ALERTS{alertname="IotRuleAlarmHistoryGap",alertstate="firing",severity="critical",service="rule",reason="ALARM_HISTORY_GAP"}'
+            value: 1
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotRuleAlarmHistoryGap|IotRuleTimerProofExpired"}'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: 'ALERTS{alertname="IotRuleAlarmHistoryGap",alertstate="firing",severity="critical",service="rule",reason="ALARM_HISTORY_GAP"}'
+            value: 1
+          - labels: 'ALERTS{alertname="IotRuleTimerProofExpired",alertstate="firing",severity="critical",service="rule",reason="TIMER_PROOF_EXPIRED"}'
+            value: 1
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotRuleAlarmHistoryGap|IotRuleTimerProofExpired"}'
+        eval_time: 6m30s
+        exp_samples:
+          - labels: 'ALERTS{alertname="IotRuleTimerProofExpired",alertstate="firing",severity="critical",service="rule",reason="TIMER_PROOF_EXPIRED"}'
+            value: 1
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotRuleAlarmHistoryGap|IotRuleTimerProofExpired"}'
+        eval_time: 8m
+        exp_samples: []
+
+  - name: 启动后首次抓取前已有隔离，临近五分钟时仍报告，历史进程和未来时间不套用兜底
+    interval: 15s
+    input_series:
+      - series: 'iot_rule_catalog_blocked_total{reason="ALARM_HISTORY_GAP",job="rule",instance="new"}'
+        values: '1x24'
+      - series: 'process_start_time_seconds{job="rule",instance="new"}'
+        values: '0x24'
+      - series: 'iot_rule_catalog_blocked_total{reason="TIMER_PROOF_EXPIRED",job="rule",instance="old"}'
+        values: '1x24'
+      - series: 'process_start_time_seconds{job="rule",instance="old"}'
+        values: '-900x24'
+      - series: 'iot_rule_catalog_blocked_total{reason="TIMER_PROOF_EXPIRED",job="rule",instance="future"}'
+        values: '1x24'
+      - series: 'process_start_time_seconds{job="rule",instance="future"}'
+        values: '900x24'
+    promql_expr_test:
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotRuleAlarmHistoryGap|IotRuleTimerProofExpired"}'
+        eval_time: 15s
+        exp_samples:
+          - labels: 'ALERTS{alertname="IotRuleAlarmHistoryGap",alertstate="firing",severity="critical",service="rule",reason="ALARM_HISTORY_GAP"}'
+            value: 1
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotRuleAlarmHistoryGap|IotRuleTimerProofExpired"}'
+        eval_time: 4m45s
+        exp_samples:
+          - labels: 'ALERTS{alertname="IotRuleAlarmHistoryGap",alertstate="firing",severity="critical",service="rule",reason="ALARM_HISTORY_GAP"}'
+            value: 1
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotRuleAlarmHistoryGap|IotRuleTimerProofExpired"}'
+        eval_time: 5m
+        exp_samples: []

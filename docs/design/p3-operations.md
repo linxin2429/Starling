@@ -128,13 +128,13 @@ data-api 在 rule 的既有专用 gRPC 通道上增授 `data:ruleExecution:batch
 | `iot_rule` 的 `rule_sink_<组>` | 对应组的 sink | 独立 LOGIN，连字符改为下划线，继承 `rule_sink_app` NOLOGIN 的列级权限。仅能读本组必要的投递定位信息、认领、记尝试和提交结果，不能读密文材料、密钥、修改策略或冒充 relay |
 | `iot_alarm` 的 `alarm_app`、`alarm_platform` | alarm | 信号、实例、流水与导出在租户事务内写。跨租户只列到期、对账和 LRO 清理候选 |
 | `iot_notify` 的 `notify_app`、`notify_platform` | notify-api | 受理、分发、回执与站内信在租户事务内写。跨租户只列到期、超期或待对账候选。notify-egress 无数据库身份 |
-| `iot_data` 的 `data_app`、`data_platform` 与新增 `data_writer_app` | 前两者仅 data-api，后者仅 data-writer | 五张 `ingest_*` 平台表按 [PG-27](../standards/database-postgresql.md) 登记，只存位置与运行元数据。`data_app` 只读 `ingest_health` 和 `ingest_checkpoint` 需要的列，平台池不参与写入。writer 内部组件按列更新，业务明细仍强制租户 RLS |
+| `iot_data` 的 `data_app`、`data_platform` 与新增 `data_writer_app` | 前两者仅 data-api，后者仅 data-writer | 五张常驻和两张离线 `ingest_*` 平台表按 [PG-27](../standards/database-postgresql.md) 登记。`data_app` 只读 `ingest_health`、`ingest_checkpoint`、`ingest_progress` 和 `ingest_plan_gc` 需要的列，`data_platform`、`data_ro` 无权访问这七张表。writer 内部组件按列更新，业务明细仍强制租户 RLS |
 | 各库 `<svc>_migrator` | 该服务的 `migrate` 作业 | 对象所有者，NOBYPASSRLS，直连主库，使用 goose。常驻单元不挂这三份凭据 |
 
 - 租户表及月分区执行 ENABLE 和 FORCE RLS，使用 [pkg/db](../../pkg/db/rls.go) 的 `current_setting('app.tenant_id')::uuid` 约束 `USING` 与 `WITH CHECK`。经 `db.WithTenant` 与事务入口设置事务局部值，查询仍显式带租户条件。API 取认证主体，内部方法校验 SERVICE、调用关系与可信意图，消费者比对 subject、`ce-tenant`、负载及本地权威行。每表覆盖无上下文失败、跨租户读空与写拒绝、直读子分区和连接复用。
 - 扩展 `apps/iotctl/internal/pginit`、Compose 建库和旧卷升级流程，为每个组校验并配置单独的登录名、CONNECT、schema USAGE 及受限角色。不得加入 `rule_app` 或授予跨组角色切换。PgBouncer 后端须保留组登录名。组字段结合 [session_user](https://www.postgresql.org/docs/17/functions-info.html) 做 `AS RESTRICTIVE TO rule_sink_app` 检查，读写都要满足租户和组。默认的多个许可策略会取并集，见 [PostgreSQL 17 行安全](https://www.postgresql.org/docs/17/ddl-rowsecurity.html)。未能独立验证组的表不授权给 sink。单测之外，通过真实池交替使用两组、两个租户检验隔离。
-- `iotctl` 创建的 `_platform` 持有 BYPASSRLS。真正限制其可读范围的是显式 GRANT。逐表校验列权限，不依赖 `app.bypass_rls` 拦住越权查询。按 [PG-28](../standards/database-postgresql.md) 用 `db.AsPlatform` 读取登记的候选，再切回应用账号逐租户复核、加锁和更新。每次任务写主体、范围、起止和结果，只有登记的持续任务可按租约汇总。DEK 维护另按 [dekstore 迁移](../../pkg/dekstore/migration.go) 的 `tenant_data_key` 只读授权核对旧包装版本，三库平台池均无密钥改写权。
-- 切换 P2 共用的 data 业务账号前，pginit 与迁移先创建 `data_writer_app` 并授予[分析设计](p3-data.md)列出的必要权限。两个应用登录均非 owner、NOBYPASSRLS、无相互成员关系，清除 PUBLIC 与不需要的默认表权限。writer 独立 Secret 和 PgBouncer 登录，验证旧账号不能修改处理前缀。每副本 api 仍为业务 10 和平台 2，writer 业务 10，维护循环复用该池，M1 共 44、最大 88 个客户端。仅 `ingest_health`、`ingest_progress`、`ingest_bitmap`、`ingest_checkpoint`、`ingest_plan_gc` 五张新增技术表无租户信息和 RLS，严禁写入租户业务内容。
+- `iotctl` 创建的 `_platform` 持有 BYPASSRLS。真正限制其可读范围的是显式 GRANT。逐表校验列权限，不依赖 `app.bypass_rls` 拦住越权查询。按 [PG-28](../standards/database-postgresql.md) 用 `db.AsPlatform` 读取登记的候选，再切回应用账号逐租户复核、加锁和更新。每次任务写主体、范围、起止和结果，只有登记的持续任务可按租约汇总。rule、alarm、notify 在共用迁移后撤回平台池对 `tenant_data_key` 的读取权限。常驻平台登录无密钥读写权。
+- 切换 P2 共用的 data 业务账号前，pginit 与迁移先创建 `data_writer_app` 并授予[分析设计](p3-data.md)列出的必要权限。两个应用登录均非 owner、NOBYPASSRLS、无相互成员关系，清除 PUBLIC 与不需要的默认表权限。writer 独立 Secret 和 PgBouncer 登录，验证旧账号不能修改处理前缀。每副本 api 仍为业务 10 和平台 2，writer 业务 10，维护循环复用该池，M1 共 44、最大 88 个客户端。`ingest_health`、`ingest_progress`、`ingest_bitmap`、`ingest_checkpoint`、`ingest_plan_gc` 以及[离线恢复](p3-ingest-recovery.md)的 `ingest_recovery_audit`、`ingest_retired_epoch` 按 PG-27 管理，严禁写入租户业务内容。常驻 API 仅按列读取重放和检查点需要的来源与关闭边界，不得改写技术进度。`make smoke` 对照实际列权限，缺少必要列、越界和表级写入权限都判失败。
 - IAM 现有 [平台任务](iam.md)将 `iam_platform` 限于 `iam dek rewrap`。其[迁移授权](../../services/iam/internal/data/migrations/migrations.go)含跨租户密钥行更新和删除权限，禁止挂入 `iam serve`。安全采样复用 `iam_app` 读取平台表 `tenant` 的 ID，再逐租户 `db.WithTenant` 核对，沿用目录同步的边界。device、pki、command 的新增巡检仅增授候选列，原 CRL、定时意图等授权只用于原任务。
 - rule、alarm、notify 及新增 cron 流水的 scheduler，均以本服务镜像在 `migrate up` 末尾调用 [Partman.Maintain](../../pkg/db/partman.go)，另加每日一次的 `migrate partitions` 独立作业。迁移与维护在同一库共用部署互斥锁，维护只持迁移访问层的凭据和网络权限，失败保留作业记录。每次覆盖当月与未来 3 个 UTC 月，缺任一月份即修复，未来不足 2 个时告警。禁止 DEFAULT 分区。子分区同批设置 RLS 并撤销默认 DML 中多余的权限。仅在分区上界早于保留起点且无未决依赖时分离、按需归档和删除。按月存储的尝试流水不能替代跨月幂等约束。
 - `mq_outbox`、`mq_inbox` 沿用 PG-21。每库只有该服务指定的 relay，租户事务内只记意图，不在事务内调用其他服务、对象存储或总线。恢复时保留原始业务键和 outbox ID。inbox 至少 30 d，覆盖 14 d 的 DLQ 窗口。超出业务去重保留窗口的历史材料只供对账，不能直接重发。
@@ -577,6 +577,8 @@ PG-18 孤儿巡检与 DDL 分开运行。按[调度设计](p3-scheduler.md)，UT
 - `DATA_INGEST_PENDING` 按原页延迟下一步，不占住消费者等待检查点。按 §3.2 查私有暂存、PG 引用和租约。模拟缺片、过期、撤权与取消，未获完整结果不能切换修订。恢复必须沿用该轮已固定的来源边界，不能静默换窗。人工统计更正不产生第二次业务动作，执行摘要核销也不得启动重算任务。
 
 ## 8. 备份、恢复与证据
+
+现场步骤见[升级与恢复手册](../ops/p3-upgrade.md#7-发布回退与隔离恢复)。原位补证、旧代封存与新代切换按[接入恢复操作手册](p3-ingest-recovery.md)执行。归档读端与库恢复前先[冻结核销](p3-data.md#55-执行摘要核销)，明确旧状态损失后才可按[连接前缀补建流程](../ops/p3-upgrade.md#53-指定设备的连接前缀补建)重新取证。
 
 按[总体设计](../architecture/platform-design.md)与 PG-69 在生产使用 CloudNativePG 一主两从，WAL 持续归档到独立 S3 备份域，保留全量基线和完整时间线。按 [PG-70](../standards/database-postgresql.md)，生产的 iam、device、pki、scheduler 和 rule、alarm、notify 启用 quorum 同步复制，至少一个同步副本。演练主库故障，核验已确认提交、切换延迟和失去同步副本时的可用性。提交点不能证明时暂停相关派发，禁止切到落后的异步副本继续投递。备份域与 `iot-exports` 的权限和到期策略独立。TDengine 用卷快照和 taosdump，JetStream 留流备份、配置和消费者进度，观测存储启用 S3 版本管理。密钥、信任根与旧 KEK 的可恢复性单独演练，禁止将解密材料随同业务备份打包。
 

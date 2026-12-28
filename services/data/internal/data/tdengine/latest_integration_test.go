@@ -12,10 +12,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/tdx"
 	"github.com/linxin2429/Starling/pkg/testutil"
 	"github.com/linxin2429/Starling/protocol/tsl"
+	"github.com/linxin2429/Starling/services/data/internal/biz/circuit"
+	"github.com/linxin2429/Starling/services/data/internal/biz/ingest"
 	"github.com/linxin2429/Starling/services/data/internal/biz/route"
 	"github.com/linxin2429/Starling/services/data/internal/biz/schema"
 )
@@ -116,7 +119,18 @@ func testLatest(t *testing.T, c *tdx.Client, r *tdx.Reader) {
 	values, err := Latest(ctx, r, req)
 	require.NoError(t, err)
 	require.Empty(t, values)
+	checkColumns := func(count int, complete bool) {
+		t.Helper()
+		reads := Reads{Client: r}
+		device := ingest.Device{TenantID: req.TenantID, ProductID: req.ProductID, DeviceID: req.DeviceID}
+		history, err := reads.Load(ctx, device, req.Database, req.Directory, now)
+		require.NoError(t, err)
+		require.Len(t, history.Points, count)
+		require.Equal(t, complete, history.AllColumns)
+	}
+	checkColumns(0, false)
 	insertSamples(t, c, req, target)
+	checkColumns(4, false)
 	for _, handle := range []tdx.Querier{c, r} {
 		all, err := Latest(ctx, handle, req)
 		require.NoError(t, err)
@@ -127,6 +141,9 @@ func testLatest(t *testing.T, c *tdx.Client, r *tdx.Reader) {
 		assert.True(t, all["obj"].SampleTime.Equal(now.Add(5*time.Minute)))
 		assert.JSONEq(t, "[2]", all["arr"].Value.GetJsonValue())
 	}
+	delete(req.Directory, "missing")
+	checkColumns(4, true)
+	t.Run("partial_expiry", func(t *testing.T) { testPartialExpiry(t, c, req) })
 	req.TenantID = uuid.New()
 	values, err = Latest(ctx, r, req)
 	require.NoError(t, err)
@@ -134,6 +151,44 @@ func testLatest(t *testing.T, c *tdx.Client, r *tdx.Reader) {
 	req.Database.Name = "missing_db"
 	_, err = Latest(ctx, r, req)
 	require.ErrorIs(t, err, tdx.ErrDatabaseNotFound)
+}
+
+type expiryCatalog struct{ db route.Database }
+
+func (c expiryCatalog) Select(context.Context, uuid.UUID, time.Time) (route.Database, error) {
+	return c.db, nil
+}
+
+func (expiryCatalog) ForWrite(context.Context, schema.Key, int64, []string) (schema.Directory, error) {
+	return schema.Directory{"val": {ID: "val", Columns: []schema.Field{{Name: "c_val", Type: tsl.TypeFloat}}}}, nil
+}
+
+func testPartialExpiry(t *testing.T, client *tdx.Client, req LatestRequest) {
+	ctx := t.Context()
+	clk := clock.NewFake(req.Now)
+	catalog := expiryCatalog{db: req.Database}
+	writer := ingest.Writer{
+		Planner: ingest.Planner{Clock: clk, Routes: catalog, Schemas: catalog},
+		Sink:    Writer{Client: client, Clock: clock.NewFake(req.Now.Add(2 * time.Millisecond))},
+		Breaker: circuit.New(circuit.Options{Clock: clk, Failures: 2}), Gate: new(circuit.Gate), Timeout: 5 * time.Second,
+	}
+	req.DeviceID = idgen.New()
+	req.Directory = schema.Directory{"val": req.Directory["val"]}
+	cut := req.Now.Add(-29 * 24 * time.Hour)
+	report := ingest.Message{
+		Device:   ingest.Device{TenantID: req.TenantID, ProductID: req.ProductID, DeviceID: req.DeviceID},
+		Received: req.Now, Mid: idgen.New(), Version: 1, Source: &ingest.Source{Epoch: idgen.New(), Sequence: 1},
+		Points: []ingest.Point{
+			{ID: "val", Time: cut.Add(time.Millisecond), Value: 7.25, Eligible: new(false)},
+			{ID: "val", Time: cut.Add(time.Second), Value: 9.5, Eligible: new(false)},
+		},
+	}
+	result := writer.Write(ctx, []ingest.Message{report})
+	require.Equal(t, ingest.Expired, result[0].Outcome)
+	require.True(t, result[0].RawFailed)
+	latest, err := Latest(ctx, client, req)
+	require.NoError(t, err)
+	require.Equal(t, 9.5, latest["val"].Value.GetDoubleValue())
 }
 
 func insertSamples(t *testing.T, c *tdx.Client, r LatestRequest, target schema.Target) {

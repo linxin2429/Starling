@@ -6,10 +6,10 @@
 
 // 本文件定义 device 领域事件的载荷，装入 iot.event.v1.DomainEvent.payload（Any）发布到 DOMAIN 流。
 // 主题、ce-type 与 DomainEvent.type 使用同一组 token（MQ-29），登记见 docs/standards/messaging-nats.md 与 docs/design/device.md 第 10 节。
-// 载荷不含 deviceSecret（MQ-25）。DomainEvent.tenant_id（ce-tenant）恒为设备所属租户，aggregate_type 为 device，
+// 载荷不含 deviceSecret（MQ-25）。DomainEvent.tenant_id（ce-tenant）恒为设备所属租户，认证与删除事件 aggregate_type 为 device，
 // aggregate_id 为设备 ID，aggregate_version 为变化后的设备 revision。
 // 每次写操作发布哪些事件见设计文档第 6.4 节：创建（含批量创建与导入）、禁用、启用、重置密钥、删除发布 device.changed；
-// 禁用、重置密钥、删除另发布 device.access_revoked；删除另发布 device.deleted。修改昵称、标签、位置、部门与查看密钥不发布。
+// 禁用、重置密钥、删除另发布 device.access_revoked；删除另发布 device.deleted。修改昵称、标签、部门只发范围失效提示，位置与查看密钥不发布。
 // 发布授权：dom.device.> 只允许 device 的 NATS 用户发布（messaging-nats.md 第 13 节）。
 
 package devicev1
@@ -203,6 +203,63 @@ func (x DeviceDeletedPayload_Cause) Number() protoreflect.EnumNumber {
 // Deprecated: Use DeviceDeletedPayload_Cause.Descriptor instead.
 func (DeviceDeletedPayload_Cause) EnumDescriptor() ([]byte, []int) {
 	return file_iot_device_v1_events_proto_rawDescGZIP(), []int{2, 0}
+}
+
+// Kind 表示定义或静态关系的变化。
+type GroupMembersChangedPayload_Kind int32
+
+const (
+	// 未指定。
+	GroupMembersChangedPayload_KIND_UNSPECIFIED GroupMembersChangedPayload_Kind = 0
+	// 创建分组或修改条件。
+	GroupMembersChangedPayload_KIND_DEFINITION GroupMembersChangedPayload_Kind = 1
+	// 增删静态成员。
+	GroupMembersChangedPayload_KIND_MEMBERS GroupMembersChangedPayload_Kind = 2
+	// 删除分组，按组失效。
+	GroupMembersChangedPayload_KIND_DELETED GroupMembersChangedPayload_Kind = 3
+)
+
+// Enum value maps for GroupMembersChangedPayload_Kind.
+var (
+	GroupMembersChangedPayload_Kind_name = map[int32]string{
+		0: "KIND_UNSPECIFIED",
+		1: "KIND_DEFINITION",
+		2: "KIND_MEMBERS",
+		3: "KIND_DELETED",
+	}
+	GroupMembersChangedPayload_Kind_value = map[string]int32{
+		"KIND_UNSPECIFIED": 0,
+		"KIND_DEFINITION":  1,
+		"KIND_MEMBERS":     2,
+		"KIND_DELETED":     3,
+	}
+)
+
+func (x GroupMembersChangedPayload_Kind) Enum() *GroupMembersChangedPayload_Kind {
+	p := new(GroupMembersChangedPayload_Kind)
+	*p = x
+	return p
+}
+
+func (x GroupMembersChangedPayload_Kind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (GroupMembersChangedPayload_Kind) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_device_v1_events_proto_enumTypes[3].Descriptor()
+}
+
+func (GroupMembersChangedPayload_Kind) Type() protoreflect.EnumType {
+	return &file_iot_device_v1_events_proto_enumTypes[3]
+}
+
+func (x GroupMembersChangedPayload_Kind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use GroupMembersChangedPayload_Kind.Descriptor instead.
+func (GroupMembersChangedPayload_Kind) EnumDescriptor() ([]byte, []int) {
+	return file_iot_device_v1_events_proto_rawDescGZIP(), []int{4, 0}
 }
 
 // DeviceChangedPayload 对应 dom.device.device.changed（iot.device.device.changed.v1）：设备对认证可见的状态已变化。
@@ -512,6 +569,195 @@ func (x *DeviceDeletedPayload) GetCause() DeviceDeletedPayload_Cause {
 	return DeviceDeletedPayload_CAUSE_UNSPECIFIED
 }
 
+// DeviceUpdatedPayload 是 dom.device.device.updated 失效提示。聚合类型为 device_scope，ID 为租户 ID，版本为 scope_seq。
+// 消费者须回源按序追赶，不能用提示更新成员关系或判定授权。
+type DeviceUpdatedPayload struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 租户内连续事务序号。
+	ScopeSeq int64 `protobuf:"varint,1,opt,name=scope_seq,json=scopeSeq,proto3" json:"scope_seq,omitempty"`
+	// 单调的变更观测时刻。
+	// (-- api-linter: core::0140::prepositions=disabled
+	//     api-linter: core::0142::time-field-names=disabled
+	//     aip.dev/not-precedent: 复用范围变化日志字段，观测时刻并非事务生效时间。 --)
+	ChangedAt *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=changed_at,json=changedAt,proto3" json:"changed_at,omitempty"`
+	// 实际变化的设备 ID，最多 500 个。
+	DeviceIds []string `protobuf:"bytes,3,rep,name=device_ids,json=deviceIds,proto3" json:"device_ids,omitempty"`
+	// 字段类别及变化的标签键，不传标签值。
+	ChangedFields []string `protobuf:"bytes,4,rep,name=changed_fields,json=changedFields,proto3" json:"changed_fields,omitempty"`
+	// 超出预算时整段失效，不传截断的 ID 清单。
+	FullRefresh   bool `protobuf:"varint,5,opt,name=full_refresh,json=fullRefresh,proto3" json:"full_refresh,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeviceUpdatedPayload) Reset() {
+	*x = DeviceUpdatedPayload{}
+	mi := &file_iot_device_v1_events_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeviceUpdatedPayload) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeviceUpdatedPayload) ProtoMessage() {}
+
+func (x *DeviceUpdatedPayload) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_device_v1_events_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeviceUpdatedPayload.ProtoReflect.Descriptor instead.
+func (*DeviceUpdatedPayload) Descriptor() ([]byte, []int) {
+	return file_iot_device_v1_events_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *DeviceUpdatedPayload) GetScopeSeq() int64 {
+	if x != nil {
+		return x.ScopeSeq
+	}
+	return 0
+}
+
+func (x *DeviceUpdatedPayload) GetChangedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ChangedAt
+	}
+	return nil
+}
+
+func (x *DeviceUpdatedPayload) GetDeviceIds() []string {
+	if x != nil {
+		return x.DeviceIds
+	}
+	return nil
+}
+
+func (x *DeviceUpdatedPayload) GetChangedFields() []string {
+	if x != nil {
+		return x.ChangedFields
+	}
+	return nil
+}
+
+func (x *DeviceUpdatedPayload) GetFullRefresh() bool {
+	if x != nil {
+		return x.FullRefresh
+	}
+	return false
+}
+
+// GroupMembersChangedPayload 是 dom.device.group.members_changed 失效提示。聚合标识与 DeviceUpdatedPayload 相同。
+type GroupMembersChangedPayload struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 租户内连续事务序号。
+	ScopeSeq int64 `protobuf:"varint,1,opt,name=scope_seq,json=scopeSeq,proto3" json:"scope_seq,omitempty"`
+	// 单调的变更观测时刻。
+	// (-- api-linter: core::0140::prepositions=disabled
+	//     api-linter: core::0142::time-field-names=disabled
+	//     aip.dev/not-precedent: 复用范围变化日志字段，观测时刻并非事务生效时间。 --)
+	ChangedAt *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=changed_at,json=changedAt,proto3" json:"changed_at,omitempty"`
+	// 分组 ID。
+	GroupId string `protobuf:"bytes,3,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"`
+	// 变化类别。
+	Kind GroupMembersChangedPayload_Kind `protobuf:"varint,4,opt,name=kind,proto3,enum=iot.device.v1.GroupMembersChangedPayload_Kind" json:"kind,omitempty"`
+	// 实际加入的设备 ID，与移除的 ID 合计最多 500 个。
+	AddedIds []string `protobuf:"bytes,5,rep,name=added_ids,json=addedIds,proto3" json:"added_ids,omitempty"`
+	// 实际移除的设备 ID。
+	RemovedIds []string `protobuf:"bytes,6,rep,name=removed_ids,json=removedIds,proto3" json:"removed_ids,omitempty"`
+	// 分组定义改变、删除或超出预算时整组失效。
+	FullRefresh   bool `protobuf:"varint,7,opt,name=full_refresh,json=fullRefresh,proto3" json:"full_refresh,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GroupMembersChangedPayload) Reset() {
+	*x = GroupMembersChangedPayload{}
+	mi := &file_iot_device_v1_events_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GroupMembersChangedPayload) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GroupMembersChangedPayload) ProtoMessage() {}
+
+func (x *GroupMembersChangedPayload) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_device_v1_events_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GroupMembersChangedPayload.ProtoReflect.Descriptor instead.
+func (*GroupMembersChangedPayload) Descriptor() ([]byte, []int) {
+	return file_iot_device_v1_events_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *GroupMembersChangedPayload) GetScopeSeq() int64 {
+	if x != nil {
+		return x.ScopeSeq
+	}
+	return 0
+}
+
+func (x *GroupMembersChangedPayload) GetChangedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ChangedAt
+	}
+	return nil
+}
+
+func (x *GroupMembersChangedPayload) GetGroupId() string {
+	if x != nil {
+		return x.GroupId
+	}
+	return ""
+}
+
+func (x *GroupMembersChangedPayload) GetKind() GroupMembersChangedPayload_Kind {
+	if x != nil {
+		return x.Kind
+	}
+	return GroupMembersChangedPayload_KIND_UNSPECIFIED
+}
+
+func (x *GroupMembersChangedPayload) GetAddedIds() []string {
+	if x != nil {
+		return x.AddedIds
+	}
+	return nil
+}
+
+func (x *GroupMembersChangedPayload) GetRemovedIds() []string {
+	if x != nil {
+		return x.RemovedIds
+	}
+	return nil
+}
+
+func (x *GroupMembersChangedPayload) GetFullRefresh() bool {
+	if x != nil {
+		return x.FullRefresh
+	}
+	return false
+}
+
 var File_iot_device_v1_events_proto protoreflect.FileDescriptor
 
 const file_iot_device_v1_events_proto_rawDesc = "" +
@@ -566,7 +812,30 @@ const file_iot_device_v1_events_proto_rawDesc = "" +
 	"\x11CAUSE_UNSPECIFIED\x10\x00\x12\x0e\n" +
 	"\n" +
 	"CAUSE_USER\x10\x01\x12\x19\n" +
-	"\x15CAUSE_PRODUCT_DELETED\x10\x02B\xb8\x01\n" +
+	"\x15CAUSE_PRODUCT_DELETED\x10\x02\"\xd7\x01\n" +
+	"\x14DeviceUpdatedPayload\x12\x1b\n" +
+	"\tscope_seq\x18\x01 \x01(\x03R\bscopeSeq\x129\n" +
+	"\n" +
+	"changed_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\tchangedAt\x12\x1d\n" +
+	"\n" +
+	"device_ids\x18\x03 \x03(\tR\tdeviceIds\x12%\n" +
+	"\x0echanged_fields\x18\x04 \x03(\tR\rchangedFields\x12!\n" +
+	"\ffull_refresh\x18\x05 \x01(\bR\vfullRefresh\"\x8b\x03\n" +
+	"\x1aGroupMembersChangedPayload\x12\x1b\n" +
+	"\tscope_seq\x18\x01 \x01(\x03R\bscopeSeq\x129\n" +
+	"\n" +
+	"changed_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\tchangedAt\x12\x19\n" +
+	"\bgroup_id\x18\x03 \x01(\tR\agroupId\x12B\n" +
+	"\x04kind\x18\x04 \x01(\x0e2..iot.device.v1.GroupMembersChangedPayload.KindR\x04kind\x12\x1b\n" +
+	"\tadded_ids\x18\x05 \x03(\tR\baddedIds\x12\x1f\n" +
+	"\vremoved_ids\x18\x06 \x03(\tR\n" +
+	"removedIds\x12!\n" +
+	"\ffull_refresh\x18\a \x01(\bR\vfullRefresh\"U\n" +
+	"\x04Kind\x12\x14\n" +
+	"\x10KIND_UNSPECIFIED\x10\x00\x12\x13\n" +
+	"\x0fKIND_DEFINITION\x10\x01\x12\x10\n" +
+	"\fKIND_MEMBERS\x10\x02\x12\x10\n" +
+	"\fKIND_DELETED\x10\x03B\xb8\x01\n" +
 	"\x11com.iot.device.v1B\vEventsProtoP\x01Z@github.com/linxin2429/Starling/api/gen/go/iot/device/v1;devicev1\xa2\x02\x03IDX\xaa\x02\rIot.Device.V1\xca\x02\rIot\\Device\\V1\xe2\x02\x19Iot\\Device\\V1\\GPBMetadata\xea\x02\x0fIot::Device::V1b\x06proto3"
 
 var (
@@ -581,27 +850,33 @@ func file_iot_device_v1_events_proto_rawDescGZIP() []byte {
 	return file_iot_device_v1_events_proto_rawDescData
 }
 
-var file_iot_device_v1_events_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_iot_device_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_iot_device_v1_events_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
+var file_iot_device_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_iot_device_v1_events_proto_goTypes = []any{
 	(DeviceChangedPayload_Change)(0),       // 0: iot.device.v1.DeviceChangedPayload.Change
 	(DeviceAccessRevokedPayload_Reason)(0), // 1: iot.device.v1.DeviceAccessRevokedPayload.Reason
 	(DeviceDeletedPayload_Cause)(0),        // 2: iot.device.v1.DeviceDeletedPayload.Cause
-	(*DeviceChangedPayload)(nil),           // 3: iot.device.v1.DeviceChangedPayload
-	(*DeviceAccessRevokedPayload)(nil),     // 4: iot.device.v1.DeviceAccessRevokedPayload
-	(*DeviceDeletedPayload)(nil),           // 5: iot.device.v1.DeviceDeletedPayload
-	(*timestamppb.Timestamp)(nil),          // 6: google.protobuf.Timestamp
+	(GroupMembersChangedPayload_Kind)(0),   // 3: iot.device.v1.GroupMembersChangedPayload.Kind
+	(*DeviceChangedPayload)(nil),           // 4: iot.device.v1.DeviceChangedPayload
+	(*DeviceAccessRevokedPayload)(nil),     // 5: iot.device.v1.DeviceAccessRevokedPayload
+	(*DeviceDeletedPayload)(nil),           // 6: iot.device.v1.DeviceDeletedPayload
+	(*DeviceUpdatedPayload)(nil),           // 7: iot.device.v1.DeviceUpdatedPayload
+	(*GroupMembersChangedPayload)(nil),     // 8: iot.device.v1.GroupMembersChangedPayload
+	(*timestamppb.Timestamp)(nil),          // 9: google.protobuf.Timestamp
 }
 var file_iot_device_v1_events_proto_depIdxs = []int32{
 	0, // 0: iot.device.v1.DeviceChangedPayload.change:type_name -> iot.device.v1.DeviceChangedPayload.Change
 	1, // 1: iot.device.v1.DeviceAccessRevokedPayload.reason:type_name -> iot.device.v1.DeviceAccessRevokedPayload.Reason
-	6, // 2: iot.device.v1.DeviceDeletedPayload.delete_time:type_name -> google.protobuf.Timestamp
+	9, // 2: iot.device.v1.DeviceDeletedPayload.delete_time:type_name -> google.protobuf.Timestamp
 	2, // 3: iot.device.v1.DeviceDeletedPayload.cause:type_name -> iot.device.v1.DeviceDeletedPayload.Cause
-	4, // [4:4] is the sub-list for method output_type
-	4, // [4:4] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	9, // 4: iot.device.v1.DeviceUpdatedPayload.changed_at:type_name -> google.protobuf.Timestamp
+	9, // 5: iot.device.v1.GroupMembersChangedPayload.changed_at:type_name -> google.protobuf.Timestamp
+	3, // 6: iot.device.v1.GroupMembersChangedPayload.kind:type_name -> iot.device.v1.GroupMembersChangedPayload.Kind
+	7, // [7:7] is the sub-list for method output_type
+	7, // [7:7] is the sub-list for method input_type
+	7, // [7:7] is the sub-list for extension type_name
+	7, // [7:7] is the sub-list for extension extendee
+	0, // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_iot_device_v1_events_proto_init() }
@@ -614,8 +889,8 @@ func file_iot_device_v1_events_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_device_v1_events_proto_rawDesc), len(file_iot_device_v1_events_proto_rawDesc)),
-			NumEnums:      3,
-			NumMessages:   3,
+			NumEnums:      4,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

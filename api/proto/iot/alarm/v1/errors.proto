@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package iot.alarm.v1;
+
+import "iot/common/v1/annotations.proto";
+
+// AlarmErrorReason 定义告警域的错误原因。跨租户、不可见和不存在返回相同原因。
+enum AlarmErrorReason {
+  option (iot.common.v1.error_default_code) = FAILED_PRECONDITION;
+  // 未指定，禁止使用。
+  ALARM_ERROR_REASON_UNSPECIFIED = 0;
+  // 告警资源未找到。
+  ALARM_ERROR_REASON_ALARM_NOT_FOUND = 1 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 策略未找到。
+  ALARM_ERROR_REASON_ALARM_POLICY_NOT_FOUND = 2 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 导出任务未找到。
+  ALARM_ERROR_REASON_ALARM_EXPORT_TASK_NOT_FOUND = 3 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 策略不合法，metadata 指出字段名。
+  ALARM_ERROR_REASON_ALARM_POLICY_INVALID = 4 [(iot.common.v1.error_code) = INVALID_ARGUMENT];
+  // 稀疏覆盖不合法。
+  ALARM_ERROR_REASON_ALARM_OVERRIDE_INVALID = 5 [(iot.common.v1.error_code) = INVALID_ARGUMENT];
+  // 排班或时间范围不合法。
+  ALARM_ERROR_REASON_ALARM_SCHEDULE_INVALID = 6 [(iot.common.v1.error_code) = INVALID_ARGUMENT];
+  // 告警变化区间已过期或倒置，metadata 提供 earliest_seq 和 last_seq。
+  ALARM_ERROR_REASON_ALARM_CHANGE_RANGE_INVALID = 7 [(iot.common.v1.error_code) = OUT_OF_RANGE];
+  // 同一动作内容不符，或同一序号出现冲突动作。
+  ALARM_ERROR_REASON_ALARM_SIGNAL_CONFLICT = 8 [(iot.common.v1.error_code) = ALREADY_EXISTS];
+  // 当前状态禁止此操作。
+  ALARM_ERROR_REASON_ALARM_STATE_INVALID = 9;
+  // 修订仍被引用或正在交接。
+  ALARM_ERROR_REASON_ALARM_REVISION_IN_USE = 10;
+  // 引用的路由未启用、版本不符或尚未获批。
+  ALARM_ERROR_REASON_ALARM_ROUTE_DISABLED = 11;
+  // 历史未保留或证据不完整。
+  ALARM_ERROR_REASON_ALARM_HISTORY_UNAVAILABLE = 12;
+  // 导出超过行数或活动任务限制。
+  ALARM_ERROR_REASON_ALARM_EXPORT_LIMIT_EXCEEDED = 13;
+  // 文件尚不可用、已过期或无法核实摘要。
+  ALARM_ERROR_REASON_ALARM_EXPORT_FILE_UNAVAILABLE = 14;
+}

@@ -1,0 +1,621 @@
+syntax = "proto3";
+
+package iot.notify.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/event/v1/notification.proto";
+import "iot/notify/v1/dispatch.proto";
+import "iot/notify/v1/types.proto";
+
+// Announcement 租户公告的管理视图，发布后的内容按修订只读。
+message Announcement {
+  option (google.api.resource) = {
+    type: "notify.iot/Announcement"
+    pattern: "announcements/{announcement}"
+    singular: "announcement"
+    plural: "announcements"
+  };
+  // 资源名，格式 announcements/{announcement}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 租户内同类资源唯一的显示名。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 展示内容，每语言一份。
+  repeated AnnouncementText localizations = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated.max_items = 8
+  ];
+  // 全租户或定向受众。
+  Audience audience = 4 [(google.api.field_behavior) = OPTIONAL];
+  // 展示开始时刻，默认审批通过时。
+  google.protobuf.Timestamp start_time = 5 [(google.api.field_behavior) = OPTIONAL];
+  // 展示截止时刻，最长展示 90 天。
+  google.protobuf.Timestamp end_time = 6 [(google.api.field_behavior) = OPTIONAL];
+  // 已读人数。
+  int32 read_count = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前修订状态。
+  PublicationState state = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 审核内容摘要。
+  bytes candidate_digest = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 单调递增的修订。
+  int64 revision = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时刻。
+  google.protobuf.Timestamp create_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 13 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// NotificationRoute 通知路由的管理视图，发布后的内容按修订只读。
+message NotificationRoute {
+  option (google.api.resource) = {
+    type: "notify.iot/NotificationRoute"
+    pattern: "notificationRoutes/{notification_route}"
+    singular: "notificationRoute"
+    plural: "notificationRoutes"
+  };
+  // 资源名，格式 notificationRoutes/{notification_route}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 租户内同类资源唯一的显示名。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 获准发起的来源。
+  repeated iot.event.v1.NotificationSource sources = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      unique: true
+      max_items: 2
+      items: {
+        enum: {
+          defined_only: true
+          not_in: [0]
+        }
+      }
+    }
+  ];
+  // 路由绑定的业务分类。
+  Category category = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 最多 8 条独立分支。
+  repeated Binding bindings = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated.max_items = 8
+  ];
+  // 允许的发送时区和时段。
+  Availability availability = 6 [(google.api.field_behavior) = OPTIONAL];
+  // 合并窗口，0 表示关闭，否则为 5 至 300 整秒。
+  google.protobuf.Duration merge_window = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 0}
+      lte: {seconds: 300}
+    }
+  ];
+  // 从来源发生时刻算起的发送期限，默认 1 小时。
+  google.protobuf.Duration max_age = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 60}
+      lte: {seconds: 86400}
+    }
+  ];
+  // 默认 BCP 47 语言标签。
+  string default_locale = 9 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_bytes = 63
+  ];
+  // 所有分支均支持回证。
+  bool delivery_capable = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前修订状态。
+  PublicationState state = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 审核内容摘要。
+  bytes candidate_digest = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 单调递增的修订。
+  int64 revision = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时刻。
+  google.protobuf.Timestamp create_time = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 16 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// Template 模板的管理视图，发布后的内容按修订只读。
+// (-- api-linter: core::0123::resource-pattern-plural=disabled
+//     aip.dev/not-precedent: 集合名统一使用 notification 前缀，避免与其他服务在网关根路径冲突。 --)
+message Template {
+  option (google.api.resource) = {
+    type: "notify.iot/Template"
+    pattern: "notificationTemplates/{template}"
+    singular: "template"
+    plural: "templates"
+  };
+  // 资源名，格式 notificationTemplates/{template}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 租户内同类资源唯一的显示名。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 模板分类。
+  Category category = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 唯一的占位符声明。
+  repeated Variable variables = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 16
+  ];
+  // 最多 8 种语言，每种语言提供完整渠道内容。
+  repeated Localization localizations = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated.max_items = 8
+  ];
+  // 默认 BCP 47 语言标签。
+  string default_locale = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_bytes = 63
+  ];
+  // 当前修订状态。
+  PublicationState state = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 审核内容摘要。
+  bytes candidate_digest = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 单调递增的修订。
+  int64 revision = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时刻。
+  google.protobuf.Timestamp create_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 12 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// Contact 外部联系人的管理视图，发布后的内容按修订只读。
+// (-- api-linter: core::0123::resource-pattern-plural=disabled
+//     aip.dev/not-precedent: 集合名统一使用 notification 前缀，避免与其他服务在网关根路径冲突。 --)
+message Contact {
+  option (google.api.resource) = {
+    type: "notify.iot/Contact"
+    pattern: "notificationContacts/{contact}"
+    singular: "contact"
+    plural: "contacts"
+  };
+  // 资源名，格式 notificationContacts/{contact}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 租户内同类资源唯一的显示名。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 单个邮箱或大陆 E.164 格式手机号，只写不读。
+  string address = 3 [
+    (google.api.field_behavior) = INPUT_ONLY,
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_bytes = 254,
+    (iot.common.v1.sensitivity) = SENSITIVITY_PII
+  ];
+  // 首选 BCP 47 语言标签。
+  string locale = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 63
+  ];
+  // 允许接收的时区和时段。
+  Availability availability = 5 [(google.api.field_behavior) = OPTIONAL];
+  // 按分类和渠道限定的接收许可。
+  Consent consent = 6 [(google.api.field_behavior) = OPTIONAL];
+  // 脱敏地址概览。
+  string address_hint = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 本次验证使用的渠道。
+  string verification_channel = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 验证渠道的确切修订。
+  int64 channel_revision = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前修订状态。
+  PublicationState state = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 审核内容摘要。
+  bytes candidate_digest = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 单调递增的修订。
+  int64 revision = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时刻。
+  google.protobuf.Timestamp create_time = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 15 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// Channel 渠道的管理视图，发布后的内容按修订只读。
+// (-- api-linter: core::0123::resource-pattern-plural=disabled
+//     aip.dev/not-precedent: 集合名统一使用 notification 前缀，避免与其他服务在网关根路径冲突。 --)
+message Channel {
+  option (google.api.resource) = {
+    type: "notify.iot/Channel"
+    pattern: "notificationChannels/{channel}"
+    singular: "channel"
+    plural: "channels"
+  };
+  // 资源名，格式 notificationChannels/{channel}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 租户内同类资源唯一的显示名。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 渠道类型，创建后不可修改。
+  ChannelType channel_type = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 仅写的受控端点及凭据，不返回原文。
+  DispatchEndpoint endpoint = 4 [
+    (google.api.field_behavior) = INPUT_ONLY,
+    (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 每秒发送上限，只能收紧平台配额，0 表示使用平台上限。
+  int32 rate_limit = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 100
+    }
+  ];
+  // 要求可核实的送达回证，渠道不支持时拒绝发布。
+  bool require_receipt = 6 [(google.api.field_behavior) = OPTIONAL];
+  // 允许该渠道用于固定地址验证挑战。
+  bool verification = 7 [(google.api.field_behavior) = OPTIONAL];
+  // 脱敏端点概览，不含 URL 路径、令牌或地址。
+  string endpoint_hint = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前渠道能核实送达。
+  bool delivery_capable = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 与已批准渠道绑定的凭据修订。
+  int64 credential_revision = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前修订状态。
+  PublicationState state = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 审核内容摘要。
+  bytes candidate_digest = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 单调递增的修订。
+  int64 revision = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时刻。
+  google.protobuf.Timestamp create_time = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 16 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 仅用于发送验证码的已审核短信模板 ID，参数固定为 code。
+  string verification_template = 17 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 仅用于真实测试的已审核短信或语音模板 ID，参数固定为 marker。
+  string test_template = 18 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// TimeWindow 按 IANA 本地时间定义的半开区间。起止相等无效，跨午夜延续至下一天。
+message TimeWindow {
+  // 星期一为 1，星期日为 7。
+  int32 weekday = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 7
+    }
+  ];
+  // 起始分钟，零点为 0。
+  int32 start_minute = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 1439
+    }
+  ];
+  // 结束分钟，1440 为下一日零点。
+  int32 end_minute = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 1440
+    }
+  ];
+}
+
+// Availability 按本地自然周生效的允许发送时段，空表表示整周。
+message Availability {
+  // IANA 时区，默认 UTC。
+  string time_zone = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+  // 最多 14 段。
+  repeated TimeWindow windows = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 14
+  ];
+}
+
+// Selector 仅接受本租户内的稳定 ID，禁止在请求中附带目标地址。
+message Selector {
+  // 收件目标类型与标识。
+  oneof target {
+    option (buf.validate.oneof).required = true;
+    // IAM 用户。
+    string user_id = 2 [(buf.validate.field).string.uuid = true];
+    // IAM 角色。
+    string role_id = 3 [(buf.validate.field).string.uuid = true];
+    // IAM 部门。
+    string department_id = 4 [(buf.validate.field).string.uuid = true];
+    // 告警值班组。
+    string on_call_group_id = 5 [(buf.validate.field).string.uuid = true];
+    // 固定修订的外部联系人。
+    ContactReference contact = 6;
+    // 机器人或 Webhook 使用已批准渠道的固定端点。
+    bool endpoint = 7 [(buf.validate.field).bool.const = true];
+  }
+  // 仅部门选择器有效，是否包括下属部门。
+  bool include_descendants = 1 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// ContactReference 固定一份获准使用的联系人修订。
+message ContactReference {
+  // 联系人资源名。
+  string contact = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationContacts/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Contact"
+  ];
+  // 已验证的修订。
+  int64 revision = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+}
+
+// Consent 外部收件人按业务分类和渠道授予的接收许可。
+message Consent {
+  // 同意的分类。
+  repeated Category categories = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      unique: true
+      max_items: 3
+      items: {
+        enum: {
+          defined_only: true
+          not_in: [0]
+        }
+      }
+    }
+  ];
+  // 同意的短信、语音或邮件渠道。
+  repeated ChannelType channels = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      unique: true
+      max_items: 4
+      items: {
+        enum: {
+          defined_only: true
+          not_in: [0]
+        }
+      }
+    }
+  ];
+  // 不得晚于此时间发送。
+  google.protobuf.Timestamp expire_time = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// TextVariant 同一语言的标题、正文和可选合并摘要。仅支持纯文本。
+message TextVariant {
+  // 标题，禁止换行。
+  string title = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 256
+  ];
+  // 正文，变量格式为 {{key}}。
+  string body = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 8192
+  ];
+  // 合并时使用的摘要，数量使用 {{member_count}}。
+  string summary = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 8192
+  ];
+  // 短信或语音服务商已批准的模板标识。
+  string provider_template_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 对应服务商模板的有序变量名。
+  repeated string parameters = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 16
+      unique: true
+      items: {
+        string: {pattern: "^[a-z][a-z0-9_]{0,31}$"}
+      }
+    }
+  ];
+}
+
+// Localization 一种语言的完整渠道内容。缺少某渠道时整份回退。
+message Localization {
+  // BCP 47 语言标签。
+  string locale = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 63
+    }
+  ];
+  // 站内信内容。
+  TextVariant inbox = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 邮件内容。
+  TextVariant smtp = 3 [(google.api.field_behavior) = OPTIONAL];
+  // 阿里云短信内容。
+  TextVariant ali_sms = 4 [(google.api.field_behavior) = OPTIONAL];
+  // 腾讯云短信内容。
+  TextVariant tencent_sms = 5 [(google.api.field_behavior) = OPTIONAL];
+  // 阿里云语音内容。
+  TextVariant ali_voice = 6 [(google.api.field_behavior) = OPTIONAL];
+  // 钉钉内容。
+  TextVariant dingtalk = 7 [(google.api.field_behavior) = OPTIONAL];
+  // 飞书内容。
+  TextVariant feishu = 8 [(google.api.field_behavior) = OPTIONAL];
+  // 企业微信内容。
+  TextVariant wecom = 9 [(google.api.field_behavior) = OPTIONAL];
+  // Webhook内容。
+  TextVariant webhook = 10 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// Binding 一条固定渠道、模板及目标的路由分支，站内信不能发往外部联系人。
+message Binding {
+  // 渠道资源名。
+  string channel = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationChannels/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Channel"
+  ];
+  // 已批准的渠道修订。
+  int64 channel_revision = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 模板资源名。
+  string template = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationTemplates/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Template"
+  ];
+  // 已批准的模板修订。
+  int64 template_revision = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 接收人，单路由所有分支合计不超过 64 项。
+  repeated Selector selectors = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 64
+    }
+  ];
+}
+
+// Audience 全租户或定向公告受众，两种方式互斥。
+message Audience {
+  // 所有有效租户用户，包括后来加入的用户。
+  bool all_users = 1 [(google.api.field_behavior) = OPTIONAL];
+  // 指定用户、角色或部门。发布时最多 500 人。
+  repeated Selector selectors = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 64
+  ];
+}
+
+// AnnouncementText 一份不可携带模板变量的公告内容。
+message AnnouncementText {
+  // BCP 47 语言标签。
+  string locale = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 63
+    }
+  ];
+  // 纯文本标题。
+  string title = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // 纯文本正文。
+  string body = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 8192
+    }
+  ];
+}
+
+// Subscription 本人对特定分类与渠道的订阅，外部渠道须先验证本人地址。
+message Subscription {
+  // 订阅分类。
+  Category category = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 订阅渠道。
+  ChannelType channel_type = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 是否已同意接收。
+  bool enabled = 3 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// AddressChallenge 短期验证码挑战，响应不含地址和验证码。
+message AddressChallenge {
+  // 挑战标识。
+  string challenge_id = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 挑战过期时间。
+  google.protobuf.Timestamp expire_time = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 完成登记后的最新并发控制标记。
+  string etag = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// AddressType 自助验证只允许使用当前用户的 IAM 地址。
+enum AddressType {
+  // 未指定。
+  ADDRESS_TYPE_UNSPECIFIED = 0;
+  // 邮箱。
+  ADDRESS_TYPE_EMAIL = 1;
+  // 手机号。
+  ADDRESS_TYPE_PHONE = 2;
+}

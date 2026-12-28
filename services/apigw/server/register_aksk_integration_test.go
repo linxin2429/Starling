@@ -95,6 +95,11 @@ type t3Env struct {
 
 func startT3(t *testing.T, natsURL, serverURL string, mutate func(*conf.Config)) *t3Env {
 	t.Helper()
+	return startT3WithOptions(t, t2Options{natsURL: natsURL, serverURL: serverURL, mutate: mutate})
+}
+
+func startT3WithOptions(t *testing.T, opts t2Options) *t3Env {
+	t.Helper()
 	ak := &akInternal{fakeInternal: newFakeInternal(), keys: map[string]*iamv1.ResolveAccessKeyResponse{}}
 	l, err := net.Listen("tcp", "127.0.0.1:0") //nolint:noctx // 测试监听
 	require.NoError(t, err)
@@ -102,15 +107,15 @@ func startT3(t *testing.T, natsURL, serverURL string, mutate func(*conf.Config))
 	iamv1.RegisterInternalServiceServer(gs, ak)
 	go func() { _ = gs.Serve(l) }()
 	t.Cleanup(gs.Stop)
-	e := startT2(t, t2Options{
-		natsURL: natsURL, serverURL: serverURL, internal: ak.fakeInternal,
-		mutate: func(c *conf.Config) {
-			c.IAMInternal.Target = "passthrough:///" + l.Addr().String()
-			if mutate != nil {
-				mutate(c)
-			}
-		},
-	})
+	opts.internal = ak.fakeInternal
+	mutate := opts.mutate
+	opts.mutate = func(c *conf.Config) {
+		c.IAMInternal.Target = "passthrough:///" + l.Addr().String()
+		if mutate != nil {
+			mutate(c)
+		}
+	}
+	e := startT2(t, opts)
 	te := &t3Env{t2Env: e, ak: ak, tenant: idgen.New()}
 	e.internal.set(te.tenant, iamv1.Tenant_STATE_ACTIVE, 1)
 	// 缺口回调完成且租户状态表重新同步（AK 路径的预过滤与 CheckApp 都以它为前提）

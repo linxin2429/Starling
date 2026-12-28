@@ -1,4 +1,4 @@
-# 迁移访问层独立发布。指定应用 release 名后，同步七份迁移凭据和对应的网络策略。
+# 迁移访问层独立发布。指定应用 release 名后，同步十份迁移凭据和对应的网络策略。
 # 应用 release 留空。两个 release 在同一命名空间，顺序见 README。
 migrationAccessFor: ""
 # data-api 专用 taosAdapter 所在命名空间的访问层，独立于迁移和应用 release。
@@ -17,7 +17,7 @@ dataPlanePriorityClass: ""
 image:
   repository: starling
   tag: starling
-  # 生产必须为十二个服务分别指定 sha256 摘要，使用摘要时忽略 tag。
+  # 生产必须为十五个服务分别指定 sha256 摘要，使用摘要时忽略 tag。
   digests: {}
   # 同一服务分阶段发布时，仅覆盖指定工作负载的摘要，例如 data-writer、script-p1。
   canary: {}
@@ -42,12 +42,19 @@ keyIDs:
   processor: processor1
   push: push1
   script: script1
+  script-r0: scriptr01
+  rule: rule1
+  rule-sink-default: rulesinkdefault1
+  alarm: alarm1
+  notify: notify1
+  notify-egress: notifyegress1
 
-# 仅供 IAM 轮换时预发布或保留其他 kid。当前签发密钥仍由外置配置中的 active 选择。
-# 此处只填标识，材料来自 <prefix>/iam/serve。每个 kid 在两组配置中全局唯一。
+# jwt 和 refresh 只供 IAM 轮换。issuers 按 keyIDs 的签发身份给接收方预置新公钥或保留旧公钥。
+# 每个 kid 在两组配置中全局唯一。签发方的当前私钥不会随验签清单扩张。
 additionalKeyIDs:
   jwt: []
   refresh: []
+  issuers: {}
 
 # 资源值是预发布起点。生产按容量测量结果调整。
 autoscaling:
@@ -101,6 +108,9 @@ monitorLabels: {}
 ingress:
   enabled: true
   realtime: true
+  # 只在终止 TLS 的代理和签票来源完成核验后开放订阅入口。
+  ruleSubscriptions: false
+  trustedProxies: []
   className: nginx
   host: api.starling.example
   tlsSecretName: starling-api-tls
@@ -119,9 +129,46 @@ connector:
 # pools 接收新请求。standbyPools 仅部署，drainingPools 还保留 processor 的重试消费者。
 script:
   pools: [p0, p1]
+  rulePools: [r0]
   dedicated: {}
   standbyPools: []
   drainingPools: []
+
+# 初装 iotctl 核对卷和流代后，独立提供 <release>-ingest 的只读清单。
+ingest:
+  blockSize: 1048576
+
+# 只写访问标识，密钥来自按工作负载分离的 ExternalSecret。
+objectIdentities:
+  device: iot-device
+  data-api: iot-data-api
+  data-writer: iot-data-writer
+  alarm: iot-alarm
+
+# 不配置即拒绝所有新动作。外部效果的租户必须已获内部授权，仍需各业务的独立许可。
+rollout:
+  internal: []
+  external: []
+
+# 开发保留租户仅供预发示例，生产设置自己的清单。未审核的外部网络全部关闭。
+sink:
+  slotsPerGroup: 16
+  groups:
+    default:
+      tenants: ["019ba570-0000-7000-8000-000000000001"]
+subscriptions:
+  tenants: []
+  streamEpoch: sub-v1
+  maxEntries: 40000000
+  bytesPerSecond: 327680
+# 规则执行归档按 M10 核算。安装前按实际预留的 PG 容量修订。
+archive:
+  rpcPerSecond: 40
+  reservedBytes: 5497558138880
+egress:
+  # 目标审批由服务配置与外部变更单共同约束。此处按工作负载逐对列出网络 CIDR 和端口。
+  platformCIDRs: []
+  destinations: {}
 
 # 名称按工作负载区分，script 下的值应用到每个池。P1 服务沿用 resources 默认值。
 workloadResources:
@@ -132,17 +179,17 @@ workloadResources:
     requests: {cpu: "1", memory: 512Mi}
     limits: {cpu: "1", memory: 512Mi}
   processor:
-    requests: {cpu: "2", memory: 2Gi}
-    limits: {cpu: "2", memory: 2Gi}
+    requests: {cpu: "2", memory: 3Gi}
+    limits: {cpu: "2", memory: 3Gi}
   connector:
     requests: {cpu: "2", memory: 4Gi}
     limits: {cpu: "4", memory: 4Gi}
   data-api:
-    requests: {cpu: "2", memory: 1Gi}
-    limits: {cpu: "2", memory: 1Gi}
+    requests: {cpu: "4", memory: 2Gi}
+    limits: {cpu: "4", memory: 2Gi}
   data-writer:
-    requests: {cpu: "2", memory: 1Gi}
-    limits: {cpu: "2", memory: 1Gi}
+    requests: {cpu: "2", memory: 2Gi}
+    limits: {cpu: "2", memory: 2Gi}
   push:
     requests: {cpu: "1", memory: 512Mi}
     limits: {cpu: "4", memory: 1536Mi}
@@ -150,17 +197,43 @@ workloadResources:
     requests: {cpu: "1", memory: 1Gi}
     limits: {cpu: "4", memory: 2Gi}
 
+  rule-eval:
+    requests: {cpu: "2", memory: 4Gi}
+    limits: {cpu: "4", memory: 8Gi}
+  rule-sink:
+    requests: {cpu: "1", memory: 1Gi}
+    limits: {cpu: "2", memory: 2Gi}
+  alarm:
+    requests: {cpu: "2", memory: 2Gi}
+    limits: {cpu: "4", memory: 4Gi}
+  notify-api:
+    requests: {cpu: "2", memory: 2Gi}
+    limits: {cpu: "4", memory: 4Gi}
+  notify-egress:
+    requests: {cpu: "1", memory: 512Mi}
+    limits: {cpu: "2", memory: 1Gi}
+
 goMemoryLimit:
+  rule-eval: 6400MiB
+  rule-sink: 1600MiB
+  alarm: 3200MiB
+  notify-api: 3200MiB
+  notify-egress: 800MiB
   command: 400MiB
-  processor: 1600MiB
-  data-writer: 800MiB
-  data-api: 800MiB
+  processor: 2400MiB
+  data-writer: 1600MiB
+  data-api: 1600MiB
   connector: 2816MiB
   script: 640MiB
   push: 1228MiB
 
 # 分区消费者按四副本计算 MaxAckPending，connector 的吊销消费者按五副本计算。
 workloadScaling:
+  rule-eval: {minReplicas: 2, maxReplicas: 16, cpuUtilization: 70}
+  rule-sink: {minReplicas: 2, maxReplicas: 8, cpuUtilization: 70}
+  alarm: {minReplicas: 2, maxReplicas: 8, cpuUtilization: 70}
+  notify-api: {minReplicas: 2, maxReplicas: 8, cpuUtilization: 70}
+  notify-egress: {minReplicas: 2, maxReplicas: 16, cpuUtilization: 70}
   connector: {minReplicas: 4, maxReplicas: 5, cpuUtilization: 70}
   data-api: {minReplicas: 2, maxReplicas: 4, cpuUtilization: 70}
   script: {minReplicas: 2, maxReplicas: 6, cpuUtilization: 60}
@@ -172,9 +245,15 @@ workloadScaling:
 # 每副本每分区的积压目标是部署起点，按业务流量和延迟实测调整。
 keda:
   monitoringEndpoint: nats.messaging.svc:8222
-  account: "$G"
+  account: "IOT"
   useHttps: false
   lagThreshold:
+    data-ingest-receipt: 1000
+    data-rule-exec: 1000
+    rule-eval: 1000
+    rule-sub-index: 100
+    rule-sink: 100
+    notify-send: 100
     processor-uplink: 1000
     data-writer-tdengine: 5000
     data-writer-latest: 1000

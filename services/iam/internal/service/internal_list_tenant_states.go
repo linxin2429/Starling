@@ -65,7 +65,7 @@ func (s *InternalService) ListTenantStates(ctx context.Context, req *iamv1.ListT
 	for i, r := range rows {
 		out.TenantStates[i] = &iamv1.TenantState{
 			TenantId: r.ID.String(), State: tenantStates[r.State], StorageTier: storageTiers[r.StorageTier],
-			AggregateVersion: r.Revision,
+			AggregateVersion: r.Revision, TenantEpoch: r.TenantEpoch,
 		}
 	}
 	return out, nil

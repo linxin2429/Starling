@@ -42,6 +42,14 @@ type Message struct {
 	Headers        map[string][]string
 	Body           []byte
 	InvalidHeaders bool
+	// Private 标记已激活或无法核实代次的设备消息，只返回白名单摘要。
+	Private bool
+	// Verified 标记传输适配器已核对本次读取的来源、格式及原始消息，不从 RPC 接收。
+	Verified bool
+	// OriginEpoch 在发布前与主库再次比较，避免审批和发送之间发生代际切换。
+	OriginEpoch uuid.UUID
+	// VerificationErr 保留临时故障，列表仍可查看，后台批次不把故障计为永久拒绝。
+	VerificationErr error
 }
 
 var (
@@ -52,21 +60,42 @@ var (
 
 // CheckReplay 在每一次发布前重新核对原始消息。一次重放的次数必须能用 int32 表示。
 func (m *Message) CheckReplay() error {
-	filters := m.Consumer.filters()
-	if len(filters) == 0 {
+	if m.VerificationErr != nil {
+		return m.VerificationErr
+	}
+	r := m.Consumer.registered()
+	if len(r.filters) == 0 {
 		return denied("consumer_unregistered")
 	}
 	if m.InvalidHeaders || m.ReplayCount < 0 || m.ReplayCount == math.MaxInt32 ||
 		!subjectPattern.MatchString(m.Subject) {
 		return denied("headers_invalid")
 	}
-	if !allowed(m.Subject) {
+	if r.mode == ReplayForbidden || !allowed(m.Subject) || strings.HasSuffix(m.Subject, ".orphan_check") {
 		return denied("subject_denied")
 	}
-	if !matches(m.Subject, filters...) {
+	if !matches(m.Subject, r.filters...) {
 		return denied("subject_mismatch")
 	}
+	if !m.allowedInput(r.mode) {
+		return denied("input_not_verified")
+	}
 	return nil
+}
+
+func (m *Message) allowedInput(mode ReplayMode) bool {
+	switch {
+	case m.Consumer == "data.data-writer-tdengine":
+		return matches(m.Subject, "iot.evt.*.prop.>", "iot.evt.*.event.>", "iot.evt.*.status.>")
+	case m.Consumer == "rule.rule-eval":
+		return m.Verified && matches(m.Subject, "iot.evt.*.prop.>", "iot.evt.*.event.>", "iot.evt.*.status.>",
+			"iot.evt.*.reply.>", "iot.evt.*.delivery.>", "iot.evt.*.raw.>", "iot.evt.*.cmd.>")
+	case mode == ReplayTimer:
+		return m.Verified && matches(m.Subject, "timer.rule.wait", "timer.rule.delay", "timer.rule.cron",
+			"timer.alarm.escalation", "timer.alarm.storm", "timer.data.cron")
+	default:
+		return true
+	}
 }
 
 // ValidHeaders 检查 MQ-26 的标识字段以及来源 durable。仅接受标准格式的 UUIDv7。
@@ -95,6 +124,7 @@ type Stream interface {
 // Audit 是单条死信的操作记录。失败时只带错误原因码，避免泄漏底层错误。
 type Audit struct {
 	Message                            Metadata
+	Creator                            *principal.Principal
 	Action, DiscardReason, ErrorReason string
 	ReplayCount                        int32
 }
@@ -207,7 +237,7 @@ func (u *Usecase) Replay(ctx context.Context, seq uint64) (n int32, duplicate bo
 		return 0, false, err
 	}
 	if err := m.CheckReplay(); err != nil {
-		return 0, false, err
+		return 0, false, u.failed(ctx, Audit{Message: m.Metadata}, "replay_failed", err)
 	}
 	n = m.ReplayCount + 1
 	record := Audit{Message: m.Metadata, Action: "replay_requested", ReplayCount: n}
@@ -274,6 +304,8 @@ func (u *Usecase) failed(ctx context.Context, record Audit, action string, cause
 		record.ErrorReason = errorx.ReasonTimeout
 	case errors.Is(cause, biz.ErrDLQMessageNotFound):
 		record.ErrorReason = biz.ErrDLQMessageNotFound.Reason()
+	case errors.Is(cause, biz.ErrDLQMessageNotReplayable):
+		record.ErrorReason = biz.ErrDLQMessageNotReplayable.Reason()
 	}
 	// 调用者可能已超时或断线。保留审计主体与追踪信息，给失败记录独立的提交期限。
 	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
@@ -283,6 +315,9 @@ func (u *Usecase) failed(ctx context.Context, record Audit, action string, cause
 	}
 	if errors.Is(cause, biz.ErrDLQMessageNotFound) {
 		return biz.ErrDLQMessageNotFound.WithMetadata("dlq_message", record.Message.Name())
+	}
+	if errors.Is(cause, biz.ErrDLQMessageNotReplayable) {
+		return cause
 	}
 	return unavailable(cause)
 }

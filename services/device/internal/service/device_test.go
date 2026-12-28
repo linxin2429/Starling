@@ -93,7 +93,8 @@ func newDeviceSvcEnv(t *testing.T) *deviceSvcEnv {
 	refs := mock.NewMockFilterRefRepo(ctrl)
 	refs.EXPECT().ProductIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[string]uuid.UUID{}, nil).AnyTimes()
 	uc := biz.NewDeviceUsecase(biz.DeviceDeps{
-		Tx: directTx{}, QueryTx: directTx{}, Events: mock.NewMockEventPublisher(ctrl), Auditor: e.auditor,
+		Journal: &scopeRecorder{},
+		Tx:      directTx{}, QueryTx: directTx{}, Events: mock.NewMockEventPublisher(ctrl), Auditor: e.auditor,
 		Clock: clock.NewFake(convNow), IDs: &seqIDs{}, Devices: e.devices, Queries: e.queries, FilterRefs: refs,
 		ProductStates: mock.NewMockProductStateRepo(ctrl), Usage: mock.NewMockUsageRepo(ctrl),
 		Products: mock.NewMockProductCatalog(ctrl), Scope: passScope{}, Secrets: mock.NewMockDeviceSecrets(ctrl),

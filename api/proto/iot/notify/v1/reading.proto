@@ -1,0 +1,232 @@
+syntax = "proto3";
+
+package iot.notify.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/notify/v1/events.proto";
+import "iot/notify/v1/resources.proto";
+import "iot/notify/v1/types.proto";
+
+// ChannelTest 一次固定渠道配置的连接检查，不代表收件。
+message ChannelTest {
+  option (google.api.resource) = {
+    type: "notify.iot/ChannelTest"
+    pattern: "channelTests/{channel_test}"
+    singular: "channelTest"
+    plural: "channelTests"
+  };
+  // 资源名，格式 channelTests/{channel_test}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 被测渠道资源名。
+  string channel = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 被测的配置代次。
+  int64 revision = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // CONNECTED、FAILED 或 INCONCLUSIVE。
+  string result = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 脱敏的失败阶段或原因。
+  string reason = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时刻。
+  google.protobuf.Timestamp create_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// Notification 按来源授权过滤的通知管理视图。
+message Notification {
+  option (google.api.resource) = {
+    type: "notify.iot/Notification"
+    pattern: "notifications/{notification}"
+    singular: "notification"
+    plural: "notifications"
+  };
+  // 资源名，格式 notifications/{notification}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 原来源 RULE、ALARM，或本地 SEND_TEST。
+  string source = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已授权路由资源名。
+  string route = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 原路由修订。
+  int64 route_revision = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 原始因果链根标识。
+  string root_mid = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 通知聚合状态。
+  NotificationState state = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 目标互斥分类与可补偿数。
+  DeliveryCounts counts = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 仍可查证的目标数。
+  int32 receipt_pending = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后一次可能写出后的查证上界。
+  google.protobuf.Timestamp reconcile_end_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 来源可见的脱敏结论。
+  string reason = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 单调递增的修订。
+  int64 revision = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时刻。
+  google.protobuf.Timestamp create_time = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// Delivery 一个逻辑目标的可见证据，不公开身份和地址。
+message Delivery {
+  option (google.api.resource) = {
+    type: "notify.iot/Delivery"
+    pattern: "notifications/{notification}/deliveries/{delivery}"
+    singular: "delivery"
+    plural: "deliveries"
+  };
+  // 资源名，格式 notifications/{notification}/deliveries/{delivery}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 发送协议。
+  ChannelType channel_type = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 匿名目标序号。
+  string target_hint = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前目标状态。
+  NotificationState state = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 结果依据。
+  string reason = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 能否由来源显式补偿。
+  bool retryable = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 取得受理依据的时刻。
+  google.protobuf.Timestamp accept_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时刻。
+  google.protobuf.Timestamp create_time = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// Attempt 一次实际操作的脱敏证据。
+message Attempt {
+  option (google.api.resource) = {
+    type: "notify.iot/Attempt"
+    pattern: "notifications/{notification}/deliveries/{delivery}/attempts/{attempt}"
+    singular: "attempt"
+    plural: "attempts"
+  };
+  // 资源名，格式 notifications/{notification}/deliveries/{delivery}/attempts/{attempt}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 尝试编号。
+  int32 number = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 操作类别。
+  string operation = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 观测结论。
+  string result = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 依据类型。
+  string evidence_kind = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时刻。
+  google.protobuf.Timestamp create_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// MyPreference 本人的通知偏好。默认只开站内信。
+// (-- api-linter: core::0123::resource-pattern-plural=disabled
+//     aip.dev/not-precedent: 集合名统一使用 notification 前缀，避免与其他服务在网关根路径冲突。 --)
+message MyPreference {
+  option (google.api.resource) = {
+    type: "notify.iot/MyPreference"
+    pattern: "notificationPreferences/{my_preference}"
+    singular: "myPreference"
+    plural: "myPreferences"
+  };
+  // 资源名，格式 notificationPreferences/{my_preference}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 关闭全部业务通知。
+  bool disabled = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 首选语言。
+  string locale = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 63
+  ];
+  // IANA 时区。
+  string time_zone = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+  // 每周免打扰时段。
+  repeated TimeWindow quiet_hours = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 14
+  ];
+  // 按分类和渠道的个人开关。
+  repeated Subscription subscriptions = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 27
+  ];
+  // 本人当前邮箱已有持有证明。
+  bool email_verified = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 本人当前手机已有持有证明。
+  bool phone_verified = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 单调递增的修订。
+  int64 revision = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时刻。
+  google.protobuf.Timestamp create_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 12 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// InboxMessage 本人站内信，获取不产生已读标记。
+message InboxMessage {
+  option (google.api.resource) = {
+    type: "notify.iot/InboxMessage"
+    pattern: "inboxMessages/{inbox_message}"
+    singular: "inboxMessage"
+    plural: "inboxMessages"
+  };
+  // 资源名，格式 inboxMessages/{inbox_message}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 标题。
+  string title = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 纯文本提醒。
+  string body = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 消息分类。
+  Category category = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 首次标读时间。
+  google.protobuf.Timestamp read_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 删除时间。
+  google.protobuf.Timestamp delete_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 单调递增的修订。
+  int64 revision = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时刻。
+  google.protobuf.Timestamp create_time = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// MyAnnouncement 公告面向本人展示的内容，不含受众或他人已读数。
+message MyAnnouncement {
+  option (google.api.resource) = {
+    type: "notify.iot/MyAnnouncement"
+    pattern: "myAnnouncements/{my_announcement}"
+    singular: "myAnnouncement"
+    plural: "myAnnouncements"
+  };
+  // 资源名，格式 myAnnouncements/{my_announcement}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 标题。
+  string title = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 公告正文。
+  string body = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已选择的语言。
+  string locale = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 展示开始。
+  google.protobuf.Timestamp start_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 展示截止。
+  google.protobuf.Timestamp end_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 本人首次阅读时间。
+  google.protobuf.Timestamp read_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 单调递增的修订。
+  int64 revision = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时刻。
+  google.protobuf.Timestamp create_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+}

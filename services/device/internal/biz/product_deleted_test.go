@@ -70,7 +70,8 @@ func newPDEnv(t *testing.T) *pdEnv {
 		devMetrics: &fakeMetrics{counts: map[string]int{}},
 	}
 	e.uc = biz.NewProductDeletedUsecase(biz.ProductDeletedDeps{
-		Tx: directTx{mu: &sync.Mutex{}, calls: &e.txCalls}, Products: e.products, Tombstones: e.tombstones,
+		Journal: &scopeRecorder{},
+		Tx:      directTx{mu: &sync.Mutex{}, calls: &e.txCalls}, Products: e.products, Tombstones: e.tombstones,
 		Devices: e.window, DeviceRepo: e.devices, Usage: e.usage, Events: e.events, Auditor: e.auditor,
 		Clock: clock.NewFake(testNow), Metrics: e.metrics, DeviceMetrics: e.devMetrics,
 	})

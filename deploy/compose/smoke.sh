@@ -83,14 +83,14 @@ prom_value() {
 # ---------------------------------------------------------------------------
 # 1. 容器状态
 # ---------------------------------------------------------------------------
-# 一次性服务（*-init、*-migrate、*-bootstrap、data-consumers-ready）须成功退出，其余须 running 且 healthy。
+# 一次性服务（*-init、*-migrate、*-bootstrap、*-consumers-ready）须成功退出，其余须 running 且 healthy。
 check_containers() {
   local rows bad
   rows=$("${compose_obs[@]}" ps -a --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}')
   echo "$rows"
   [[ -n $rows ]] || return 1
   bad=$(awk -F'|' '
-    $1 == "data-consumers-ready" || $1 ~ /-(init|migrate|bootstrap)$/ { if ($2 != "exited" || $4 != "0") print; next }
+    $1 ~ /-(init|migrate|bootstrap|consumers-ready)$/ { if ($2 != "exited" || $4 != "0") print; next }
     { if ($2 != "running" || $3 != "healthy") print }
   ' <<<"$rows")
   [[ -z $bad ]]
@@ -102,6 +102,7 @@ check_loopback_ports() {
   for pair in seaweedfs:9333 seaweedfs:8888 nats:8222 otel-collector:4317 otel-collector:4318 \
     prometheus:9090 alertmanager:9093 loki:3100 tempo:3200 mailpit:8025 mailpit:1025 \
     {iam,product,device,pki,script-p0,script-p1,scheduler,processor,command,data-api,connector-1,connector-2}:{9000,9090} \
+    {rule-eval,alarm,notify-api}:{9000,9090} rule-eval:8080 local-ingress:{8443,19131,19134,19035,19135} \
     data-writer:9090 push:8080 push:9090 apigw:8080 apigw:9090; do
     svc=${pair%%:*} port=${pair##*:}
     got=$("${compose_obs[@]}" port "$svc" "$port" 2>&1) || true
@@ -173,6 +174,77 @@ else
   fails=$((fails + 1))
 fi
 exit "$fails"
+SH
+}
+
+# 本地 PG 脚本只建通用账号。再检查 iotctl 创建的 P3 登录与迁移实际授予的列权限。
+check_pg_p3_roles() {
+  "${compose[@]}" exec -T postgres bash -s <<'SH'
+set -euo pipefail
+check_access() {
+  local service=$1 result
+  result=$(PGPASSWORD="$IOT_PG_APP_PASSWORD" psql --no-psqlrc -h 127.0.0.1 \
+    -U "${service}_app" -d "iot_$service" -v ON_ERROR_STOP=1 -tAq)
+  if [[ $result != t ]]; then
+    echo "FAIL $service 的 P3 表权限、组继承或登录隔离不符合约定" >&2
+    return 1
+  fi
+}
+check_access rule <<'SQL'
+SELECT count(*) = 3
+   AND bool_and(rolcanlogin = (rolname <> 'rule_sink_app')
+       AND NOT (rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole OR rolreplication))
+   AND pg_has_role('rule_sink_default','rule_sink_app','USAGE')
+   AND NOT pg_has_role('rule_sink_default','rule_sink_app','SET')
+   AND NOT pg_has_role('rule_sink_default','rule_app','MEMBER')
+   AND has_column_privilege('rule_sink_default','rule_sink_route','tenant_id','SELECT')
+   AND has_column_privilege('rule_sink_default','rule_delivery_attempt','outcome','UPDATE')
+   AND NOT has_any_column_privilege('rule_sink_default','rule_sink_route','UPDATE')
+   AND NOT has_any_column_privilege('rule_sink_default','tenant_data_key','SELECT')
+   AND NOT has_any_column_privilege('rule_sink_default','rule_definition','SELECT')
+   AND NOT has_any_column_privilege('rule_sink_default','mq_outbox','INSERT')
+   AND EXISTS (SELECT 1 FROM pg_policies WHERE schemaname='public'
+        AND tablename='rule_sink_dispatch' AND policyname='sink_group' AND permissive='RESTRICTIVE')
+FROM pg_roles WHERE rolname IN ('rule_sink_default','rule_sink_app','data_writer_app');
+SQL
+check_access data <<'SQL'
+SELECT NOT pg_has_role('data_writer_app','data_app','MEMBER')
+   AND NOT EXISTS (
+       SELECT FROM unnest(ARRAY['ingest_health','ingest_progress','ingest_bitmap','ingest_checkpoint',
+                                'ingest_plan_gc','ingest_recovery_audit','ingest_retired_epoch']) AS t(name)
+       CROSS JOIN unnest(ARRAY['data_ro','data_platform']) AS r(role_name)
+       WHERE has_any_column_privilege(r.role_name::name,t.name,'SELECT,INSERT,UPDATE,REFERENCES')
+          OR has_table_privilege(r.role_name::name,t.name,'DELETE,TRUNCATE'))
+   AND (SELECT array_agg(attname::text ORDER BY attname::text COLLATE "C")
+          FROM pg_attribute
+         WHERE attrelid='public.data_task'::regclass AND attnum>0 AND NOT attisdropped
+           AND has_column_privilege('data_platform',attrelid,attnum,'SELECT'))
+       = ARRAY['end_time','id','progress_time','state','tenant_id']
+   AND has_column_privilege('data_writer_app','ingest_health','frozen','UPDATE')
+   AND has_column_privilege('data_writer_app','ingest_checkpoint','state','UPDATE')
+   AND has_column_privilege('data_writer_app','rollup_batch','state','UPDATE')
+   AND NOT has_any_column_privilege('data_writer_app','data_export_spec','SELECT')
+   AND NOT has_any_column_privilege('data_writer_app','rollup_schedule','UPDATE')
+   AND has_column_privilege('data_app','ingest_health','frozen','SELECT')
+   AND NOT has_any_column_privilege('data_app','ingest_health','UPDATE')
+   -- 重放和检查点按真实来源、序号与冻结原因复核。枚举有效授权，缺列和越界读都要失败。
+   AND (SELECT array_agg(attname::text ORDER BY attname::text COLLATE "C")
+          FROM pg_attribute
+         WHERE attrelid='public.ingest_progress'::regclass AND attnum>0 AND NOT attisdropped
+           AND has_column_privilege('data_app',attrelid,attnum,'SELECT'))
+       = ARRAY['base_seq','contiguous_seq','frozen_reason','source_epoch','stream','stream_created_at','tail_seq']
+   AND NOT has_any_column_privilege('data_app','ingest_progress','INSERT,UPDATE,REFERENCES')
+   AND NOT has_table_privilege('data_app','ingest_progress','SELECT,DELETE,TRUNCATE')
+   AND (SELECT array_agg(attname::text ORDER BY attname::text COLLATE "C")
+          FROM pg_attribute
+         WHERE attrelid='public.ingest_plan_gc'::regclass AND attnum>0 AND NOT attisdropped
+           AND has_column_privilege('data_app',attrelid,attnum,'SELECT'))
+       = ARRAY['block_size','guard_seq','intent','plan_created_at','retired_through','source_epoch','source_partition']
+   AND NOT has_any_column_privilege('data_app','ingest_plan_gc','INSERT,REFERENCES')
+   AND NOT has_table_privilege('data_app','ingest_plan_gc','SELECT,DELETE,TRUNCATE')
+   AND NOT has_any_column_privilege('data_app','ingest_checkpoint','UPDATE')
+   AND NOT has_any_column_privilege('data_app','ingest_plan_gc','UPDATE');
+SQL
 SH
 }
 
@@ -279,6 +351,24 @@ expect '^OK$' connector "$P_CONNECTOR" SET iot:sess:smoke 1 EX 60
 expect 'NOPERM' connector "$P_CONNECTOR" SET iot:dp:smoke 1 EX 60
 expect '^OK$' data-writer "$P_DATA" SET iot:dp:smoke 1 EX 60
 expect 'NOPERM' data-writer "$P_DATA" GET iot:sess:smoke
+# 规则脚本可读两种最新值键，但不能借用自己的 Lua 写权限改写它们。
+expect '^[01]$' data-writer "$P_DATA" HSET iot:dp-proof:smoke marker trusted
+expect '^[01]$' data-writer "$P_DATA" HSET iot:dp:smoke-hash marker value
+expect '^1$' data-writer "$P_DATA" EXPIRE iot:dp-proof:smoke 60
+expect '^1$' data-writer "$P_DATA" EXPIRE iot:dp:smoke-hash 60
+expect '^[0-9]{10}$' rule "$IOT_VALKEY_RULE_PASSWORD" EVAL_RO "return redis.call('TIME')[1]" 0
+expect '^trusted$' rule "$IOT_VALKEY_RULE_PASSWORD" EVAL_RO "return redis.call('HMGET', KEYS[1], 'marker')" 1 iot:dp-proof:smoke
+expect '^5$' rule "$IOT_VALKEY_RULE_PASSWORD" HSTRLEN iot:dp:smoke-hash marker
+expect '^OK$' rule "$IOT_VALKEY_RULE_PASSWORD" SET iot:rs:ticket:smoke value EX 30
+expect '^OK$' rule "$IOT_VALKEY_RULE_PASSWORD" SET iot:rl:rule:smoke value EX 30
+expect 'NOPERM' rule "$IOT_VALKEY_RULE_PASSWORD" SCAN 0
+for key in iot:dp-proof:smoke iot:dp:smoke-hash; do
+  expect 'NOPERM' rule "$IOT_VALKEY_RULE_PASSWORD" HSET "$key" marker failed
+  expect 'NOPERM|ACL|permissions' rule "$IOT_VALKEY_RULE_PASSWORD" EVAL "return redis.call('HSET', KEYS[1], 'marker', 'failed')" 1 "$key"
+done
+expect 'NOPERM' data-api "$IOT_VALKEY_DATA_API_PASSWORD" HMGET iot:dp-proof:smoke marker
+expect 'NOPERM' reader "$P_READER" HMGET iot:dp-proof:smoke marker
+expect 'NOPERM' processor "$IOT_VALKEY_PROCESSOR_PASSWORD" HMGET iot:dp-proof:smoke marker
 # 真实会话按代标记写入，processor 与 command 只能读取，data-api 只能读取最新值。
 expect '^OK$' connector "$P_CONNECTOR" SET iot:rl:connector:smoke 1 EX 60
 expect '^1$' connector "$P_CONNECTOR" EVAL "return redis.call('EXISTS', KEYS[1])" 1 iot:sess:smoke
@@ -330,7 +420,8 @@ expect 'NOPERM' apigw "$P_APIGW" SET iot:nonce:smoke 1 EX 60
 expect 'NOPERM' apigw "$P_APIGW" SCAN 0
 expect 'NOPERM' apigw "$P_APIGW" FLUSHALL
 expect '^yes$' default "$P_DEFAULT" CONFIG GET appendonly
-valkey-cli --no-auth-warning --user default --pass "$P_DEFAULT" DEL iot:sess:smoke iot:dp:smoke iot:iam:smoke iot:rl:iam:smoke \
+valkey-cli --no-auth-warning --user default --pass "$P_DEFAULT" DEL iot:dp-proof:smoke iot:dp:smoke-hash iot:rs:ticket:smoke iot:rl:rule:smoke \
+  iot:sess:smoke iot:dp:smoke iot:iam:smoke iot:rl:iam:smoke \
   iot:proc:smoke iot:rl:connector:smoke iot:rl:command:smoke iot:apigw:smoke iot:rl:apigw:smoke iot:nonce:apigw:smoke >/dev/null
 exit "$fails"
 SH
@@ -360,16 +451,16 @@ msgs=$(nats stream info "$stream" --json | grep -oE '"messages": *[0-9]+' | grep
 [ "$msgs" = "1" ] || { echo "FAIL 期望去重后 1 条消息，实际 ${msgs}"; exit 1; }
 echo "ok   iotctl: 建流、发布、Nats-Msg-Id 去重正常"
 
-# 选用尚未单独部署的 rule 代表共用口令账号。
-shared() { nats --user rule --password "$IOT_NATS_SERVICE_PASSWORD" "$@"; }
+# 选用尚未单独部署的 ota 代表共用口令账号。
+shared() { nats --user ota --password "$IOT_NATS_SERVICE_PASSWORD" "$@"; }
 pki() { nats --user pki --password "$IOT_NATS_PKI_PASSWORD" "$@"; }
 device() { nats --user device --password "$IOT_NATS_DEVICE_PASSWORD" "$@"; }
 replay() { nats --user data-api --password "$IOT_NATS_DATA_API_PASSWORD" "$@"; }
-shared pub "$subject" "from-rule" >/dev/null 2>&1
-shared stream get "$stream" 2 >/dev/null
+shared pub "$subject" "from-ota" >/dev/null 2>&1
+shared req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
 device req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
 replay req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
-echo "ok   rule、device、data-api 连接成功"
+echo "ok   ota、device、data-api 连接成功"
 
 # 只发送烟测消息。即使错误放行，租约键上的发布也会因期望的序号不匹配被 JetStream 拒绝。
 deny_publish() {
@@ -403,7 +494,7 @@ case "$out" in
   *"Permissions Violation for Subscription"*) ;;
   *) echo "FAIL pki 订阅 dom.iam.app.changed 未被拒绝"; exit 1 ;;
 esac
-echo "ok   pki 独立口令、流查询、审计与吊销主题、两个租约以及权限广播的授权边界"
+echo "ok   pki 独立口令、流查询、审计与吊销主题、三把租约以及权限广播的授权边界"
 for subj in "dom.product.smoke.${S}" "audit.iam.smoke.${S}" '$JS.API.CONSUMER.MSG.NEXT.AUDIT.iam-audit' \
   '$JS.API.CONSUMER.MSG.NEXT.DOMAIN.apigw-dom-token' '$JS.API.STREAM.DELETE.'"$stream"; do
   deny_publish device "$subj"
@@ -522,7 +613,7 @@ allows_stream replay iot.scriptretry.p1
 allows_stream replay iot.up.0.sim
 allows_stream writer task.data.smoke
 allows_stream cmdsvc iot.evt.0.cmd.smoke
-allows_stream scheduler timer.command.smoke
+allows_stream scheduler timer.command.expire
 device pub "rt.smoke-${S}.task" smoke >/dev/null 2>&1
 for principal in shared iam pki product device apigw connector processor cmdsvc scheduler push; do
   deny_publish "$principal" task.data.smoke
@@ -547,7 +638,7 @@ for principal in shared connector processor writer replay cmdsvc scheduler push;
   topic="iot.down.smoke"
   if [ "$principal" = connector ]; then topic='rt.>'; fi
   case "$principal" in
-    shared) user=rule; password=$IOT_NATS_SERVICE_PASSWORD ;;
+    shared) user=ota; password=$IOT_NATS_SERVICE_PASSWORD ;;
     writer) user=data-writer; password=$IOT_NATS_DATA_WRITER_PASSWORD ;;
     replay) user=data-api; password=$IOT_NATS_DATA_API_PASSWORD ;;
     cmdsvc) user=command; password=$IOT_NATS_COMMAND_PASSWORD ;;
@@ -563,6 +654,63 @@ for principal in shared connector processor writer replay cmdsvc scheduler push;
   esac
 done
 echo "ok   真实与模拟上行、脚本重试、重放、下行、广播与选主授权边界"
+
+
+# P3 精确来源代、验证槽、路由租户与消费组。正例仍带不匹配的流，避免产生业务消息。
+eval_unit() { nats --user rule-eval --password "$IOT_NATS_RULE_EVAL_PASSWORD" "$@"; }
+sink() { nats --user rule-sink-default --password "$IOT_NATS_RULE_SINK_DEFAULT_PASSWORD" "$@"; }
+alarm() { nats --user alarm --password "$IOT_NATS_ALARM_PASSWORD" "$@"; }
+notify() { nats --user notify-api --password "$IOT_NATS_NOTIFY_API_PASSWORD" "$@"; }
+maintain() { nats --user ingest-plan-maintainer --password "$IOT_NATS_INGEST_PLAN_MAINTAINER_PASSWORD" "$@"; }
+epoch=$(tr -d '-' </run/secrets/ingest_source_epoch)
+tenant=$(printf %s "${IOT_P3_DELIVERY_TENANTS%%,*}" | tr -d '-')
+for principal in eval_unit sink alarm notify maintain; do
+  "$principal" req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
+done
+allows_stream processor ingest.receipt.0
+allows_stream processor ingest.receipt.script
+allows_stream processor "ingest.plan.$epoch.7.block.0.1.ingress.head"
+allows_stream processor "ingest.plan.$epoch.7.block.0.1.decode.part.smoke.0"
+allows_stream processor "ingest.control.$epoch.7.verify.0"
+allows_stream maintain "ingest.control.$epoch.7.guard"
+allows_stream eval_unit "sink.$tenant.smoke"
+allows_stream eval_unit "sub.$tenant.smoke"
+allows_stream eval_unit "rule.exec.$tenant"
+allows_stream eval_unit "notify.$tenant.request"
+allows_stream alarm "notify.$tenant.request"
+allows_stream alarm task.alarm.export
+allows_stream writer task.data.export
+allows_stream notify dom.notify.delivery.changed
+allows_stream scheduler timer.notify.orphan_check
+allows_stream replay timer.data.cron
+# 可信重放只查计划流的身份和水位，不读取首决或修改保留内容。
+for part in 0 1 2 3 4 5 6 7; do
+  replay req '$JS.API.STREAM.INFO.PROC_PLAN_'"${part}" '' --raw | grep -q 'stream_info_response'
+done
+deny_publish replay '$JS.API.STREAM.MSG.GET.PROC_PLAN_0'
+for subj in dom.iam.security.sampled dom.device.security.sampled dom.pki.security.sampled \
+  dom.device.device.updated dom.device.group.members_changed dom.alarm.instance.changed dom.notify.delivery.changed \
+  task.data.export timer.rule.orphan_check timer.notify.orphan_check ingest.receipt.7 \
+  "sink.$tenant.smoke" "sub.$tenant.smoke" "rule.exec.$tenant" "notify.$tenant.request"; do
+  deny_publish replay "$subj"
+  deny_publish shared "$subj"
+done
+deny_publish processor "ingest.control.$epoch.7.guard"
+deny_publish processor "ingest.control.$epoch.7.verify.1"
+deny_publish processor "ingest.plan.foreign.7.block.0.1.reply.head"
+deny_publish writer "ingest.control.$epoch.7.guard"
+deny_publish writer '$JS.API.STREAM.MSG.GET.PROC_PLAN_7'
+deny_publish maintain '$JS.API.STREAM.MSG.GET.PROC_GUARD'
+deny_publish maintain ingest.receipt.7
+deny_publish eval_unit '$JS.API.STREAM.MSG.GET.SINK_default'
+deny_publish eval_unit sink.unlisted.smoke
+deny_publish eval_unit sub.unlisted.smoke
+deny_publish sink '$JS.API.STREAM.MSG.GET.SUB'
+deny_publish sink '$JS.API.STREAM.MSG.GET.SINK_other'
+deny_publish sink "notify.$tenant.request"
+deny_publish alarm '$JS.API.STREAM.MSG.GET.EVENTS_0'
+deny_publish notify '$JS.API.STREAM.MSG.GET.SINK_default'
+echo "ok   P3 来源代、验证槽、重放、转发分组和订阅租户授权"
 
 nats --user sys --password "$IOT_NATS_SYS_PASSWORD" server list >/dev/null
 echo "ok   sys: 系统账号可查询服务端"
@@ -599,42 +747,72 @@ for b in iot-firmware iot-files iot-exports iot-video iot-edge iot-archive iot-o
     *) echo "FAIL 缺少 bucket ${b}"; exit 1 ;;
   esac
 done
-export AWS_ACCESS_KEY_ID="$IOT_S3_APP_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$IOT_S3_APP_SECRET_KEY"
+admin_id=$AWS_ACCESS_KEY_ID
+admin_secret=$AWS_SECRET_ACCESS_KEY
+tenant=019ba570-0000-7000-8000-000000000001
 key="smoke/$(date +%s)-$$.txt"
-echo "smoke" >./smoke.txt
-aws s3api put-object --bucket iot-files --key "$key" --body ./smoke.txt >/dev/null
-aws s3api get-object --bucket iot-files --key "$key" ./smoke.out >/dev/null
-grep -q smoke ./smoke.out
-# 使用实际存在的对象核实读取被拒，避免把对象不存在当作权限拒绝。
+device=$tenant/device/exports/$key
+alarm=$tenant/alarm/export/$key
+aggregate=$tenant/data/aggregate-stage/$key
+rollup=$tenant/data/rollup/$key
+echo smoke >./smoke.txt
 cleanup_s3() {
-  export AWS_ACCESS_KEY_ID="$IOT_S3_APP_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$IOT_S3_APP_SECRET_KEY"
-  for bucket in iot-exports iot-files; do
-    aws s3api delete-object --bucket "$bucket" --key "$key" >/dev/null
+  export AWS_ACCESS_KEY_ID="$admin_id" AWS_SECRET_ACCESS_KEY="$admin_secret"
+  for k in "$device" "$alarm" "$aggregate" "$rollup"; do
+    aws s3api delete-object --bucket iot-exports --key "$k" >/dev/null
   done
+  aws s3api delete-object --bucket iot-files --key "$key" >/dev/null
 }
 trap cleanup_s3 EXIT
-echo "ok   iot-app: 对象写入、读取"
-if aws s3api create-bucket --bucket "iot-smoke-$$" >/dev/null 2>&1; then
-  echo "FAIL iot-app 竟然可以建桶"; exit 1
-fi
-echo "ok   iot-app: 建桶被拒绝"
-export AWS_ACCESS_KEY_ID="$IOT_S3_DEVICE_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$IOT_S3_DEVICE_SECRET_KEY"
-aws s3api put-object --bucket iot-exports --key "$key" --body ./smoke.txt >/dev/null
-aws s3api list-objects-v2 --bucket iot-exports --prefix "$key" | grep -q "$key"
-aws s3api get-object --bucket iot-exports --key "$key" ./smoke.device >/dev/null
-grep -q smoke ./smoke.device
-aws s3api delete-object --bucket iot-exports --key "$key" >/dev/null
+
+# 对已存在的对象断言 AccessDenied，不能把 404、网络故障或错误签名误判成隔离生效。
 deny_s3() {
   out=$(aws s3api "$@" 2>&1 || true)
   case "$out" in
     *AccessDenied*|*Forbidden*) ;;
-    *) echo "FAIL iot-device 对其他桶操作未收到权限拒绝：$out"; exit 1 ;;
+    *) echo "FAIL $AWS_ACCESS_KEY_ID $1 未收到权限拒绝"; exit 1 ;;
   esac
 }
+read_object() {
+  aws s3api get-object --bucket "$1" --key "$2" ./smoke.out >/dev/null
+  grep -q smoke ./smoke.out
+}
+roundtrip() {
+  aws s3api put-object --bucket "$1" --key "$2" --body ./smoke.txt >/dev/null
+  read_object "$1" "$2"
+}
+deny_stage() {
+  deny_s3 get-object --bucket iot-exports --key "$aggregate" ./smoke.denied
+  deny_s3 put-object --bucket iot-exports --key "$aggregate" --body ./smoke.txt
+  deny_s3 list-objects-v2 --bucket iot-exports --prefix "$tenant/data/aggregate-stage/"
+}
+
+export AWS_ACCESS_KEY_ID=iot-data-api AWS_SECRET_ACCESS_KEY="$IOT_S3_DATA_API_SECRET_KEY"
+roundtrip iot-exports "$aggregate"
+roundtrip iot-exports "$rollup"
+deny_s3 list-objects-v2 --bucket iot-exports
+export AWS_ACCESS_KEY_ID=iot-data-writer AWS_SECRET_ACCESS_KEY="$IOT_S3_DATA_WRITER_SECRET_KEY"
+read_object iot-exports "$rollup"
+deny_s3 put-object --bucket iot-exports --key "$rollup" --body ./smoke.txt
+deny_stage
+
+export AWS_ACCESS_KEY_ID="$IOT_S3_APP_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$IOT_S3_APP_SECRET_KEY"
+roundtrip iot-files "$key"
+deny_s3 create-bucket --bucket "iot-smoke-$$"
+deny_stage
+export AWS_ACCESS_KEY_ID="$IOT_S3_DEVICE_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$IOT_S3_DEVICE_SECRET_KEY"
+roundtrip iot-exports "$device"
 deny_s3 get-object --bucket iot-files --key "$key" ./smoke.denied
 deny_s3 put-object --bucket iot-files --key "$key" --body ./smoke.txt
 deny_s3 list-objects-v2 --bucket iot-files --prefix "$key"
-echo "ok   iot-device 可读写列举 iot-exports，不能访问 iot-files"
+deny_stage
+
+export AWS_ACCESS_KEY_ID=iot-alarm AWS_SECRET_ACCESS_KEY="$IOT_S3_ALARM_SECRET_KEY"
+roundtrip iot-exports "$alarm"
+deny_stage
+deny_s3 get-object --bucket iot-exports --key "$device" ./smoke.denied
+aws s3api delete-object --bucket iot-exports --key "$alarm" >/dev/null
+echo "ok   导出桶路径隔离、聚合暂存私有、降采样 writer 仅读"
 SH
 }
 
@@ -661,12 +839,13 @@ check_prom_targets() {
   curl -sf --max-time 10 --get "http://${lo}:${IOT_PROMETHEUS_PORT}/api/v1/query" \
     --data-urlencode 'query=up' | grep -oE '"job":"[^"]*"|"value":\[[^]]*\]' | paste - - || true
   [[ $down == 0 ]] || return 1
-  # DNS 未发现的目标不会产生 up=0。核对每组实例数，包括两台接入节点及两个脚本池。
+  # DNS 未发现的目标不会产生 up=0。核对每组实例数，包括两台接入节点及三个脚本池。
   curl -sf --max-time 10 --get "http://${lo}:${IOT_PROMETHEUS_PORT}/api/v1/query" \
     --data-urlencode 'query=count by (job) (up == 1)' |
     jq -er '
       .data.result | map({key:.metric.job, value:(.value[1] | tonumber)}) | from_entries as $live
-      | {connector:2, script:2, processor:1, scheduler:1, command:1, push:1,
+      | {connector:2, script:3, processor:1, scheduler:1, command:1, push:1,
+         "rule-eval":1, "rule-sink-default":1, alarm:1, "notify-api":1, "notify-egress":1,
          "data-writer":1, "data-api":1, "tdengine-adapter":2, taoskeeper:1, "otel-tdengine-reader":1}
       | to_entries | map(select($live[.key] != .value) | "\(.key) 期望 \(.value)，实际 \($live[.key] // 0)")
       | if length == 0 then "ok   数据面抓取目标齐全" else error(join("，")) end'
@@ -678,7 +857,9 @@ check_prom_rules() {
   local name
   for name in IotInfraTargetDown IotDeviceRevocationPublishLag IotPkiIssuerExpiring IotConnectorReaperBacklog \
     IotProcessorUplinkPaused IotDataEventsBufferLow IotDataReaderAdapterWrite IotDataSchemaDrift \
-    IotCommandOverdue IotPushJWKSStale IotScriptSourceUnavailable IotSchedulerDispatchStalled; do
+    IotCommandOverdue IotPushJWKSStale IotScriptSourceUnavailable IotSchedulerDispatchStalled \
+    IotProcessorIngestProofFailure IotDataArchiveMismatch IotDataRollupLate IotRuleArchiveConflict \
+    IotRuleSinkUnknown IotRuleSubscriptionGap IotAlarmSignalGap IotNotifyReceiptUnknown; do
     if [[ $rules != *"\"name\":\"$name\""* ]]; then echo "FAIL 缺少规则 $name"; return 1; fi
   done
 }
@@ -724,7 +905,7 @@ check_grafana_datasources() {
 
 check_grafana_dashboard() {
   local uid
-  for uid in iot-{infra,device,pki,connector,processor,scheduler,script,data,command,push,load-test}; do
+  for uid in iot-{infra,device,pki,connector,processor,scheduler,script,data,command,push,rule,alarm,notify,p3,load-test}; do
     curl -sf --max-time 10 -u "${IOT_GRAFANA_ADMIN_USER}:${IOT_GRAFANA_ADMIN_PASSWORD}" \
       "http://${host}:${IOT_GRAFANA_PORT}/api/dashboards/uid/$uid" | grep -F "\"uid\":\"$uid\"" >/dev/null || return 1
   done
@@ -777,6 +958,7 @@ check "无认证端口只绑定 127.0.0.1" check_loopback_ports
 echo ">> PostgreSQL"
 check "14 个库可用 migrator / app 账号连接" check_pg_accounts
 check "服务账号按 PG-42 设置超时" check_pg_timeouts
+check "P3 转发组、数据写入账号与控制面列权限隔离" check_pg_p3_roles
 check "app 非 owner，RLS 隔离生效（ENABLE + FORCE，fail closed）" check_pg_rls
 echo ">> Valkey"
 check "ACL 用户按 key 前缀授权" check_valkey_acl
@@ -790,7 +972,7 @@ echo ">> ZLMediaKit"
 check "HTTP API secret 生效" check_zlm
 echo ">> 可观测性"
 check "Prometheus 全部抓取目标 up" eventually check_prom_targets
-check "Prometheus 已加载基础、设备与数据面告警规则" check_prom_rules
+check "Prometheus 已加载基础、设备、数据面和规则通知告警" check_prom_rules
 check "Grafana 数据源 health 正常" eventually check_grafana_datasources
 check "Grafana 基础设施、设备与数据面看板已加载" check_grafana_dashboard
 check "telemetrygen 发送追踪与日志" send_telemetry

@@ -44,7 +44,7 @@ func TestWriteBatchRows(t *testing.T) {
 		{At: now.Add(-30 * 24 * time.Hour), Device: a},
 	}}
 	an, bn := "p_"+idgen.Compact(a.DeviceID), "p_"+idgen.Compact(b.DeviceID)
-	c.result = tdx.WriteResult{Expired: 1, Invalid: []tdx.InvalidRow{
+	c.result = tdx.WriteResult{Rows: 1, Affected: 1, Expired: 1, Invalid: []tdx.InvalidRow{
 		{Table: an, Row: 1, Err: tdx.ErrValueTooLong}, {Table: bn, Row: -1, Err: tdx.ErrInvalidData},
 	}}
 	got, err := w.Write(t.Context(), batch)
@@ -61,11 +61,11 @@ func TestWriteBatchRows(t *testing.T) {
 	c.result.Invalid[0].Row = -2
 	_, err = w.Write(t.Context(), batch)
 	require.Error(t, err)
-	c.result = tdx.WriteResult{Expired: 1}
+	c.result = tdx.WriteResult{Rows: 3, Affected: 3, Expired: 1}
 	got, err = w.Write(t.Context(), batch)
 	require.NoError(t, err)
 	require.Equal(t, ingest.Rejected{3: ingest.ErrExpired}, got)
-	c.result = tdx.WriteResult{}
+	c.result = tdx.WriteResult{Rows: 4, Affected: 4}
 	got, err = w.Write(t.Context(), batch)
 	require.NoError(t, err)
 	require.Empty(t, got)
@@ -86,6 +86,43 @@ func TestWriteBatchRows(t *testing.T) {
 	batch.Target.Database = "unknown"
 	_, err = w.Write(t.Context(), batch)
 	require.ErrorIs(t, err, schema.ErrDatabaseMissing)
+}
+
+func TestOrdinaryWriteCounts(t *testing.T) {
+	t.Parallel()
+	at := time.Unix(1800000000, 0)
+	a, b := ingest.Device{DeviceID: idgen.New()}, ingest.Device{DeviceID: idgen.New()}
+	batch := ingest.Batch{Rows: []ingest.Row{
+		{Device: a, At: at},
+		{Device: a, At: at},
+		{Device: b, At: at},
+		{Device: a, At: at.Add(-time.Millisecond)},
+	}}
+	for _, tc := range []struct {
+		name                  string
+		rows, affected        int
+		secondMID, incomplete bool
+	}{
+		{"duplicate", 3, 2, false, false},
+		{"missing", 3, 1, false, true},
+		{"unknown", 3, 0, false, true},
+		{"distinct", 3, 2, true, true},
+		{"invalid_count", 2, 2, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			batch.Rows[1].Mid = batch.Rows[0].Mid
+			if tc.secondMID {
+				batch.Rows[1].Mid = idgen.New()
+			}
+			got, err := writeResult(batch, at, tdx.WriteResult{Rows: tc.rows, Affected: tc.affected, Expired: 1})
+			if tc.incomplete {
+				require.ErrorIs(t, err, ingest.ErrUnavailable)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, ingest.Rejected{3: ingest.ErrExpired}, got)
+		})
+	}
 }
 
 func TestErrorMapping(t *testing.T) {

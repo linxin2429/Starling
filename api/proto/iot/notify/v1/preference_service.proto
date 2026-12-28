@@ -1,0 +1,174 @@
+syntax = "proto3";
+
+package iot.notify.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/field_mask.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/notify/v1/reading.proto";
+import "iot/notify/v1/resources.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Notify API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// PreferenceService 只处理当前用户本人资源，拒绝代管、服务或应用身份。
+// (-- api-linter: core::0121::resource-must-support-list=disabled
+//     aip.dev/not-precedent: 每人仅有一份偏好，禁止列出其他用户的偏好。 --)
+service PreferenceService {
+  // GetMyPreference 获取本人偏好。 API-121 本人自助，仅限直接登录的租户用户，不授予跨用户操作。
+  // (-- api-linter: core::0131::http-uri-name=disabled
+  //     api-linter: core::0131::method-signature=disabled
+  //     aip.dev/not-precedent: 首读由主体唯一确定所属资源，不接受自填的用户或偏好标识。 --)
+  rpc GetMyPreference(GetMyPreferenceRequest) returns (MyPreference) {
+    option (google.api.http) = {get: "/api/v1/notificationPreferences:mine"};
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateMyPreference 修改本人订阅与免打扰。 API-121 本人自助，仅限直接登录的租户用户，不授予跨用户操作。
+  rpc UpdateMyPreference(UpdateMyPreferenceRequest) returns (MyPreference) {
+    option (google.api.http) = {
+      patch: "/api/v1/{my_preference.name=notificationPreferences/*}"
+      body: "my_preference"
+    };
+    option (google.api.method_signature) = "my_preference,update_mask";
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // RequestMyAddressVerification 按当前用户身份发送一次固定挑战，不接受地址与正文。 API-121 本人自助，仅限直接登录的租户用户，不授予跨用户操作。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 该方法登记一项异步工作，直接返回可查证的记录或挑战。 --)
+  rpc RequestMyAddressVerification(RequestMyAddressVerificationRequest) returns (AddressChallenge) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationPreferences/*}:requestVerification"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // VerifyMyAddress 核实挑战和当前地址，成功后仍须显式开启业务订阅。 API-121 本人自助，仅限直接登录的租户用户，不授予跨用户操作。
+  rpc VerifyMyAddress(VerifyMyAddressRequest) returns (MyPreference) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationPreferences/*}:verify"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+}
+
+// GetMyPreferenceRequest 获取本人偏好。
+// (-- api-linter: core::0131::request-name-required=disabled
+//     aip.dev/not-precedent: 动态读取当前主体，首次访问时尚没有客户端已知的资源名。 --)
+message GetMyPreferenceRequest {}
+
+// UpdateMyPreferenceRequest 修改本人订阅与免打扰。
+message UpdateMyPreferenceRequest {
+  // 本人偏好及 etag。
+  MyPreference my_preference = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 要更新的字段。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// RequestMyAddressVerificationRequest 按当前用户身份发送一次固定挑战，不接受地址与正文。
+message RequestMyAddressVerificationRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationPreferences/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/MyPreference"
+  ];
+  // 选择本人邮箱或手机。
+  AddressType address_type = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// VerifyMyAddressRequest 核实挑战和当前地址，成功后仍须显式开启业务订阅。
+message VerifyMyAddressRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationPreferences/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/MyPreference"
+  ];
+  // 审批或本人登记返回的挑战。
+  string challenge_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 地址持有人收到的 8 位验证码。
+  string code = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = INPUT_ONLY,
+    (buf.validate.field).string.pattern = "^[0-9]{8}$",
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}

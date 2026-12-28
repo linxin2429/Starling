@@ -45,6 +45,9 @@ const (
 	PermissionChangedPayload_REASON_DEPARTMENT_TREE_CHANGED PermissionChangedPayload_Reason = 4
 	// 平台目录升级使内置角色的权限变化（递增 perm_version）。
 	PermissionChangedPayload_REASON_ROLE_TEMPLATE_CHANGED PermissionChangedPayload_Reason = 5
+	// 无会话用户被禁用或删除、租户权益收缩，授权代次已推进（递增 perm_version）。
+	// 各副本使既有授权租约和在途复核失效，不改变其他用户的登录会话。
+	PermissionChangedPayload_REASON_GRANT_EPOCH_CHANGED PermissionChangedPayload_Reason = 6
 )
 
 // Enum value maps for PermissionChangedPayload_Reason.
@@ -56,6 +59,7 @@ var (
 		3: "REASON_ROLE_DELETED",
 		4: "REASON_DEPARTMENT_TREE_CHANGED",
 		5: "REASON_ROLE_TEMPLATE_CHANGED",
+		6: "REASON_GRANT_EPOCH_CHANGED",
 	}
 	PermissionChangedPayload_Reason_value = map[string]int32{
 		"REASON_UNSPECIFIED":              0,
@@ -64,6 +68,7 @@ var (
 		"REASON_ROLE_DELETED":             3,
 		"REASON_DEPARTMENT_TREE_CHANGED":  4,
 		"REASON_ROLE_TEMPLATE_CHANGED":    5,
+		"REASON_GRANT_EPOCH_CHANGED":      6,
 	}
 )
 
@@ -411,7 +416,9 @@ type TenantStateChangedPayload struct {
 	// 是否已停用（disabled 事件为 true，enabled 事件为 false）。
 	Disabled bool `protobuf:"varint,1,opt,name=disabled,proto3" json:"disabled,omitempty"`
 	// 状态变化的时间；停用时等于 tenant.sessions_not_before，push 据此判定停用前签发的令牌（ADR-0045）。
-	ChangeTime    *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=change_time,json=changeTime,proto3" json:"change_time,omitempty"`
+	ChangeTime *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=change_time,json=changeTime,proto3" json:"change_time,omitempty"`
+	// 租户授权代次。旧写者缺省的零值只可用于触发重新核对。
+	TenantEpoch   int64 `protobuf:"varint,3,opt,name=tenant_epoch,json=tenantEpoch,proto3" json:"tenant_epoch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -460,6 +467,13 @@ func (x *TenantStateChangedPayload) GetChangeTime() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *TenantStateChangedPayload) GetTenantEpoch() int64 {
+	if x != nil {
+		return x.TenantEpoch
+	}
+	return 0
+}
+
 // PermissionChangedPayload 对应 dom.iam.permission.changed（iot.iam.permission.changed.v1）：租户的权限版本或部门树版本已递增。
 // 每个使用 pkg/authz 的服务副本都要收到（core 订阅广播，ADR-0026）：perm_version 变大时调用
 // Authorizer.ObserveVersion(tenant, perm_version)；org_tree_version 变大时清除该租户的部门展开缓存。
@@ -471,7 +485,7 @@ type PermissionChangedPayload struct {
 	PermVersion int64 `protobuf:"varint,1,opt,name=perm_version,json=permVersion,proto3" json:"perm_version,omitempty"`
 	// 原因。
 	Reason PermissionChangedPayload_Reason `protobuf:"varint,2,opt,name=reason,proto3,enum=iot.iam.v1.PermissionChangedPayload_Reason" json:"reason,omitempty"`
-	// 受影响的角色编码（部门树变化时为空）。
+	// 受影响的角色编码（部门树变化、授权代次失效时为空）。
 	RoleCodes []string `protobuf:"bytes,3,rep,name=role_codes,json=roleCodes,proto3" json:"role_codes,omitempty"`
 	// 租户当前部门树版本（未变化时为当前值）。
 	OrgTreeVersion int64 `protobuf:"varint,4,opt,name=org_tree_version,json=orgTreeVersion,proto3" json:"org_tree_version,omitempty"`
@@ -896,24 +910,26 @@ const file_iot_iam_v1_events_proto_rawDesc = "" +
 	"\x14TenantUpdatedPayload\x12\x12\n" +
 	"\x04plan\x18\x01 \x01(\tR\x04plan\x12\x1a\n" +
 	"\bfeatures\x18\x02 \x03(\tR\bfeatures\x12%\n" +
-	"\x0echanged_fields\x18\x03 \x03(\tR\rchangedFields\"t\n" +
+	"\x0echanged_fields\x18\x03 \x03(\tR\rchangedFields\"\x97\x01\n" +
 	"\x19TenantStateChangedPayload\x12\x1a\n" +
 	"\bdisabled\x18\x01 \x01(\bR\bdisabled\x12;\n" +
 	"\vchange_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"changeTime\"\x96\x03\n" +
+	"changeTime\x12!\n" +
+	"\ftenant_epoch\x18\x03 \x01(\x03R\vtenantEpoch\"\xb6\x03\n" +
 	"\x18PermissionChangedPayload\x12!\n" +
 	"\fperm_version\x18\x01 \x01(\x03R\vpermVersion\x12C\n" +
 	"\x06reason\x18\x02 \x01(\x0e2+.iot.iam.v1.PermissionChangedPayload.ReasonR\x06reason\x12\x1d\n" +
 	"\n" +
 	"role_codes\x18\x03 \x03(\tR\troleCodes\x12(\n" +
-	"\x10org_tree_version\x18\x04 \x01(\x03R\x0eorgTreeVersion\"\xc8\x01\n" +
+	"\x10org_tree_version\x18\x04 \x01(\x03R\x0eorgTreeVersion\"\xe8\x01\n" +
 	"\x06Reason\x12\x16\n" +
 	"\x12REASON_UNSPECIFIED\x10\x00\x12#\n" +
 	"\x1fREASON_ROLE_PERMISSIONS_CHANGED\x10\x01\x12\"\n" +
 	"\x1eREASON_ROLE_DATA_SCOPE_CHANGED\x10\x02\x12\x17\n" +
 	"\x13REASON_ROLE_DELETED\x10\x03\x12\"\n" +
 	"\x1eREASON_DEPARTMENT_TREE_CHANGED\x10\x04\x12 \n" +
-	"\x1cREASON_ROLE_TEMPLATE_CHANGED\x10\x05\"\xff\x03\n" +
+	"\x1cREASON_ROLE_TEMPLATE_CHANGED\x10\x05\x12\x1e\n" +
+	"\x1aREASON_GRANT_EPOCH_CHANGED\x10\x06\"\xff\x03\n" +
 	"\x13TokenRevokedPayload\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1f\n" +
 	"\vsession_ids\x18\x02 \x03(\tR\n" +

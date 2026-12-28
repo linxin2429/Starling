@@ -43,7 +43,7 @@ func TestDrainBeforeConnectionClose(t *testing.T) {
 	require.NoError(t, err)
 	w := wiring{
 		app: a, cfg: cfg, metrics: m, conn: conn, pub: mq.NewPublisher(conn, mq.PublisherOptions{Service: "processor"}),
-		uplink: new(biz.Gate), timer: new(biz.Gate),
+		uplinks: []*biz.Gate{{}}, timer: new(biz.Gate),
 	}
 	pub := w.publisher(nil)
 	pub.Trace(ctx, []biz.MessageTrace{{

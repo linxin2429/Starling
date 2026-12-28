@@ -1,4 +1,4 @@
-// Package deviceclient 为 connector 提供设备认证上下文的服务身份客户端、进程内缓存和变更广播（ADR-0035）。
+// Package deviceclient 为 connector 提供设备认证缓存，为 rule 提供设备目录的扫描、追赶与强复核。
 //
 // 认证时尚未取得租户，按全局唯一且永久保留的 productKey 与产品内唯一的 deviceName 查找。
 // 调用方须先经 productclient 确认产品存在并做准入限速，再经 Cache 读取；不得将明文密钥写入会话或日志。
@@ -25,7 +25,7 @@ type Resolver interface {
 	ResolveDeviceAuthContext(ctx context.Context, productKey, deviceName string) (*devicev1.DeviceAuthContext, error)
 }
 
-// Client 只以服务身份访问 device 的认证上下文接口，供 Cache 回源。
+// Client 以调用方服务身份访问 device 内部方法。各服务只获得自己需要的权限。
 type Client struct {
 	rpc  devicev1.InternalServiceClient
 	conn *grpc.ClientConn
@@ -33,7 +33,7 @@ type Client struct {
 
 var _ Resolver = (*Client)(nil)
 
-// Dial 建立 device 内部连接，ts 应为 connector 的服务令牌源。
+// Dial 建立 device 内部连接，ts 应为当前调用方的服务令牌源。
 func Dial(cfg grpcx.ClientConfig, ts grpcx.TokenSource, opts ...grpc.DialOption) (*Client, error) {
 	if ts == nil {
 		return nil, errors.New("deviceclient: 必须提供服务身份令牌源")
@@ -47,6 +47,9 @@ func Dial(cfg grpcx.ClientConfig, ts grpcx.TokenSource, opts ...grpc.DialOption)
 
 // Close 关闭 Dial 创建的连接，可直接传给 app.OnStop。
 func (c *Client) Close(context.Context) error {
+	if c.conn == nil {
+		return nil
+	}
 	if err := c.conn.Close(); err != nil {
 		return fmt.Errorf("deviceclient: 关闭连接: %w", err)
 	}

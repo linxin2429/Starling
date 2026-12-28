@@ -67,7 +67,8 @@ func (c *Cache) merge(r Storage) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	old := c.storage[r.TenantID]
-	if r.Version > old.Version || (r.Version == old.Version && len(r.Periods) < len(old.Periods)) {
+	if r.Version > old.Version || r.Version == old.Version &&
+		(r.Revision > old.Revision || r.Revision == old.Revision && len(r.Periods) < len(old.Periods)) {
 		c.storage[r.TenantID] = r
 	}
 	delete(c.last, r.TenantID)

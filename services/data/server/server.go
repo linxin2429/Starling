@@ -48,7 +48,11 @@ func Register(ctx context.Context, a *app.App, cfg *conf.Config) (*Handle, error
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("data: 配置无效: %w", err)
 	}
-	w := &wiring{app: a, cfg: cfg, identity: cfg.App.InstanceID + "-" + idgen.NewString()}
+	gate, err := cfg.Rollout.Compile(cfg.App.Env)
+	if err != nil {
+		return nil, fmt.Errorf("data: 租户清单无效: %w", err)
+	}
+	w := &wiring{app: a, cfg: cfg, rollout: gate, identity: cfg.App.InstanceID + "-" + idgen.NewString()}
 	if err := w.open(ctx); err != nil {
 		return nil, err
 	}

@@ -1,0 +1,427 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Alarm API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "AlarmSilenceService",
+      "description": "AlarmSilenceService 管理告警静默。仅直接租户用户且数据范围为全部时可用，跨租户资源不可见。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/alarmSilences": {
+      "get": {
+        "summary": "ListAlarmSilences 分页查询告警静默。按 display_name 精确匹配或前缀筛选，支持 create_time、update_time 排序。",
+        "operationId": "AlarmSilenceService_ListAlarmSilences",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.ListAlarmSilencesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20，上限 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "前页令牌，绑定租户、主体、范围和过滤条件。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过条数，上限 10000。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤，支持文档所列字段的 AND 子集。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序字段与可选的 desc 后缀，默认按创建时间降序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AlarmSilenceService"
+        ]
+      },
+      "post": {
+        "summary": "CreateAlarmSilence 创建告警静默，名称与完整定义必填。",
+        "operationId": "AlarmSilenceService_CreateAlarmSilence",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.AlarmSilence"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "alarmSilence",
+            "description": "新建的告警静默。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.AlarmSilence"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID，使用 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AlarmSilenceService"
+        ]
+      }
+    },
+    "/api/v1/alarmSilences/{alarmSilence}": {
+      "get": {
+        "summary": "GetAlarmSilence 查看告警静默。",
+        "operationId": "AlarmSilenceService_GetAlarmSilence",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.AlarmSilence"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "alarmSilence",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AlarmSilenceService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteAlarmSilence 删除未被引用的告警静默，保留历史修订。",
+        "operationId": "AlarmSilenceService_DeleteAlarmSilence",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "alarmSilence",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "乐观锁标记，修改时须匹配。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AlarmSilenceService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateAlarmSilence 修改告警静默，必须携带 etag 与 update_mask。全量替换使用星号。",
+        "operationId": "AlarmSilenceService_UpdateAlarmSilence",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.alarm.v1.AlarmSilence"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "alarmSilence",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "alarmSilence",
+            "description": "更新的告警静默，name 和 etag 必填。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "displayName": {
+                  "type": "string",
+                  "title": "名称，创建时必填，最长 128 字符。"
+                },
+                "policyId": {
+                  "type": "string",
+                  "title": "目标策略 UUID。"
+                },
+                "deviceIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "限定设备，空表示全部。"
+                },
+                "levels": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32"
+                  },
+                  "title": "限定等级，空表示全部。"
+                },
+                "startTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "生效时刻，含。"
+                },
+                "endTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "结束时刻，不含。"
+                },
+                "weekly": {
+                  "$ref": "#/definitions/iot.alarm.v1.WeeklySilence",
+                  "title": "每周重复规则，缺省使用一次性区间。"
+                },
+                "reason": {
+                  "type": "string",
+                  "title": "静默原因，写入审计。"
+                },
+                "revision": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "控制修订。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时刻。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "变更时刻。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "乐观锁标记，修改时须匹配。"
+                }
+              },
+              "title": "更新的告警静默，name 和 etag 必填。",
+              "required": [
+                "displayName"
+              ]
+            }
+          },
+          {
+            "name": "updateMask",
+            "description": "受控字段路径，不能修改输出字段。",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AlarmSilenceService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.alarm.v1.AlarmSilence": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 alarmSilences/{alarm_silence}，ID 为 UUIDv7。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "名称，创建时必填，最长 128 字符。"
+        },
+        "policyId": {
+          "type": "string",
+          "title": "目标策略 UUID。"
+        },
+        "deviceIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "限定设备，空表示全部。"
+        },
+        "levels": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "title": "限定等级，空表示全部。"
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "生效时刻，含。"
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "结束时刻，不含。"
+        },
+        "weekly": {
+          "$ref": "#/definitions/iot.alarm.v1.WeeklySilence",
+          "title": "每周重复规则，缺省使用一次性区间。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "静默原因，写入审计。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "控制修订。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时刻。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "变更时刻。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记，修改时须匹配。"
+        }
+      },
+      "title": "AlarmSilence 租户内的告警静默。",
+      "required": [
+        "displayName"
+      ]
+    },
+    "iot.alarm.v1.ListAlarmSilencesResponse": {
+      "type": "object",
+      "properties": {
+        "alarmSilences": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.alarm.v1.AlarmSilence"
+          },
+          "title": "本页告警静默。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，空表示结束。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "过滤后的总数。"
+        }
+      },
+      "title": "ListAlarmSilencesResponse 告警静默列表。"
+    },
+    "iot.alarm.v1.WeeklySilence": {
+      "type": "object",
+      "properties": {
+        "weekday": {
+          "type": "integer",
+          "format": "int32",
+          "title": "当地周一为 1，周日为 7。"
+        },
+        "startMinute": {
+          "type": "integer",
+          "format": "int32",
+          "title": "起始分钟，含。"
+        },
+        "endMinute": {
+          "type": "integer",
+          "format": "int32",
+          "title": "结束分钟，不含，早于起点表示跨午夜。"
+        },
+        "timeZone": {
+          "type": "string",
+          "title": "IANA 时区。"
+        },
+        "tzdbVersion": {
+          "type": "string",
+          "title": "时区库版本，非 UTC 时必填。"
+        }
+      },
+      "title": "WeeklySilence 在指定时区内每周重复的半开时段。",
+      "required": [
+        "weekday",
+        "timeZone"
+      ]
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

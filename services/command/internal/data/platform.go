@@ -17,7 +17,7 @@ func (r *Repository) Scan(ctx context.Context, kind string, after biz.Pending, c
 ) ([]biz.Pending, error) {
 	var rows []biz.Pending
 	err := r.platform(ctx, func(_ context.Context, tx *gorm.DB) error {
-		query, order := "", "created_at"
+		query, order, key := "", "created_at", "id"
 		args := []any{cutoff}
 		switch kind {
 		case biz.SweepDeadline:
@@ -26,18 +26,29 @@ func (r *Repository) Scan(ctx context.Context, kind string, after biz.Pending, c
                 WHERE state IN ('created','queued','sent','delivered') AND deadline_at<?`
 		case biz.SweepCreated:
 			query = `SELECT tenant_id,id,mode,created_at FROM command WHERE state='created'
-                AND mode='async' AND created_at<? AND (dispatch_until IS NULL OR dispatch_until<=?)`
+                AND mode='async' AND created_at<? AND (dispatch_until IS NULL OR dispatch_until<=?) ` + readyForQueue
 			args = append(args, now)
+		case biz.SweepResend:
+			order = "next_at"
+			query = `SELECT tenant_id,id,'',next_at FROM command_resend_cursor WHERE next_at<=?`
+		case biz.SweepRule:
+			order, key = "review_at", "command_id"
+			query = `SELECT tenant_id,command_id,'',review_at FROM command_rule_action
+     WHERE review_at IS NOT NULL AND review_at<=?`
+		case biz.SweepRuleCleanup:
+			key = "command_id"
+			query = `SELECT tenant_id,command_id,'',created_at FROM command_rule_action
+     WHERE finished_at IS NOT NULL AND created_at<?`
 		case biz.SweepBroadcast:
 			query = `SELECT tenant_id,id,'',created_at FROM broadcast WHERE audited_at IS NULL AND created_at<?`
 		default:
 			return errors.New("command: 未登记的终结任务")
 		}
 		if !after.At.IsZero() {
-			query += " AND (" + order + ",id)>(?,?)"
+			query += " AND (" + order + "," + key + ")>(?,?)"
 			args = append(args, after.At, after.ID)
 		}
-		query += " ORDER BY " + order + ",id LIMIT ?"
+		query += " ORDER BY " + order + "," + key + " LIMIT ?"
 		var err error
 		rows, err = collect(tx.Raw(query, append(args, limit)...), func(row scanner, p *biz.Pending) error {
 			return row.Scan(&p.TenantID, &p.ID, &p.Mode, &p.At)
@@ -76,7 +87,7 @@ func (r *Repository) QueuePage(ctx context.Context, after biz.Ref, limit int) ([
 	err := r.platform(ctx, func(_ context.Context, tx *gorm.DB) error {
 		query := tx.Raw(`SELECT tenant_id,device_id,id,product_id,product_key,device_name,created_at,
             deadline_at,dispatch_until,updated_at,attempts FROM command
-            WHERE state='queued' AND (tenant_id,device_id,id)>(?,?,?)
+            WHERE state='queued' `+readyForQueue+` AND (tenant_id,device_id,id)>(?,?,?)
             ORDER BY tenant_id,device_id,id LIMIT ?`, after.TenantID, after.DeviceID, after.ID, limit)
 		var err error
 		rows, err = collect(query, func(row scanner, c *biz.Command) error {
@@ -98,7 +109,7 @@ func (r *Repository) RepairTrigger(ctx context.Context, c biz.Command, now, fire
 		res := tx.Exec(`UPDATE command SET attempts=attempts+1,updated_at=?,updated_by=?
             WHERE tenant_id=? AND device_id=? AND id=? AND created_at=? AND attempts=?
             AND state='queued' AND updated_at<? AND deadline_at>? AND (dispatch_until IS NULL OR dispatch_until<=?)
-            AND NOT EXISTS (SELECT 1 FROM command_timer_intent i WHERE i.tenant_id=command.tenant_id
+            `+readyForQueue+` AND NOT EXISTS (SELECT 1 FROM command_timer_intent i WHERE i.tenant_id=command.tenant_id
                 AND i.kind='retry' AND i.timer_key=? AND i.operation='schedule' AND i.quarantined_at IS NULL)`,
 			now, system, c.TenantID, c.DeviceID, c.ID, c.CreatedAt, c.Attempts,
 			now.Add(-3*time.Minute), now, now, c.ID.String())

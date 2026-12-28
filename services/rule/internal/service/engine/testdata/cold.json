@@ -1,0 +1,33 @@
+{
+  "formatVersion": 1,
+  "trigger": {"property": {"fields": ["temperature"], "primary": "temperature"}},
+  "parameters": [
+    {"key": "high", "type": "TYPE_DOUBLE", "unit": "℃", "defaultValue": {"doubleValue": 8}},
+    {"key": "low", "type": "TYPE_DOUBLE", "unit": "℃", "defaultValue": {"doubleValue": 5}}
+  ],
+  "reads": [
+    {"alias": "temp", "type": "TYPE_DOUBLE", "unit": "℃", "point": {"propertyId": "temperature"}}
+  ],
+  "entryId": "hot",
+  "nodes": [
+    {
+      "id": "hot",
+      "version": 1,
+      "window": {
+        "lateness": "0s",
+        "hold": {
+          "enter": "obs.temp >= params.high",
+          "exit": "obs.temp <= params.low",
+          "enterFor": "300s",
+          "exitFor": "60s",
+          "maxGap": "90s"
+        },
+        "onEnter": "raise",
+        "onExit": "clear"
+      }
+    },
+    {"id": "raise", "version": 1, "action": {"managedSignal": {"signal": "SIGNAL_RAISE"}}},
+    {"id": "clear", "version": 1, "action": {"managedSignal": {"signal": "SIGNAL_CLEAR"}}}
+  ],
+  "guard": {"cooldown": "0s", "ruleRatePerSecond": 100}
+}

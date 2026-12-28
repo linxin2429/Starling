@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
+	rulev1 "github.com/linxin2429/Starling/api/gen/go/iot/rule/v1"
 	schedulerv1 "github.com/linxin2429/Starling/api/gen/go/iot/scheduler/v1"
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/authn"
@@ -25,6 +26,7 @@ import (
 )
 
 type infra struct {
+	rules                         rulev1.InternalServiceClient
 	db, query, platform, migrator *db.DB
 	cache                         *cache.Client
 	nats                          *mq.Conn
@@ -136,6 +138,12 @@ func (in *infra) openClients(ctx context.Context, a *app.App, cfg *conf.Config) 
 	}
 	a.OnStop("device", func(context.Context) error { return device.Close() })
 	in.devices = devicev1.NewInternalServiceClient(device)
+	rules, err := grpcx.Dial(cfg.Rule, source)
+	if err != nil {
+		return fmt.Errorf("command: 连接 rule: %w", err)
+	}
+	a.OnStop("rule", func(context.Context) error { return rules.Close() })
+	in.rules = rulev1.NewInternalServiceClient(rules)
 	scheduler, err := grpcx.Dial(cfg.Scheduler.ClientConfig, source)
 	if err != nil {
 		return fmt.Errorf("command: 连接 scheduler: %w", err)

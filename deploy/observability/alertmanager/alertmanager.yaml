@@ -1,5 +1,5 @@
 # Alertmanager 本地配置：全部告警以邮件发送到 Mailpit（http://localhost:8025 查看）。
-# 生产环境按 severity 路由到值班电话 / IM / 邮件（observability.md §6.1），由 Helm values 覆盖。
+# 生产环境按 severity 路由到值班电话 / IM / 邮件（observability.md §6.1），使用生产值班系统独立配置，不依赖业务通知服务。
 global:
   smtp_smarthost: mailpit:1025
   smtp_from: alertmanager@iot.local
@@ -33,17 +33,12 @@ receivers:
         send_resolved: true
   - name: blackhole
 
-# critical 抑制同一问题的 warning，避免重复通知（OBS-74）。equal 中缺失的标签按空值比较，因此第一条只对带 instance 的
-# critical 生效：否则服务级聚合告警（无 instance）中任意一条 critical 会抑制该服务的全部 warning（包括安全告警）
+# 只有同一环境下的同一问题才由 critical 抑制 warning。equal 中缺失的标签按空值比较，
+# 须明确包含告警、团队、预算及分组键，避免服务级聚合告警抑制同服务的其他故障和安全告警。
 inhibit_rules:
-  # 同一服务、同一实例
-  - source_matchers: ['severity="critical"', 'instance=~".+"']
-    target_matchers: ['severity="warning"']
-    equal: [service, instance]
-  # 同一服务的同名告警（如 SLO 燃烧率告警的 1h 与 6h 两档）
   - source_matchers: ['severity="critical"']
     target_matchers: ['severity="warning"']
-    equal: [service, alertname]
+    equal: [env, cluster, service, team, alertname, instance, sloth_id, stream, stream_name, consumer_name, partition, query, granularity]
   # 同一个 durable 停止确认时，以无确认告警为主。其他流、其他分区、其他 durable 仍独立通知。
   - source_matchers: ['alertname="IotMqConsumerNoAck"']
     target_matchers: ['alertname="IotMqConsumerBacklogGrowing"']
@@ -51,6 +46,9 @@ inhibit_rules:
   # 分片无人持有或投递停顿时优先处理调度器。跨服务抑制限定同一环境、同一集群。
   - source_matchers: ['alertname=~"IotSchedulerShardUnowned|IotSchedulerDispatchStalled"']
     target_matchers: ['alertname="IotSchedulerFireDelayHigh"']
+    equal: [env, cluster]
+  - source_matchers: ['alertname=~"IotSchedulerShardUnowned|IotSchedulerCronStalled"']
+    target_matchers: ['alertname="IotSchedulerCronFireDelayHigh"']
     equal: [env, cluster]
   - source_matchers: ['alertname="IotSchedulerDispatchStalled"']
     target_matchers: ['alertname=~"IotCommandResendDegraded|IotCommandRetryBacklog"']

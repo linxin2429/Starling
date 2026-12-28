@@ -33,6 +33,7 @@ type GroupQuota struct {
 
 // GroupDeps 是分组用例的依赖。Groups 与 Usage 绑定业务池（Tx）。
 type GroupDeps struct {
+	Journal ScopeJournal
 	Tx      Transactor
 	Auditor Auditor
 	IDs     IDGenerator
@@ -166,6 +167,9 @@ func (uc *GroupUsecase) Create(ctx context.Context, in CreateGroupInput) (*Devic
 		if err := uc.d.Usage.AddGroups(ctx, in.TenantID, 1, uc.d.Quota.GroupsPerTenant); err != nil {
 			return err
 		}
+		if err := uc.d.Journal.AppendScope(ctx, in.TenantID, []ScopeDelta{{After: scopeGroup(created)}}); err != nil {
+			return err
+		}
 		entry := groupAudit(created, actionGroupCreated)
 		entry.New = created
 		return uc.d.Auditor.Record(ctx, entry)
@@ -229,6 +233,9 @@ func (uc *GroupUsecase) Update(ctx context.Context, in UpdateGroupInput) (*Devic
 			return err
 		}
 		out = updated
+		if err := uc.recordDefinition(ctx, cur, updated); err != nil {
+			return err
+		}
 		entry := groupAudit(updated, actionGroupUpdated)
 		entry.Old, entry.New, entry.ChangedFields = cur, updated, changed
 		return uc.d.Auditor.Record(ctx, entry)
@@ -313,6 +320,9 @@ func (uc *GroupUsecase) Delete(ctx context.Context, tenantID, id uuid.UUID, expe
 		if err := uc.d.Usage.RemoveGroups(ctx, tenantID, 1); err != nil {
 			return err
 		}
+		if err := uc.d.Journal.AppendScope(ctx, tenantID, []ScopeDelta{{Before: scopeGroup(cur)}}); err != nil {
+			return err
+		}
 		entry := groupAudit(cur, actionGroupDeleted)
 		entry.Old = cur
 		return uc.d.Auditor.Record(ctx, entry)
@@ -389,6 +399,9 @@ func (uc *GroupUsecase) changeMembers(ctx context.Context, tenantID, groupID uui
 		out.Changed, out.MemberCount = len(changed), count
 		if len(changed) == 0 {
 			return nil
+		}
+		if err := recordMembers(ctx, uc.d.Journal, g, changed, action == actionGroupDevicesAdded); err != nil {
+			return err
 		}
 		entry := groupAudit(g, action)
 		entry.New = &GroupMembershipAudit{Devices: inRequestOrder(deviceIDs, changed), MemberCount: count}

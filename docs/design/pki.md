@@ -9,6 +9,10 @@
 
 > **P3 增量设计。** [P3 接入设计](p3-integration.md) §3 与[告警设计](alarm.md) 定义临期证书采样、覆盖与恢复条件。安全样本不携带证书正文、密钥或主体原文。
 
+[0248](../0248-p3-scope.md) 增加 `security-sample.pki` 领导者。获得领导权后即巡检，之后每个 UTC 日开始时按租户扫描叶证书，每批最多 100 条。失败时最迟五分钟后重试。同一证书在一个 UTC 日内只保存一条在用样本，窗口终点取该轮实际开始时刻。剩余秒向下取整，可为负数。过期证书继续上报，平台 CA 沿用原巡检。
+
+证书的设备绑定不可变，同一设备允许同时拥有多张叶证书。签发新证书无法证明旧证书已停用。替换流程必须以旧证书的权威吊销完成退役，吊销事务给该证书 ID 写入唯一解除证据。升级期间由旧副本执行的吊销在后续巡检补齐。若时钟回拨或同微秒吊销，终结窗口至少比前一窗口晚 1 微秒，事件发生时间与 `ce-time` 对齐到不早于窗口终点的毫秒。历史样本保留至少 30 天，每张证书最后一次在用和终结证据继续保留。用 `iot_pki_security_samples_total` 和 `audit.pki.security.collected` 对账。
+
 ## 1. 背景
 
 平台以 `productKey.deviceName` 作为设备证书的 CN。设备名可以复用，证书和密钥却可能存续多年。名称本身无法说明发证时的设备与连接中的设备是否相同。P1 在设备注册之后完成签发和吊销，向 P2 提供可核对的绑定与吊销列表。
@@ -415,7 +419,7 @@ API 仅通过经认证的边界暴露，生产北向使用 HTTPS。禁止在文�
 | 业务与运行 | 签发结果、吊销数、指纹核验、内部调用拒绝、到期量、CRL 生成与容量、签发材料是否可用、CA 剩余寿命、outbox 延迟与隔离 |
 | 告警与手册 | `iot-pki` 看板，Sloth 规格及多窗口燃烧率、私钥签发异常、CA 到期、吊销和依赖处置。部署任务交付 promtool 测试与逐条手册 |
 
-到期巡检只在 `expiry.pki` 当选副本上执行，每轮上任立即刷新，默认每 15 分钟一次。巡检成功后一起更新 `iot_pki_expiring_certificates`、`iot_pki_issuer_expiration_timestamp_seconds`、`iot_pki_crl_max_entries`、`iot_pki_expiry_check_timestamp_seconds`。监控按当选副本和时间戳识别旧样本。`iot_pki_operations_total` 按 RPC 与 `ok/rejected/error` 统计请求（含重复），精确吊销次数以事务审计为准。`iot_pki_internal_calls_total` 记录内部授权判定。
+到期巡检只在 `expiry.pki` 当选副本上执行，每轮上任立即刷新，默认每 15 分钟一次。巡检成功后一起更新 `iot_pki_expiring_certificates`、`iot_pki_issuer_expiration_timestamp_seconds`、`iot_pki_root_expiration_timestamp_seconds`、`iot_pki_crl_max_entries`、`iot_pki_expiry_check_timestamp_seconds`。根 CA 到期时间由当前签发链的公开证书提供，只供运维告警，不纳入租户安全样本。监控按当选副本和时间戳识别旧样本。`iot_pki_operations_total` 按 RPC 与 `ok/rejected/error` 统计请求（含重复），精确吊销次数以事务审计为准。`iot_pki_internal_calls_total` 记录内部授权判定。
 
 `/readyz` 不反映 KMS 状态，签发能力由每个副本的组件 `signer-check` 观测：启动后立即执行一次 `SignerReady`（第 11.1 节），之后每 30 秒一次，单次超时 5 秒。不选主，因为每个副本到 KMS 的网络与凭据都可能不同。
 

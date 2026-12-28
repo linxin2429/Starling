@@ -55,7 +55,7 @@ func (w *wiring) products(gates []*biz.Gate) (*data.Products, <-chan struct{}, e
 func (w *wiring) publisher(gates []*biz.Gate) *data.Publisher {
 	stream := w.cfg.Breaker.Stream
 	events := w.circuit("events", stream.Policy, append(gates, w.timer)...)
-	retry := w.circuit("script_retry", stream.Policy, w.uplink)
+	retry := w.circuit("script_retry", stream.Policy, w.uplinks...)
 	ev := data.NewStreams(w.conn, events, mq.EventsStreamNames(w.cfg.NATS.Partitions),
 		stream.StallTimeout, stream.MinFreeRatio)
 	sr := data.NewStreams(w.conn, retry, []string{mq.StreamScriptRetry}, stream.StallTimeout, stream.MinFreeRatio)
@@ -68,10 +68,10 @@ func (w *wiring) publisher(gates []*biz.Gate) *data.Publisher {
 	return pub
 }
 
-func (w *wiring) pipeline() error {
+func (w *wiring) pipeline(ctx context.Context) error {
 	cfg, a := w.cfg, w.app
-	gates := make([]*biz.Gate, 0, len(w.retries)+1)
-	gates = append(gates, w.uplink)
+	gates := make([]*biz.Gate, 0, len(w.retries)+len(w.uplinks))
+	gates = append(gates, w.uplinks...)
 	for _, gate := range w.retries {
 		gates = append(gates, gate)
 	}
@@ -80,23 +80,34 @@ func (w *wiring) pipeline() error {
 		return err
 	}
 	pub := w.publisher(gates)
+	evidence, err := w.evidence(ctx, pub, gates)
+	if err != nil {
+		return err
+	}
 	reporter := service.NewReporter(a.Clock(), a.Logger())
 	scheduler := schedulerv1.NewInternalServiceClient(w.scheduler)
 	valkey := w.circuit("valkey", cfg.Breaker.Valkey)
 	pipe := biz.NewPipeline(biz.Dependencies{
-		Clock: a.Clock(), Metrics: w.metrics, Report: reporter.Report, Publisher: pub, Notify: pub,
+		Clock: a.Clock(), Metrics: w.metrics, Report: reporter.Report, Publisher: pub, Notify: pub, Ingest: evidence,
 		Products: products, Scripts: data.Scripts{Client: w.scripts},
 		Timers:   data.NewTimers(scheduler, w.circuit("scheduler", cfg.Breaker.Scheduler)),
 		Window:   data.NewWindow(w.cache, a.Clock(), valkey),
 		Sessions: data.NewSessions(session.NewReaderWithClock(w.cache, a.Clock()), valkey),
 	}, cfg.Script.MaxInFlightPerTenant, cfg.Script.MaxInFlightPerPool)
-	consumers, err := service.NewConsumers(cfg.NATS.Partitions, pipe, w.metrics, reporter)
+	consumers, err := service.NewConsumers(cfg.NATS.Partitions, cfg.Ingest.SourceEpoch, pipe, w.metrics, reporter)
 	if err != nil {
 		return err
 	}
 	a.Add(app.ComponentFunc("processor-retry-usage", func(ctx context.Context) error { return w.usage(ctx, pipe) }))
-	if err := w.consumer(consumers.BatchSpec("", w.uplink), w.uplink, ready); err != nil {
-		return err
+	for partition, gate := range w.uplinks {
+		spec := consumers.BatchSpec("", gate)
+		if len(w.uplinks) > 1 {
+			// 每个流的 durable 身份不变，容量被占满时只暂停受影响的分区。
+			spec.Streams = []string{spec.Streams[partition]}
+		}
+		if err := w.consumer(spec, gate, ready); err != nil {
+			return err
+		}
 	}
 	if err := w.consumer(consumers.TimerSpec(w.timer), w.timer, ready); err != nil {
 		return err
@@ -117,7 +128,11 @@ func (w *wiring) consumer(spec mq.ConsumerSpec, gate *biz.Gate, ready <-chan str
 	}
 	gate.Bind(consumer)
 	var started atomic.Bool
-	w.app.Add(app.ComponentFunc(consumer.Name(), func(ctx context.Context) error {
+	name := consumer.Name()
+	if spec.Durable == biz.UplinkDurable && len(w.uplinks) > 1 {
+		name += "-" + spec.Streams[0]
+	}
+	w.app.Add(app.ComponentFunc(name, func(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
@@ -128,7 +143,7 @@ func (w *wiring) consumer(spec mq.ConsumerSpec, gate *biz.Gate, ready <-chan str
 		return consumer.Run(ctx)
 	}))
 	// 首次就绪要求每个分区的 durable 都已出现。之后暂停和熔断不会使探针失败。
-	w.app.Health().Register(health.Func(consumer.Name(), func(ctx context.Context) error {
+	w.app.Health().Register(health.Func(name, func(ctx context.Context) error {
 		if !started.Load() {
 			return errors.New("processor: 等待产品广播订阅")
 		}

@@ -39,6 +39,7 @@ type pgFixture struct {
 	store         *Store
 	due           *DueStore
 	clk           *clock.Fake
+	partman       func() *db.Partman
 }
 
 func openDatabase(t *testing.T, pg *testutil.Postgres) *pgFixture {
@@ -69,7 +70,17 @@ func openDatabase(t *testing.T, pg *testutil.Postgres) *pgFixture {
 	app, platform := open(d.AppDSN, false), open(d.PlatformDSN, true)
 	c := clock.NewFake(time.Unix(1712345678, 0).UTC())
 	w := outbox.NewWriter(outbox.WriterOptions{Service: "scheduler", Clock: c})
-	return &pgFixture{app: app, platform: platform, admin: admin, store: NewStore(app, w), due: NewDueStore(platform), clk: c}
+	parts := func() *db.Partman {
+		pm, err := db.NewPartman(open(d.MigratorDSN, false),
+			migrations.PartitionSpecs(migrations.Roles{App: d.AppRole(), Platform: d.PlatformRole()}),
+			db.WithPartmanClock(c))
+		require.NoError(t, err)
+		return pm
+	}
+	return &pgFixture{
+		app: app, platform: platform, admin: admin, store: NewStore(app, w),
+		due: NewDueStore(platform), clk: c, partman: parts,
+	}
 }
 
 type nullIndex struct{ biz.NearIndex }

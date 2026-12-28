@@ -24,7 +24,7 @@ docker compose --project-directory deploy/compose --env-file deploy/compose/.env
 docker compose --project-directory deploy/compose --env-file deploy/compose/.env run --rm --no-deps -T nats-box nats stream report
 ```
 
-在 Prometheus 依次核对采集、连接与处理结果。若 `up` 为 0，先按[抓取失败](../infra/iot-infra-target-down.md)处理。若为 1 但业务流样本缺失，核对 exporter 的 `-jsz=all`、IOT 账号与各流 leader。默认每个分区流族有 8 个分区，共有 30 个限容业务流。
+在 Prometheus 依次核对采集、连接与处理结果。若 `up` 为 0，先按[抓取失败](../infra/iot-infra-target-down.md)处理。若为 1 但业务流样本缺失，核对 exporter 的 `-jsz=all`、IOT 账号与各流 leader。P3 的 8 分区部署包含原 30 条业务流、8 条计划流、PROC_GUARD、RULE_EXEC、NOTIFY、SUB、INGEST_RECEIPTS，以及每个启用的 sink 组各一条流。只有 default 组时共 44 条。按清单逐流核对名称和代次，不能只核对总数。
 
 ```promql
 up{job="nats"}
@@ -73,3 +73,18 @@ sum by (election) (iot_leader_is_leader{election=~"outbox\\..+"})
 - warning 在 30 分钟内确认，目标 4 小时内缓解。若出现流写满、拒写、审计中断或可能丢失数据，立即按 critical 响应。
 - critical 在 5 分钟内确认，15 分钟未缓解通知服务负责人，30 分钟未缓解升级架构组。跨服务影响或数据丢失风险同时通知相关负责人。
 - 疑似越权、凭据泄露或事件伪造时同步安全值班，按[安全策略](../../../../SECURITY.md)处理。critical 事件在 5 个工作日内复盘并更新手册。
+
+## P3 交接与告警
+
+发布、隔离、审批和恢复顺序见 [P3 升级与恢复](../../p3-upgrade.md)。规则源文件见 [mq.rules.yaml](../../../../deploy/observability/prometheus/rules/mq.rules.yaml)。
+
+| 告警 | 级别 | 路由 | 现象 |
+|---|---|---|---|
+| [IotMqEvidenceBufferLow](iot-mq-evidence-buffer-low.md) | warning | 平台值班 | 处理凭证或执行摘要缓冲不足 30 分钟 |
+| [IotMqDeliveryCapacityExhausted](iot-mq-delivery-capacity-exhausted.md) | critical | 平台值班 | 持久交付或上行证据的字节预算已耗尽 |
+| [IotMqPipelineConsumerAbsent](iot-mq-pipeline-consumer-absent.md) | critical | 平台值班 | 新业务 durable 没有可观测的消费进程 |
+| [IotMqPipelineDurableMissing](iot-mq-pipeline-durable-missing.md) | critical | 平台值班 | 业务流缺少必需的 durable 或确认样本 |
+| [IotMqPipelineStreamMissing](iot-mq-pipeline-stream-missing.md) | critical | 平台值班 | 新业务流缺失或 leader 指标中断 |
+| [IotMqPipelineDisconnected](iot-mq-pipeline-disconnected.md) | critical | 平台值班 | 业务单元的所有总线连接均断开 |
+| [IotMqPipelineLeaseInvalid](iot-mq-pipeline-lease-invalid.md) | critical | 平台值班 | 业务后台任务的活动持有者数量异常 |
+| [IotMqSinkBufferLow](iot-mq-sink-buffer-low.md) | warning | 平台值班 | 转发组的可用流缓冲不足 10 分钟 |

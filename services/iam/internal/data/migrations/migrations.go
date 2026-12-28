@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -20,10 +21,11 @@ import (
 //go:embed *.sql
 var FS embed.FS
 
-// Go 迁移的版本号（T1 版本段 20261111010000～20261111019999）。
+// Go 迁移版本按功能接续对应的 SQL 迁移。
 const (
-	versionOutbox = 20261111010000
-	versionGrants = 20261111019000
+	versionOutbox             = 20261111010000
+	versionGrants             = 20261111019000
+	versionSecurityPrivileges = 20261227052301
 )
 
 // Roles 是迁移中引用的部署角色名（PG-03）。
@@ -40,7 +42,11 @@ type Roles struct {
 //   - 20261111019000：tenant_data_key 的平台策略（只对平台账号、且只在 app.bypass_rls = on 时放行，
 //     iam_platform 为 BYPASSRLS 或 NOBYPASSRLS 时都正确，设计文档第 8.3 节）；平台账号只获得 DEK 重新包装所需的权限；
 //     审计表与登录日志撤销应用账号的 UPDATE、DELETE、TRUNCATE（只追加，SEC-120）；租户表撤销应用账号的 DELETE、TRUNCATE（租户行永不物理删除）。
+//   - 20261227052301：撤销安全样本默认授权，按分钟采样、核对和保留期清理的实际用途授予应用角色。
 func GoMigrations(r Roles) ([]*goose.Migration, error) {
+	if r.Platform == r.App {
+		return nil, errors.New("migrations: 平台和应用角色必须独立")
+	}
 	for _, role := range []string{r.App, r.Platform} {
 		if err := db.ValidateIdentifier(role); err != nil {
 			return nil, fmt.Errorf("migrations: 角色名: %w", err)
@@ -65,7 +71,26 @@ func GoMigrations(r Roles) ([]*goose.Migration, error) {
 	return []*goose.Migration{
 		goose.NewGoMigration(versionOutbox, exec(outbox.SchemaUp), exec(outbox.SchemaDown)),
 		goose.NewGoMigration(versionGrants, exec(grants), exec(revert)),
+		securityPrivileges(r),
 	}, nil
+}
+
+// 安全采样通过应用池枚举平台级 tenant 表，再在各自租户事务内统计。
+// 清理使用 FOR UPDATE SKIP LOCKED，需要至少一个 UPDATE 列。额外的限制策略只允许锁定，
+// 即使是 updated_at 也不能真正改写。实际到期清理由同一租户事务的 DELETE 完成。
+func securityPrivileges(r Roles) *goose.Migration {
+	const up = `REVOKE ALL ON security_sample FROM PUBLIC, %[1]s, %[2]s;
+ GRANT SELECT (id,tenant_id,kind,scope,subject_id,window_end,created_at,event_id,value),
+ INSERT (id,tenant_id,kind,scope,subject_id,window_start,window_end,value,complete,resolved,
+         event_id,created_at,updated_at,created_by,updated_by),
+ UPDATE (updated_at), DELETE ON security_sample TO %[1]s;
+ CREATE POLICY rls_security_sample_lock ON security_sample AS RESTRICTIVE FOR UPDATE TO %[1]s
+ USING (tenant_id = current_setting('app.tenant_id')::uuid) WITH CHECK (false);`
+	const down = `DROP POLICY rls_security_sample_lock ON security_sample;
+ REVOKE ALL ON security_sample FROM %[1]s;
+ GRANT SELECT, INSERT, UPDATE, DELETE ON security_sample TO %[1]s;`
+	return goose.NewGoMigration(versionSecurityPrivileges, exec(fmt.Sprintf(up, r.App, r.Platform)),
+		exec(fmt.Sprintf(down, r.App)))
 }
 
 func exec(stmt string) *goose.GoFunc {

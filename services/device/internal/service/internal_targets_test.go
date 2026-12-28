@@ -11,12 +11,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	"github.com/linxin2429/Starling/pkg/authz"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/pagination"
+	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/device/internal/biz"
 )
 
@@ -83,8 +85,8 @@ func TestResolveDeviceTargetsToken(t *testing.T) {
 	page1, err := e.svc.ResolveDeviceTargets(context.Background(), filterReq(`tags.a="b"`, 2, ""))
 	require.NoError(t, err)
 	assert.Equal(t, []*devicev1.DeviceTarget{
-		{DeviceId: svcTarget(0).DeviceID.String(), ProductId: convOrg.String(), DeviceName: "dev-0000"},
-		{DeviceId: svcTarget(1).DeviceID.String(), ProductId: convOrg.String(), DeviceName: "dev-0001"},
+		{DeviceId: svcTarget(0).DeviceID.String(), ProductId: convOrg.String(), DeviceName: "dev-0000", Disabled: new(false), CreateTime: timestamppb.New(svcTarget(0).CreatedAt)},
+		{DeviceId: svcTarget(1).DeviceID.String(), ProductId: convOrg.String(), DeviceName: "dev-0001", Disabled: new(false), CreateTime: timestamppb.New(svcTarget(1).CreatedAt)},
 	}, page1.GetTargets())
 	require.NotEmpty(t, page1.GetNextPageToken())
 	assert.Zero(t, page1.GetExcludedCount())
@@ -243,7 +245,7 @@ func TestResolveDeviceTargetsGroupAndLists(t *testing.T) {
 		})
 		require.NoError(t, err)
 		assert.Equal(t, []*devicev1.DeviceTarget{
-			{DeviceId: svcTarget(2).DeviceID.String(), ProductId: convOrg.String(), DeviceName: "dev-0002"},
+			{DeviceId: svcTarget(2).DeviceID.String(), ProductId: convOrg.String(), DeviceName: "dev-0002", Disabled: new(false), CreateTime: timestamppb.New(svcTarget(2).CreatedAt)},
 		}, resp.GetTargets())
 		assert.Equal(t, int32(1), resp.GetExcludedCount())
 	})
@@ -354,4 +356,73 @@ func TestPositionFromToken(t *testing.T) {
 		_, err := positionFromToken(paginationPos(bad.keyset, bad.offset))
 		assert.Error(t, err, "%v", bad)
 	}
+}
+
+func TestResolveTargetsConnectivityGuard(t *testing.T) {
+	t.Parallel()
+	e := newInternalSvcEnv(t)
+	d := svcTarget(1)
+	d.Disabled = true
+	d.Connectivity = &biz.Connectivity{
+		State: biz.ConnSleeping, Epoch: 12, ChangeTime: convNow,
+		Reason: "hidden", Protocol: "hidden",
+	}
+	req := &devicev1.ResolveDeviceTargetsRequest{
+		TenantId: convTenant.String(), Scope: allScopeReq(),
+		Target: &devicev1.ResolveDeviceTargetsRequest_DeviceIds{DeviceIds: &devicev1.DeviceIdList{
+			DeviceIds: []string{d.DeviceID.String()},
+		}}, RequireCurrentScope: true, IncludeConnectivity: true,
+	}
+	for _, p := range []*principal.Principal{
+		{Type: principal.TypeUser, ID: "data"},
+		{Type: principal.TypeService, ID: "rule"},
+		{Type: principal.TypeService, ID: "command"},
+	} {
+		_, err := e.svc.ResolveDeviceTargets(principal.WithPrincipal(t.Context(), p), req)
+		require.ErrorIs(t, err, biz.ErrPermissionDenied)
+	}
+	ctx := principal.WithPrincipal(t.Context(), &principal.Principal{Type: principal.TypeService, ID: "data"})
+	req.RequireCurrentScope = false
+	_, err := e.svc.ResolveDeviceTargets(ctx, req)
+	require.Equal(t, errorx.ReasonInvalidArgument, errorx.ReasonOf(err))
+	invalid := filterReq("tags.a:*", 1, "")
+	invalid.RequireCurrentScope, invalid.IncludeConnectivity = true, true
+	_, err = e.svc.ResolveDeviceTargets(ctx, invalid)
+	require.Equal(t, errorx.ReasonInvalidArgument, errorx.ReasonOf(err))
+	req.RequireCurrentScope = true
+	e.targets.EXPECT().ConnectedTargets(gomock.Any(), convTenant, []uuid.UUID{d.DeviceID}, gomock.Any()).
+		Return(map[uuid.UUID]biz.DeviceTarget{d.DeviceID: d}, nil)
+	got, err := e.svc.ResolveDeviceTargets(ctx, req)
+	require.NoError(t, err)
+	require.Len(t, got.GetTargets(), 1)
+	result := got.GetTargets()[0]
+	require.NotNil(t, result.Disabled)
+	require.True(t, result.GetDisabled())
+	require.True(t, result.GetCreateTime().AsTime().Equal(d.CreatedAt))
+	state := result.GetConnectivity()
+	require.Equal(t, devicev1.DeviceConnectivity_STATE_SLEEPING, state.GetState())
+	require.Equal(t, int64(12), state.GetEpoch())
+	require.True(t, state.GetChangeTime().AsTime().Equal(convNow))
+	require.Empty(t, state.GetReason())
+	require.Empty(t, state.GetProtocol())
+	require.Equal(t, &devicev1.DeviceConnectivity{}, proofToProto(&biz.Connectivity{}))
+}
+
+func TestStrongTargetTokenCannotBeDowngraded(t *testing.T) {
+	t.Parallel()
+	e := newInternalSvcEnv(t)
+	req := filterReq("tags.a:*", 1, "")
+	req.RequireCurrentScope, req.ExpectedOrgTreeVersion = true, 21
+	e.targets.EXPECT().ListTargets(gomock.Any(), convTenant, gomock.Any(), gomock.Any(), nil, int32(2)).
+		Return(svcTargets(0, 2), nil)
+	first, err := e.svc.ResolveDeviceTargets(t.Context(), req)
+	require.NoError(t, err)
+	req.PageToken = first.GetNextPageToken()
+	require.NotEmpty(t, req.GetPageToken())
+	req.ExpectedOrgTreeVersion = 22
+	_, err = e.svc.ResolveDeviceTargets(t.Context(), req)
+	require.Equal(t, errorx.ReasonInvalidArgument, errorx.ReasonOf(err))
+	req.RequireCurrentScope, req.ExpectedOrgTreeVersion = false, 0
+	_, err = e.svc.ResolveDeviceTargets(t.Context(), req)
+	require.Equal(t, errorx.ReasonInvalidArgument, errorx.ReasonOf(err))
 }

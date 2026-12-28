@@ -66,18 +66,19 @@ type Ref struct {
 type Command struct {
 	TraceParent string
 	Ref
-	ProductID              uuid.UUID
-	ProductKey, DeviceName string
-	Type                   Kind
-	Mode                   Mode
-	State                  State
-	Revision               int64
-	Method, Topic          string
-	QoS                    int32
-	NumericID              int64
-	ParamsJSON             string
-	PropertyIDs            []string
-	Payload                []byte
+	ProductID                  uuid.UUID
+	ProductKey, DeviceName     string
+	Type                       Kind
+	Mode                       Mode
+	State                      State
+	Revision, TerminalRevision int64
+	Rule                       *RuleAction
+	Method, Topic              string
+	QoS                        int32
+	NumericID                  int64
+	ParamsJSON                 string
+	PropertyIDs                []string
+	Payload                    []byte
 
 	ReplyCode                                  int32
 	ReplyMessage, OutputJSON, ErrorReason      string
@@ -133,6 +134,8 @@ func (m *Change) emit(now time.Time) {
 
 func (m *Change) finish(state State, reason string, now time.Time) {
 	m.State, m.ErrorReason, m.FinishedAt = state, reason, now
+	m.TerminalRevision = m.Revision + 1
+	m.endRuleDispatch()
 	m.DispatchUntil, m.Payload = time.Time{}, nil
 	if m.Mode == Async {
 		intent := m.DeadlineIntent()
@@ -159,7 +162,7 @@ func (m *Change) Cancel(now time.Time) error {
 	switch {
 	case m.State == Canceled:
 		return nil
-	case m.State != Queued:
+	case m.State != Queued || m.ruleBlocked():
 		return ErrNotCancelable.WithMetadata("command", m.Name(), "state", string(m.State))
 	case m.DispatchUntil.After(now):
 		return ErrConflict.WithMetadata("command", m.Name())
@@ -172,7 +175,7 @@ func (m *Change) Cancel(now time.Time) error {
 
 // Evict 只淘汰尚未被并发补发占用的指令。
 func (m *Change) Evict(now time.Time) {
-	if m.State == Queued && !m.DispatchUntil.After(now) {
+	if m.State == Queued && !m.DispatchUntil.After(now) && !m.ruleBlocked() {
 		m.finish(Failed, ErrQueueEvicted.Reason(), now)
 	}
 }
@@ -182,6 +185,7 @@ func (m *Change) Written(now time.Time, withoutReceipt bool) {
 	if !m.SentAt.IsZero() {
 		return
 	}
+	m.confirmRule()
 	m.SentAt, m.UnconfirmedAt, m.DispatchUntil = now, time.Time{}, time.Time{}
 	m.Payload = nil
 	if !m.dispatchable() {
@@ -200,6 +204,7 @@ func (m *Change) Receipt(at, now time.Time) {
 	if !m.DeliveredAt.IsZero() {
 		return
 	}
+	m.confirmRule()
 	m.DeliveredAt, m.UnconfirmedAt, m.DispatchUntil = at, time.Time{}, time.Time{}
 	m.Payload = nil
 	if m.State.Final() || m.State == Delivered {
@@ -223,14 +228,16 @@ type Reply struct {
 
 // Answer 以先提交的终态为准。TIMEOUT 后首次应答只补记，不改变同步调用的结果。
 func (m *Change) Answer(r Reply, now time.Time) {
-	if m.Type == Custom || !m.RepliedAt.IsZero() || (m.State.Final() && m.State != Timeout) {
+	if m.Type == Custom || !m.RepliedAt.IsZero() ||
+		(m.State.Final() && m.State != Timeout && (m.Rule == nil || m.Rule.State == RuleReady)) {
 		return
 	}
+	m.confirmRule()
 	m.ReplyCode, m.ReplyMessage = normalizeReply(r.Code, r.Message)
 	m.RepliedAt, m.UnconfirmedAt = r.At, time.Time{}
 	m.OutputJSON = RecordJSON(r.Output)
 	switch {
-	case m.State == Timeout:
+	case m.State.Final():
 		m.emit(now)
 	case m.ReplyCode == 200:
 		m.finish(Succeeded, "", now)

@@ -39,6 +39,10 @@ type PartitionSpec struct {
 	Retention time.Duration
 	// RLS 非 nil 时，新建分区同步启用与父表相同形态的 RLS 策略：直接访问分区时同样受租户隔离约束。
 	RLS *RLSOptions
+	// BeforeDetach 在开始分离前按 UTC 左闭右开分区范围复核依赖。返回 false 时保持挂载至下一轮，
+	// 返回错误时还会报告维护失败。调用方应确保已到期分区不可能再产生依赖。已分离或待 FINALIZE
+	// 的分区已不保证可经父表读取，只执行原有的 BeforeDrop。
+	BeforeDetach func(ctx context.Context, start, end time.Time) (bool, error)
 	// BeforeDrop 在删除已分离的分区前调用（例如导出到 S3 iot-archive）；返回错误时保留该分区，下一轮重试。
 	BeforeDrop func(ctx context.Context, partition string) error
 	// Grants 为新建分区时在同一请求中执行的权限语句（N-3）。新分区经默认权限获得 DML，直接对分区执行的
@@ -242,6 +246,16 @@ func (p *Partman) expire(
 	for _, pt := range parts {
 		if pt.month.AddDate(0, 1, 0).After(cutoff) {
 			continue
+		}
+		if s.BeforeDetach != nil && pt.attached && !pt.detachPending {
+			ready, err := s.BeforeDetach(ctx, pt.month, pt.month.AddDate(0, 1, 0))
+			if err != nil {
+				errs = append(errs, fmt.Errorf("分离分区 %s 前复核依赖: %w", pt.name, err))
+				continue
+			}
+			if !ready {
+				continue
+			}
 		}
 		if err := p.drop(ctx, s, schema, pt); err != nil {
 			errs = append(errs, err)

@@ -20,6 +20,7 @@ import (
 // record 是一条待发布的 outbox 记录。
 type record struct {
 	id       uuid.UUID
+	tenantID uuid.UUID
 	subject  string
 	header   nats.Header
 	payload  []byte
@@ -31,10 +32,11 @@ type record struct {
 // outcome 是一条记录的发布结果。err 为 nil 表示已发布；否则 dead 为 true 时隔离该记录，
 // 为 false 时在 retryAt 之后重试。
 type outcome struct {
-	id      uuid.UUID
-	err     error
-	retryAt time.Time
-	dead    bool
+	id       uuid.UUID
+	err      error
+	retryAt  time.Time
+	dead     bool
+	sequence uint64
 }
 
 // stats 是 outbox 积压统计。
@@ -73,6 +75,10 @@ const maxErrorLen = 1000
 type pgStore struct {
 	db       *gorm.DB
 	priority []string
+	class    queueClass
+	guard    ArchiveGuard
+	cursor   *archiveCursor
+	epoch    ArchiveEpoch
 }
 
 // failures 汇总一批记录中失败的结果。
@@ -96,15 +102,37 @@ func (s pgStore) claim(ctx context.Context, limit int, now func() time.Time,
 			_ = tx.Rollback() // 已有错误，回滚失败不再覆盖
 		}
 	}()
-	recs, err := lockBatch(tx, limit, now(), s.priority)
+	var recs []record
+	if s.class == allMessages {
+		recs, err = lockBatch(tx, limit, now(), s.priority)
+	} else {
+		query := lockPending + s.class.predicate() + " ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED"
+		recs, err = lockRows(tx, query, now(), limit)
+	}
 	if err != nil || len(recs) == 0 {
 		if err == nil {
 			err = tx.Commit().Error
 		}
 		return 0, err
 	}
-	// err 是具名返回值：出错时由 defer 回滚，因此这里赋值而不是新声明。
-	err = mark(tx, now(), publish(recs))
+	var epoch int64
+	if s.epoch != nil {
+		epoch, err = s.epoch(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("outbox: 核实归档流代次: %w", err)
+		}
+		if epoch <= 0 {
+			return 0, errors.New("outbox: 无效的归档流代次")
+		}
+	}
+	// 核销与补发从本批获得发布结果之后计时，避免把等待 PubAck 的时间计入。
+	outcomes := publish(recs)
+	if epoch > 0 {
+		if err := savePositions(tx, outcomes, epoch); err != nil {
+			return 0, err
+		}
+	}
+	err = mark(tx, now(), outcomes)
 	if err != nil {
 		return 0, err
 	}
@@ -172,7 +200,7 @@ func truncate(msg string) string {
 }
 
 // lockPending 是锁定到期待发布记录的语句前缀（跳过被其他事务锁定、处于退避期或已隔离的记录）。
-const lockPending = `SELECT id, subject, headers, payload, attempts FROM mq_outbox
+const lockPending = `SELECT id, subject, headers, payload, attempts, tenant_id FROM mq_outbox
 		WHERE published_at IS NULL AND dead_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at <= ?)`
 
 // lockPriority 锁定一个优先 subject 的待发布记录（参数依次为到期时间、subject、subject、条数），
@@ -234,7 +262,7 @@ func lockRows(tx *gorm.DB, query string, args ...any) ([]record, error) {
 			r   record
 			raw []byte
 		)
-		if err := rows.Scan(&r.id, &r.subject, &raw, &r.payload, &r.attempts); err != nil {
+		if err := rows.Scan(&r.id, &r.subject, &raw, &r.payload, &r.attempts, &r.tenantID); err != nil {
 			return nil, fmt.Errorf("outbox: 读取记录: %w", err)
 		}
 		if err := json.Unmarshal(raw, &r.header); err != nil {
@@ -255,7 +283,7 @@ func (s pgStore) stats(ctx context.Context) (stats, error) {
 	)
 	err := s.db.WithContext(ctx).Raw(`SELECT count(id) FILTER (WHERE dead_at IS NULL),
 			min(created_at) FILTER (WHERE dead_at IS NULL), count(id) FILTER (WHERE dead_at IS NOT NULL)
-		FROM mq_outbox WHERE published_at IS NULL`).Row().Scan(&st.pending, &oldest, &st.dead)
+		FROM mq_outbox WHERE published_at IS NULL`+s.class.predicate()).Row().Scan(&st.pending, &oldest, &st.dead)
 	if err != nil {
 		return stats{}, fmt.Errorf("outbox: 统计积压: %w", err)
 	}
@@ -290,8 +318,12 @@ func Requeue(ctx context.Context, conn *gorm.DB, ids ...uuid.UUID) (int64, error
 }
 
 func (s pgStore) purgeOutbox(ctx context.Context, before time.Time, limit int) (int64, error) {
+	if s.class == executionRecords {
+		return s.purgeArchive(ctx, before, limit)
+	}
 	res := s.db.WithContext(ctx).Exec(`DELETE FROM mq_outbox WHERE id IN (
-		SELECT id FROM mq_outbox WHERE published_at < ? ORDER BY published_at LIMIT ?)`, before, limit)
+        SELECT id FROM mq_outbox WHERE published_at < ?`+s.class.predicate()+
+		` ORDER BY published_at,id LIMIT ?)`, before, limit)
 	if res.Error != nil {
 		return 0, fmt.Errorf("outbox: 清理已发布记录: %w", res.Error)
 	}

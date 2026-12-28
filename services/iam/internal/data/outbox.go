@@ -66,7 +66,10 @@ func (p *EventPublisher) encode(ctx context.Context, ev biz.Event) (mq.Event, er
 		return mq.Event{}, fmt.Errorf("打包事件载荷: %w", err)
 	}
 	entity, action := ev.Payload.EventName()
-	id, now := p.d.ids.New(), p.d.now()
+	id, now := ev.ID, p.d.now()
+	if id == uuid.Nil {
+		id = p.d.ids.New()
+	}
 	de := &eventv1.DomainEvent{
 		Id:               id.String(),
 		Type:             ServiceName + "." + entity + "." + action,
@@ -110,6 +113,13 @@ func eventActor(ctx context.Context, a *biz.Actor) *eventv1.Actor {
 // encodePayload 把领域事件载荷转换为 events.proto 中的消息。
 func encodePayload(p biz.EventPayload) (proto.Message, error) {
 	switch e := p.(type) {
+	case biz.LoginSecuritySample:
+		return &eventv1.SecuritySample{
+			Kind: eventv1.SecuritySample_KIND_AUTH_FAILURE, Scope: eventv1.SecuritySample_SCOPE_IAM,
+			SubjectId:   e.TenantID.String(),
+			WindowStart: timestamppb.New(e.WindowStart), WindowEnd: timestamppb.New(e.WindowEnd),
+			Value: new(e.Failures), Complete: true,
+		}, nil
 	case biz.TenantCreated:
 		return &iamv1.TenantCreatedPayload{
 			Code: e.Code, DisplayName: e.DisplayName, Plan: "plans/" + e.PlanCode,
@@ -120,7 +130,10 @@ func encodePayload(p biz.EventPayload) (proto.Message, error) {
 			Plan: "plans/" + e.PlanCode, Features: e.Features, ChangedFields: e.ChangedFields,
 		}, nil
 	case biz.TenantStateChanged:
-		return &iamv1.TenantStateChangedPayload{Disabled: e.Disabled, ChangeTime: timestamppb.New(e.ChangeTime)}, nil
+		return &iamv1.TenantStateChangedPayload{
+			Disabled: e.Disabled, TenantEpoch: e.TenantEpoch,
+			ChangeTime: timestamppb.New(e.ChangeTime),
+		}, nil
 	case biz.PermissionChanged:
 		return &iamv1.PermissionChangedPayload{
 			PermVersion: e.PermVersion, OrgTreeVersion: e.OrgTreeVersion, RoleCodes: e.RoleCodes,

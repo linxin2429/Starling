@@ -19,7 +19,7 @@ import (
 
 // 本文件实现租户用例（TenantService，设计文档第 5.3、6.6、7.1、8.3、9.1 节，T3）。TenantService 是平台级接口：
 // 调用方必须是平台租户的用户主体（代租户主体必须是平台超级管理员），由 requirePlatformUser 统一判定。
-// 写路径只锁 tenant 行（LockTenantRow），不读写 tenant_setting，与其他事务不形成死锁环；
+// 写路径通过 LockTenantRow 依次锁 tenant_setting 和 tenant 行；
 // 建租户只插入新行（编排见 tenant_provision.go）。
 
 const (
@@ -88,6 +88,7 @@ type TenantUpdate struct {
 
 // TenantDeps 是租户用例的依赖。
 type TenantDeps struct {
+	Versions  *Versions
 	Tx        Transactor
 	Tenants   TenantReader
 	Repo      TenantRepo
@@ -351,6 +352,15 @@ func (uc *TenantUsecase) updateLocked(ctx context.Context, in TenantUpdate) (*Te
 		return nil, err
 	}
 	before, after := uc.view(cur), uc.view(updated)
+	if tenantGrantReduced(uc.d.Catalog, before, after) {
+		if err := uc.d.Versions.invalidateShared(ctx, uc.d.Auditor, in.ID, "tenant_features_reduced"); err != nil {
+			return nil, err
+		}
+		// 存储档位收缩时可能保留 open_api，不能依赖 app.changed 广播。
+		if _, err := uc.d.Versions.BumpPerm(ctx, in.ID, PermReasonGrantEpochChanged, nil); err != nil {
+			return nil, err
+		}
+	}
 	if err := uc.d.Events.Publish(ctx, tenantUpdateEvents(before, after, changed)...); err != nil {
 		return nil, err
 	}
@@ -422,7 +432,7 @@ func (uc *TenantUsecase) Enable(ctx context.Context, id uuid.UUID, expected int6
 	return uc.setState(ctx, id, expected, false)
 }
 
-// setState 是 Disable / Enable 的实现（事务内只锁 tenant 行）。
+// setState 是 Disable / Enable 的实现（事务内依次锁 tenant_setting 和 tenant 行）。
 func (uc *TenantUsecase) setState(ctx context.Context, id uuid.UUID, expected int64, disable bool,
 ) (*TenantView, error) {
 	if err := requirePlatformUser(ctx); err != nil {
@@ -444,7 +454,7 @@ func (uc *TenantUsecase) setState(ctx context.Context, id uuid.UUID, expected in
 			out = uc.view(cur)
 			return nil
 		}
-		updated, change, err := uc.writeTenantState(ctx, id, disable)
+		updated, change, err := uc.writeTenantState(ctx, cur, disable)
 		if err != nil {
 			return err
 		}
@@ -455,7 +465,12 @@ func (uc *TenantUsecase) setState(ctx context.Context, id uuid.UUID, expected in
 		_, action := ev.Payload.EventName()
 		before, after := uc.view(cur), uc.view(updated)
 		out = after
-		return uc.d.Auditor.Record(ctx, tenantAudit(id, action, before, after, []string{"state"}))
+		entries := []AuditEntry{tenantAudit(id, action, before, after, []string{"state"})}
+		if disable {
+			step := EpochStep{Kind: EpochTenant, ID: id, After: updated.TenantEpoch}
+			entries = append(entries, epochAudit(id, step, "tenant_disabled"))
+		}
+		return uc.d.Auditor.Record(ctx, entries...)
 	})
 	if err != nil {
 		return nil, err
@@ -464,21 +479,32 @@ func (uc *TenantUsecase) setState(ctx context.Context, id uuid.UUID, expected in
 }
 
 // writeTenantState 写入状态并构造事件。数据库时间精度可能低于时钟，停用水位应取仓储返回值。
-func (uc *TenantUsecase) writeTenantState(ctx context.Context, id uuid.UUID, disable bool,
+func (uc *TenantUsecase) writeTenantState(ctx context.Context, cur *Tenant, disable bool,
 ) (*Tenant, TenantStateChanged, error) {
 	now := uc.d.Clock.Now()
-	if !disable {
-		updated, err := uc.d.Repo.MarkTenantEnabled(ctx, id)
-		return updated, TenantStateChanged{ChangeTime: now}, err
+	var (
+		updated *Tenant
+		err     error
+	)
+	if disable {
+		updated, err = uc.d.Repo.MarkTenantDisabled(ctx, cur.ID, now)
+	} else {
+		updated, err = uc.d.Repo.MarkTenantEnabled(ctx, cur.ID)
 	}
-	updated, err := uc.d.Repo.MarkTenantDisabled(ctx, id, now)
 	if err != nil {
 		return nil, TenantStateChanged{}, err
 	}
-	if updated.SessionsNotBefore == nil {
-		return nil, TenantStateChanged{}, errorx.Internal(errorx.ReasonInternal, "停用租户后缺少会话下限时间")
+	if updated == nil || updated.ID != cur.ID || cur.TenantEpoch <= 0 || updated.TenantEpoch <= 0 ||
+		(disable && updated.TenantEpoch-1 != cur.TenantEpoch) || (!disable && updated.TenantEpoch != cur.TenantEpoch) {
+		return nil, TenantStateChanged{}, errorx.Internal(errorx.ReasonInternal, "租户状态变更后授权代次不符")
 	}
-	return updated, TenantStateChanged{Disabled: true, ChangeTime: *updated.SessionsNotBefore}, nil
+	if disable {
+		if updated.SessionsNotBefore == nil {
+			return nil, TenantStateChanged{}, errorx.Internal(errorx.ReasonInternal, "停用租户后缺少会话下限时间")
+		}
+		now = *updated.SessionsNotBefore
+	}
+	return updated, TenantStateChanged{Disabled: disable, ChangeTime: now, TenantEpoch: updated.TenantEpoch}, nil
 }
 
 // ListStates 按 ID 升序返回 ID 大于 after 的至多 limit 个租户的状态（ListTenantStates）。调用方为服务主体，

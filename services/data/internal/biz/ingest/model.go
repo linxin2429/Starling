@@ -31,23 +31,35 @@ type JSON string
 
 // Point 是一次有独立采样时间的属性值。
 type Point struct {
-	ID    string
-	Time  time.Time
-	Value any
+	ID       string
+	Time     time.Time
+	Value    any
+	Eligible *bool
+}
+
+// Source 是 processor 已冻结、接收端核过代次的原始上行坐标。
+type Source struct {
+	Epoch     uuid.UUID
+	Partition int32
+	Sequence  int64
 }
 
 // Message 已经过传输层校验。属性使用 Points，固定表使用 Stable、At 和 Values。
 // 指令的 Mid 为 command_mid，At 为创建时间；模拟消息只保留追踪记录。
 type Message struct {
 	Device
-	Mid               uuid.UUID
-	Received, At      time.Time
-	Stable            string
-	Values            map[string]any
-	Version, Revision int64
-	Points            []Point
-	Simulated         bool
-	Invalid           error
+	Mid                          uuid.UUID
+	Received, At                 time.Time
+	Stable                       string
+	Values                       map[string]any
+	Version, Revision            int64
+	Points                       []Point
+	Simulated, Backfill, NoWrite bool
+	Unproven                     bool // 旧来源或缺位只能按原用途入库，不可确认进度。
+	Source                       *Source
+	RuleID                       uuid.UUID
+	WireDigest                   [sha256.Size]byte
+	Invalid                      error
 }
 
 // Part 保留合并前的单条消息和实际提供的列，便于按来源拆开坏行。
@@ -59,6 +71,7 @@ type Part struct {
 // Row 是一个幂等覆盖写的完整行。Values 不含 ts，固定表含 mid。
 type Row struct {
 	Device
+	RuleID   uuid.UUID
 	Target   schema.Target
 	At       time.Time
 	Mid      uuid.UUID
@@ -87,10 +100,11 @@ type Schemas interface {
 
 // Planner 把合法消息拆成完整的行；一条消息若含非法字段，不写该消息的其他字段。
 type Planner struct {
-	Clock   clock.Clock
-	Routes  Router
-	Schemas Schemas
-	Trace   route.Database
+	Clock      clock.Clock
+	Routes     Router
+	Schemas    Schemas
+	Models     ModelGuard
+	Trace, Ops route.Database
 }
 
 // ExtensionID 保留源 UUIDv7 的 48 位时间戳，其余 74 位取带域分隔和原标识符的摘要前缀。
@@ -125,8 +139,10 @@ func (o Outcome) String() string {
 
 // Result 只在需要进入死信或重试时携带错误。
 type Result struct {
-	Outcome Outcome
-	Err     error
+	Outcome                 Outcome
+	Err                     error
+	Mirror                  bool
+	RawFailed, MirrorFailed bool
 }
 
 func failure(err error) Result {
@@ -138,4 +154,24 @@ func failure(err error) Result {
 		return Result{Outcome: Expired}
 	}
 	return Result{Outcome: Retry, Err: err}
+}
+
+// combineRows 对同一条消息的所有必需行使用同一规则，避免拆批、二分重试改变最终结论。
+// 只要有一行在规划后跨过 KEEP 边界，其他已写行就不能证明整条消息写入完成。
+func (r Result) combineRows(next Result) Result {
+	if r.Outcome == Expired && next.Outcome == Written {
+		return r
+	}
+	if next.Outcome > r.Outcome || r.Outcome == Written && next.Outcome == Expired {
+		return next
+	}
+	return r
+}
+
+func (r Result) withBatch(next Result, mirror bool) Result {
+	both := r.combineRows(next)
+	both.Mirror = r.Mirror || mirror
+	both.RawFailed = r.RawFailed || (!mirror && next.Outcome != Written)
+	both.MirrorFailed = r.MirrorFailed || (mirror && next.Outcome != Written)
+	return both
 }

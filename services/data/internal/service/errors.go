@@ -27,4 +27,13 @@ var englishMessages = map[string]string{
 	biz.ErrDLQMessageNotReplayable.Reason(): "The dead-letter message cannot be replayed ({rule})",
 	biz.ErrDLQReplayTaskNotFound.Reason():   "Dead-letter replay task not found",
 	biz.ErrDLQReplayTaskFinished.Reason():   "The task has finished ({state}) and cannot be canceled",
+	biz.ErrExportTaskNotFound.Reason():      "Data export task not found",
+	biz.ErrExportTaskFinished.Reason():      "Data export task already finished",
+	biz.ErrExportFileUnavailable.Reason():   "Data export file unavailable",
+	biz.ErrExportLimitExceeded.Reason():     "Data export limit exceeded",
+	biz.ErrCoverageIncomplete.Reason():      "Data coverage is incomplete",
+	biz.ErrRosterBudgetExceeded.Reason():    "Rollup roster budget exceeded",
+	biz.ErrIngestPending.Reason():           "Ingestion or aggregation is pending",
+	biz.ErrRollupPolicyNotFound.Reason():    "Rollup policy not found",
+	biz.ErrRollupPolicyExists.Reason():      "Rollup policy already exists",
 }

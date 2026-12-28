@@ -30,10 +30,11 @@ const TaskTable = "device_task"
 
 // Go 迁移的版本号（T1 版本段）。
 const (
-	versionOutbox = 20261207010000
-	versionTask   = 20261207010600
-	versionDEK    = 20261207010800
-	versionGrants = 20261207019000
+	versionOutbox      = 20261207010000
+	versionTask        = 20261207010600
+	versionDEK         = 20261207010800
+	versionGrants      = 20261207019000
+	versionScopeGrants = 20261227051902
 )
 
 // Roles 是迁移中引用的部署角色名（PG-03）。
@@ -52,6 +53,7 @@ type Roles struct {
 //   - 20261207010800：tenant_data_key（pkg/dekstore：同上的平台只读策略，L-13）；
 //   - 20261207019000：设备行与产品状态行只能软删除或写墓碑（撤销应用账号的 DELETE、TRUNCATE）：设备行由 P4 删除 saga
 //     在各服务回执后清理（D-N-5），产品墓碑不可撤销（第 7.3 节）。
+//   - 20261227051902：范围清理、安全样本平台扫描的列级权限与追加限制（PG-28）。
 func GoMigrations(r Roles) ([]*goose.Migration, error) {
 	if r.App == "" || r.Platform == "" {
 		return nil, errors.New("migrations: 需要应用账号与平台账号的角色名")
@@ -77,6 +79,7 @@ func GoMigrations(r Roles) ([]*goose.Migration, error) {
 		task,
 		dek,
 		goose.NewGoMigration(versionGrants, exec(grants), exec(revert)),
+		scopeGrants(r),
 	}, nil
 }
 
@@ -87,4 +90,30 @@ func exec(stmt string) *goose.GoFunc {
 		}
 		return nil
 	}}
+}
+
+// 跨租户只枚举键与时间，计数和设备投影必须在应用账号的单租户事务内读取。
+func scopeGrants(r Roles) *goose.Migration {
+	up := "REVOKE ALL ON device_scope_clock FROM " + r.Platform + ";\n" +
+		"REVOKE DELETE ON device_scope_clock FROM " + r.App + ";\n" +
+		"REVOKE UPDATE ON device_scope_change, device_security_window, security_sample FROM " + r.App + ";\n"
+	down := "GRANT SELECT ON device_scope_clock TO " + r.Platform + ";\n" +
+		"GRANT DELETE ON device_scope_clock TO " + r.App + ";\n" +
+		"GRANT UPDATE ON device_scope_change, device_security_window, security_sample TO " + r.App + ";\n"
+	for _, c := range []struct{ table, columns string }{
+		{"device_scope_change", "tenant_id, changed_at"},
+		{"device_security_window", "tenant_id, window_end"},
+		{"device_security_source", "tenant_id,last_end"},
+		{"security_sample", "tenant_id, window_end"},
+		{"device_tenant_usage", "tenant_id"},
+	} {
+		up += "REVOKE ALL ON " + c.table + " FROM " + r.Platform + ";\n" +
+			"CREATE POLICY rls_" + c.table + "_sample ON " + c.table + " FOR SELECT TO " + r.Platform +
+			" USING (current_setting('app.bypass_rls',true) = 'on');\n" +
+			"GRANT SELECT (" + c.columns + ") ON " + c.table + " TO " + r.Platform + ";\n"
+		down += "DROP POLICY rls_" + c.table + "_sample ON " + c.table + ";\n" +
+			"REVOKE SELECT (" + c.columns + ") ON " + c.table + " FROM " + r.Platform + ";\n" +
+			"GRANT SELECT ON " + c.table + " TO " + r.Platform + ";\n"
+	}
+	return goose.NewGoMigration(versionScopeGrants, exec(up), exec(down))
 }

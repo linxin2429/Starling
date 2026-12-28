@@ -214,6 +214,17 @@ func streamFamily(subject string) string {
 		return "SUB"
 	case strings.HasPrefix(subject, "dlq."):
 		return "DLQ"
+	default:
+		return deliveryFamily(subject)
+	}
+}
+
+func deliveryFamily(subject string) string {
+	switch {
+	case strings.HasPrefix(subject, "ingest.receipt."):
+		return StreamIngestReceipts
+	case strings.HasPrefix(subject, "rule.exec."):
+		return StreamRuleExec
 	case strings.HasPrefix(subject, "iot.down."), strings.HasPrefix(subject, "iot.node."),
 		strings.HasPrefix(subject, "iot.rpc."), strings.HasPrefix(subject, "rt."):
 		return "core"
@@ -221,3 +232,21 @@ func streamFamily(subject string) string {
 		return "other"
 	}
 }
+
+// NotifyRequestFilter 返回通知接管的精确过滤，排除非请求消息。
+func NotifyRequestFilter() string { return "notify.*.request" }
+
+// EventsFilter 返回每个 EVENTS 分区全量兴趣的过滤。
+func EventsFilter() string { return "iot.evt.*.>" }
+
+// RuleExecFilter 返回各租户执行修订归档的过滤。
+func RuleExecFilter() string { return "rule.exec.*" }
+
+// IngestReceiptFilter 返回原分区及共享脚本重试流的处理凭证过滤。
+func IngestReceiptFilter() string { return "ingest.receipt.*" }
+
+// SinkFilter 返回转发组的消费过滤，组成员边界由对应流和授权共同限定。
+func SinkFilter() string { return "sink.>" }
+
+// SubFilter 返回托管订阅索引的消费过滤。
+func SubFilter() string { return "sub.>" }

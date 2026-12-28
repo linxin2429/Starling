@@ -84,22 +84,22 @@ func TestPlanAndMerge(t *testing.T) {
 	p, first, c := fixture()
 	x, y := first.At, first.At.Add(time.Second)
 	first.Points = []Point{
-		{"count", x, int64(1)},
-		{"Temp", x, 2.5},
-		{"array", x, JSON("[ 1, 2 ]")},
-		{"text", x, "长文本"},
-		{"count", y, int64(8)},
-		{"count", x.AddDate(-1, 0, 0), int64(2)},
-		{"Sys:Data", x, JSON(`{"Flag":true,"Text":"abc","Age":7,"High":2.5}`)},
+		{ID: "count", Time: x, Value: int64(1)},
+		{ID: "Temp", Time: x, Value: 2.5},
+		{ID: "array", Time: x, Value: JSON("[ 1, 2 ]")},
+		{ID: "text", Time: x, Value: "长文本"},
+		{ID: "count", Time: y, Value: int64(8)},
+		{ID: "count", Time: x.AddDate(-1, 0, 0), Value: int64(2)},
+		{ID: "Sys:Data", Time: x, Value: JSON(`{"Flag":true,"Text":"abc","Age":7,"High":2.5}`)},
 	}
 	second := first
 	second.Mid = idgen.New()
 	second.Points = []Point{
-		{"count", x.Add(time.Microsecond), int64(9)}, {"Sys:Data", x, JSON(`{"High":3.5}`)},
+		{ID: "count", Time: x.Add(time.Microsecond), Value: int64(9)}, {ID: "Sys:Data", Time: x, Value: JSON(`{"High":3.5}`)},
 	}
 	third := second
 	third.Mid = idgen.New()
-	third.Points = []Point{{"flag", x, true}}
+	third.Points = []Point{{ID: "flag", Time: x, Value: true}}
 	other := third
 	other.DeviceID = uuid.New()
 	rows, out := p.Prepare(t.Context(), []Message{first, second, third, other})
@@ -183,7 +183,7 @@ func TestInvalidProperty(t *testing.T) {
 		{"Temp", math.Inf(1)},
 		{"temp", 2.5},
 	} {
-		m.Points = []Point{{"count", m.At, int64(9)}, {tc.id, m.At, tc.v}}
+		m.Points = []Point{{ID: "count", Time: m.At, Value: int64(9)}, {ID: tc.id, Time: m.At, Value: tc.v}}
 		rows, out := p.Prepare(t.Context(), []Message{m})
 		assert.Empty(t, rows, tc.id)
 		assert.Equal(t, Invalid, out[0].Outcome, tc.id)
@@ -194,7 +194,7 @@ func TestInvalidProperty(t *testing.T) {
 	assert.False(t, scalar(schema.Field{Type: tsl.TypeArray}, JSON("[]")))
 	_, err := fieldValue(schema.Field{Type: tsl.TypeStruct}, []byte("{}"))
 	require.ErrorIs(t, err, ErrInvalid)
-	m.Points = []Point{{"count", m.At, int64(9)}}
+	m.Points = []Point{{ID: "count", Time: m.At, Value: int64(9)}}
 	c.modelErr = schema.ErrStale
 	rows, out := p.Prepare(t.Context(), []Message{m})
 	assert.Empty(t, rows)
@@ -254,7 +254,7 @@ func TestPrepareDispositions(t *testing.T) {
 		{func(a *Message) { a.Stable = "unknown" }, Invalid},
 		{func(a *Message) { a.Stable = schema.Commands; a.At = time.Time{} }, Invalid},
 		{func(a *Message) { a.Stable = schema.Status; a.At = a.At.AddDate(-1, 0, 0) }, Expired},
-		{func(a *Message) { a.Points = []Point{{"Temp", a.At.AddDate(-1, 0, 0), 2.5}} }, Expired},
+		{func(a *Message) { a.Points = []Point{{ID: "Temp", Time: a.At.AddDate(-1, 0, 0), Value: 2.5}} }, Expired},
 		{func(_ *Message) { c.routeErr = errors.New("route unavailable") }, Retry},
 	} {
 		cp := m

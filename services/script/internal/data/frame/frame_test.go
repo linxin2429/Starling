@@ -115,3 +115,32 @@ func FuzzReadFrame(f *testing.F) {
 		_, _, _ = v.Response(v.Kind)
 	})
 }
+
+func TestRuleFrameKeys(t *testing.T) {
+	k := biz.Key{TenantID: uuid.UUID{1}, RuleID: uuid.UUID{2}, VersionID: uuid.UUID{3}, NodeID: "transform", SourceSHA256: [32]byte{1}}
+	cacheKey := func(key biz.Key) string {
+		out, _, err := roundtrip(t, NewLoad(&key, biz.Source{Code: "x"})).Source()
+		require.NoError(t, err)
+		return out
+	}
+	id := cacheKey(k)
+	for _, change := range []func(*biz.Key){
+		func(q *biz.Key) { q.TenantID[0]++ },
+		func(q *biz.Key) { q.RuleID[0]++ },
+		func(q *biz.Key) { q.VersionID[0]++ },
+		func(q *biz.Key) { q.SourceSHA256[0]++ },
+		func(q *biz.Key) { q.NodeID = "other" },
+	} {
+		q := k
+		change(&q)
+		require.NotEqual(t, id, cacheKey(q))
+	}
+	require.NotEqual(t, id, cacheKey(biz.Key{TenantID: k.TenantID, ProductID: k.RuleID, Version: 1}))
+	frame := NewRun(biz.RuleTransform, biz.Input{Data: []byte("{}")})
+	fn, input, err := roundtrip(t, frame).Input()
+	require.NoError(t, err)
+	require.Equal(t, biz.RuleTransform, fn)
+	require.Equal(t, "{}", string(input.Data))
+	_, _, err = NewRun(biz.RuleTransform, biz.Input{Topic: "forbidden"}).Input()
+	require.ErrorIs(t, err, ErrInvalid)
+}

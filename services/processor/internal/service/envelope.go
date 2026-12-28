@@ -14,8 +14,9 @@ import (
 
 // decoder 复用启动时预编译的校验器，普通上行与防抖载荷采用相同的结构校验。
 type decoder struct {
-	validate   protovalidate.Validator
-	partitions int
+	validate    protovalidate.Validator
+	partitions  int
+	sourceEpoch string
 }
 
 func newDecoder(partitions int) (decoder, error) {
@@ -42,7 +43,8 @@ func (d decoder) payload(b []byte) (biz.Envelope, error) {
 		DownlinkMID: src.DownlinkMid, Payload: src.Payload, Will: src.Properties["mqtt.will"] == "1",
 		Simulated: src.Simulated, Bytes: b,
 	}
-	if !identifiers(&e, &src) || (e.Kind == biz.Publish && e.Topic == "") {
+	if !identifiers(&e, &src) || (e.Kind == biz.Publish && e.Topic == "") ||
+		d.sourceEpoch != "" && !e.ValidIngestIdentity() {
 		return biz.Envelope{}, biz.ErrEnvelopeInvalid
 	}
 	if len(b) > 4096 && (e.Kind == biz.Disconnect || e.Kind == biz.SubLogout) {
@@ -97,6 +99,9 @@ func (d decoder) uplink(m *mq.Message, pool string) (biz.Envelope, error) {
 	case normal:
 		e.InvalidSource = e.Simulated
 	case sim:
+		if d.sourceEpoch != "" && !e.Simulated {
+			return biz.Envelope{}, biz.ErrEnvelopeInvalid
+		}
 		e.Simulated = true
 	default:
 		return biz.Envelope{}, biz.ErrEnvelopeInvalid

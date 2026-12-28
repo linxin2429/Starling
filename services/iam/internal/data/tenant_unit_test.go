@@ -99,11 +99,12 @@ func TestTenantRepoRowErrors(t *testing.T) {
 	t.Parallel()
 	id := idgen.New()
 	badRow := []driver.Value{
-		id.String(), "acme", "Acme", "active", "basic", "d7", []byte("{}"), false, nil, nil, int64(1), testStart,
+		id.String(), "acme", "Acme", "active", "basic", "d7", []byte("{}"), false, nil, nil, int64(1), int64(1), testStart,
 		testStart, "s", "s",
 	}
 
 	repo, fake, run := fakeTenantRepo(t)
+	fake.On(`FROM "tenant_setting"`).Return(versionColumns, []driver.Value{id.String(), int64(1), int64(1), int64(0), int64(1)})
 	fake.On(`FROM "tenant"`).Return(tenantColumns, badRow)
 	err := run(func(ctx context.Context) error { _, err := repo.LockTenantRow(ctx, id); return err })
 	require.ErrorContains(t, err, "存储档位")

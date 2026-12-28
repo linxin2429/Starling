@@ -66,22 +66,29 @@ func sdkDebugProduct(t *testing.T, owner tenantAPI) *sdkTestProduct {
 
 func sdkProductWithRuntime(t *testing.T, owner tenantAPI, raw bool, runtime *productv1.RuntimeConfig) *sdkTestProduct {
 	t.Helper()
-	env := requireEnv(t, "HOST", "CONNECTOR1_MQTT_PORT")
 	profile := "json4"
-	format := productv1.DataFormat_DATA_FORMAT_ALINK_JSON
 	if raw {
 		profile = "raw4"
+	}
+	src, err := assets.Model(profile)
+	require.NoError(t, err)
+	return sdkCustomProduct(t, owner, "SDK "+profile, src, raw, runtime)
+}
+
+func sdkCustomProduct(t *testing.T, owner tenantAPI, name string, src []byte, raw bool, runtime *productv1.RuntimeConfig) *sdkTestProduct {
+	t.Helper()
+	env := requireEnv(t, "HOST", "CONNECTOR1_MQTT_PORT")
+	format := productv1.DataFormat_DATA_FORMAT_ALINK_JSON
+	if raw {
 		format = productv1.DataFormat_DATA_FORMAT_RAW
 	}
 	p := owner.createProduct(t, &productv1.Product{
-		DisplayName: "SDK " + profile, NodeType: productv1.NodeType_NODE_TYPE_DIRECT, DataFormat: format,
+		DisplayName: name, NodeType: productv1.NodeType_NODE_TYPE_DIRECT, DataFormat: format,
 		Access: &productv1.AccessConfig{AuthTypes: []productv1.AuthType{
 			productv1.AuthType_AUTH_TYPE_DEVICE_SECRET, productv1.AuthType_AUTH_TYPE_X509,
 		}},
 		Runtime: runtime,
 	})
-	src, err := assets.Model(profile)
-	require.NoError(t, err)
 	model, err := tsl.Parse(src)
 	require.NoError(t, err)
 	validator, err := tsl.Compile(model)

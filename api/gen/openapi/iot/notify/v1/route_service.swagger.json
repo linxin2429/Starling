@@ -1,0 +1,823 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Notify API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "RouteService",
+      "description": "RouteService 仅供直接登录、具有全租户数据范围的用户管理通知路由。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/notificationRoutes": {
+      "get": {
+        "summary": "ListNotificationRoutes 列出受权通知路由。可按 display_name、state 过滤。",
+        "operationId": "RouteService_ListNotificationRoutes",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ListNotificationRoutesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "单页数量，默认 50，最多 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页的令牌，使用时不可改变过滤和排序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "额外跳过的数量。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤表达式，可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序，默认 create_time desc, name desc。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RouteService"
+        ]
+      },
+      "post": {
+        "summary": "CreateNotificationRoute 新建通知路由草稿。",
+        "operationId": "RouteService_CreateNotificationRoute",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.NotificationRoute"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationRoute",
+            "description": "待创建的通知路由。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.NotificationRoute"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "可选幂等键，重试时须保持同一个 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RouteService"
+        ]
+      }
+    },
+    "/api/v1/notificationRoutes/{notificationRoute}": {
+      "get": {
+        "summary": "GetNotificationRoute 获取通知路由，未指定修订时返回当前版本。",
+        "operationId": "RouteService_GetNotificationRoute",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.NotificationRoute"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationRoute",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "description": "可选已发布修订。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "int64"
+          }
+        ],
+        "tags": [
+          "RouteService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteNotificationRoute 退役无引用的通知路由，返回墓碑。",
+        "operationId": "RouteService_DeleteNotificationRoute",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.NotificationRoute"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationRoute",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "并发控制标记，更新或审批时提交最近一次读取的值。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RouteService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateNotificationRoute 编辑通知路由，已生效配置另建草稿。",
+        "operationId": "RouteService_UpdateNotificationRoute",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.NotificationRoute"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationRoute",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "notificationRoute",
+            "description": "含资源名和 etag 的变更。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "displayName": {
+                  "type": "string",
+                  "title": "租户内同类资源唯一的显示名。"
+                },
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/iot.event.v1.NotificationSource"
+                  },
+                  "title": "获准发起的来源。"
+                },
+                "category": {
+                  "$ref": "#/definitions/iot.notify.v1.Category",
+                  "title": "路由绑定的业务分类。"
+                },
+                "bindings": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "$ref": "#/definitions/iot.notify.v1.Binding"
+                  },
+                  "title": "最多 8 条独立分支。"
+                },
+                "availability": {
+                  "$ref": "#/definitions/iot.notify.v1.Availability",
+                  "title": "允许的发送时区和时段。"
+                },
+                "mergeWindow": {
+                  "type": "string",
+                  "title": "合并窗口，0 表示关闭，否则为 5 至 300 整秒。"
+                },
+                "maxAge": {
+                  "type": "string",
+                  "title": "从来源发生时刻算起的发送期限，默认 1 小时。"
+                },
+                "defaultLocale": {
+                  "type": "string",
+                  "title": "默认 BCP 47 语言标签。"
+                },
+                "deliveryCapable": {
+                  "type": "boolean",
+                  "title": "所有分支均支持回证。",
+                  "readOnly": true
+                },
+                "state": {
+                  "$ref": "#/definitions/iot.notify.v1.PublicationState",
+                  "title": "当前修订状态。",
+                  "readOnly": true
+                },
+                "candidateDigest": {
+                  "type": "string",
+                  "format": "byte",
+                  "title": "审核内容摘要。",
+                  "readOnly": true
+                },
+                "revision": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "单调递增的修订。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时刻。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后更新时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+                }
+              },
+              "title": "含资源名和 etag 的变更。",
+              "required": [
+                "displayName",
+                "sources",
+                "category",
+                "bindings",
+                "defaultLocale"
+              ]
+            }
+          },
+          {
+            "name": "updateMask",
+            "description": "可更新字段掩码，* 替换所有可编辑字段。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RouteService"
+        ]
+      }
+    },
+    "/api/v1/notificationRoutes/{notificationRoute}:disable": {
+      "post": {
+        "summary": "DisableNotificationRoute 停用通知路由，已撤销的修订无法恢复。",
+        "operationId": "RouteService_DisableNotificationRoute",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.NotificationRoute"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationRoute",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.RouteService.DisableNotificationRouteBody"
+            }
+          }
+        ],
+        "tags": [
+          "RouteService"
+        ]
+      }
+    },
+    "/api/v1/notificationRoutes/{notificationRoute}:publish": {
+      "post": {
+        "summary": "PublishNotificationRoute 核对候选摘要与批准人，发布独立修订。",
+        "operationId": "RouteService_PublishNotificationRoute",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.NotificationRoute"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationRoute",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.RouteService.PublishNotificationRouteBody"
+            }
+          }
+        ],
+        "tags": [
+          "RouteService"
+        ]
+      }
+    },
+    "/api/v1/notificationRoutes/{notificationRoute}:reject": {
+      "post": {
+        "summary": "RejectNotificationRoute 驳回待审通知路由并保留脱敏原因。",
+        "operationId": "RouteService_RejectNotificationRoute",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.NotificationRoute"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationRoute",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.RouteService.RejectNotificationRouteBody"
+            }
+          }
+        ],
+        "tags": [
+          "RouteService"
+        ]
+      }
+    },
+    "/api/v1/notificationRoutes/{notificationRoute}:submit": {
+      "post": {
+        "summary": "SubmitNotificationRoute 校验并冻结通知路由的候选内容，返回候选摘要。",
+        "operationId": "RouteService_SubmitNotificationRoute",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.NotificationRoute"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationRoute",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.RouteService.SubmitNotificationRouteBody"
+            }
+          }
+        ],
+        "tags": [
+          "RouteService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.event.v1.NotificationSource": {
+      "type": "string",
+      "enum": [
+        "NOTIFICATION_SOURCE_UNSPECIFIED",
+        "NOTIFICATION_SOURCE_RULE",
+        "NOTIFICATION_SOURCE_ALARM"
+      ],
+      "default": "NOTIFICATION_SOURCE_UNSPECIFIED",
+      "description": "- NOTIFICATION_SOURCE_UNSPECIFIED: 未指定，不合法。\n - NOTIFICATION_SOURCE_RULE: 已提交的规则动作。\n - NOTIFICATION_SOURCE_ALARM: 已提交的告警处置动作或汇总。",
+      "title": "NotificationSource 是有权向 notify 发出通知请求的业务来源。编号同时用于 notify-request-v1 摘要。"
+    },
+    "iot.notify.v1.Availability": {
+      "type": "object",
+      "properties": {
+        "timeZone": {
+          "type": "string",
+          "title": "IANA 时区，默认 UTC。"
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.TimeWindow"
+          },
+          "title": "最多 14 段。"
+        }
+      },
+      "title": "Availability 按本地自然周生效的允许发送时段，空表表示整周。"
+    },
+    "iot.notify.v1.Binding": {
+      "type": "object",
+      "properties": {
+        "channel": {
+          "type": "string",
+          "title": "渠道资源名。"
+        },
+        "channelRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "已批准的渠道修订。"
+        },
+        "template": {
+          "type": "string",
+          "title": "模板资源名。"
+        },
+        "templateRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "已批准的模板修订。"
+        },
+        "selectors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.Selector"
+          },
+          "title": "接收人，单路由所有分支合计不超过 64 项。"
+        }
+      },
+      "title": "Binding 一条固定渠道、模板及目标的路由分支，站内信不能发往外部联系人。",
+      "required": [
+        "channel",
+        "channelRevision",
+        "template",
+        "templateRevision",
+        "selectors"
+      ]
+    },
+    "iot.notify.v1.Category": {
+      "type": "string",
+      "enum": [
+        "CATEGORY_UNSPECIFIED",
+        "CATEGORY_ALARM",
+        "CATEGORY_SECURITY",
+        "CATEGORY_RULE"
+      ],
+      "default": "CATEGORY_UNSPECIFIED",
+      "description": "- CATEGORY_UNSPECIFIED: 未指定。\n - CATEGORY_ALARM: 设备告警。\n - CATEGORY_SECURITY: 平台安全告警。\n - CATEGORY_RULE: 规则提醒。",
+      "title": "Category 为通知业务分类，业务变量不得修改。"
+    },
+    "iot.notify.v1.ContactReference": {
+      "type": "object",
+      "properties": {
+        "contact": {
+          "type": "string",
+          "title": "联系人资源名。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "已验证的修订。"
+        }
+      },
+      "title": "ContactReference 固定一份获准使用的联系人修订。",
+      "required": [
+        "contact",
+        "revision"
+      ]
+    },
+    "iot.notify.v1.ListNotificationRoutesResponse": {
+      "type": "object",
+      "properties": {
+        "notificationRoutes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.NotificationRoute"
+          },
+          "title": "当前页的通知路由。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，末页为空。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "符合过滤条件的总条数。"
+        }
+      },
+      "title": "ListNotificationRoutesResponse 通知路由查询结果。"
+    },
+    "iot.notify.v1.NotificationRoute": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 notificationRoutes/{notification_route}。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "租户内同类资源唯一的显示名。"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/iot.event.v1.NotificationSource"
+          },
+          "title": "获准发起的来源。"
+        },
+        "category": {
+          "$ref": "#/definitions/iot.notify.v1.Category",
+          "title": "路由绑定的业务分类。"
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.Binding"
+          },
+          "title": "最多 8 条独立分支。"
+        },
+        "availability": {
+          "$ref": "#/definitions/iot.notify.v1.Availability",
+          "title": "允许的发送时区和时段。"
+        },
+        "mergeWindow": {
+          "type": "string",
+          "title": "合并窗口，0 表示关闭，否则为 5 至 300 整秒。"
+        },
+        "maxAge": {
+          "type": "string",
+          "title": "从来源发生时刻算起的发送期限，默认 1 小时。"
+        },
+        "defaultLocale": {
+          "type": "string",
+          "title": "默认 BCP 47 语言标签。"
+        },
+        "deliveryCapable": {
+          "type": "boolean",
+          "title": "所有分支均支持回证。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.notify.v1.PublicationState",
+          "title": "当前修订状态。",
+          "readOnly": true
+        },
+        "candidateDigest": {
+          "type": "string",
+          "format": "byte",
+          "title": "审核内容摘要。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "单调递增的修订。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时刻。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        }
+      },
+      "title": "NotificationRoute 通知路由的管理视图，发布后的内容按修订只读。",
+      "required": [
+        "displayName",
+        "sources",
+        "category",
+        "bindings",
+        "defaultLocale"
+      ]
+    },
+    "iot.notify.v1.PublicationState": {
+      "type": "string",
+      "enum": [
+        "PUBLICATION_STATE_UNSPECIFIED",
+        "PUBLICATION_STATE_DRAFT",
+        "PUBLICATION_STATE_REVIEW",
+        "PUBLICATION_STATE_VERIFYING",
+        "PUBLICATION_STATE_PUBLISHED",
+        "PUBLICATION_STATE_DISABLED",
+        "PUBLICATION_STATE_RETIRED"
+      ],
+      "default": "PUBLICATION_STATE_UNSPECIFIED",
+      "description": "- PUBLICATION_STATE_UNSPECIFIED: 未指定。\n - PUBLICATION_STATE_DRAFT: 草稿，可编辑。\n - PUBLICATION_STATE_REVIEW: 已冻结，待审批。\n - PUBLICATION_STATE_VERIFYING: 外部联系人待验证。\n - PUBLICATION_STATE_PUBLISHED: 已发布，公告还需符合展示时段与受众限制。\n - PUBLICATION_STATE_DISABLED: 已停用或撤回，旧版本不能恢复。\n - PUBLICATION_STATE_RETIRED: 已退役，仅保留墓碑。",
+      "title": "PublicationState 为配置或公告的修订状态。"
+    },
+    "iot.notify.v1.RouteService.DisableNotificationRouteBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "指定修订，零表示停用全部。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "DisableNotificationRouteRequest 停用通知路由，已撤销的修订无法恢复。"
+    },
+    "iot.notify.v1.RouteService.PublishNotificationRouteBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "candidateDigest": {
+          "type": "string",
+          "format": "byte",
+          "title": "提交审批时获得的候选内容摘要。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "PublishNotificationRouteRequest 核对候选摘要与批准人，发布独立修订。",
+      "required": [
+        "candidateDigest"
+      ]
+    },
+    "iot.notify.v1.RouteService.RejectNotificationRouteBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "candidateDigest": {
+          "type": "string",
+          "format": "byte",
+          "title": "提交审批时获得的候选内容摘要。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "受控原因码，禁止输入敏感信息。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "RejectNotificationRouteRequest 驳回待审通知路由并保留脱敏原因。",
+      "required": [
+        "candidateDigest",
+        "reason"
+      ]
+    },
+    "iot.notify.v1.RouteService.SubmitNotificationRouteBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "SubmitNotificationRouteRequest 校验并冻结通知路由的候选内容，返回候选摘要。"
+    },
+    "iot.notify.v1.Selector": {
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "title": "IAM 用户。"
+        },
+        "roleId": {
+          "type": "string",
+          "title": "IAM 角色。"
+        },
+        "departmentId": {
+          "type": "string",
+          "title": "IAM 部门。"
+        },
+        "onCallGroupId": {
+          "type": "string",
+          "title": "告警值班组。"
+        },
+        "contact": {
+          "$ref": "#/definitions/iot.notify.v1.ContactReference",
+          "title": "固定修订的外部联系人。"
+        },
+        "endpoint": {
+          "type": "boolean",
+          "title": "机器人或 Webhook 使用已批准渠道的固定端点。"
+        },
+        "includeDescendants": {
+          "type": "boolean",
+          "title": "仅部门选择器有效，是否包括下属部门。"
+        }
+      },
+      "title": "Selector 仅接受本租户内的稳定 ID，禁止在请求中附带目标地址。"
+    },
+    "iot.notify.v1.TimeWindow": {
+      "type": "object",
+      "properties": {
+        "weekday": {
+          "type": "integer",
+          "format": "int32",
+          "title": "星期一为 1，星期日为 7。"
+        },
+        "startMinute": {
+          "type": "integer",
+          "format": "int32",
+          "title": "起始分钟，零点为 0。"
+        },
+        "endMinute": {
+          "type": "integer",
+          "format": "int32",
+          "title": "结束分钟，1440 为下一日零点。"
+        }
+      },
+      "title": "TimeWindow 按 IANA 本地时间定义的半开区间。起止相等无效，跨午夜延续至下一天。",
+      "required": [
+        "weekday"
+      ]
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

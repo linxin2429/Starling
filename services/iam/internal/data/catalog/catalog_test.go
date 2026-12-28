@@ -11,15 +11,18 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/alarm/v1"   // 注册 alarm proto 描述符
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/command/v1" // 注册 command proto 描述符
 	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/connector/v1" // 注册 connector proto 描述符
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/data/v1"      // 注册 data proto 描述符
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"    // 注册 device proto 描述符
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"       // 注册 iam proto 描述符
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/notify/v1"    // 注册 notify proto 描述符
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/pki/v1"       // 注册 pki proto 描述符
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/processor/v1" // 注册 processor proto 描述符
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"   // 注册 product proto 描述符
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/rule/v1"      // 注册 rule proto 描述符
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/scheduler/v1" // 注册 scheduler proto 描述符
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/script/v1"    // 注册 script proto 描述符
 	"github.com/linxin2429/Starling/pkg/authz"
@@ -36,6 +39,7 @@ var templateDigests = map[int]string{
 	5: "7454b8e269d8df1b9499972b744d54f3b258101bfe1f08c82abdd3b6d4356ead",
 	6: "7454b8e269d8df1b9499972b744d54f3b258101bfe1f08c82abdd3b6d4356ead", // 只增加菜单操作「在线调试」，模板不变
 	7: "efbdb6da41a370dc33f3d4ce663d85632002827df775557dd3ac574a76dd6a8e",
+	8: "f6511165a1b58f050ea5f931e3f4cdc953169276c998cbd082cf76c100b0e849",
 }
 
 // menuReadExempt 是不出现在菜单节点上的权限码：MenuService 本身（控制台加载菜单树所需的根节点隐式权限，
@@ -64,6 +68,7 @@ func TestTemplatesVersionDigest(t *testing.T) {
 
 // catalogPackages 是目录登记了菜单与权限的服务 proto 包；新服务接入目录时追加，并空导入其生成代码以注册描述符。
 var catalogPackages = []protoreflect.FullName{
+	"iot.alarm.v1", "iot.notify.v1", "iot.rule.v1",
 	"iot.iam.v1", "iot.product.v1", "iot.device.v1", "iot.pki.v1",
 	"iot.connector.v1", "iot.processor.v1", "iot.command.v1", "iot.data.v1", "iot.scheduler.v1", "iot.script.v1",
 }
@@ -142,10 +147,51 @@ func TestProtoPermissionsScanDevice(t *testing.T) {
 	}
 }
 
+// publicPermissions 额外包含由业务层复核、没有单独 RPC 的敏感操作。若日后拆成 RPC 就必须删除对应例外。
+func publicPermissions(t *testing.T) (external, internal []string) {
+	t.Helper()
+	external, internal = protoPermissions(t)
+	for _, code := range []string{
+		"alarm:alarm:export", "alarm:security:read", "rule:sink:use", "rule:subscription:use", "notify:route:use",
+	} {
+		require.NotContains(t, external, code)
+		require.NotContains(t, internal, code)
+		external = append(external, code)
+	}
+	return external, internal
+}
+
+func TestRuleAlarmNotifyCatalog(t *testing.T) {
+	t.Parallel()
+	c := load(t)
+	external, internal := publicPermissions(t)
+	for _, tpl := range c.Templates() {
+		set := authz.MustNewSet(tpl.Permissions...)
+		for _, code := range external {
+			module, _, _ := strings.Cut(code, ":")
+			if module != "alarm" && module != "rule" && module != "notify" {
+				continue
+			}
+			assert.False(t, c.MatchesPlatformOnly(code), code)
+			want := tpl.Code == "tenant_admin" || tpl.Code == "platform_super_admin"
+			assert.Equal(t, want, set.AllowsCode(code), "%s %s", tpl.Code, code)
+		}
+		if tpl.Platform {
+			continue
+		}
+		for _, code := range internal {
+			module, _, _ := strings.Cut(code, ":")
+			if module == "alarm" || module == "rule" || module == "notify" || module == "data" {
+				assert.False(t, set.AllowsCode(code), "%s %s", tpl.Code, code)
+			}
+		}
+	}
+}
+
 func TestMenusReconcileWithProto(t *testing.T) {
 	t.Parallel()
 	c := load(t)
-	external, internal := protoPermissions(t)
+	external, internal := publicPermissions(t)
 	var onMenus []string
 	for _, m := range c.Menus() {
 		if m.Permission != "" {
@@ -159,7 +205,7 @@ func TestMenusReconcileWithProto(t *testing.T) {
 		assert.Contains(t, onMenus, p, "proto 权限码未出现在任何菜单节点上")
 	}
 	for _, p := range onMenus {
-		assert.Contains(t, external, p, "菜单节点的权限码在 proto 中不存在")
+		assert.Contains(t, external, p, "菜单权限码未在 proto 或业务复核清单中登记")
 		assert.NotContains(t, internal, p, "内部权限码不能出现在菜单上")
 	}
 	assert.NotContains(t, onMenus, menuReadExempt)
@@ -229,7 +275,7 @@ func TestDataPlaneCatalog(t *testing.T) {
 func TestTemplatesMatchProtoAndRules(t *testing.T) {
 	t.Parallel()
 	c := load(t)
-	external, internal := protoPermissions(t)
+	external, internal := publicPermissions(t)
 	for _, tpl := range c.Templates() {
 		set := authz.MustNewSet(tpl.Permissions...)
 		for _, p := range tpl.Permissions {

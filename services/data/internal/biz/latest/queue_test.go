@@ -34,7 +34,8 @@ type backend struct {
 
 func (b *backend) Apply(_ context.Context, reports []Report) []Merged {
 	merged := make([]Merged, len(reports))
-	for i, r := range reports {
+	for i := range reports {
+		r := &reports[i]
 		merged[i] = Merged{Complete: b.complete, Err: b.valueErr}
 		if r.DeviceID == b.broken {
 			merged[i].Err = ErrUnavailable
@@ -69,11 +70,12 @@ func (b *backend) Databases(context.Context, uuid.UUID) ([]route.Database, error
 
 func (b *backend) Load(_ context.Context, _ ingest.Device, d route.Database,
 	_ schema.Directory, _ time.Time,
-) ([]ingest.Point, error) {
+) (Samples, error) {
 	if b.history == nil {
-		return nil, nil
+		return Samples{AllColumns: true}, nil
 	}
-	return b.history(d)
+	points, err := b.history(d)
+	return Samples{Points: points, AllColumns: true}, err
 }
 
 func newRecovery() (*Queue, *backend, Trigger) {

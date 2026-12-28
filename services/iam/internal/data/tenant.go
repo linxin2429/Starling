@@ -18,7 +18,8 @@ import (
 // tenantColumns 是 tenant 的全部列（读取与 RETURNING 共用）。
 var tenantColumns = []string{
 	"id", "code", "display_name", "state", "plan_code", "storage_tier", "feature_overrides", "is_platform",
-	"disabled_at", "sessions_not_before", "revision", "created_at", "updated_at", "created_by", "updated_by",
+	"disabled_at", "sessions_not_before", "tenant_epoch", "revision", "created_at", "updated_at",
+	"created_by", "updated_by",
 }
 
 // tenantUniqueConstraints 是写入租户行时表示「编码或平台租户已被占用」的唯一约束。
@@ -120,6 +121,9 @@ func (r *TenantRepo) LockTenantRow(ctx context.Context, id uuid.UUID) (*biz.Tena
 	if err != nil {
 		return nil, err
 	}
+	if _, err := NewVersionRepo(r.d).LockTenantSetting(ctx, id); err != nil {
+		return nil, err
+	}
 	var row tenantModel
 	err = tx.Select(tenantColumns).Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
 		Where("id = ?", id).Take(&row).Error
@@ -177,6 +181,7 @@ func (r *TenantRepo) MarkTenantDisabled(ctx context.Context, id uuid.UUID, at ti
 	at = at.UTC()
 	return r.update(ctx, id, map[string]any{
 		"state": string(biz.TenantDisabled), "disabled_at": at, "sessions_not_before": at,
+		"tenant_epoch": gorm.Expr("tenant_epoch + 1"),
 	}, "停用租户")
 }
 
@@ -238,7 +243,8 @@ func (r *TenantRepo) CountTenants(ctx context.Context, filter []listing.FilterCo
 func (r *TenantRepo) ListTenantStates(ctx context.Context, after uuid.UUID, limit int,
 ) ([]biz.TenantStateRow, error) {
 	var rows []tenantModel
-	err := r.d.conn(ctx).Select("id", "state", "storage_tier", "revision").Where("id > ?", after).Order("id").
+	err := r.d.conn(ctx).Select("id", "state", "storage_tier", "revision", "tenant_epoch").
+		Where("id > ?", after).Order("id").
 		Limit(min(limit, maxListLimit)).Find(&rows).Error
 	if err != nil {
 		return nil, wrap("列出租户状态", err)
@@ -251,7 +257,8 @@ func (r *TenantRepo) ListTenantStates(ctx context.Context, after uuid.UUID, limi
 			return nil, fmt.Errorf("租户 %s 的存储档位 %q 非法", row.ID, row.StorageTier)
 		}
 		out[i] = biz.TenantStateRow{
-			ID: row.ID, State: biz.TenantState(row.State), StorageTier: tier, Revision: row.Revision,
+			ID: row.ID, State: biz.TenantState(row.State), StorageTier: tier,
+			Revision: row.Revision, TenantEpoch: row.TenantEpoch,
 		}
 	}
 	return out, nil

@@ -20,6 +20,10 @@ func envVars(t *testing.T, deploy object) map[string]string {
 	for _, item := range field(t, deploy, "spec.template.spec.containers.0.env").([]any) {
 		name := field(t, item, "name").(string)
 		require.NotContains(t, vars, name)
+		if name == "IOT_PROCESSOR_INGEST__VERIFY_SLOT" {
+			require.Equal(t, "metadata.labels['apps.kubernetes.io/pod-index']", field(t, item, "valueFrom.fieldRef.fieldPath"))
+			continue
+		}
 		if name == "IOT_CONNECTOR_NODE__NAME" {
 			require.Equal(t, "metadata.uid", field(t, item, "valueFrom.fieldRef.fieldPath"))
 			continue
@@ -33,13 +37,13 @@ func checkPorts(t *testing.T, workload string, svc, pod, mqtt object) {
 	t.Helper()
 	want := map[string]int{"admin": 9090}
 	switch workload {
-	case "iam":
+	case "iam", "rule-eval":
 		want["http"] = 8080
 		want["grpc"] = 9000
 	case "push", "apigw":
 		want["http"] = 8080
-	case "data-writer":
-		// 写入单元只提供管理端口。
+	case "data-writer", "notify-egress", "rule-sink-default":
+		// 写入和外发单元只提供管理端口。
 	default:
 		want["grpc"] = 9000
 	}
@@ -117,17 +121,33 @@ func checkScaling(t *testing.T, workload string, all map[string]object) {
 	t.Helper()
 	name := "p1-" + workload
 	consumers := map[string]map[string]string{
-		"processor":   {"processor-uplink": "UPLINK"},
-		"command":     {"command-reply": "EVENTS", "command-status": "EVENTS", "command-timer": "TIMERS"},
-		"data-writer": {"data-writer-tdengine": "EVENTS", "data-writer-latest": "EVENTS"},
+		"processor":         {"processor-uplink": "UPLINK"},
+		"command":           {"command-reply": "EVENTS", "command-status": "EVENTS", "command-timer": "TIMERS"},
+		"data-writer":       {"data-writer-tdengine": "EVENTS", "data-writer-latest": "EVENTS", "data-ingest-receipt": "INGEST_RECEIPTS", "data-rule-exec": "RULE_EXEC"},
+		"rule-eval":         {"rule-eval": "EVENTS", "rule-sub-index": "SUB"},
+		"rule-sink-default": {"rule-sink-default": "SINK_default"},
+		"notify-api":        {"notify-send": "NOTIFY"},
 	}
 	if streams, ok := consumers[workload]; ok {
 		require.NotContains(t, all, "HorizontalPodAutoscaler/"+name)
 		scale := all["ScaledObject/"+name]
 		require.Equal(t, name, field(t, scale, "spec.scaleTargetRef.name"))
 		require.Equal(t, 2, field(t, scale, "spec.minReplicaCount"))
-		require.Equal(t, 4, field(t, scale, "spec.maxReplicaCount"))
-		checkTriggers(t, field(t, scale, "spec.triggers").([]any), streams)
+		maximum := 4
+		triggers := field(t, scale, "spec.triggers").([]any)
+		if workload == "processor" {
+			require.Equal(t, "StatefulSet", field(t, scale, "spec.scaleTargetRef.kind"))
+		}
+		if workload == "rule-eval" || workload == "rule-sink-default" || workload == "notify-api" {
+			maximum = 8
+			if workload == "rule-eval" {
+				maximum = 16
+			}
+			require.Equal(t, object{"type": "cpu", "metricType": "Utilization", "metadata": object{"value": "70"}}, triggers[len(triggers)-1])
+			triggers = triggers[:len(triggers)-1]
+		}
+		require.Equal(t, maximum, field(t, scale, "spec.maxReplicaCount"))
+		checkTriggers(t, triggers, streams)
 		return
 	}
 	require.NotContains(t, all, "ScaledObject/"+name)
@@ -141,7 +161,11 @@ func checkScaling(t *testing.T, workload string, all map[string]object) {
 		require.Equal(t, "AverageValue", field(t, hpa, "spec.metrics.1.pods.target.type"))
 	case "data-api":
 		maximum = 4
-	case "script-p0", "script-p1":
+	case "alarm":
+		maximum = 8
+	case "notify-egress":
+		maximum = 16
+	case "script-p0", "script-p1", "script-r0":
 		cpu = 60
 	}
 	require.Equal(t, name, field(t, hpa, "spec.scaleTargetRef.name"))
@@ -157,7 +181,7 @@ func checkTriggers(t *testing.T, triggers []any, consumers map[string]string) {
 	var want []string
 	have := make([]string, 0, len(triggers))
 	for consumer, stream := range consumers {
-		if stream == "TIMERS" {
+		if stream != "EVENTS" && stream != "UPLINK" {
 			want = append(want, consumer+"/"+stream)
 			continue
 		}
@@ -169,7 +193,7 @@ func checkTriggers(t *testing.T, triggers []any, consumers map[string]string) {
 		require.Equal(t, "nats-jetstream", field(t, trigger, "type"))
 		metadata := field(t, trigger, "metadata").(object)
 		require.Equal(t, "nats.messaging.svc:8222", metadata["natsServerMonitoringEndpoint"])
-		require.Equal(t, "$G", metadata["account"])
+		require.Equal(t, "IOT", metadata["account"])
 		require.Equal(t, "false", metadata["useHttps"])
 		lag, err := strconv.Atoi(metadata["lagThreshold"].(string))
 		require.NoError(t, err)
@@ -183,14 +207,20 @@ func checkResources(t *testing.T, name string, deploy object) {
 	t.Helper()
 	type limit struct{ cpu, memory, heap string }
 	limits := map[string]limit{
-		"command":     {"1", "512Mi", "400MiB"},
-		"push":        {"4", "1536Mi", "1228MiB"},
-		"script-p0":   {"4", "2Gi", "640MiB"},
-		"script-p1":   {"4", "2Gi", "640MiB"},
-		"data-api":    {"2", "1Gi", "800MiB"},
-		"data-writer": {"2", "1Gi", "800MiB"},
-		"processor":   {"2", "2Gi", "1600MiB"},
-		"connector":   {"4", "4Gi", "2816MiB"},
+		"command":           {"1", "512Mi", "400MiB"},
+		"push":              {"4", "1536Mi", "1228MiB"},
+		"script-p0":         {"4", "2Gi", "640MiB"},
+		"script-p1":         {"4", "2Gi", "640MiB"},
+		"script-r0":         {"4", "2Gi", "640MiB"},
+		"rule-eval":         {"4", "8Gi", "6400MiB"},
+		"rule-sink-default": {"2", "2Gi", "1600MiB"},
+		"alarm":             {"4", "4Gi", "3200MiB"},
+		"notify-api":        {"4", "4Gi", "3200MiB"},
+		"notify-egress":     {"2", "1Gi", "800MiB"},
+		"data-api":          {"4", "2Gi", "1600MiB"},
+		"data-writer":       {"2", "2Gi", "1600MiB"},
+		"processor":         {"2", "3Gi", "2400MiB"},
+		"connector":         {"4", "4Gi", "2816MiB"},
 	}
 	pod := field(t, deploy, "spec.template.spec")
 	if want, ok := limits[name]; ok {
@@ -201,18 +231,30 @@ func checkResources(t *testing.T, name string, deploy object) {
 	if name == "push" {
 		require.Equal(t, object{"cpu": "1", "memory": "512Mi"}, field(t, pod, "containers.0.resources.requests"))
 	}
+	grace := 60
 	switch name {
+	case "alarm", "data-api":
+		grace = 150
+	case "notify-api", "notify-egress":
+		grace = 45
 	case "connector":
-		require.Equal(t, 180, field(t, pod, "terminationGracePeriodSeconds"))
-		require.Equal(t, object{"maxUnavailable": 1, "maxSurge": 0}, field(t, deploy, "spec.strategy.rollingUpdate"))
+		grace = 180
+	}
+	require.Equal(t, grace, field(t, pod, "terminationGracePeriodSeconds"))
+	if slices.Contains([]string{"connector", "script-r0", "rule-eval", "rule-sink-default", "alarm", "notify-api", "notify-egress"}, name) {
 		affinity := field(t, pod, "affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution.0")
 		require.Equal(t, "kubernetes.io/hostname", field(t, affinity, "topologyKey"))
 		require.Equal(t, field(t, deploy, "spec.selector"), field(t, affinity, "labelSelector"))
-	case "processor", "command", "data-writer":
-		require.Equal(t, 60, field(t, pod, "terminationGracePeriodSeconds"))
+	}
+	switch name {
+	case "processor":
+		require.Equal(t, "p1-processor-instances", field(t, deploy, "spec.serviceName"))
+		require.Equal(t, "Parallel", field(t, deploy, "spec.podManagementPolicy"))
+		require.Equal(t, "RollingUpdate", field(t, deploy, "spec.updateStrategy.type"))
+		require.NotContains(t, deploy["spec"], "strategy")
+	case "connector", "command", "data-writer", "data-api", "rule-eval", "rule-sink-default", "alarm", "notify-api":
 		require.Equal(t, object{"maxUnavailable": 1, "maxSurge": 0}, field(t, deploy, "spec.strategy.rollingUpdate"))
 	default:
-		require.Equal(t, 60, field(t, pod, "terminationGracePeriodSeconds"))
 		require.Equal(t, object{"maxUnavailable": 0, "maxSurge": 1}, field(t, deploy, "spec.strategy.rollingUpdate"))
 	}
 }
@@ -232,7 +274,7 @@ func TestDeploymentOverrides(t *testing.T) {
 	env := envVars(t, all["Deployment/p1-connector"])
 	require.Equal(t, ":1883", env["IOT_CONNECTOR_MQTT__TCP_ADDR"])
 	for _, name := range []string{"connector", "processor"} {
-		require.Equal(t, "data-plane", field(t, all["Deployment/p1-"+name], "spec.template.spec.priorityClassName"))
+		require.Equal(t, "data-plane", field(t, all[workloadKey(name)], "spec.template.spec.priorityClassName"))
 	}
 	require.NotContains(t, field(t, all["Deployment/p1-command"], "spec.template.spec"), "priorityClassName")
 	require.NotContains(t, all, "Deployment/p1-script-p1")
@@ -244,7 +286,7 @@ func TestDeploymentOverrides(t *testing.T) {
 		require.Equal(t, pool, envVars(t, all["Deployment"+key])["IOT_SCRIPT_POOL__NAME"])
 	}
 	for _, name := range []string{"product", "command", "processor"} {
-		env := envVars(t, all["Deployment/p1-"+name])
+		env := envVars(t, all[workloadKey(name)])
 		prefix := "IOT_" + strings.ToUpper(name) + "_SCRIPT__"
 		require.Equal(t, "large-1", env[prefix+"DEDICATED__"+strings.ToUpper(tenant)])
 		for _, pool := range []string{"large-1", "p2"} {
@@ -272,7 +314,7 @@ func TestCanaryDigests(t *testing.T) {
 	for name, digest := range map[string]string{
 		"script-p0": baseline, "script-p1": next, "data-api": baseline, "data-writer": next,
 	} {
-		require.Equal(t, "starling/"+serviceName(name)+"@"+digest, field(t, all["Deployment/p1-"+name], "spec.template.spec.containers.0.image"))
+		require.Equal(t, "starling/"+serviceName(name)+"@"+digest, field(t, all[workloadKey(name)], "spec.template.spec.containers.0.image"))
 	}
 	require.Equal(t, "starling/data@"+next, field(t, all["Job/p1-data-migrate"], "spec.template.spec.containers.0.image"))
 	reject(t, "--set-string", "image.canary.script-unknown="+next)
@@ -287,7 +329,7 @@ func TestWriterBootstrap(t *testing.T) {
 	full := renderObjects(t, "p1", "--is-upgrade")
 	selected := []string{"iam", "product", "device", "pki", "scheduler", "data-writer", "script-p0", "script-p1"}
 	deps := calls()
-	require.Len(t, bootstrap, 7*len(selected)+len(migrationServices()))
+	require.Len(t, bootstrap, 7*len(selected)+len(migrationServices())+4+1)
 	for _, service := range migrationServices() {
 		key := "Job/p1-" + service + "-migrate"
 		require.Equal(t, full[key], bootstrap[key])
@@ -313,9 +355,9 @@ func TestWriterBootstrap(t *testing.T) {
 		}
 		require.ElementsMatch(t, ingress, connections(t, bootstrap[key], "ingress"))
 	}
-	for _, name := range []string{"processor", "command", "connector", "data-api", "push", "apigw"} {
-		require.NotContains(t, bootstrap, "Deployment/p1-"+name)
-		require.Contains(t, full, "Deployment/p1-"+name)
+	for _, name := range []string{"processor", "command", "connector", "data-api", "push", "apigw", "script-r0", "rule-eval", "rule-sink-default", "alarm", "notify-api", "notify-egress"} {
+		require.NotContains(t, bootstrap, workloadKey(name))
+		require.Contains(t, full, workloadKey(name))
 	}
 	require.NotContains(t, bootstrap, "Ingress/p1-api")
 	require.NotContains(t, bootstrap, "Service/p1-mqtt")

@@ -56,7 +56,7 @@ func newInternalSvcEnv(t *testing.T) *internalSvcEnv {
 		biz.NewInternalIdentityUsecase(biz.InternalIdentityDeps{
 			Tx: directTx{}, Products: e.products, Scope: passScope{}, Repo: e.identity,
 		}),
-		pager.Codec())
+		pager.Codec(), RuleDeps{})
 	return e
 }
 

@@ -62,6 +62,7 @@ type Tenant struct {
 	DisabledAt        *time.Time
 	SessionsNotBefore *time.Time
 	Revision          int64
+	TenantEpoch       int64
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }

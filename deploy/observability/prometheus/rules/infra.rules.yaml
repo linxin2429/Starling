@@ -127,3 +127,62 @@ groups:
           summary: "TDengine 子表超过一万张且一天增长超过 20%"
           description: "集群 {{ $labels.cluster_id }} 当前 {{ $value | humanize }} 张，核对设备接入与建表来源。"
           runbook_url: "docs/ops/runbooks/infra/iot-infra-tdengine-subtables-surge.md"
+  - name: iot-infra-p3
+    interval: 15s
+    rules:
+      - alert: IotInfraP3UnitUnavailable
+        expr: |
+          (
+            label_replace(vector(1), "unit", "rule-eval", "", "")
+            or label_replace(vector(1), "unit", "alarm", "", "")
+            or label_replace(vector(1), "unit", "script-r0", "", "")
+            or label_replace(vector(1), "unit", "notify-api", "", "")
+            or label_replace(vector(1), "unit", "notify-egress", "", "")
+            or label_replace(
+              0 * stream:iot_mq_limit_bytes:max{stream_name=~"SINK_[a-z][a-z0-9-]*"} + 1,
+              "unit", "rule-sink-$1", "stream_name", "SINK_(.+)"
+            )
+          )
+          and on () (stream:iot_mq_limit_bytes:max{stream_name="RULE_EXEC"} > 0)
+          unless on (unit) (
+            label_replace(
+              label_replace(
+                (iot_app_ready == 1)
+                  and on (job, instance) (time() - iot_app_readiness_timestamp_seconds < 60)
+                  and on (job, instance) (up == 1),
+                "unit", "$1", "service", "(.+)"
+              ), "unit", "$1", "workload", "(script-r0)"
+            )
+          )
+        for: 2m
+        labels:
+          severity: critical
+          service: infra
+        annotations:
+          summary: "已启用的业务单元没有近期就绪副本"
+          description: "{{ $labels.unit }} 连续 2 分钟缺少可抓取且探针新鲜的就绪副本，缺失标志 {{ $value }}。"
+          runbook_url: "docs/ops/runbooks/infra/iot-infra-p3-unit-unavailable.md"
+
+      - alert: IotInfraEgressDenied
+        expr: |
+          sum by (reason) (increase(iot_egress_blocked_total{service=~"rule-sink-.+|notify-egress"}[5m])) > 0
+        labels:
+          severity: warning
+          service: infra
+          team: security
+        annotations:
+          summary: "隔离出站单元拦截了访问"
+          description: "5 分钟内因 {{ $labels.reason }} 拦截 {{ $value | humanize }} 次。核对目标策略与独立网络层。"
+          runbook_url: "docs/ops/runbooks/infra/iot-infra-egress-denied.md"
+
+      # Tempo 可能在接收后丢弃部分 span。按全局观察拒收增量，告警中不能透传租户。
+      - alert: IotInfraTempoLiveTracesExceeded
+        expr: |
+          sum(increase(tempo_discarded_spans_total{reason="live_traces_exceeded"}[5m])) > 0
+        labels:
+          severity: warning
+          service: infra
+        annotations:
+          summary: "Tempo 活跃追踪达到上限并丢弃 span"
+          description: "5 分钟内因活跃追踪名额耗尽丢弃约 {{ $value | humanize }} 个 span。核对采样、窗口与内存余量。"
+          runbook_url: "docs/ops/runbooks/infra/iot-infra-tempo-live-traces-exceeded.md"

@@ -68,3 +68,11 @@ max by (stream, consumer) (iot_mq_consumer_pending_messages{consumer=~"device-.*
 - 记录操作人、批准人、时间与结果，保留可复核的脱敏证据。critical 在 5 个工作日内完成无责复盘，改进项进入改动记录。
 
 [设备设计](../../../design/device.md) · [可观测性规范](../../../standards/observability.md) · [本地环境](../../local-environment.md)
+
+## P3 交接与告警
+
+发布、隔离、审批和恢复顺序见 [P3 升级与恢复](../../p3-upgrade.md)。规则源文件见 [device.rules.yaml](../../../../deploy/observability/prometheus/rules/device.rules.yaml)。
+
+| 告警 | 级别 | 路由 | 现象 |
+|---|---|---|---|
+| [IotDeviceSecurityCoverageLost](iot-device-security-coverage-lost.md) | warning | 平台值班 | 设备安全样本连续两个分钟桶不完整 |

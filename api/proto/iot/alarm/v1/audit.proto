@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package iot.alarm.v1;
+
+// AlarmAuditSummary 是告警业务审计脱敏摘要，禁止包含备注、原始信号、签名链接和联系方式。
+message AlarmAuditSummary {
+  // 资源 UUID。
+  string resource_id = 1;
+  // 控制修订或任务步骤。
+  int64 revision = 2;
+  // 业务状态。
+  string state = 3;
+  // 处置分类或原因码。
+  string reason = 4;
+  // 受影响对象数。
+  int64 count = 5;
+  // 变更摘要 SHA-256。
+  bytes digest = 6;
+}

@@ -19,6 +19,9 @@ distributor:
           endpoint: 0.0.0.0:4318
 
 ingester:
+  # 开发栈默认全量采样。缩短空闲追踪检查周期，避免后台任务持续占用活跃名额。
+  trace_idle_period: 5s
+  flush_check_period: 2s
   max_block_duration: 5m
 
 compactor:
@@ -49,6 +52,9 @@ storage:
 
 overrides:
   defaults:
+    # 与本地 Collector 的 50000 条尾部采样窗口对齐。仅供单机开发栈。
+    ingestion:
+      max_traces_per_user: 50000
     metrics_generator:
       processors: [service-graphs, span-metrics, local-blocks]
 

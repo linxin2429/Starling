@@ -46,8 +46,10 @@ func validateIDs(tenantID, deviceID uuid.UUID) error {
 
 // Writer 仅供 data-writer 使用。连接由调用方持有并关闭。
 type Writer struct {
+	clock  *proofClock
 	client *cache.Client
 	merge  *redis.Script
+	epoch  string
 }
 
 // NewWriter 构造最新值写入器。
@@ -58,12 +60,18 @@ func NewWriter(c *cache.Client) *Writer {
 // Update 是一台设备待合并的一次上报。
 type Update struct {
 	TenantID, DeviceID uuid.UUID
+	ProductID, MID     uuid.UUID
+	ReceiveTime        time.Time
+	ModelVersion       int64
+	Backfill           bool
 	Points             []*eventv1.PropertyPoint
 }
 
 // Result 是一次上报的合并结果。Complete 表示该设备的键已经回填。
 type Result struct {
 	Complete bool
+	FillID   uuid.UUID
+	FillTime time.Time
 	Err      error
 }
 
@@ -77,9 +85,13 @@ type command struct {
 // Apply 用一次流水线提交整批上报：按采样时间合并属性（相等时覆盖），续期 30 天。
 // 结果与输入一一对应，单条失败不影响其他上报。同一设备的多条上报按输入顺序执行。
 func (w *Writer) Apply(ctx context.Context, updates []Update) []Result {
+	if w.epoch != "" {
+		return w.applyWithProof(ctx, updates)
+	}
 	results := make([]Result, len(updates))
 	commands := make([]command, 0, len(updates))
-	for i, u := range updates {
+	for i := range updates {
+		u := updates[i]
 		args, err := arguments(u, false)
 		if err != nil {
 			results[i].Err = err
@@ -109,11 +121,10 @@ func (w *Writer) submit(
 	_, _ = pipe.Exec(ctx)
 	var missing []command
 	for i, reply := range replies {
-		complete, err := reply.Int()
-		if redis.HasErrorPrefix(err, "NOSCRIPT") {
+		if redis.HasErrorPrefix(reply.Err(), "NOSCRIPT") {
 			missing = append(missing, commands[i])
 		}
-		results[commands[i].index] = Result{Complete: complete == 1, Err: writeError(err)}
+		results[commands[i].index] = w.mergeResult(reply)
 	}
 	return missing
 }
@@ -123,6 +134,9 @@ func (w *Writer) submit(
 func (w *Writer) MarkBackfilled(
 	ctx context.Context, tenantID, deviceID uuid.UUID, points []*eventv1.PropertyPoint,
 ) error {
+	if w.epoch != "" {
+		return errorx.InvalidArgument("LATEST_MISSING_FILL", "回填凭证不能为空")
+	}
 	args, err := arguments(Update{TenantID: tenantID, DeviceID: deviceID, Points: points}, true)
 	if err != nil {
 		return err
@@ -219,6 +233,9 @@ func arguments(u Update, complete bool) ([]any, error) {
 
 // Probe 在设备所在分片执行真实写入。探测键单独过期，不会续期或改变设备数据。
 func (w *Writer) Probe(ctx context.Context, tenantID, deviceID uuid.UUID) error {
+	if w.clock != nil && w.clock.blocked.Load() {
+		return ErrUnavailable
+	}
 	if err := validateIDs(tenantID, deviceID); err != nil {
 		return err
 	}

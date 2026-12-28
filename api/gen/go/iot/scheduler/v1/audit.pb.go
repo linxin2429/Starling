@@ -105,9 +105,13 @@ type ShardLeaseAuditSummary struct {
 	// 本任期投递失败的次数（同一定时器每失败一次计一次）。
 	FailedCount int64 `protobuf:"varint,7,opt,name=failed_count,json=failedCount,proto3" json:"failed_count,omitempty"`
 	// 本任期清理的已结束定时器数。
-	PurgedCount   int64 `protobuf:"varint,8,opt,name=purged_count,json=purgedCount,proto3" json:"purged_count,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	PurgedCount int64 `protobuf:"varint,8,opt,name=purged_count,json=purgedCount,proto3" json:"purged_count,omitempty"`
+	// 本任期扫描的周期计划候选数量。
+	CronScannedCount int64 `protobuf:"varint,9,opt,name=cron_scanned_count,json=cronScannedCount,proto3" json:"cron_scanned_count,omitempty"`
+	// 本任期清理的过期请求记录数量。
+	RequestPurgedCount int64 `protobuf:"varint,10,opt,name=request_purged_count,json=requestPurgedCount,proto3" json:"request_purged_count,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ShardLeaseAuditSummary) Reset() {
@@ -196,11 +200,252 @@ func (x *ShardLeaseAuditSummary) GetPurgedCount() int64 {
 	return 0
 }
 
+func (x *ShardLeaseAuditSummary) GetCronScannedCount() int64 {
+	if x != nil {
+		return x.CronScannedCount
+	}
+	return 0
+}
+
+func (x *ShardLeaseAuditSummary) GetRequestPurgedCount() int64 {
+	if x != nil {
+		return x.RequestPurgedCount
+	}
+	return 0
+}
+
+// CronAuditSummary 为登记、停用的前后状态，排除原载荷和追踪上下文。
+type CronAuditSummary struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 原业务所属服务或巡检接收方。
+	Owner string `protobuf:"bytes,1,opt,name=owner,proto3" json:"owner,omitempty"`
+	// 服务业务键或系统保留键。
+	Key string `protobuf:"bytes,2,opt,name=key,proto3" json:"key,omitempty"`
+	// 当前最高修订。
+	Revision int64 `protobuf:"varint,3,opt,name=revision,proto3" json:"revision,omitempty"`
+	// 当前状态。
+	State string `protobuf:"bytes,4,opt,name=state,proto3" json:"state,omitempty"`
+	// 五段日历表达式。
+	Expression string `protobuf:"bytes,5,opt,name=expression,proto3" json:"expression,omitempty"`
+	// 时区。
+	TimeZone string `protobuf:"bytes,6,opt,name=time_zone,json=timeZone,proto3" json:"time_zone,omitempty"`
+	// 固定的时区库版本。
+	TzdbVersion string `protobuf:"bytes,7,opt,name=tzdb_version,json=tzdbVersion,proto3" json:"tzdb_version,omitempty"`
+	// 漏点策略。
+	MisfirePolicy string `protobuf:"bytes,8,opt,name=misfire_policy,json=misfirePolicy,proto3" json:"misfire_policy,omitempty"`
+	// 该修订启用时刻。
+	StartTime *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=start_time,json=startTime,proto3" json:"start_time,omitempty"`
+	// 本次操作结果，仅新值使用。
+	Outcome       string `protobuf:"bytes,10,opt,name=outcome,proto3" json:"outcome,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CronAuditSummary) Reset() {
+	*x = CronAuditSummary{}
+	mi := &file_iot_scheduler_v1_audit_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CronAuditSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CronAuditSummary) ProtoMessage() {}
+
+func (x *CronAuditSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_scheduler_v1_audit_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CronAuditSummary.ProtoReflect.Descriptor instead.
+func (*CronAuditSummary) Descriptor() ([]byte, []int) {
+	return file_iot_scheduler_v1_audit_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *CronAuditSummary) GetOwner() string {
+	if x != nil {
+		return x.Owner
+	}
+	return ""
+}
+
+func (x *CronAuditSummary) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *CronAuditSummary) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *CronAuditSummary) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *CronAuditSummary) GetExpression() string {
+	if x != nil {
+		return x.Expression
+	}
+	return ""
+}
+
+func (x *CronAuditSummary) GetTimeZone() string {
+	if x != nil {
+		return x.TimeZone
+	}
+	return ""
+}
+
+func (x *CronAuditSummary) GetTzdbVersion() string {
+	if x != nil {
+		return x.TzdbVersion
+	}
+	return ""
+}
+
+func (x *CronAuditSummary) GetMisfirePolicy() string {
+	if x != nil {
+		return x.MisfirePolicy
+	}
+	return ""
+}
+
+func (x *CronAuditSummary) GetStartTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.StartTime
+	}
+	return nil
+}
+
+func (x *CronAuditSummary) GetOutcome() string {
+	if x != nil {
+		return x.Outcome
+	}
+	return ""
+}
+
+// CronInspectionAuditSummary 为分片巡检范围与核验结果。
+type CronInspectionAuditSummary struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 巡检分片。
+	Shard int32 `protobuf:"varint,1,opt,name=shard,proto3" json:"shard,omitempty"`
+	// 持有者租约代次。
+	LeaseRevision int64 `protobuf:"varint,2,opt,name=lease_revision,json=leaseRevision,proto3" json:"lease_revision,omitempty"`
+	// 本次覆盖的时间左界。
+	StartTime *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=start_time,json=startTime,proto3" json:"start_time,omitempty"`
+	// 本次覆盖的时间右界。
+	EndTime *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=end_time,json=endTime,proto3" json:"end_time,omitempty"`
+	// 核对的记录数。
+	CheckedCount int64 `protobuf:"varint,5,opt,name=checked_count,json=checkedCount,proto3" json:"checked_count,omitempty"`
+	// 已确认的孤儿或计数不一致数量。
+	OrphanCount int64 `protobuf:"varint,6,opt,name=orphan_count,json=orphanCount,proto3" json:"orphan_count,omitempty"`
+	// 本轮检查未完成时置为 true，不推进已检查水位。
+	Incomplete    bool `protobuf:"varint,7,opt,name=incomplete,proto3" json:"incomplete,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CronInspectionAuditSummary) Reset() {
+	*x = CronInspectionAuditSummary{}
+	mi := &file_iot_scheduler_v1_audit_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CronInspectionAuditSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CronInspectionAuditSummary) ProtoMessage() {}
+
+func (x *CronInspectionAuditSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_scheduler_v1_audit_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CronInspectionAuditSummary.ProtoReflect.Descriptor instead.
+func (*CronInspectionAuditSummary) Descriptor() ([]byte, []int) {
+	return file_iot_scheduler_v1_audit_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *CronInspectionAuditSummary) GetShard() int32 {
+	if x != nil {
+		return x.Shard
+	}
+	return 0
+}
+
+func (x *CronInspectionAuditSummary) GetLeaseRevision() int64 {
+	if x != nil {
+		return x.LeaseRevision
+	}
+	return 0
+}
+
+func (x *CronInspectionAuditSummary) GetStartTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.StartTime
+	}
+	return nil
+}
+
+func (x *CronInspectionAuditSummary) GetEndTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.EndTime
+	}
+	return nil
+}
+
+func (x *CronInspectionAuditSummary) GetCheckedCount() int64 {
+	if x != nil {
+		return x.CheckedCount
+	}
+	return 0
+}
+
+func (x *CronInspectionAuditSummary) GetOrphanCount() int64 {
+	if x != nil {
+		return x.OrphanCount
+	}
+	return 0
+}
+
+func (x *CronInspectionAuditSummary) GetIncomplete() bool {
+	if x != nil {
+		return x.Incomplete
+	}
+	return false
+}
+
 var File_iot_scheduler_v1_audit_proto protoreflect.FileDescriptor
 
 const file_iot_scheduler_v1_audit_proto_rawDesc = "" +
 	"\n" +
-	"\x1ciot/scheduler/v1/audit.proto\x12\x10iot.scheduler.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xc9\x04\n" +
+	"\x1ciot/scheduler/v1/audit.proto\x12\x10iot.scheduler.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa9\x05\n" +
 	"\x16ShardLeaseAuditSummary\x12\x1a\n" +
 	"\binstance\x18\x01 \x01(\tR\binstance\x12%\n" +
 	"\x0elease_revision\x18\x02 \x01(\x03R\rleaseRevision\x129\n" +
@@ -211,13 +456,42 @@ const file_iot_scheduler_v1_audit_proto_rawDesc = "" +
 	"\vfired_count\x18\x06 \x01(\x03R\n" +
 	"firedCount\x12!\n" +
 	"\ffailed_count\x18\a \x01(\x03R\vfailedCount\x12!\n" +
-	"\fpurged_count\x18\b \x01(\x03R\vpurgedCount\"\xb3\x01\n" +
+	"\fpurged_count\x18\b \x01(\x03R\vpurgedCount\x12,\n" +
+	"\x12cron_scanned_count\x18\t \x01(\x03R\x10cronScannedCount\x120\n" +
+	"\x14request_purged_count\x18\n" +
+	" \x01(\x03R\x12requestPurgedCount\"\xb3\x01\n" +
 	"\rReleaseReason\x12\x1e\n" +
 	"\x1aRELEASE_REASON_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19RELEASE_REASON_REBALANCED\x10\x01\x12\x1b\n" +
 	"\x17RELEASE_REASON_SHUTDOWN\x10\x02\x12\x1d\n" +
 	"\x19RELEASE_REASON_LEASE_LOST\x10\x03\x12'\n" +
-	"#RELEASE_REASON_DISPATCH_UNAVAILABLE\x10\x04B\xcc\x01\n" +
+	"#RELEASE_REASON_DISPATCH_UNAVAILABLE\x10\x04\"\xc8\x02\n" +
+	"\x10CronAuditSummary\x12\x14\n" +
+	"\x05owner\x18\x01 \x01(\tR\x05owner\x12\x10\n" +
+	"\x03key\x18\x02 \x01(\tR\x03key\x12\x1a\n" +
+	"\brevision\x18\x03 \x01(\x03R\brevision\x12\x14\n" +
+	"\x05state\x18\x04 \x01(\tR\x05state\x12\x1e\n" +
+	"\n" +
+	"expression\x18\x05 \x01(\tR\n" +
+	"expression\x12\x1b\n" +
+	"\ttime_zone\x18\x06 \x01(\tR\btimeZone\x12!\n" +
+	"\ftzdb_version\x18\a \x01(\tR\vtzdbVersion\x12%\n" +
+	"\x0emisfire_policy\x18\b \x01(\tR\rmisfirePolicy\x129\n" +
+	"\n" +
+	"start_time\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\tstartTime\x12\x18\n" +
+	"\aoutcome\x18\n" +
+	" \x01(\tR\aoutcome\"\xb3\x02\n" +
+	"\x1aCronInspectionAuditSummary\x12\x14\n" +
+	"\x05shard\x18\x01 \x01(\x05R\x05shard\x12%\n" +
+	"\x0elease_revision\x18\x02 \x01(\x03R\rleaseRevision\x129\n" +
+	"\n" +
+	"start_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\tstartTime\x125\n" +
+	"\bend_time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\aendTime\x12#\n" +
+	"\rchecked_count\x18\x05 \x01(\x03R\fcheckedCount\x12!\n" +
+	"\forphan_count\x18\x06 \x01(\x03R\vorphanCount\x12\x1e\n" +
+	"\n" +
+	"incomplete\x18\a \x01(\bR\n" +
+	"incompleteB\xcc\x01\n" +
 	"\x14com.iot.scheduler.v1B\n" +
 	"AuditProtoP\x01ZFgithub.com/linxin2429/Starling/api/gen/go/iot/scheduler/v1;schedulerv1\xa2\x02\x03ISX\xaa\x02\x10Iot.Scheduler.V1\xca\x02\x10Iot\\Scheduler\\V1\xe2\x02\x1cIot\\Scheduler\\V1\\GPBMetadata\xea\x02\x12Iot::Scheduler::V1b\x06proto3"
 
@@ -234,21 +508,26 @@ func file_iot_scheduler_v1_audit_proto_rawDescGZIP() []byte {
 }
 
 var file_iot_scheduler_v1_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_iot_scheduler_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
+var file_iot_scheduler_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_iot_scheduler_v1_audit_proto_goTypes = []any{
 	(ShardLeaseAuditSummary_ReleaseReason)(0), // 0: iot.scheduler.v1.ShardLeaseAuditSummary.ReleaseReason
 	(*ShardLeaseAuditSummary)(nil),            // 1: iot.scheduler.v1.ShardLeaseAuditSummary
-	(*timestamppb.Timestamp)(nil),             // 2: google.protobuf.Timestamp
+	(*CronAuditSummary)(nil),                  // 2: iot.scheduler.v1.CronAuditSummary
+	(*CronInspectionAuditSummary)(nil),        // 3: iot.scheduler.v1.CronInspectionAuditSummary
+	(*timestamppb.Timestamp)(nil),             // 4: google.protobuf.Timestamp
 }
 var file_iot_scheduler_v1_audit_proto_depIdxs = []int32{
-	2, // 0: iot.scheduler.v1.ShardLeaseAuditSummary.start_time:type_name -> google.protobuf.Timestamp
-	2, // 1: iot.scheduler.v1.ShardLeaseAuditSummary.end_time:type_name -> google.protobuf.Timestamp
+	4, // 0: iot.scheduler.v1.ShardLeaseAuditSummary.start_time:type_name -> google.protobuf.Timestamp
+	4, // 1: iot.scheduler.v1.ShardLeaseAuditSummary.end_time:type_name -> google.protobuf.Timestamp
 	0, // 2: iot.scheduler.v1.ShardLeaseAuditSummary.release_reason:type_name -> iot.scheduler.v1.ShardLeaseAuditSummary.ReleaseReason
-	3, // [3:3] is the sub-list for method output_type
-	3, // [3:3] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	4, // 3: iot.scheduler.v1.CronAuditSummary.start_time:type_name -> google.protobuf.Timestamp
+	4, // 4: iot.scheduler.v1.CronInspectionAuditSummary.start_time:type_name -> google.protobuf.Timestamp
+	4, // 5: iot.scheduler.v1.CronInspectionAuditSummary.end_time:type_name -> google.protobuf.Timestamp
+	6, // [6:6] is the sub-list for method output_type
+	6, // [6:6] is the sub-list for method input_type
+	6, // [6:6] is the sub-list for extension type_name
+	6, // [6:6] is the sub-list for extension extendee
+	0, // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_iot_scheduler_v1_audit_proto_init() }
@@ -262,7 +541,7 @@ func file_iot_scheduler_v1_audit_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_scheduler_v1_audit_proto_rawDesc), len(file_iot_scheduler_v1_audit_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   1,
+			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

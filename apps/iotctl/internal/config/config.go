@@ -11,6 +11,7 @@ import (
 
 	"github.com/linxin2429/Starling/apps/iotctl/internal/healthcheck"
 	"github.com/linxin2429/Starling/apps/iotctl/internal/migrate"
+	"github.com/linxin2429/Starling/apps/iotctl/internal/natsinit"
 	"github.com/linxin2429/Starling/apps/iotctl/internal/outboxops"
 	"github.com/linxin2429/Starling/apps/iotctl/internal/pginit"
 	"github.com/linxin2429/Starling/apps/iotctl/internal/tdinit"
@@ -53,6 +54,8 @@ type Config struct {
 	// NATS 为 NATS 管理连接（iotctl 账号，可创建 stream 与 KV bucket），用于 nats 子命令；
 	// 口令经 IOT_IOTCTL_NATS__PASSWORD（或 _FILE）注入。
 	NATS mq.Config `koanf:"nats"`
+	// P3 为上行基线、执行归档、转发与通知的部署清单。
+	P3 natsinit.P3Plan `koanf:"p3"`
 	// StreamBudgetBytes 是每份副本中全部业务流的预算，不包含选主 KV 与存储开销。
 	StreamBudgetBytes int64 `koanf:"stream_budget_bytes"`
 	// DomainMaxBytes 为领域事件的容量上限。
@@ -88,7 +91,8 @@ func Default() Config {
 		KMS:                 crypto.DefaultKMSConfig(),
 		TDengine:            tdx.DefaultConfig(),
 		NATS:                natsCfg,
-		StreamBudgetBytes:   10 << 30,
+		P3:                  natsinit.DefaultP3Plan(),
+		StreamBudgetBytes:   20 << 30,
 		DomainMaxBytes:      2 << 30,
 		AuditMaxBytes:       2560 << 20,
 		DLQMaxBytes:         512 << 20,

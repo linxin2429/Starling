@@ -123,13 +123,13 @@ func (uc *AppUsecase) Update(ctx context.Context, in AppUpdate) (*AppView, error
 	return out, nil
 }
 
-// lockUpdateRefs 按锁顺序锁定 UpdateApp 引用的行：掩码含 roles 或 owner 时先 LockTenant（「负责人移交 × 角色数据范围」
+// lockUpdateRefs 按锁顺序锁定 UpdateApp 引用的行：掩码含 roles、scopes 或 owner 时先 LockTenant（「负责人移交 × 角色数据范围」
 // 与 UpdateRole、调部门、禁用 / 删除用户串行）→ 新角色 FOR KEY SHARE → 新负责人 FOR SHARE。新负责人的业务结论暂存，
 // 读出应用后只在实际移交时返回（不先于 APP_NOT_FOUND 泄露，负责人未变化时也不因其状态误拒）。
 func (uc *AppUsecase) lockUpdateRefs(ctx context.Context, c *Caller, spec appUpdateSpec) (appUpdateRefs, error) {
 	in, tid := spec.in, c.TenantID()
 	var refs appUpdateRefs
-	if in.RoleIDs == nil && in.OwnerID == nil {
+	if in.RoleIDs == nil && in.OwnerID == nil && in.Scopes == nil {
 		return refs, nil
 	}
 	if _, err := uc.d.Versions.LockTenant(ctx, tid); err != nil {
@@ -298,6 +298,12 @@ func (uc *AppUsecase) applyUpdate(ctx context.Context, plan *appUpdatePlan, afte
 	}
 	if plan.rolesChanged {
 		if _, _, err := uc.d.Roles.ReplaceSubjectRoles(ctx, tid, SubjectApp, id, after.roleIDs()); err != nil {
+			return nil, err
+		}
+	}
+	if plan.interrupted() {
+		if err := uc.d.Versions.invalidate(ctx, uc.d.Auditor, tid, EpochApp, id,
+			"app_authorization_changed"); err != nil {
 			return nil, err
 		}
 	}

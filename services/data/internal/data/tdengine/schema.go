@@ -68,7 +68,7 @@ func (t Tables) Ensure(ctx context.Context, p schema.Plan) error {
 	if err != nil {
 		return err
 	}
-	tags, err := columns(schema.Tags())
+	tags, err := columns(p.Tags())
 	if err != nil {
 		return err
 	}

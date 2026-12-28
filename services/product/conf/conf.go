@@ -213,6 +213,8 @@ func DefaultConfig() Config {
 		Device: deviceClientConfig(),
 		Internal: InternalConfig{Callers: map[string][]string{
 			"script":    {PermResolveProductScript},
+			"rule":      {PermResolveProductConfig, PermResolveThingModel},
+			"alarm":     {PermResolveProductConfig, PermResolveThingModel},
 			"connector": {PermResolveProductConfig},
 			"processor": {PermResolveProductConfig, PermResolveThingModel},
 			"device":    {PermResolveProductConfig, PermVerifyProductSecret},
@@ -319,6 +321,9 @@ func (c Config) validateInternal() error {
 		for _, p := range perms {
 			if !slices.Contains(internalPermissions, p) {
 				errs = append(errs, fmt.Errorf("internal.callers.%s 含非内部权限码 %s", svc, p))
+			}
+			if p == PermResolveStorageSchema && svc != "data" {
+				errs = append(errs, fmt.Errorf("internal.callers.%s 不能授予 %s（只允许 data）", svc, p))
 			}
 			if p == PermResolveProductScript && svc != "script" {
 				errs = append(errs, fmt.Errorf("internal.callers.%s 不能授予 %s（只允许 script）", svc, p))

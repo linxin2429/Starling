@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -221,6 +222,7 @@ type t2Options struct {
 	db         int    // 为 0 时分配新的逻辑库
 	internal   *fakeInternal
 	mutate     func(*conf.Config)
+	listeners  map[string]*bufconn.Listener
 }
 
 func startT2(t *testing.T, o t2Options) *t2Env {
@@ -236,7 +238,7 @@ func startT2(t *testing.T, o t2Options) *t2Env {
 		o.internal = newFakeInternal()
 	}
 	internalAddr := startInternal(t, o.internal)
-	e := startEnv(t, envOptions{keepGuard: true, mutate: func(c *conf.Config) {
+	e := startEnv(t, envOptions{keepGuard: true, listeners: o.listeners, mutate: func(c *conf.Config) {
 		c.NATS.Servers = []string{o.natsURL}
 		c.Cache.DB = o.db
 		if o.valkeyAddr != "" {
@@ -648,10 +650,7 @@ func startWithConsumerGap(t *testing.T, synced int64) (*t2Env, uuid.UUID, func()
 	ctx := context.Background()
 	srv := newNATS(t)
 	js := natsConn(t, srv).JetStream()
-	// 只保留最近 2 条消息（VerifyStreams 不比较 MaxMsgs）：停机期间发布更多消息即可让未消费的消息被删除
-	dcfg := mq.DomainStream(mq.StreamOptions{})
-	dcfg.MaxMsgs = 2
-	domain, err := js.UpdateStream(ctx, dcfg)
+	domain, err := js.Stream(ctx, mq.StreamDomain)
 	require.NoError(t, err)
 	for name, subjects := range map[string][]string{
 		durableRevocations:  {"dom.iam.token.revoked"},
@@ -673,6 +672,8 @@ func startWithConsumerGap(t *testing.T, synced int64) (*t2Env, uuid.UUID, func()
 		})
 		require.NoError(t, err)
 	}
+	// 停机超过保留期后，未消费的最早两条消息被删除。流的保留配置保持不变，否则启动核对会拒绝接入。
+	require.NoError(t, domain.Purge(ctx, jetstream.WithPurgeSequence(3)))
 	info, err := domain.Info(ctx)
 	require.NoError(t, err)
 	require.Equal(t, uint64(3), info.State.FirstSeq, "最早的两条消息已被删除：FirstSeq > AckFloor + 1")

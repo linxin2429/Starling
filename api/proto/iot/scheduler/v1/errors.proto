@@ -13,4 +13,6 @@ enum SchedulerErrorReason {
 
   // 未指定，禁止使用。
   SCHEDULER_ERROR_REASON_UNSPECIFIED = 0;
+  // 同一周期修订内容冲突，或更高修订的启用时刻未严格前进。metadata 包含 current_revision，核实后用新修订更正。
+  SCHEDULER_ERROR_REASON_CRON_REVISION_CONFLICT = 1 [(iot.common.v1.error_code) = ABORTED];
 }

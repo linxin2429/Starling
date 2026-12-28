@@ -342,3 +342,62 @@ func TestBudgetAttribution(t *testing.T) {
 		})
 	}
 }
+
+func TestRuleCircuitIsolation(t *testing.T) {
+	s := &scriptSession{run: func(context.Context, int) (Result, error) { return failure(), nil }}
+	u, m := setup(s)
+	b := batch(1)
+	b.Key = bizRuleKey()
+	b.Function = RuleTransform
+	require.Equal(t, "transform", b.Function.String())
+	for range 4 {
+		_, err := u.Execute(t.Context(), b)
+		require.NoError(t, err)
+	}
+	_, err := u.Execute(t.Context(), b)
+	require.ErrorIs(t, err, ErrCircuitOpen)
+	require.Contains(t, m.events, "open:resource")
+	s.run = nil
+	_, err = u.Execute(t.Context(), b)
+	require.ErrorIs(t, err, ErrCircuitOpen)
+	for _, change := range []func(*Batch){
+		func(q *Batch) { q.Key.NodeID = "other" },
+		func(q *Batch) { q.Key.RuleID[0]++ },
+		func(q *Batch) { q.Key.VersionID[0]++ },
+		func(q *Batch) { q.Key.SourceSHA256[1]++ },
+		func(q *Batch) { q.Key.TenantID[0]++ },
+		func(q *Batch) { q.Key = Key{TenantID: q.Key.TenantID, ProductID: q.Key.RuleID, Version: 1} },
+		func(q *Batch) {
+			q.Draft = &Source{"draft"}
+			q.Key.VersionID = uuid.Nil
+			q.Key.SourceSHA256 = [32]byte{}
+		},
+	} {
+		q := b
+		change(&q)
+		if !q.Key.IsRule() {
+			q.Function = Decode
+		}
+		_, err := u.Execute(t.Context(), q)
+		require.NoError(t, err)
+	}
+	for _, change := range []func(*Batch){
+		func(q *Batch) { q.Key.SourceSHA256 = [32]byte{} },
+		func(q *Batch) { q.Key.ProductID[0]++ },
+		func(q *Batch) { q.Key.Version++ },
+		func(q *Batch) { q.Key.VersionID = uuid.Nil },
+		func(q *Batch) { q.Key.NodeID = "" },
+		func(q *Batch) { q.Function = Decode },
+		func(q *Batch) { q.Draft = &Source{"draft"} },
+		func(q *Batch) { q.Inputs = make([]Input, 17) },
+	} {
+		q := b
+		change(&q)
+		_, err := u.Execute(t.Context(), q)
+		require.ErrorIs(t, err, ErrInvalidInput)
+	}
+}
+
+func bizRuleKey() Key {
+	return Key{TenantID: uuid.UUID{1}, RuleID: uuid.UUID{2}, VersionID: uuid.UUID{3}, NodeID: "a", SourceSHA256: [32]byte{9}}
+}

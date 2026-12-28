@@ -6,14 +6,17 @@ import (
 	"fmt"
 	"net"
 
+	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
 
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/audit"
+	"github.com/linxin2429/Starling/pkg/cronexpr"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/leader"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
+	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/services/scheduler/conf"
 	"github.com/linxin2429/Starling/services/scheduler/internal/biz"
 	"github.com/linxin2429/Starling/services/scheduler/internal/data"
@@ -72,7 +75,12 @@ func Register(ctx context.Context, a *app.App, cfg *conf.Config) (*Handle, error
 		Logger: a.Logger(),
 		Quota:  cfg.Quota.PendingPerTenant, Parallelism: cfg.Register.TenantParallelism,
 	})
-	gs, err := registerAPI(a, cfg, in.metrics, registrar)
+	auditor := &data.Auditor{App: in.db, Clock: a.Clock(), Recorder: recorder}
+	calendar, err := newCalendar(cfg, registrar, store, auditor, in.metrics)
+	if err != nil {
+		return nil, err
+	}
+	gs, err := registerAPI(a, cfg, in.metrics, registrar, calendar)
 	if err != nil {
 		return nil, err
 	}
@@ -88,30 +96,40 @@ func Register(ctx context.Context, a *app.App, cfg *conf.Config) (*Handle, error
 		return nil
 	})
 	a.Add(app.ComponentFunc("grpc", func(ctx context.Context) error { return gs.Serve(ctx, ln) }))
-	registerDispatch(a, cfg, in, index, store, &data.Auditor{App: in.db, Clock: a.Clock(), Recorder: recorder})
+	registerDispatch(a, cfg, in, index, store, auditor, calendar)
 	return &Handle{app: a, grpcLn: ln}, nil
 }
 
 func registerDispatch(a *app.App, cfg *conf.Config, in *infra, index *data.NearIndex, store *data.Store,
-	auditor *data.Auditor,
+	auditor *data.Auditor, calendar *biz.Calendar,
 ) {
 	publisher := mq.NewPublisher(in.conn, mq.PublisherOptions{Service: conf.Name, IDs: idgen.V7{}})
 	builder := mq.NewBuilder(conf.Name, a.Clock(), idgen.V7{})
+	due := data.NewDueStore(in.platform)
+	fire := data.NewFirePublisher(builder, publisher, otel.Tracer(conf.Name))
 	dispatcher := biz.NewDispatcher(biz.DispatchOptions{
-		Clock: a.Clock(), Logger: a.Logger(), Metrics: in.metrics, Due: data.NewDueStore(in.platform),
-		Publisher: data.NewFirePublisher(builder, publisher, otel.Tracer(conf.Name)),
+		Clock: a.Clock(), Logger: a.Logger(), Metrics: in.metrics, Due: due,
+		Publisher: fire,
 		Index:     index, Repo: store, Tx: store,
 		BatchSize: cfg.Dispatch.BatchSize, Concurrency: cfg.Dispatch.Concurrency,
 		PublishTimeout: cfg.Dispatch.PublishTimeout,
 	})
+	runner := biz.NewCronWorker(calendar, biz.CronWorkerOptions{
+		Once: dispatcher, Scan: due, Maintenance: store, Publisher: fire, Metrics: in.metrics,
+		Tracer: otel.Tracer(conf.Name), PublishTimeout: cfg.Dispatch.PublishTimeout,
+		BatchSize: conf.CronBatch, Batches: conf.CronConcurrency,
+		PlatformTenant: uuid.MustParse(audit.PlatformTenantID),
+		SystemChecks:   cfg.Cron.SystemChecksEnabled, SystemRevision: cfg.Cron.SystemChecksRevision,
+	})
 	leases := &data.LeasePool{
+		Monitor:  in.metrics,
 		Instance: cfg.App.InstanceID, Clock: a.Clock(), Logger: a.Logger(), Config: cfg.Leader,
 		Metrics: leader.NewMetrics(a.Metrics()), Bucket: in.bucket, Conn: in.conn, Publisher: publisher,
 		Outbox: cfg.Outbox, App: in.db, Platform: in.platform,
 	}
 	manager := biz.NewManager(biz.ManagerOptions{
 		Instance: cfg.App.InstanceID, Clock: a.Clock(), Logger: a.Logger(), Metrics: in.metrics,
-		Members: index, Probe: leases, Leases: leases, Relay: leases, Runner: dispatcher, Auditor: auditor,
+		Members: index, Probe: leases, Leases: leases, Relay: leases, Runner: runner, Auditor: auditor,
 	})
 	a.Add(app.ComponentFunc("scheduler-index", func(ctx context.Context) error {
 		dispatcher.RunIndex(ctx)
@@ -127,3 +145,27 @@ func (h *Handle) GRPCAddr() string { return h.grpcLn.Addr().String() }
 
 // AdminAddr 返回应用启动后的管理端口。
 func (h *Handle) AdminAddr() string { return h.app.AdminAddr() }
+
+func newCalendar(cfg *conf.Config, registrar *biz.Registrar, store *data.Store, auditor *data.Auditor,
+	metrics *data.Metrics,
+) (*biz.Calendar, error) {
+	catalog, err := cronexpr.DefaultCatalog()
+	if err != nil {
+		return nil, fmt.Errorf("scheduler: 时区清单校验失败: %w", err)
+	}
+	var codec *pagination.Codec
+	if key := cfg.Pagination.Key; key != "" {
+		var opts []pagination.Option
+		if previous := cfg.Pagination.PreviousKey; previous != "" {
+			opts = append(opts, pagination.WithPreviousKeys([]byte(previous)))
+		}
+		codec, err = pagination.NewCodec([]byte(key), opts...)
+		if err != nil {
+			return nil, fmt.Errorf("scheduler: 分页密钥配置: %w", err)
+		}
+	}
+	return biz.NewCalendar(registrar, biz.CronOptions{
+		Enabled: cfg.Cron.Enabled, Quota: cfg.Quota.CronPerTenant, Catalog: catalog, Repo: store,
+		Audit: auditor, Pagination: codec, Metrics: metrics,
+	}), nil
+}

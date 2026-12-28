@@ -1,0 +1,237 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Notify API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "MyAnnouncementService",
+      "description": "MyAnnouncementService 只处理当前用户本人资源，拒绝代管、服务或应用身份。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/myAnnouncements": {
+      "get": {
+        "summary": "ListMyAnnouncements 按创建时间倒序分页查看公告。仅展示当前仍然有效且本人有权查看的公告，不支持自由过滤。 API-121 本人自助，仅限直接登录的租户用户，不授予跨用户操作。",
+        "operationId": "MyAnnouncementService_ListMyAnnouncements",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ListMyAnnouncementsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "单页数量，默认 50，最多 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页的令牌，使用时不可改变过滤和排序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "过滤表达式，可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序，默认 create_time desc, name desc。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "MyAnnouncementService"
+        ]
+      }
+    },
+    "/api/v1/myAnnouncements/{myAnnouncement}": {
+      "get": {
+        "summary": "GetMyAnnouncement 获取本人公告。 API-121 本人自助，仅限直接登录的租户用户，不授予跨用户操作。",
+        "operationId": "MyAnnouncementService_GetMyAnnouncement",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.MyAnnouncement"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "myAnnouncement",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "MyAnnouncementService"
+        ]
+      }
+    },
+    "/api/v1/myAnnouncements/{myAnnouncement}:markRead": {
+      "post": {
+        "summary": "MarkMyAnnouncementRead 首次标读后幂等返回，保留第一次阅读时间。 API-121 本人自助，仅限直接登录的租户用户，不授予跨用户操作。",
+        "operationId": "MyAnnouncementService_MarkMyAnnouncementRead",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.MyAnnouncement"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "myAnnouncement",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.MyAnnouncementService.MarkMyAnnouncementReadBody"
+            }
+          }
+        ],
+        "tags": [
+          "MyAnnouncementService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.notify.v1.ListMyAnnouncementsResponse": {
+      "type": "object",
+      "properties": {
+        "myAnnouncements": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.MyAnnouncement"
+          },
+          "title": "当前页的公告。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，末页为空。"
+        }
+      },
+      "title": "ListMyAnnouncementsResponse 公告查询结果。"
+    },
+    "iot.notify.v1.MyAnnouncement": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 myAnnouncements/{my_announcement}。"
+        },
+        "title": {
+          "type": "string",
+          "title": "标题。",
+          "readOnly": true
+        },
+        "body": {
+          "type": "string",
+          "title": "公告正文。",
+          "readOnly": true
+        },
+        "locale": {
+          "type": "string",
+          "title": "已选择的语言。",
+          "readOnly": true
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "展示开始。",
+          "readOnly": true
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "展示截止。",
+          "readOnly": true
+        },
+        "readTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "本人首次阅读时间。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "单调递增的修订。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时刻。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        }
+      },
+      "title": "MyAnnouncement 公告面向本人展示的内容，不含受众或他人已读数。"
+    },
+    "iot.notify.v1.MyAnnouncementService.MarkMyAnnouncementReadBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "MarkMyAnnouncementReadRequest 首次标读后幂等返回，保留第一次阅读时间。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

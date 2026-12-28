@@ -14,50 +14,121 @@ import (
 	"github.com/linxin2429/Starling/services/data/internal/biz"
 )
 
-// 规范中的 Rule、OTA、Notify 消费者属于后续阶段，尚无这些服务的发布账号。
+// 同时解析 MQ-45 的基础表和增量表，逐项核对服务、消费名、物理流和过滤集合。
 func TestReplayRegistryMatchesNATS(t *testing.T) {
 	content, err := os.ReadFile("../../../../../docs/standards/messaging-nats.md")
 	require.NoError(t, err)
-	_, table, ok := strings.Cut(string(content), "| 服务（部署单元） | durable | Stream | 过滤 subject |")
-	require.True(t, ok)
-	table, _, _ = strings.Cut(table, "\n\n")
+	tables := strings.Split(string(content), "| 服务（部署单元） | durable | Stream | 过滤 subject |")[1:]
+	require.Len(t, tables, 2)
 	tokens := regexp.MustCompile("\x60([^\x60]+)\x60")
 	expected := map[Consumer][]string{}
-	for line := range strings.SplitSeq(table, "\n") {
-		fields := strings.Split(line, "|")
-		if len(fields) < 6 {
-			continue
-		}
-		svc, _, _ := strings.Cut(strings.TrimSpace(fields[1]), "（")
-		switch svc {
-		case "rule", "ota", "notify", "各服务":
-			continue
-		case "data-api":
-			svc = "data"
-		}
-		durables := tokens.FindAllStringSubmatch(fields[2], -1)
-		filters := tokens.FindAllStringSubmatch(fields[4], -1)
-		for i, d := range durables {
-			name := Consumer(svc + "." + d[1])
-			if len(durables) > 1 {
-				require.Len(t, filters, len(durables))
-				expected[name] = []string{filters[i][1]}
+	streams := map[Consumer]string{}
+	for _, section := range tables {
+		table, _, _ := strings.Cut(section, "\n\n")
+		for line := range strings.SplitSeq(table, "\n") {
+			fields := strings.Split(line, "|")
+			if len(fields) < 6 {
 				continue
 			}
-			for _, filter := range filters {
-				expected[name] = append(expected[name], filter[1])
-				if d[1] == "processor-uplink" {
-					break
+			svc, _, _ := strings.Cut(strings.TrimSpace(fields[1]), "（")
+			switch svc {
+			case "ota", "各服务": // P4 与占位模板。
+				continue
+			case "data-api", "data-writer":
+				svc = "data"
+			}
+			durables := tokens.FindAllStringSubmatch(fields[2], -1)
+			filters := tokens.FindAllStringSubmatch(fields[4], -1)
+			for i, d := range durables {
+				name := Consumer(svc + "." + d[1])
+				require.NotContains(t, expected, name)
+				streams[name] = tokens.FindStringSubmatch(fields[3])[1]
+				if len(durables) > 1 {
+					require.Len(t, filters, len(durables))
+					expected[name] = []string{filters[i][1]}
+					continue
+				}
+				for _, filter := range filters {
+					expected[name] = append(expected[name], filter[1])
+					if d[1] == "processor-uplink" {
+						break
+					}
 				}
 			}
 		}
 	}
+	const td Consumer = "data.data-writer-tdengine"
+	require.Equal(t, []string{"iot.evt.*.prop.>", "iot.evt.*.event.>", "iot.evt.*.status.>"}, expected[td])
+	require.Contains(t, string(content), "原 \x60data-writer-tdengine\x60 扩为 \x60iot.evt.*.>\x60")
+	expected[td] = []string{"iot.evt.*.>"}
 	actual := map[Consumer][]string{}
 	for _, entry := range registry {
+		require.Equal(t, streams[entry.consumer], entry.stream, string(entry.consumer))
 		actual[entry.consumer] = entry.filters
 	}
 	require.Equal(t, expected, actual)
-	require.Len(t, MetricConsumers(), len(expected))
+	require.Len(t, registry, len(expected))
+	labels := map[string]bool{}
+	for _, key := range MetricConsumers() {
+		labels[key] = true
+	}
+	require.Len(t, labels, len(expected))
+}
+
+func TestP3Policy(t *testing.T) {
+	// 登记消费和允许重放分别校验。新增业务只有以下四个入口可受控重放。
+	allowed := map[Consumer]ReplayMode{
+		"rule.rule-eval": ReplayDevice, "rule.rule-timer": ReplayTimer,
+		"alarm.alarm-timer": ReplayTimer, "data.data-timer": ReplayTimer,
+	}
+	restricted := 0
+	for _, entry := range registry {
+		c := entry.consumer
+		switch string(c) {
+		case string(poolConsumer):
+			c = "processor.processor-script-p0"
+		case string(sinkConsumer):
+			c = "rule.rule-sink-broker"
+		}
+		if !c.Restricted() {
+			continue
+		}
+		restricted++
+		require.Equal(t, allowed[c], c.ReplayMode(), string(c))
+		if allowed[c] == ReplayForbidden {
+			require.ErrorIs(t, c.CheckReplay(), biz.ErrDLQMessageNotReplayable)
+		} else {
+			require.NoError(t, c.CheckReplay())
+		}
+	}
+	require.Equal(t, 18, restricted)
+	require.Equal(t, "SINK_broker", Consumer("rule.rule-sink-broker").OriginStream(0))
+	require.Equal(t, "EVENTS_3", Consumer("rule.rule-eval").OriginStream(3))
+	for _, unknown := range []Consumer{"rule.rule-sink-app", "rule.rule-sink-confirmed", "rule.rule-sink--", "other.other-reader"} {
+		require.Empty(t, unknown.OriginStream(0))
+		require.True(t, unknown.Restricted())
+		require.ErrorIs(t, unknown.CheckReplay(), biz.ErrDLQMessageNotReplayable)
+	}
+	for _, kind := range []string{"prop", "event", "status", "raw", "cmd", "delivery", "reply", "ota", "unknown"} {
+		m := &Message{Metadata: Metadata{Consumer: "rule.rule-eval", Subject: "iot.evt.0." + kind + ".t.p"}}
+		require.ErrorIs(t, m.CheckReplay(), biz.ErrDLQMessageNotReplayable)
+		m.Verified = true
+		require.Equal(t, kind != "ota" && kind != "unknown", m.CheckReplay() == nil, kind)
+		m.Consumer = "data.data-writer-tdengine"
+		require.Equal(t, kind == "prop" || kind == "event" || kind == "status", m.CheckReplay() == nil, kind)
+	}
+	for c, kinds := range map[Consumer][]string{
+		"rule.rule-timer": {"wait", "delay", "cron"}, "alarm.alarm-timer": {"escalation", "storm"}, "data.data-timer": {"cron"},
+		"notify.notify-timer": {},
+	} {
+		owner, _ := c.Parts()
+		for _, kind := range append(kinds, "orphan_check", "unknown") {
+			m := &Message{Metadata: Metadata{Consumer: c, Subject: "timer." + owner + "." + kind}}
+			require.ErrorIs(t, m.CheckReplay(), biz.ErrDLQMessageNotReplayable)
+			m.Verified = true
+			require.Equal(t, kind != "orphan_check" && kind != "unknown", m.CheckReplay() == nil, m.Subject)
+		}
+	}
 }
 
 func TestReplayPolicy(t *testing.T) {
@@ -125,8 +196,14 @@ func TestReplayPolicy(t *testing.T) {
 
 func TestExpectedDeliveries(t *testing.T) {
 	for subject, want := range map[string][]string{
-		"iot.evt.0.status.t.p":          {"data-writer-tdengine", "device-status", "command-status"},
-		"iot.evt.0.prop.t.p":            {"data-writer-tdengine", "data-writer-latest"},
+		"iot.evt.0.status.t.p":          {"data-writer-tdengine", "device-status", "command-status", "rule-eval"},
+		"iot.evt.0.prop.t.p":            {"data-writer-tdengine", "data-writer-latest", "rule-eval"},
+		"iot.evt.1.raw.t.p":             {"data-writer-tdengine", "rule-eval"},
+		"sink.broker.t.s":               {"rule-sink"},
+		"timer.data.cron":               {"data-timer"},
+		"dom.notify.delivery.changed":   {"rule-notify", "alarm-notify"},
+		"ingest.receipt.1":              {"data-ingest-receipt"},
+		"rule.exec.t":                   {"data-rule-exec"},
 		"iot.up.0":                      {"processor-uplink", "processor-script"},
 		"iot.up.0.sim":                  {"processor-uplink", "processor-script"},
 		"iot.scriptretry.p2":            {"processor-script"},

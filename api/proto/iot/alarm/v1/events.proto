@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package iot.alarm.v1;
+
+import "google/api/field_behavior.proto";
+import "iot/alarm/v1/types.proto";
+
+// InstanceChanged 是 dom.alarm.instance.changed 的载荷。控制变化按租户连续编号，重复计数与备注只变更显示修订。
+message InstanceChanged {
+  // 告警 ID，与聚合 ID 一致。
+  string alarm_id = 1;
+  // 实例控制修订，与聚合修订一致。
+  int64 revision = 2;
+  // 从 1 开始的租户连续号。
+  int64 alarm_change_seq = 3;
+  // 策略 UUID。
+  string policy_id = 4;
+  // 处置对应的策略修订。
+  int64 policy_revision = 5;
+  // 设备或平台对象。
+  AlarmObject object = 6;
+  // 当前状态。
+  AlarmState state = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 开警时的等级，1～5。
+  int32 level = 8;
+  // RAISED、ACKNOWLEDGED、HANDLING、CLEARED、CLOSED 或 RESUMED。
+  string change = 9;
+  // 处置分类，SILENCED、INHIBITED 不允许联动。
+  string disposition = 10;
+  // 规则侧动作 ID，人工处置时可以为空。
+  string action_id = 11;
+  // 本次输入。
+  string mid = 12;
+  // 根输入。
+  string root_mid = 13;
+  // 直接上游。
+  string causation_mid = 14;
+  // 当前跳数，上限 8。
+  int32 hop = 15;
+}

@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/linxin2429/Starling/apps/simulator/internal/biz/load"
+	"github.com/linxin2429/Starling/apps/simulator/internal/biz/scenario"
 )
 
 // Device 的计数由 SDK 回调和时间片调度器并发写入，运行完成后由文件写入器独占。
@@ -97,6 +98,9 @@ func (d *Device) Finish(m load.Message, o Outcome) {
 	defer d.mu.Unlock()
 	if m.Properties > 0 {
 		u := &d.Uplinks[0]
+		if m.PlannedMS != 0 {
+			d.recordSample(u, m, o)
+		}
 		last := m.Seq + int64(m.Properties) - 1
 		if o.Attempts > 0 || o.Committed {
 			u.MaxSentSeq = max(u.MaxSentSeq, last)
@@ -116,6 +120,26 @@ func (d *Device) Finish(m load.Message, o Outcome) {
 		d.add(field, i, 1)
 		d.add(u.Resent, i, max(o.Attempts-1, 0))
 	})
+}
+
+// 应答可能跨阶段且乱序返回，按序号写入实际发送和应答时间，保留中间空洞。
+func (d *Device) recordSample(u *Uplink, m load.Message, o Outcome) {
+	if m.Seq < 1 || m.Seq > int64(len(u.Acked))*Window/scenario.Tick.Milliseconds() ||
+		o.SentMS < m.PlannedMS || o.RepliedMS < o.SentMS || o.AckedMS < o.SentMS ||
+		!o.Committed || o.Result != "ok" || o.Code != 200 {
+		d.valid = false
+		return
+	}
+	for int64(len(u.SentMS)) < m.Seq {
+		u.SentMS = append(u.SentMS, 0)
+		u.RepliedMS = append(u.RepliedMS, 0)
+	}
+	i := m.Seq - 1
+	if u.SentMS[i] != 0 {
+		d.valid = false
+		return
+	}
+	u.SentMS[i], u.RepliedMS[i] = o.SentMS, o.RepliedMS
 }
 
 // Replay 仅记场景主动重发，不放宽核对上限。

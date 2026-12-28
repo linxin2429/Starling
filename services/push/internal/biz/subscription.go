@@ -55,6 +55,7 @@ func (s *Session) Subscribe(requestID string, sub Subscription) {
 	if err := t.reserveLocked(s); err != nil {
 		delete(s.pending, sub.ID)
 		t.recountLocked(s)
+		s.scheduleRefreshLocked()
 		s.replyLocked(requestID, nil, err)
 		return
 	}
@@ -222,6 +223,7 @@ func (t *tenant) applySubscriptionLocked(s *Session, p *pendingRequest) {
 			delete(s.subs, p.sub.ID)
 		}
 		t.recountLocked(s)
+		s.scheduleRefreshLocked()
 		s.replyLocked(p.id, nil, err)
 		return
 	}
@@ -277,6 +279,7 @@ func (s *Session) requested() map[uuid.UUID]Kind {
 
 func (t *tenant) unindexLocked(s *Session) {
 	delete(t.tasks, s)
+	delete(t.platform, s)
 	for id := range s.visible {
 		delete(t.index[id], s)
 		if len(t.index[id]) == 0 {
@@ -295,6 +298,9 @@ func (t *tenant) reindexLocked(s *Session) {
 	}
 	if s.types&Task != 0 {
 		t.tasks[s] = struct{}{}
+	}
+	if s.types&PlatformAlarm != 0 {
+		t.platform[s] = struct{}{}
 	}
 	requested := s.requested()
 	maps.DeleteFunc(s.known, func(id uuid.UUID, _ visibility) bool { return requested[id] == 0 })

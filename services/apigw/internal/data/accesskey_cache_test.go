@@ -266,6 +266,7 @@ func newResolver(t *testing.T, f *fakeResolve, timeout time.Duration) *data.Acce
 func validResponse() *iamv1.ResolveAccessKeyResponse {
 	return &iamv1.ResolveAccessKeyResponse{
 		TenantId: akTenant1.String(), AppId: "0190a6b2-6c1e-7cc0-8000-0000000000f1", AppDisplayName: "demo",
+		AccessKeyRef: "0190a6b2-6c1e-7cc0-8000-0000000000f2", AppRevision: 42,
 		SecretAccessKey: testSK, RoleCodes: []string{"reader"}, Scopes: []string{"*"},
 		DataScope: iamv1.DataScope_DATA_SCOPE_DEPARTMENT_AND_BELOW, DepartmentIds: []string{"d1"},
 		IpAllowlist: []string{"10.0.0.0/8", "192.168.1.7", "::ffff:172.16.0.0/108", "2001:db8::1/32"},
@@ -287,6 +288,7 @@ func TestAccessKeyResolverConvert(t *testing.T) {
 	assert.Equal(t, "ak1-x", got)
 	assert.Equal(t, biz.AccessKeyGrant{
 		AccessKey: "ak1-x", TenantID: akTenant1, AppID: "0190a6b2-6c1e-7cc0-8000-0000000000f1", AppName: "demo",
+		AccessKeyRef: "0190a6b2-6c1e-7cc0-8000-0000000000f2", AppRevision: 42,
 		Secret: biz.SecretKey(testSK), Roles: []string{"reader"}, Scopes: []string{"*"},
 		DataScope: principal.ScopeOrgAndBelow, OrgIDs: []string{"d1"},
 		IPAllowlist: []netip.Prefix{
@@ -298,6 +300,21 @@ func TestAccessKeyResolverConvert(t *testing.T) {
 	}, g)
 }
 
+func TestAccessKeyResolverLegacyIdentity(t *testing.T) {
+	t.Parallel()
+	r := newResolver(t, &fakeResolve{handle: func(context.Context, *iamv1.ResolveAccessKeyRequest,
+	) (*iamv1.ResolveAccessKeyResponse, error) {
+		resp := validResponse()
+		resp.AccessKeyRef, resp.AppRevision = "", 0
+		return resp, nil
+	}}, time.Second)
+	g, err := r.ResolveAccessKey(t.Context(), "ak1-x")
+	require.NoError(t, err)
+	assert.Equal(t, akTenant1, g.TenantID)
+	assert.Empty(t, g.AccessKeyRef)
+	assert.Zero(t, g.AppRevision)
+}
+
 func TestAccessKeyResolverInvalidResponse(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -306,6 +323,11 @@ func TestAccessKeyResolverInvalidResponse(t *testing.T) {
 	}{
 		{"租户 ID 非法", func(r *iamv1.ResolveAccessKeyResponse) { r.TenantId = "x" }},
 		{"应用 ID 非法", func(r *iamv1.ResolveAccessKeyResponse) { r.AppId = "" }},
+		{"缺少密钥引用", func(r *iamv1.ResolveAccessKeyResponse) { r.AccessKeyRef = "" }},
+		{"密钥引用非法", func(r *iamv1.ResolveAccessKeyResponse) { r.AccessKeyRef = "invalid" }},
+		{"密钥引用为零", func(r *iamv1.ResolveAccessKeyResponse) { r.AccessKeyRef = uuid.Nil.String() }},
+		{"缺少应用修订", func(r *iamv1.ResolveAccessKeyResponse) { r.AppRevision = 0 }},
+		{"应用修订为负", func(r *iamv1.ResolveAccessKeyResponse) { r.AppRevision = -1 }},
 		{"SK 为空", func(r *iamv1.ResolveAccessKeyResponse) { r.SecretAccessKey = "" }},
 		{"数据范围非法", func(r *iamv1.ResolveAccessKeyResponse) { r.DataScope = 9 }},
 		{"白名单项无法解析", func(r *iamv1.ResolveAccessKeyResponse) { r.IpAllowlist = []string{"10.0.0.0/8", "bad"} }},

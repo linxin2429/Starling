@@ -13,7 +13,7 @@ import (
 // 本文件实现访问密钥的用例（设计文档第 7.4、8.3、9.4 节，T5）。
 //
 // 读操作（GetAccessKey、ListAccessKeys）在只读快照中要求应用可见；写操作（CreateAccessKey、RotateAccessKey、
-// DeleteAccessKey）只锁应用行（每应用有效密钥上限依赖该串行），并要求应用可被调用方全量管理（签发凭据等于交出应用的
+// DeleteAccessKey）以应用行串行，吊销前先锁租户设置行（每应用有效密钥上限依赖该串行），并要求应用可被调用方全量管理（签发凭据等于交出应用的
 // 全部权限）。SK 的加密可能调用 KMS，一律在事务之外、业务判定之前完成（PG-43）；SK 明文只出现在签发响应中。
 
 // auditEntityAccessKey 是访问密钥审计的实体（subject audit.iam.access_key.<action>）。
@@ -237,11 +237,17 @@ func (uc *AppUsecase) DeleteAccessKey(ctx context.Context, appID, id uuid.UUID) 
 	}
 	tid := c.TenantID()
 	return uc.d.Tx.InTx(ctx, tid, func(ctx context.Context) error {
+		if _, err := uc.d.Versions.LockTenant(ctx, tid); err != nil {
+			return err
+		}
 		if _, err := uc.lockManagedApp(ctx, c, appID, ManageFull); err != nil {
 			return err
 		}
 		k, err := uc.d.Keys.DeleteAccessKey(ctx, tid, appID, id)
 		if err != nil {
+			return err
+		}
+		if err := uc.d.Versions.invalidate(ctx, uc.d.Auditor, tid, EpochApp, appID, "access_key_revoked"); err != nil {
 			return err
 		}
 		if err := uc.publishApp(ctx, tid, appID, AppAccessKeyDeleted, []string{k.AccessKeyID}); err != nil {

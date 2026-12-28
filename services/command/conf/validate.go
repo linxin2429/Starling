@@ -27,7 +27,8 @@ func (c Config) Validate() error {
 	return errors.Join(
 		c.Migration().Validate(), c.DB.Validate(), c.DBPlatform.Validate(), c.QueryPoolConfig().Validate(),
 		c.NATS.Validate(), c.Outbox.Validate(), c.Leader.Validate(), c.Cache.Validate(), c.Script.Validate(),
-		c.validateAccess(), c.validateTokens(), c.validateLimits(), c.validateWorkers(),
+		c.Rollout.Validate(c.App.Env),
+		c.validateRule(), c.validateAccess(), c.validateTokens(), c.validateLimits(), c.validateWorkers(),
 	)
 }
 
@@ -64,9 +65,16 @@ func (c Config) validateTokens() error {
 	if _, _, err := authn.NewVerifierKeys(pt.Keys); err != nil {
 		return fmt.Errorf("principal_token.keys: %w", err)
 	}
-	for _, key := range pt.Keys {
+	return errors.Join(validateVerifiers(pt.Keys), c.validateSigner())
+}
+
+func validateVerifiers(keys map[string]authn.VerifierKeyConfig) error {
+	for _, key := range keys {
+		if key.Service == "rule" && len(key.PrincipalTypes) == 1 && key.PrincipalTypes[0] == "service" {
+			continue
+		}
 		if key.Service != "apigw" {
-			return errors.New("principal_token.keys 只允许 apigw")
+			return errors.New("principal_token.keys 只允许 apigw 和签发服务主体的 rule")
 		}
 		for _, typ := range key.PrincipalTypes {
 			if typ != "user" && typ != "app" && typ != "service" {
@@ -74,7 +82,7 @@ func (c Config) validateTokens() error {
 			}
 		}
 	}
-	return c.validateSigner()
+	return nil
 }
 
 func (c Config) validateSigner() error {
@@ -150,4 +158,35 @@ func (c Config) validateRebuild() error {
 	default:
 		return nil
 	}
+}
+
+func (c Config) validateRule() error {
+	if err := c.Grant.validate(); err != nil {
+		return err
+	}
+	if c.Rule.Target == "" || c.Rule.Timeout <= 0 || c.Rule.Timeout > time.Second || c.Rule.MaxAttempts != 1 {
+		return errors.New("rule 须配置目标、至多一秒的正超时及单次尝试")
+	}
+	if c.RuleAction.Retention < 30*24*time.Hour || c.RuleAction.Retention > c.Retention {
+		return errors.New("rule_action.retention 不得短于 30 天或长于指令保留期")
+	}
+	for caller, perms := range c.Internal.Callers {
+		if caller != "rule" {
+			return errors.New("internal.callers 只允许 rule")
+		}
+		for _, perm := range perms {
+			if perm != "command:ruleCommand:issue" && perm != "command:ruleCommand:read" {
+				return errors.New("internal.callers 只能授予规则指令下发和核实权限")
+			}
+		}
+	}
+	return c.RuleCommandTargets.Validate()
+}
+
+func (g GrantConfig) validate() error {
+	if g.RenewInterval <= 0 || g.RenewInterval >= g.MaxAge || g.MaxAge > 5*time.Second ||
+		g.DispatchTTL <= 0 || g.DispatchTTL > time.Second || g.DispatchTTL > g.MaxAge {
+		return errors.New("grant 须按最长期限复核，派发许可最长一秒")
+	}
+	return nil
 }

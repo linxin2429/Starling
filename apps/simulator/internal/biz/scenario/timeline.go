@@ -102,10 +102,7 @@ func (s *Scenario) segments() iter.Seq2[int, Demand] {
 				tenants = []string{g.Tenant}
 			}
 			for j, t := range tenants {
-				n := g.Count / len(tenants)
-				if j < g.Count%len(tenants) {
-					n++
-				}
+				n := g.tenantCount(t, j, len(tenants))
 				if n > 0 && !yield(i, Demand{Key{t, g.Product, g.Auth}, g.Profile, n}) {
 					return
 				}
@@ -149,4 +146,15 @@ func (s *Scenario) Demands() []Demand {
 		out = append(out, d)
 	}
 	return out
+}
+
+func (g *Group) tenantCount(alias string, index, count int) int {
+	if g.TenantCounts != nil {
+		return g.TenantCounts[alias]
+	}
+	n := g.Count / count
+	if index < g.Count%count {
+		n++
+	}
+	return n
 }

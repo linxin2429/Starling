@@ -1,0 +1,9 @@
+{
+  "alarm": {
+    "alarm": "alarms/019f0000-0000-7000-8000-00000000000c",
+    "revision": "4",
+    "device": "devices/019f0000-0000-7000-8000-000000000001",
+    "change": "CHANGE_COUNT",
+    "updateTime": "2026-11-09T08:00:00Z"
+  }
+}

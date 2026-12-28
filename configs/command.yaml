@@ -45,6 +45,9 @@ cache:
 
 principal_token:
   keys:
+    ruledev1:
+      service: rule
+      principal_types: [service]
     apigwdev1:
       service: apigw
       principal_types: [user, app, service]
@@ -98,3 +101,14 @@ stats:
   interval: 1m
 broadcast:
   rate: 1
+
+rule:
+  target: dns:///rule-eval:9000
+  timeout: 1s
+internal:
+  callers:
+    rule: ["command:ruleCommand:issue", "command:ruleCommand:read"]
+rule_action:
+  retention: 720h
+# 和 rule 使用同一份经过审批的设备去重证据。开发环境不授权实际控制目标。
+rule_command_targets: {revision: 0, entries: []}

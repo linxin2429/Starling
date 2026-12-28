@@ -12,6 +12,8 @@ import (
 
 // Event 是一条待发布的领域事件。
 type Event struct {
+	// ID 由须关联持久化证据的生产者预留，零值由发布器分配。
+	ID uuid.UUID
 	// TenantID 为受影响的租户（ce-tenant）。
 	TenantID uuid.UUID
 	// AggregateID 为聚合 ID（租户 ID、用户 ID、部门 ID、应用 ID）。
@@ -63,8 +65,9 @@ func (TenantUpdated) AggregateType() string { return "tenant" }
 
 // TenantStateChanged 对应 dom.iam.tenant.disabled / dom.iam.tenant.enabled。
 type TenantStateChanged struct {
-	Disabled   bool
-	ChangeTime time.Time
+	TenantEpoch int64
+	Disabled    bool
+	ChangeTime  time.Time
 }
 
 // EventName 实现 EventPayload。
@@ -88,6 +91,7 @@ const (
 	PermReasonRoleDeleted
 	PermReasonDepartmentTreeChanged
 	PermReasonRoleTemplateChanged
+	PermReasonGrantEpochChanged
 )
 
 // String 返回指标标签值。
@@ -103,6 +107,8 @@ func (r PermissionChangeReason) String() string {
 		return "department_tree_changed"
 	case PermReasonRoleTemplateChanged:
 		return "role_template_changed"
+	case PermReasonGrantEpochChanged:
+		return "grant_epoch_changed"
 	default:
 		return "unspecified"
 	}

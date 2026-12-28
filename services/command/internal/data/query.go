@@ -45,7 +45,7 @@ func (r *Repository) Queued(ctx context.Context, k biz.Key, start uuid.UUID, lim
 	var rows []biz.Command
 	err := r.tenant(ctx, k.TenantID, func(_ context.Context, tx *gorm.DB) error {
 		query := tx.Raw(commandSelect+`WHERE tenant_id=? AND device_id=? AND state='queued'
-            AND id>=? ORDER BY id LIMIT ?`, k.TenantID, k.ID, start, limit)
+            AND id>=? `+readyForQueue+` ORDER BY id LIMIT ?`, k.TenantID, k.ID, start, limit)
 		var err error
 		rows, err = collect(query, scanCommand)
 		return err
@@ -58,7 +58,8 @@ func (r *Repository) StaleMembers(ctx context.Context, k biz.Key, ids []uuid.UUI
 	var active []uuid.UUID
 	err := r.tenant(ctx, k.TenantID, func(_ context.Context, tx *gorm.DB) error {
 		return tx.Raw(`SELECT id FROM command WHERE tenant_id=? AND device_id=? AND id IN ?
-            AND state IN ('created','queued') LIMIT ?`, k.TenantID, k.ID, ids, len(ids)).Scan(&active).Error
+            AND state IN ('created','queued') `+readyForQueue+` LIMIT ?`,
+			k.TenantID, k.ID, ids, len(ids)).Scan(&active).Error
 	}, db.ReadOnly())
 	if err != nil {
 		return nil, err

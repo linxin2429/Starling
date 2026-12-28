@@ -10,8 +10,10 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	schedulerv1 "github.com/linxin2429/Starling/api/gen/go/iot/scheduler/v1"
+	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/ratelimit"
 	"github.com/linxin2429/Starling/services/scheduler/internal/biz"
 )
 
@@ -25,10 +27,19 @@ type Registrar interface {
 type InternalService struct {
 	schedulerv1.UnimplementedInternalServiceServer
 	registrar Registrar
+	calendar  Calendar
+	budget    *ratelimit.Local
+	queries   chan struct{}
+	observer  Observer
 }
 
 // NewInternalService 创建内部接口实现。
-func NewInternalService(r Registrar) *InternalService { return &InternalService{registrar: r} }
+func NewInternalService(r Registrar, c Calendar, clk clock.Clock, o Observer) *InternalService {
+	return &InternalService{
+		registrar: r, calendar: c, observer: o, queries: make(chan struct{}, 4),
+		budget: ratelimit.NewLocal(0, ratelimit.WithClock(clk)),
+	}
+}
 
 func owner(ctx context.Context) (string, error) {
 	p, ok := principal.From(ctx)
@@ -80,6 +91,7 @@ func (s *InternalService) ScheduleTimers(ctx context.Context, req *schedulerv1.S
 	}
 	results, err := s.registrar.Schedule(ctx, caller, specs)
 	if err != nil {
+		s.denied(caller, schedulerv1.InternalService_ScheduleTimers_FullMethodName, err)
 		return nil, err
 	}
 	out := &schedulerv1.ScheduleTimersResponse{Results: make([]*schedulerv1.ScheduleResult, len(results))}
@@ -128,6 +140,7 @@ func (s *InternalService) CancelTimers(ctx context.Context, req *schedulerv1.Can
 	}
 	results, err := s.registrar.Cancel(ctx, caller, refs)
 	if err != nil {
+		s.denied(caller, schedulerv1.InternalService_CancelTimers_FullMethodName, err)
 		return nil, err
 	}
 	out := &schedulerv1.CancelTimersResponse{Results: make([]*schedulerv1.CancelResult, len(results))}

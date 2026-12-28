@@ -41,14 +41,14 @@ func (p *Policy) CheckURL(u *url.URL) error {
 	if u.Opaque != "" || u.Host == "" {
 		return fmt.Errorf("%w: 缺少主机", ErrInvalidURL)
 	}
-	if err := p.CheckHost(u.Hostname()); err != nil {
-		return err
+	if p.strict() && u.Scheme != "https" {
+		return blocked(ReasonScheme, u.Scheme)
 	}
 	port, err := urlPort(u)
 	if err != nil {
 		return err
 	}
-	return p.CheckPort(port)
+	return p.CheckTarget(u.Hostname(), port)
 }
 
 // urlPort 返回 URL 的端口，缺省时按协议取 80 / 443。
@@ -105,15 +105,19 @@ func (p *Policy) validateURL(ctx context.Context, raw string, resolver Resolver)
 	if resolver == nil {
 		resolver = net.DefaultResolver
 	}
-	if err := p.checkResolved(ctx, resolver, "ip", host); err != nil {
+	port, err := urlPort(u)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.checkResolved(ctx, resolver, host, port); err != nil {
 		return nil, err
 	}
 	return u, nil
 }
 
 // checkResolved 解析主机名并要求全部结果都被允许（用于无法在拨号时校验的场景：配置期、经代理访问）。
-func (p *Policy) checkResolved(ctx context.Context, resolver Resolver, network, host string) error {
-	addrs, err := resolver.LookupNetIP(ctx, network, host)
+func (p *Policy) checkResolved(ctx context.Context, resolver Resolver, host string, port int) error {
+	addrs, err := resolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
 		return fmt.Errorf("egress: 解析 %s: %w", host, err)
 	}
@@ -121,7 +125,7 @@ func (p *Policy) checkResolved(ctx context.Context, resolver Resolver, network, 
 		return fmt.Errorf("egress: 解析 %s: 没有可用地址", host)
 	}
 	for _, a := range addrs {
-		if err := p.CheckAddr(a); err != nil {
+		if err := p.checkCandidate(host, port, a); err != nil {
 			return err
 		}
 	}

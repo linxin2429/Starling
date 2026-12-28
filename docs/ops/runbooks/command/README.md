@@ -60,3 +60,11 @@ curl --fail --silent --show-error http://127.0.0.1:19113/readyz
 | [`IotScriptCircuitOpen`](iot-script-circuit-open.md) | warning | command 对脚本版本打开熔断或多次标记疑似 |
 
 [服务设计](../../../design/command.md) · [SLO](../../../../deploy/observability/slo/command.yaml) · [规则](../../../../deploy/observability/prometheus/rules/command.rules.yaml)
+
+## P3 交接与告警
+
+发布、隔离、审批和恢复顺序见 [P3 升级与恢复](../../p3-upgrade.md)。规则源文件见 [command.rules.yaml](../../../../deploy/observability/prometheus/rules/command.rules.yaml)。
+
+| 告警 | 级别 | 路由 | 现象 |
+|---|---|---|---|
+| [IotCommandRuleDispatchConflict](iot-command-rule-dispatch-conflict.md) | critical | 安全值班 | 规则命令的意图摘要或代次不一致 |

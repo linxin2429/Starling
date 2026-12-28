@@ -74,6 +74,9 @@ func grantOf(accessKey string, resp *iamv1.ResolveAccessKeyResponse) (biz.Access
 	if _, err := uuid.Parse(resp.GetAppId()); err != nil {
 		return biz.AccessKeyGrant{}, fmt.Errorf("应用 ID 非法: %w", err)
 	}
+	if !validAppIdentity(resp.GetAccessKeyRef(), resp.GetAppRevision()) {
+		return biz.AccessKeyGrant{}, errors.New("密钥引用或应用修订非法")
+	}
 	if resp.GetSecretAccessKey() == "" {
 		return biz.AccessKeyGrant{}, errors.New("SK 为空")
 	}
@@ -87,6 +90,7 @@ func grantOf(accessKey string, resp *iamv1.ResolveAccessKeyResponse) (biz.Access
 	}
 	g := biz.AccessKeyGrant{
 		AccessKey: accessKey, TenantID: tenant, AppID: resp.GetAppId(), AppName: resp.GetAppDisplayName(),
+		AccessKeyRef: resp.GetAccessKeyRef(), AppRevision: resp.GetAppRevision(),
 		Secret: biz.SecretKey(resp.GetSecretAccessKey()), Roles: resp.GetRoleCodes(), Scopes: resp.GetScopes(),
 		DataScope: ds, OrgIDs: resp.GetDepartmentIds(), IPAllowlist: allow,
 	}
@@ -101,6 +105,15 @@ func grantOf(accessKey string, resp *iamv1.ResolveAccessKeyResponse) (biz.Access
 		g.ExpireTime = resp.GetExpireTime().AsTime()
 	}
 	return g, nil
+}
+
+func validAppIdentity(ref string, revision int64) bool {
+	// 滚动升级期间旧 iam 可能完全不带这两项，此类解析结果只在旧接口上可用。
+	if ref == "" && revision == 0 {
+		return true
+	}
+	key, err := uuid.Parse(ref)
+	return err == nil && key != uuid.Nil && key.String() == ref && revision > 0
 }
 
 // parseAllowlist 解析 CIDR（或单个 IP，取 /32、/128）并清零主机位；IPv4 映射地址先 Unmap。

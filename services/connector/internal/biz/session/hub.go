@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"golang.org/x/time/rate"
 
 	"github.com/linxin2429/Starling/pkg/clock"
@@ -38,6 +39,11 @@ type Options struct {
 
 // Dependencies 集中列出设备接入侧依赖，各自的生命周期由装配层控制。
 type Dependencies struct {
+	// Security 的实现只写有界内存，不阻塞连接登记和下线。
+	Security interface {
+		Open(tenant uuid.UUID, at time.Time)
+		Close(tenant uuid.UUID, start, end time.Time, reason biz.Reason)
+	}
 	Registry              Registry
 	Auth                  *auth.Service
 	Gate                  *admission.Gate

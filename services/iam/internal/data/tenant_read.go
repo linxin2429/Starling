@@ -69,7 +69,8 @@ func tenantFromRow(row *tenantModel) (*biz.Tenant, error) {
 	return &biz.Tenant{
 		ID: row.ID, Code: row.Code, DisplayName: row.DisplayName, State: biz.TenantState(row.State),
 		PlanCode: row.PlanCode, StorageTier: tier, FeatureOverrides: overrides, IsPlatform: row.IsPlatform,
-		DisabledAt: row.DisabledAt, SessionsNotBefore: row.SessionsNotBefore, Revision: row.Revision,
+		DisabledAt: row.DisabledAt, SessionsNotBefore: row.SessionsNotBefore,
+		Revision: row.Revision, TenantEpoch: row.TenantEpoch,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}, nil
 }

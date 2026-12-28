@@ -159,6 +159,7 @@ type TaskLimits struct {
 
 // TaskDeps 是任务用例的依赖（全部绑定业务池；导出的读取使用 device-task-export 的连接预算，第 6.9 节）。
 type TaskDeps struct {
+	Journal       ScopeJournal
 	Tx            Transactor
 	Tasks         TaskStore
 	Usage         TaskUsageRepo

@@ -14,10 +14,51 @@ import (
 	reflect "reflect"
 
 	uuid "github.com/google/uuid"
+	gomock "go.uber.org/mock/gomock"
+
 	authz "github.com/linxin2429/Starling/pkg/authz"
 	biz "github.com/linxin2429/Starling/services/device/internal/biz"
-	gomock "go.uber.org/mock/gomock"
 )
+
+// MockCurrentDepartments is a mock of CurrentDepartments interface.
+type MockCurrentDepartments struct {
+	ctrl     *gomock.Controller
+	recorder *MockCurrentDepartmentsMockRecorder
+	isgomock struct{}
+}
+
+// MockCurrentDepartmentsMockRecorder is the mock recorder for MockCurrentDepartments.
+type MockCurrentDepartmentsMockRecorder struct {
+	mock *MockCurrentDepartments
+}
+
+// NewMockCurrentDepartments creates a new mock instance.
+func NewMockCurrentDepartments(ctrl *gomock.Controller) *MockCurrentDepartments {
+	mock := &MockCurrentDepartments{ctrl: ctrl}
+	mock.recorder = &MockCurrentDepartmentsMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockCurrentDepartments) EXPECT() *MockCurrentDepartmentsMockRecorder {
+	return m.recorder
+}
+
+// ExpandDepartments mocks base method.
+func (m *MockCurrentDepartments) ExpandDepartments(ctx context.Context, tenantID string, departmentIDs []string) ([]string, int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ExpandDepartments", ctx, tenantID, departmentIDs)
+	ret0, _ := ret[0].([]string)
+	ret1, _ := ret[1].(int64)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// ExpandDepartments indicates an expected call of ExpandDepartments.
+func (mr *MockCurrentDepartmentsMockRecorder) ExpandDepartments(ctx, tenantID, departmentIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExpandDepartments", reflect.TypeOf((*MockCurrentDepartments)(nil).ExpandDepartments), ctx, tenantID, departmentIDs)
+}
 
 // MockTargetRepo is a mock of TargetRepo interface.
 type MockTargetRepo struct {
@@ -41,6 +82,21 @@ func NewMockTargetRepo(ctrl *gomock.Controller) *MockTargetRepo {
 // EXPECT returns an object that allows the caller to indicate expected use.
 func (m *MockTargetRepo) EXPECT() *MockTargetRepoMockRecorder {
 	return m.recorder
+}
+
+// ConnectedTargets mocks base method.
+func (m *MockTargetRepo) ConnectedTargets(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID, scope authz.ScopeFilter) (map[uuid.UUID]biz.DeviceTarget, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ConnectedTargets", ctx, tenantID, ids, scope)
+	ret0, _ := ret[0].(map[uuid.UUID]biz.DeviceTarget)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ConnectedTargets indicates an expected call of ConnectedTargets.
+func (mr *MockTargetRepoMockRecorder) ConnectedTargets(ctx, tenantID, ids, scope any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ConnectedTargets", reflect.TypeOf((*MockTargetRepo)(nil).ConnectedTargets), ctx, tenantID, ids, scope)
 }
 
 // DevicesByIDs mocks base method.

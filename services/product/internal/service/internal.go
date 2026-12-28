@@ -8,6 +8,7 @@ import (
 
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 	"github.com/linxin2429/Starling/pkg/aip"
+	"github.com/linxin2429/Starling/pkg/principal"
 
 	"github.com/linxin2429/Starling/services/product/internal/biz"
 )
@@ -38,11 +39,20 @@ func productRef(ref *productv1.ProductRef) (uuid.UUID, uuid.UUID, error) {
 	return tenantID, productID, nil
 }
 
+// 规则与告警只能按已授权的租户产品读取，不接受全局设备侧标识或隐式最新模型。
+func requiresPinnedProduct(ctx context.Context) bool {
+	p, ok := principal.From(ctx)
+	return ok && p.Type == principal.TypeService && (p.ID == "rule" || p.ID == "alarm")
+}
+
 // ResolveProductConfig 实现 InternalService。
 func (s *InternalService) ResolveProductConfig(ctx context.Context, req *productv1.ResolveProductConfigRequest,
 ) (*productv1.ProductConfig, error) {
 	var in biz.ProductLookup
 	if key := req.GetProductKey(); key != "" {
+		if requiresPinnedProduct(ctx) {
+			return nil, biz.InvalidField("product", "须指定租户与产品 ID")
+		}
 		in.ProductKey = key
 	} else {
 		var err error
@@ -63,6 +73,9 @@ func (s *InternalService) ResolveThingModel(ctx context.Context, req *productv1.
 	tenantID, productID, err := productRef(req.GetProduct())
 	if err != nil {
 		return nil, err
+	}
+	if requiresPinnedProduct(ctx) && req.GetVersion() <= 0 {
+		return nil, biz.InvalidField("version", "须指定已发布物模型版本")
 	}
 	v, err := s.uc.ResolveThingModel(ctx, tenantID, productID, req.GetVersion())
 	if err != nil {

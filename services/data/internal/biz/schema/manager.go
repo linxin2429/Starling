@@ -84,8 +84,8 @@ func (p *Plan) diff(cols, tags []Column, created bool) error {
 	return nil
 }
 
-func sameTags(have []Column) bool {
-	want := Tags()
+func (t Target) sameTags(have []Column) bool {
+	want := t.Tags()
 	if len(want) != len(have) {
 		return false
 	}
@@ -166,7 +166,7 @@ func (m *Manager) acquire(ctx context.Context, t Target) (func(), error) {
 	return nil, ctx.Err()
 }
 
-// Initialize 先补齐四个设备库与追踪库的固定表。
+// Initialize 补齐各个设备库和追踪、运维与汇总库的固定表。
 func (m *Manager) Initialize(ctx context.Context) error {
 	var failures []error
 	for _, db := range m.Devices {
@@ -178,8 +178,7 @@ func (m *Manager) Initialize(ctx context.Context) error {
 			failures = append(failures, m.apply(ctx, Plan{Target: t, Trigger: Startup}, nil))
 		}
 	}
-	for _, name := range []string{Messages, Connections} {
-		t := Target{Database: TraceDatabase, Stable: name}
+	for _, t := range fixedTargets() {
 		failures = append(failures, m.apply(ctx, Plan{Target: t, Trigger: Startup}, nil))
 	}
 	return errors.Join(failures...)
@@ -199,9 +198,10 @@ func (m *Manager) Published(ctx context.Context, key Key, storage *Storage) erro
 		return fmt.Errorf("获取产品的租户档位: %w", err)
 	}
 	for _, db := range databases {
-		p := Plan{Target: ProductTable(db.Name, key), Trigger: Published, Version: version}
-		if err := m.apply(ctx, p, nil); err != nil {
-			return err
+		for _, target := range []Target{ProductTable(db.Name, key), MirrorTable(db.Name, key)} {
+			if err := m.apply(ctx, Plan{Target: target, Trigger: Published, Version: version}, nil); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -225,7 +225,16 @@ func (m *Manager) definition(ctx context.Context, p *Plan) error {
 	if err != nil {
 		return err
 	}
-	p.Version, p.Columns = s.Version, ProductColumns(s.Columns)
+	p.Version = s.Version
+	if p.IsMirror() {
+		dir, err := m.Cache.directory(ctx, p.Product, s, true)
+		if err != nil {
+			return err
+		}
+		p.Columns, err = MirrorColumns(s.Columns, dir)
+		return err
+	}
+	p.Columns = ProductColumns(s.Columns)
 	return nil
 }
 
@@ -331,7 +340,7 @@ func (m *Manager) Run(ctx context.Context, report func(error)) {
 }
 
 func (p *Plan) compatible(cols, tags []Column) bool {
-	if len(p.Columns) < 2 || len(cols) < 2 || cols[0].Name != "ts" || cols[0].Kind != "TIMESTAMP" || !sameTags(tags) {
+	if len(p.Columns) < 2 || len(cols) < 2 || cols[0].Name != "ts" || cols[0].Kind != "TIMESTAMP" || !p.sameTags(tags) {
 		return false
 	}
 	key := p.Columns[1]

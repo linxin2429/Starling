@@ -10,13 +10,16 @@ import (
 // Kind 是可组合的更新类型位图。
 type Kind uint8
 
-// 各种设备更新与任务更新。
+// 各种设备、任务、平台和本人更新。
 const (
 	Property Kind = 1 << iota
 	Status
 	Command
 	Task
-	deviceKinds = Property | Status | Command
+	Alarm
+	PlatformAlarm
+	Inbox
+	deviceKinds = Property | Status | Command | Alarm
 )
 
 // String 是消息和写出指标中的类型名。
@@ -30,6 +33,12 @@ func (k Kind) String() string {
 		return "command"
 	case Task:
 		return "task"
+	case Alarm:
+		return "alarm"
+	case PlatformAlarm:
+		return "platform_alarm"
+	case Inbox:
+		return "inbox"
 	default:
 		return "unknown"
 	}
@@ -47,6 +56,8 @@ type Update struct {
 	encodeErr error
 	Kind      Kind
 	Device    uuid.UUID
+	Recipient uuid.UUID
+	Changed   time.Time
 	TaskKind  TaskKind
 	Creator   string
 	Received  time.Time

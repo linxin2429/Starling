@@ -213,8 +213,6 @@ func TestPublishAsyncConnectionLost(t *testing.T) {
 
 func TestPublishAsyncErrorKinds(t *testing.T) {
 	t.Parallel()
-	env := newEnv(t)
-	pub := NewPublisher(env.conn, PublisherOptions{Service: "svc"})
 	for _, tt := range []struct {
 		name        string
 		maxBytes    int64
@@ -229,15 +227,18 @@ func TestPublishAsyncErrorKinds(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := t.Context()
-			if !tt.noAck {
-				cfg := TasksStream(StreamOptions{MaxBytes: tt.maxBytes})
-				cfg.MaxMsgs, cfg.MaxMsgSize = tt.maxMsgs, tt.maxSize
-				require.NoError(t, EnsureStreams(ctx, env.conn.js, cfg))
-				defer func() { require.NoError(t, env.conn.js.DeleteStream(ctx, StreamTasks)) }()
-				if tt.maxMsgs > 0 {
-					_, err := pub.PublishMsg(ctx, asyncMessage(t))
-					require.NoError(t, err)
-				}
+			// 每个场景独享流目录，避免删除后的异步清理与下一个场景同名建流相撞。
+			env := newEnv(t)
+			pub := NewPublisher(env.conn, PublisherOptions{Service: "svc"})
+			cfg := TasksStream(StreamOptions{MaxBytes: tt.maxBytes})
+			cfg.MaxMsgs, cfg.MaxMsgSize = tt.maxMsgs, tt.maxSize
+			require.NoError(t, EnsureStreams(ctx, env.conn.js, cfg))
+			if tt.noAck {
+				require.NoError(t, env.conn.js.DeleteStream(ctx, StreamTasks))
+			}
+			if tt.maxMsgs > 0 {
+				_, err := pub.PublishMsg(ctx, asyncMessage(t))
+				require.NoError(t, err)
 			}
 			_, completed := sendPending(t, pub, asyncMessage(t))
 			got := awaitCallback(t, completed)

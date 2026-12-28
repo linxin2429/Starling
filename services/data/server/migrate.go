@@ -28,7 +28,10 @@ func RunMigrate(ctx context.Context, cfg *conf.Config, args []string, out io.Wri
 }
 
 func runMigrate(ctx context.Context, cfg *conf.Migration, args []string, out io.Writer) (result error) {
-	roles := migrations.Roles{App: cfg.Migrate.AppRole, Platform: cfg.Migrate.PlatformRole}
+	roles := migrations.Roles{
+		App: cfg.Migrate.AppRole, Platform: cfg.Migrate.PlatformRole,
+		Writer: cfg.Migrate.WriterRole,
+	}
 	goMigrations, err := migrations.GoMigrations(roles)
 	if err != nil {
 		return err

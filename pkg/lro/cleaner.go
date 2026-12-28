@@ -35,6 +35,14 @@ type Elector interface {
 	FencingToken(ctx context.Context) (uint64, error)
 }
 
+// ExpiredTask 是从任务表实际删除的终态任务，不含参数、游标或业务结果。
+type ExpiredTask struct {
+	// ID 是过期任务标识。
+	ID uuid.UUID
+	// Kind 区分共享任务表的业务类型。
+	Kind string
+}
+
 // CleanerOptions 定制 Cleaner。
 type CleanerOptions struct {
 	// Retention 为终态任务的保留期（从 end_time 起算），默认 30 天。
@@ -50,6 +58,9 @@ type CleanerOptions struct {
 	Elector Elector
 	// Audit 在每次运行结束时调用一次，写平台审计（删除数、置失败数；PG-28）；必填。
 	Audit func(ctx context.Context, deleted, failed int) error
+	// OnDeleteExpired 在租户写事务中按批次同步清理任务附表。只传入 DELETE RETURNING 实际删除的记录。
+	// 失败将回滚该租户本批次的全部改动。事务可能重试，禁止在此发起外部请求。
+	OnDeleteExpired func(ctx context.Context, tx *gorm.DB, tenantID uuid.UUID, tasks []ExpiredTask) error
 	// Logger 为日志器，默认 slog.Default()。
 	Logger *slog.Logger
 }
@@ -228,11 +239,16 @@ func (c *Cleaner) cleanTenant(ctx context.Context, tenant uuid.UUID, w *tenantWo
 	err := c.tx.InTx(ctx, tenant, func(ctx context.Context, tx *gorm.DB) error {
 		deleted, ended = 0, nil // 事务重试时从头计算
 		if len(w.expired) > 0 {
-			n, err := s.repo.deleteExpired(ctx, tx, tenant, w.expired, expiredBefore)
+			tasks, err := s.repo.deleteExpired(ctx, tx, tenant, w.expired, expiredBefore)
 			if err != nil {
 				return err
 			}
-			deleted = n
+			deleted = int64(len(tasks))
+			if deleted != 0 && c.opts.OnDeleteExpired != nil {
+				if err := c.opts.OnDeleteExpired(ctx, tx, tenant, tasks); err != nil {
+					return fmt.Errorf("lro: 清理过期任务的关联数据: %w", err)
+				}
+			}
 		}
 		var err error
 		ended, err = c.failStuck(ctx, tx, tenant, w.stuck, stuckBefore)

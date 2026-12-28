@@ -229,7 +229,7 @@ func prodPasswordGuard(policy pkgconf.SecretPolicy) func(string) error {
 }
 
 func seedCommand(load configLoader) *cobra.Command {
-	var passwordFile string
+	var passwordFile, tenantCode, tenantID string
 	demo := &cobra.Command{
 		Use:   "demo",
 		Short: "创建演示租户 demo 与用户 admin、viewer（已存在时不修改任何数据；生产环境拒绝）",
@@ -255,21 +255,36 @@ func seedCommand(load configLoader) *cobra.Command {
 				}
 			}
 			return runTool(cmd, cfg, func(ctx context.Context, e *toolEnv) error {
-				res, err := newTenantUsecase(e.w).SeedDemo(ctx, pw)
-				if err != nil {
-					return err
-				}
-				if !res.Created {
-					_, err = fmt.Fprintf(e.out, "演示租户 %s 已存在（%s），未做任何修改。\n", biz.DemoTenantCode, res.TenantID)
-					return err
-				}
-				_, err = fmt.Fprintf(e.out, "已创建演示租户 %s（%s）与用户 admin、viewer。\n", biz.DemoTenantCode, res.TenantID)
-				return err
+				return runSeedDemo(ctx, e, pw, tenantCode, tenantID)
 			})
 		},
 	}
+	demo.Flags().StringVar(&tenantCode, "tenant-code", "", "隔离测试租户编码（与 tenant-id 同时指定，不能为 demo 或平台编码）")
+	demo.Flags().StringVar(&tenantID, "tenant-id", "", "隔离测试租户 UUIDv7")
+	demo.MarkFlagsRequiredTogether("tenant-code", "tenant-id")
 	demo.Flags().StringVar(&passwordFile, "password-file", "", "演示用户共用口令的 secret 文件（必填）")
 	return parentCommand("seed", "写入本地 / e2e 演示数据（生产拒绝执行）", demo)
+}
+
+func runSeedDemo(ctx context.Context, e *toolEnv, pw, code, tenantID string) error {
+	uc := newTenantUsecase(e.w)
+	var res *biz.SeedResult
+	var err error
+	if code == "" && tenantID == "" {
+		code = biz.DemoTenantCode
+		res, err = uc.SeedDemo(ctx, pw)
+	} else {
+		res, err = uc.SeedDemoAt(ctx, pw, code, tenantID)
+	}
+	if err != nil {
+		return err
+	}
+	if !res.Created {
+		_, err = fmt.Fprintf(e.out, "演示租户 %s 已存在（%s），未做任何修改。\n", code, res.TenantID)
+		return err
+	}
+	_, err = fmt.Fprintf(e.out, "已创建演示租户 %s（%s）与用户 admin、viewer。\n", code, res.TenantID)
+	return err
 }
 
 func userCommand(load configLoader) *cobra.Command {

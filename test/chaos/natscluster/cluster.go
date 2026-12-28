@@ -4,12 +4,14 @@
 package natscluster
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -17,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/moby/moby/client"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -25,16 +28,19 @@ import (
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
 
+	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/testutil"
 )
 
 // Cluster 持有同一私有网络的三个节点。Conn 和 JS 使用集群的临时 iotctl 身份，业务客户另按服务身份连接。
 type Cluster struct {
-	Conn    *nats.Conn
-	JS      jetstream.JetStream
-	nodes   map[string]testcontainers.Container
-	secrets map[string]string
-	urls    []string
+	Conn *nats.Conn
+	JS   jetstream.JetStream
+	// SourceEpoch 与 DeliveryTenant 是本次隔离集群 ACL 中唯一登记的来源代及投递租户。
+	SourceEpoch, DeliveryTenant uuid.UUID
+	nodes                       map[string]testcontainers.Container
+	secrets                     map[string]string
+	urls                        []string
 }
 
 // URLs 返回宿主机可访问的三个地址。节点只向私有网络公布容器地址，外部连接要忽略发现的地址。
@@ -51,8 +57,18 @@ func Start(tb testing.TB) *Cluster {
 	require.NoError(tb, err)
 	tb.Cleanup(func() { require.NoError(tb, net.Remove(context.WithoutCancel(ctx))) })
 	base := configDir(tb)
-	creds, secrets := credentials(tb, base)
-	c := &Cluster{nodes: make(map[string]testcontainers.Container), secrets: secrets}
+	c := &Cluster{
+		nodes:       make(map[string]testcontainers.Container),
+		SourceEpoch: idgen.New(), DeliveryTenant: idgen.New(),
+	}
+	// 和实际部署共用渲染器。副本仅能向各自的验证槽发布消息。
+	render := exec.CommandContext(ctx, "bash", "./render-p3.sh", //nolint:gosec // G204，固定仓库脚本，参数仅含本进程生成且脚本复核的 UUIDv7。
+		c.SourceEpoch.String(), c.DeliveryTenant.String(), "dual")
+	render.Dir = base
+	server, err := render.Output()
+	require.NoError(tb, err)
+	creds, secrets := credentials(tb, server)
+	c.secrets = secrets
 	names := []string{"nats", "nats-2", "nats-3"}
 	token := rand.Text()
 	creds["IOT_NATS_CLUSTER_PASSWORD"] = token
@@ -66,7 +82,9 @@ func Start(tb testing.TB) *Cluster {
 			network.WithNetwork([]string{name}, net),
 			testcontainers.WithEnv(env),
 			testcontainers.WithExposedPorts("4222/tcp"),
-			testcontainers.WithFiles(configFile(base, "nats-server.conf"), configFile(base, "nats-cluster.conf")),
+			testcontainers.WithFiles(testcontainers.ContainerFile{
+				Reader: bytes.NewReader(server), ContainerFilePath: "/etc/nats/nats-server.conf", FileMode: 0o644,
+			}, configFile(base, "nats-cluster.conf")),
 			testcontainers.WithCmd("nats-server", "--config", "/etc/nats/nats-cluster.conf"),
 			testcontainers.WithWaitStrategy(wait.ForListeningPort("4222/tcp").WithStartupTimeout(30*time.Second)))
 		testcontainers.CleanupContainer(tb, ctr)
@@ -106,13 +124,8 @@ func configFile(base, name string) testcontainers.ContainerFile {
 	}
 }
 
-func credentials(tb testing.TB, base string) (map[string]string, map[string]string) {
+func credentials(tb testing.TB, conf []byte) (map[string]string, map[string]string) {
 	tb.Helper()
-	root, err := os.OpenRoot(base)
-	require.NoError(tb, err)
-	conf, err := root.ReadFile("nats-server.conf")
-	require.NoError(tb, root.Close())
-	require.NoError(tb, err)
 	creds := map[string]string{}
 	secrets := map[string]string{}
 	pattern := regexp.MustCompile(`user:\s*([a-z0-9_-]+),\s*password:\s*\$(IOT_NATS_[A-Z0-9_]+_PASSWORD)`)

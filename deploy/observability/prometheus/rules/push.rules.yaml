@@ -234,3 +234,27 @@ groups:
           summary: "push 可能漏掉吊销或租户停用"
           description: "{{ $labels.instance }} 近 5 分钟发生 {{ $value | humanize }} 次相关广播重置或提前淘汰。两者同时发生时优先报告重置次数。"
           runbook_url: "docs/ops/runbooks/push/iot-push-revocation-missed.md"
+  - name: iot-push-p3
+    interval: 15s
+    rules:
+      - alert: IotPushUpdateDelayed
+        expr: |
+          histogram_quantile(0.99, sum by (kind,le) (rate(iot_push_p3_update_age_seconds_bucket[5m]))) > 5
+        labels:
+          severity: warning
+          service: push
+        annotations:
+          summary: "业务实时提示写出延迟偏高"
+          description: "{{ $labels.kind }} 从提示到写出的 5 分钟 P99 为 {{ $value | humanizeDuration }}，超过 5 秒。"
+          runbook_url: "docs/ops/runbooks/push/iot-push-update-delayed.md"
+
+      - alert: IotPushUpdateDropped
+        expr: |
+          sum by (kind,reason) (increase(iot_push_p3_dropped_total[5m])) > 0
+        labels:
+          severity: warning
+          service: push
+        annotations:
+          summary: "实时业务提示被丢弃"
+          description: "{{ $labels.kind }} 过去 5 分钟因 {{ $labels.reason }} 丢弃 {{ $value | humanize }} 次。"
+          runbook_url: "docs/ops/runbooks/push/iot-push-update-dropped.md"

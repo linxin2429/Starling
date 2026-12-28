@@ -207,6 +207,8 @@ func (t *tenant) adoptLocked(s *Session, id Identity, g grants, requestID string
 	if !renew && !t.downSince.IsZero() {
 		return ErrUnavailable
 	}
+	// 同一 sid 的授权可能只提升用户版本。广播延迟时也不能再接受已采用版本之前的令牌。
+	s.minimumUV = max(s.minimumUV, id.UserVersion)
 	if !renew {
 		s.initialize(id, g)
 	} else {
@@ -236,6 +238,9 @@ func (s *Session) initialize(id Identity, g grants) {
 func (t *tenant) renewLocked(s *Session, id Identity, g grants, retry bool) {
 	scope := id.scope()
 	changed := scope != s.scope
+	if changed || s.idn.UserVersion != id.UserVersion || s.idn.Principal.PermVersion != id.Principal.PermVersion {
+		s.invalidateHintsLocked()
+	}
 	s.idn, s.scope = id, scope
 	s.tokenPending = false
 	s.hub.notices[tokenNotice].remove(s)
@@ -254,6 +259,9 @@ func (t *tenant) renewLocked(s *Session, id Identity, g grants, retry bool) {
 }
 
 func (s *Session) setGrantsLocked(g grants) {
+	if s.access != g {
+		s.invalidateHintsLocked()
+	}
 	diff := s.access.types ^ g.types
 	if diff != 0 {
 		for key, sub := range s.subs {

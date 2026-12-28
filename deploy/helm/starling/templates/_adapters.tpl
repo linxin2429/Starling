@@ -25,7 +25,7 @@ spec:
               kubernetes.io/metadata.name: {{ $namespace | quote }}
           podSelector:
             matchLabels:
-              {{- include "starling.selector" $ctx | nindent 14 }}
+              {{- include "starling.podSelector" $ctx | nindent 14 }}
         {{- if and $writer $v.writerJobName }}
         - namespaceSelector:
             matchLabels:

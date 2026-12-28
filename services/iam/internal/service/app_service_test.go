@@ -74,6 +74,8 @@ func newAppSvcEnv(t *testing.T) *appSvcEnv {
 		Type: principal.TypeUser, ID: uuid.NewString(), TenantID: userTestTenant.String(), PlatformAdmin: true,
 		HomeTenantID: biz.PlatformTenantID.String(), DataScope: principal.ScopeAll,
 	})
+	e.vrepo.EXPECT().AdvanceEpochs(gomock.Any(), gomock.Any(), biz.EpochApp, gomock.Any()).
+		DoAndReturn(epochAdvanced).AnyTimes()
 	return e
 }
 
@@ -234,6 +236,7 @@ func TestAppServiceStateAndDelete(t *testing.T) {
 
 	// 已禁用的应用：禁用幂等返回当前值。
 	e.expectLoad(appSvcView().App, biz.LockUpdate)
+	e.vrepo.EXPECT().LockTenantSetting(gomock.Any(), userTestTenant).Return(&biz.TenantSetting{}, nil)
 	got, err := e.svc.DisableApp(e.ctx, &iamv1.DisableAppRequest{Name: name, Etag: `"5"`})
 	require.NoError(t, err)
 	assert.Equal(t, iamv1.App_STATE_DISABLED, got.GetState())
@@ -249,11 +252,13 @@ func TestAppServiceStateAndDelete(t *testing.T) {
 	e.keys.EXPECT().DeleteAppAccessKeys(gomock.Any(), userTestTenant, appSvcID).Return(nil, nil)
 	e.roles.EXPECT().DeleteSubjectBindings(gomock.Any(), userTestTenant, biz.SubjectApp, appSvcID).Return(nil, nil)
 	e.apps.EXPECT().DeleteApp(gomock.Any(), userTestTenant, appSvcID).Return(nil)
+	e.vrepo.EXPECT().LockTenantSetting(gomock.Any(), userTestTenant).Return(&biz.TenantSetting{}, nil)
 	_, err = e.svc.DeleteApp(e.ctx, &iamv1.DeleteAppRequest{Name: name, Force: true})
 	require.NoError(t, err)
 
 	e.expectLoad(appSvcView().App, biz.LockUpdate)
 	e.keys.EXPECT().CountValidAccessKeys(gomock.Any(), userTestTenant, appSvcID, appSvcNow).Return(1, nil)
+	e.vrepo.EXPECT().LockTenantSetting(gomock.Any(), userTestTenant).Return(&biz.TenantSetting{}, nil)
 	_, err = e.svc.DeleteApp(e.ctx, &iamv1.DeleteAppRequest{Name: name})
 	assert.Equal(t, "1", errorx.From(err).Metadata()["access_keys"])
 }
@@ -375,10 +380,12 @@ func TestAppServiceDeleteAndRotateAccessKey(t *testing.T) {
 	require.ErrorIs(t, err, biz.ErrAccessKeyNotFound)
 	e.expectLoad(appSvcView().App, biz.LockUpdate)
 	e.keys.EXPECT().DeleteAccessKey(gomock.Any(), userTestTenant, appSvcID, appSvcKey).Return(appSvcKeyOf(nil), nil)
+	e.vrepo.EXPECT().LockTenantSetting(gomock.Any(), userTestTenant).Return(&biz.TenantSetting{}, nil)
 	_, err = e.svc.DeleteAccessKey(e.ctx, &iamv1.DeleteAccessKeyRequest{Name: keyName})
 	require.NoError(t, err)
 	e.expectLoad(appSvcView().App, biz.LockUpdate)
 	e.keys.EXPECT().DeleteAccessKey(gomock.Any(), userTestTenant, appSvcID, appSvcKey).Return(nil, biz.ErrAccessKeyNotFound)
+	e.vrepo.EXPECT().LockTenantSetting(gomock.Any(), userTestTenant).Return(&biz.TenantSetting{}, nil)
 	_, err = e.svc.DeleteAccessKey(e.ctx, &iamv1.DeleteAccessKeyRequest{Name: keyName})
 	require.ErrorIs(t, err, biz.ErrAccessKeyNotFound)
 

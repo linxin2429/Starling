@@ -4,9 +4,9 @@
 |---|---|
 | 服务与阶段 | `services/scheduler`，P3 增量，沿用单个部署单元 |
 | 负责人及评审 | 调度与数据面维护团队，待架构组与 rule、alarm、data 维护者评审 |
-| 日期与状态 | 2026-12-27，待评审。下文给出实现约束及验收目标，尚未做 P3 实测 |
+| 日期与状态 | 2026-12-27，待评审。调度器已实现并完成模块级功能验证，尚未开展压测 |
 | 设计依据 | [总体设计](../architecture/platform-design.md) §5、§6、§10，[P2 共享契约](data-plane.md) §8.2，[scheduler](scheduler.md) §5.6、附录 A，[P3 总览](p3.md) |
-| 决策与记录 | [ADR-0040](../adr/0040-scheduler-timers-grpc-and-timers-stream.md)、[ADR-0044](../adr/0044-scheduler-timer-quota-approximation.md)、[ADR-0051 提议](../adr/0051-p3-scheduling-and-analytics.md)、[0239](../0239-p3-detailed-design.md) |
+| 决策与记录 | [ADR-0040](../adr/0040-scheduler-timers-grpc-and-timers-stream.md)、[ADR-0044](../adr/0044-scheduler-timer-quota-approximation.md)、[ADR-0051 提议](../adr/0051-p3-scheduling-and-analytics.md)、[0239](../0239-p3-detailed-design.md)、[0244](../0244-p3-contracts.md)、[0246](../0246-p3-scheduler.md) |
 
 ## 1. 背景与交付边界
 
@@ -23,10 +23,10 @@ P3 不提供北向调度 API、跨租户任务列表、任意脚本或 SQL 调�
 
 ### 1.1 核对过的基线
 
-- 主线 `58fc39f` 已有 [内部定时器协议](../../api/proto/iot/scheduler/v1/internal_service.proto) 和 [TimerFired](../../api/proto/iot/event/v1/timer.proto)，与 `feat/p2@72160c3` 的这两份协议一致。主线尚无 scheduler 服务实现。以下服务内路径均以该 P2 提交的 `services/scheduler/` 为基线，实施先合入或移植其依赖和测试。
+- 主线 `58fc39f` 已有 [内部定时器协议](../../api/proto/iot/scheduler/v1/internal_service.proto) 和 [TimerFired](../../api/proto/iot/event/v1/timer.proto)，与 `feat/p2@72160c3` 的这两份协议一致。P3 实施基线为已合入 P2 的 `4f507cd`，保留 `services/scheduler/` 的旧迁移、服务入口与一次性定时器回归。
 - P2 的 `internal/biz/{timer,decide,register,quota}.go` 保留每键最高版本，`internal/data/due.go` 以平台连接池按 `(shard,fire_at,id)` 扫描，按行 ID 与 `fire_id` 标记。投递与补投递共用 `internal/data/timer_event.go`。已有 `timer` 迁移与应用、平台角色分权。保留到期扫描的索引计划回归，避免积压时每页重扫全部未结束行。
 - `20261224161001_create_timer.sql` 的 `timer.payload` 为非空 `bytea`。正常到期时 `due.go` 的 `markSQL` 只更新状态、结束时间和审计列，原载荷仍可读。但 P2 的 `DecideCancel` 允许对已结束行抬高版本，`Registrar.apply` 此时清空载荷、沿用旧 ID，且仅对待发状态改为已取消。已发 7 后取消至 8 可能留下版本 8、状态 `fired` 与第 7 代的 ID。第 3.3、6.3 节约束新调用方的写入及读取，避免把这类行当作第 8 代已发布的证据。
-- `conf/conf.go`、`server/register_api.go` 只接受登记与取消两种权限，方法及拒绝计数显式列举。仅修改 YAML 无法开通新调用。P2 运行中就绪检查只依赖应用库，冷启动仍需连接 NATS、核验 TIMERS、AUDIT 与租约桶。P2 的分片数、发布预算和流配置见第 8、10 节。
+- P2 的 `conf/conf.go`、`server/register_api.go` 只接受登记与取消两种权限，方法及拒绝计数显式列举。仅修改 YAML 无法开通新调用。P2 运行中就绪检查只依赖应用库，冷启动仍需连接 NATS、核验 TIMERS、AUDIT 与租约桶。P2 的分片数、发布预算和流配置见第 8、10 节。
 - P2 §5.6 曾设想把每次 cron 的下一次触发写成普通 `timer`。现有持有者读到过期行就会发出，无法先按当前时间合并错过的周期，旧副本也不认识 cron 修订。P3 在同库单独保存每键一个下一时刻和至多一条待发快照，沿用分片、租约、批量发布器与 TIMERS。P2 的扫描 SQL、版本判定及已有行均无需改写。
 
 ## 2. 架构与提交点
@@ -168,7 +168,7 @@ sequenceDiagram
 | 时区 | `time_zone` 必填，值为 `UTC` 或构建清单中大小写完全匹配的 IANA 地区名，最长 64 字节。拒绝空值、`Local`、缩写、裸偏移、文件路径或穿越片段。只查清单，不拼接请求路径 |
 | 上界 | 单次正向或反向搜索最多跨 8 个公历年再加 2 日，覆盖跨非闰世纪的闰日。按月、日、时、分的位集合跳转，检查时间戳合法范围和循环预算。首次找不到有效时刻返回 `INVALID_ARGUMENT`，已有定义遇异常按第 5 节阻塞并告警 |
 
-[IANA 时区数据库](https://www.iana.org/time-zones)会随地区规则改变。[Go 的 time.Date](https://pkg.go.dev/time#Date) 对夏令时切换形成的二义性不保证选择哪一侧。发布包因此携带固定版本及摘要的 TZif 数据与清单，用 [LoadLocationFromTZData](https://pkg.go.dev/time#LoadLocationFromTZData) 加载，显式记录 `tzdb_version`。只依赖 Go 标准库，不引入 cron 执行框架。构建时登记数据来源、许可与校验值，tzdb 不随节点操作系统漂移。
+[IANA 时区数据库](https://www.iana.org/time-zones)会随地区规则改变。[Go 的 time.Date](https://pkg.go.dev/time#Date) 对夏令时切换形成的二义性不保证选择哪一侧。发布包因此携带固定版本及摘要的 TZif 数据与清单，用 [LoadLocationFromTZData](https://pkg.go.dev/time#LoadLocationFromTZData) 加载，显式记录 `tzdb_version`。只依赖 Go 标准库，不引入 cron 执行框架。当前 [内嵌清单](../../pkg/cronexpr/README.md) 取自 Go 1.27.5 随附的 IANA 2026c，启动时校验原始档案摘要。UTC 单独识别，其余地区必须指定 `2026c`。
 
 **解析一个本地候选分钟**时，先按公历验证年月日，再将这些分量按 UTC 编为临时值 `w`。使用 [ZoneBounds](https://pkg.go.dev/time#Time.ZoneBounds) 遍历 `w` 前后各 24 小时内的恒定偏移区间，对每个不同偏移 `o` 验证 `u=w-o` 在该区间内并能精确回转到原本地分量。首尾无界及区间跳转不前进要显式处理。构建时校验清单内偏移绝对值小于 24 小时。候选为零则跳过，有多个取最早 UTC。**先去重再与搜索下界比较**，在第二段重复时间内启动不会选到第二次。按 UTC 区间求前驱、后继时同样验证该分钟是首个映射。跳过不存在的本地分钟不构成漏投。
 
@@ -186,7 +186,7 @@ sequenceDiagram
 
 `kind=cron` 为内部保留种类。每个定义属于 `(owner,tenant_id,key)`，键在重启、同定义改版和停用期间保持。rule 用 `rule_cron.id`，同一绑定有多个触发器时各分配一个。data 用 `rollup_schedule.id`，每个启用降采样的租户一个 UTC 小时计划，以规范 UUID 的 16 字节做 FNV-1a 32 位散列，分钟固定为 `5 + hash(tenant_id) % 50`，由 [data](p3-data.md) 计算后持久化，产品分页与窗口由 data 决定。
 
-当分片取得定义锁，读取一次 UTC 时钟 `C`。令 `A=next_at` 为最早尚未决定的有效时刻。若 `A>C` 就不操作，否则从 `C` 反向找最后一个匹配时刻 `B`。按下表最多选一个待发点，游标更新为严格晚于 `C` 的下一个匹配时刻。一次长停顿仍只需查首尾，无需从 `A` 开始逐分钟枚举。
+分片在批量锁定定义和游标的 SQL 中取一次主库 UTC 时刻 `C`。结果到达时若本机与样本相差超过 1 秒，回滚本批，保留原来待发和游标。即使本机稍快，仍按主库样本判断是否到期。令 `A=next_at` 为最早尚未决定的有效时刻。若 `A>C` 就不操作，否则从 `C` 反向找最后一个匹配时刻 `B`。按下表最多选一个待发点，游标更新为严格晚于 `C` 的下一个匹配时刻。一次长停顿仍只需查首尾，无需从 `A` 开始逐分钟枚举。
 
 | `misfire_policy` | 登记方选择 | 选中条件 | 未选择的匹配时刻 |
 |---|---|---|---|
@@ -339,7 +339,7 @@ cron 变更按 API-80、81、83 携带持久化 UUIDv4 `request_id`，标注 `OP
 
 `ListCronOccurrences` 用于后台对账。明细按 `seq` 严格升序，包含 `seq,cron_revision,kind,tzdb_version,decided_time`。选择 `PUBLISHED` 时另给 `occurrence_id,fire_time,schedule_time,published_time,utc_offset_seconds`，选择 `GAP` 时另给 `from_time,to_time,reason`。两种结果通过 `oneof` 区分，均不返回载荷。`after_seq` 是非负整数，未设置从 0 开始。若大于当前已决前缀则返回 `ABORTED / CONFLICT` 并告警核实水位，不能静默回退。首次 `after_seq=0`，其余请求从登记方已持久化的连续前缀之后读取，不用流序号代替。
 
-- 首次读取主库同一快照的 `settled_seq` 为 `through_seq`。用终态落库时间 `created_at` 过滤最近 30 天，附该键及 `after_seq < seq ≤ through_seq`。时间范围下界取首次查询时刻减 30 天，上界取下一 UTC 日界并用 `through_seq` 限制新行。查询分区裁剪不依赖计划时间，迟到发布仍留足查询窗口。
+- 首次读取主库同一快照的 `settled_seq` 为 `through_seq`。用终态落库时间 `created_at` 过滤最近 30 天，附该键及 `after_seq < seq ≤ through_seq`。时间范围下界取首次查询时刻减 30 天，上界取下一 UTC 日界并用 `through_seq` 限制新行。首页还在同一快照内检查该前缀中有无 `created_at` 不早于上界的行。取连接跨日或两个副本略有时差时，若发现这样的行，返回 `UNAVAILABLE` 并由登记方沿用原水位重查。禁止把这些行报为缺失，禁止签发会漏掉尾行的游标。后续页仍按已签名的时间范围和序号上界查询，不受新提交行影响。分区裁剪不依赖计划时间，迟到发布仍留足查询窗口。
 - 页大小默认 20、上限 500，负数非法，多取一条。使用 [pkg/pagination](../../pkg/pagination/pagination.go) 签名键集游标，包含原时间界限、`through_seq`、上一条序号和 15 分钟过期时刻，绑定 owner、租户、键和原始 `after_seq`。不提供 skip 或总数。篡改、换条件或过期按 `field.page_token` 拒绝，重新从本地水位查询。仅 `next_page_token` 为空表示本轮结束。
 - 逐项比对期望序号，末页还要比较 `through_seq`。首尾、内部存在缺号或整段已清理时都返回 `truncated=true` 和缺失的闭区间 `missing_ranges`，空页也可带此标志。在途前缀不报告截断。30 天内应可查而缺失的行按数据异常告警。调用方只能在落下缺口处置记录后推进该段，不能以最大已见序号覆盖未知区间。
 
@@ -393,7 +393,7 @@ scheduler 仅为 [PG-18](../standards/database-postgresql.md) 内置下列四个
 
 巡检沿用 `TimerFired` 字段 1～9，`version` 为计划 UTC 日的 `YYYYMMDD` 整数，重投复用原 `fire_id`。消费者核验平台租户、固定键、owner、日期、分钟及空载荷，禁止接受任意扫描参数。按服务和 UTC 日幂等记录一份待办后 ack。启动和每小时比对最近已到计划日与最近完成日，漏掉多日时保存缺口并合并为一次完整巡检。已运行的任务从持久检查点继续，不能靠新提示反复重置。
 
-各服务自行持租约，只查自己的库。按 PG-28 以平台池分页列出待检租户与键，再以租户事务验证逻辑引用，区分允许清理的历史引用和真正孤儿。每次巡检记范围、进度、错误和结果审计，非零孤儿触发告警。禁止自动级联删除。scheduler 自身按分片租约每天核对定义与游标一一对应、流水所属定义、名额和待发约束，缺失时只读定位，按同一审计要求处理。
+各服务自行持租约，只查自己的库。按 PG-28 以平台池分页列出待检租户与键，再以租户事务验证逻辑引用，区分允许清理的历史引用和真正孤儿。每次巡检记范围、进度、错误和结果审计，非零孤儿触发告警。禁止自动级联删除。scheduler 自身按分片租约每天核对定义与游标一一对应、流水所属定义、名额和待发约束，缺失时只读定位，按同一审计要求处理。固定计划登记与本地巡检分别重试，两者失败后各自每分钟重试。巡检代次低于上次记录时先复核租约。已失效的持有者停止本轮工作，仍持有租约的副本报告代次倒退，保留水位并触发持续失败告警。
 
 ## 8. 数据模型、分片和资源隔离
 
@@ -506,7 +506,7 @@ erDiagram
 - 本地 PG-18 巡检另单次审计，只在平台池获得五张调度业务表的租户和定位列。巡检进度另以平台租户的 `cron_inspection_progress` 保存，不依赖其他业务表。仅允许平台租户事务使用该表，以租约代次和旧水位条件更新，进度与本次结果审计同事务。定义和游标按分片枚举，名额行由固定分片 0 负责，按租户用应用账号比对未分区表，流水按上次已查到的 UTC 时间至当前封闭时间段分批检查，带 `created_at` 界限与 `(shard,created_at,id)` 索引，回看上一小时防止迟提交。定义墓碑常驻，不会因日常清理反向制造孤儿。首次检查覆盖全部仍在保留期内的行。禁止平台账号读 cron 业务载荷、请求响应、摘要或写入新表。系统计划与业务写入均通过应用账号的 `db.WithTenant`，不在迁移中执行租户 DML。
 - 分片沿用 P2 的 16 个固定槽。对 owner 字节、租户 UUID 的 16 个原始字节、kind 和 key 按顺序以单个零字节分隔，无末尾分隔符，用 FNV-1a 64 位求 `x`，再取 `(x XOR (x >> 32)) % 16`。业务定义的 kind 为 cron，系统巡检取 orphan_check。与 EVENTS 的分区数无关。沿用 `iot_leader` 的 `shard-00.scheduler` 至 `shard-15.scheduler`，TTL 15 秒、每 5 秒续约，以及原 `outbox.scheduler` 租约。
 
-同一分片持有者分别运行 P2 一次性循环与 cron 循环。cron 每 250 毫秒或在已知下一时刻扫描，固定本轮截止，按 `(wake_at,id)` 键集翻页。每页至多 100 个候选，按租户轮转，每租户每轮最多 20 个键，余下保留到下一轮。有积压时处理完本轮立刻开始下一轮，未发出任务且只遇忙锁时抖动退避 50～200 毫秒。逐租户批量重查、升序锁定、核验版本和截止，批量写入。分页继续越过本页繁忙或失败的项，下一轮从索引头部重新拾取。一次性近端索引和 `iot:sch:members` 沿用原键、权限及降级方式，cron 不额外依赖 Valkey。无新增 TDengine、S3 或跨库读取。
+同一分片持有者分别运行 P2 一次性循环与 cron 循环。cron 每 250 毫秒或在已知下一时刻扫描，固定本轮截止，按 `(wake_at,id)` 键集翻页。每页至多 100 个候选，按租户轮转，每租户每轮最多实际处理 20 个键，余下保留到下一轮。每次探查至多 20 个键，锁冲突、已改期或事务回滚均不占名额，继续探查同页和后续页。新决定、缺口、确定性阻塞与已待发重试均按键占用名额，同键合并缺口并决定待发只计一次。有积压时处理完本轮立刻开始下一轮，未发出任务且只遇忙锁时抖动退避 50～200 毫秒。逐租户批量重查、升序锁定、核验版本和截止，批量写入。分页继续越过本页繁忙或失败的项，下一轮从索引头部重新拾取。一次性近端索引和 `iot:sch:members` 沿用原键、权限及降级方式，cron 不额外依赖 Valkey。无新增 TDengine、S3 或跨库读取。
 
 ### 8.3 配额与并发边界
 
@@ -556,7 +556,7 @@ P2 默认发布页 500 条、8 页并行、等待 PubAck 最多 5 秒。cron 用
 
 P2 到期指标保留原口径。新增 cron 常态到期时延也取 PubAck 减 `max(fire_time,schedule_time)`，目标 P99 小于 1 秒。分开记录决策延迟、待发重试时长和登记方处理延迟。主动跳过的时刻不计入成功样本，按缺口单独统计。已决定但没有 PubAck 的条目通过最老待发时间发现，不能只看成功投递的直方图。M1 稳态的每批 8 条登记和取消 P99 小于 100 毫秒，cron 管理读写 P99 小于 500 毫秒。单副本强杀后 20 秒内接管，正常退出分片停顿不超过 1 秒。
 
-新增计数器 `iot_scheduler_cron_decisions_total{owner,policy,result}`、`iot_scheduler_cron_publish_total{owner,result}`、`iot_scheduler_cron_queries_total{method,result}`，直方图 `iot_scheduler_cron_fire_delay_seconds` 与发布耗时，仪表 `iot_scheduler_cron_pending`、`iot_scheduler_cron_oldest_pending_seconds`、`iot_scheduler_cron_due_lag_seconds`、`iot_scheduler_cron_blocked`、`iot_scheduler_cron_orphans`。标签值仅来自固定服务、方法、策略与结果枚举。ID 不作标签。按 `scheduler.cron.plan`、`scheduler.cron.publish`、`scheduler.cron.reconcile` 建 span，以 link 关联发起修订和批处理。日志只在边界限速记录分类和可追踪 ID，禁止输出载荷、分页令牌和签名材料。
+新增计数器 `iot_scheduler_cron_decisions_total{owner,policy,result}`、`iot_scheduler_cron_publish_total{owner,result}`、`iot_scheduler_cron_queries_total{method,result}`，直方图 `iot_scheduler_cron_fire_delay_seconds` 与 `iot_scheduler_cron_publish_duration_seconds`，仪表 `iot_scheduler_cron_pending`、`iot_scheduler_cron_oldest_pending_seconds`、`iot_scheduler_cron_due_lag_seconds`、`iot_scheduler_cron_blocked`、`iot_scheduler_cron_orphans`、`iot_scheduler_cron_inspection_failed`、`iot_scheduler_cron_future_partitions` 和 `iot_scheduler_clock_skew_seconds`。分片探测以应用主库 `clock_timestamp()` 对照本地请求往返中点。绝对偏差超过一秒时，即使只有一个副本也让出所有租约。标签值仅来自固定服务、方法、策略与结果枚举。ID 不作标签。按 `scheduler.cron.plan`、`scheduler.cron.publish`、`scheduler.cron.reconcile` 建 span，以 link 关联发起修订和批处理。日志只在边界限速记录分类和可追踪 ID，禁止输出载荷、分页令牌和签名材料。
 
 P2 看板新增 cron 分片延迟、最老待发、按原因跳过、重复确认、对账截断与分区数，和登记方的未登记意图年龄、连续水位及未核实到期并排。以下规则配 Prometheus 规则测试和 `docs/ops/runbooks/scheduler/` 手册，新增 SLO 纳入 Sloth。
 
@@ -565,6 +565,7 @@ P2 看板新增 cron 分片延迟、最老待发、按原因跳过、重复确�
 | `IotSchedulerCronStalled`，critical | 最老待发或尚未决定的最早计划滞后超过 30 秒，持续 1 分钟 | 对照分片租约、PG 事务、TIMERS 容量与四个 durable 的积压，先恢复无法确认的环节 |
 | `IotSchedulerCronBlocked`，critical | 阻塞定义数大于 0 持续 1 分钟 | 通过 owner 查故障与时区清单，恢复被引用版本或用更高修订重新发布 |
 | `IotSchedulerCronTruncated`，warning | 5 分钟内出现查询截断 | 核验停机时长、归档分区和调用方连续水位，超出窗口按第 7.2 节处理 |
+| `IotSchedulerCronInspectionFailed`，warning | 任一持有分片最近一次本地一致性巡检失败持续 5 分钟 | 检查 PG 权限和租约，对照 `lease_revision_regressed` 日志及第 11.2 节，重试成功或任期结束后清除本副本相应计数 |
 | `IotSchedulerCronOrphan`，critical | 巡检确认真孤儿或计数不一致 | 隔离受影响键，比对配置审计与原始 PG 记录，禁止直接清游标 |
 | `IotSchedulerCronPartitionLow`，warning | 每日维护失败或未来完整月少于 2 | 查询维护作业和分区上界，修复权限与锁冲突后重跑维护 |
 
@@ -576,10 +577,11 @@ P2 看板新增 cron 分片延迟、最老待发、按原因跳过、重复确�
 |---|---|
 | PostgreSQL 不可用 | 新登记返回不可用，原有效状态由业务意图保存。应用库故障摘就绪，平台池单独故障让出分片。恢复后重试原意图、原版本，先处理待发，再计算各键缺口 |
 | NATS 或租约不可用 | 运行中仍接受可持久化的业务登记。停止新投递，重连后按原 ID 续发。新启动实例须先通过流与租约校验。换主后检查 16 个分片都有持有者 |
+| 恢复 KV 后代次倒退 | 对照 `cron_inspection_progress.lease_revision` 与当前任期初始代次。保留 PG 原水位与待发，核实恢复范围后使用能证明更新的 KV 快照，或等正常续约使 KV 修订超过历史最大值后滚动交接。用新任期的 `checked_until`、同事务审计及孤儿结果确认恢复。禁止清 PG 水位或手工伪造 KV 续约 |
 | TIMERS 满、PubAck 超时、发布后被杀 | 结果未知时保留快照或 P2 pending。去重窗口外可能有多条相同消息。恢复消费者后核对发布流水和登记方前缀，不能把去重命中当作业务成功 |
 | Valkey 故障或 FLUSHALL | 一次性扫描改为每 200 毫秒，cron 的 PG 游标继续工作。恢复后重建近端提示，不从 Valkey 判断计划是否有效 |
 | 分区缺失、主从切换跨月 | 已确认但未能落流水时待发仍在。补分区后同 ID 重发。跨月两次确认只有一次条件更新成功。生产同步复制故障时按数据库策略阻塞写入，不降级成内存登记 |
-| 时钟跳变、时区包缺失 | 监测节点与可信时间源偏差，绝对值超过 1 秒的节点停止参与分片竞争并告警，恢复同步再接管。时区清单校验失败拒绝启用 cron。业务端仍以计划时间阻止提前触发 |
+| 时钟跳变、时区包缺失 | 监测节点与可信时间源偏差，绝对值超过 1 秒的节点停止参与分片竞争并告警，恢复同步再接管。持锁决定与回执记账各自复核时钟。即使两次探测间发生跳变，也不提前写入跳过缺口。已发布但无法完成记账时，恢复后仍用相同发生 ID 重试。时区清单校验失败拒绝启用 cron。业务端仍以计划时间阻止提前触发 |
 | 主库回档、业务库与调度库水位冲突 | 先停相关键的动作和自动覆盖，核对双方备份时间、最新修订、待发和本地已处理前缀。已证实的结果以业务记录为准，原键无法证明连续性时持久封禁并停用，业务侧以新键和新的未来生效点恢复。回档范围记录为缺口，补统计不补历史控制 |
 | 业务服务停顿超过保留期 | 按本地未完成意图、原授权、计划和已完成窗口核对，向用户展示过期或不可恢复的区间。先核实时区、修订和动作结果，不从 DLQ 任意重建副作用 |
 
@@ -588,19 +590,19 @@ P2 看板新增 cron 分片延迟、最老待发、按原因跳过、重复确�
 1. 在 P2 服务基线上同步 [共享契约](p3-contracts.md)、proto 与生成客户端。新增方法和可选字段，用 `make lint-breaking` 对照合入后的 P2 基线，保留 P2 旧消费者和旧客户端兼容用例。显式扩展服务白名单、验签公钥、IAM 权限目录扫描、DLQ 登记及重放过滤、拒绝计数和告警。
 2. 先执行 `scheduler migrate up`、`scheduler migrate partitions`，核对角色、RLS、父子分区和索引。compose、Helm 依 [部署专题](p3-operations.md) 同步密钥注入、网络策略和维护作业。新增 `cron.enabled`、`cron.system_checks_enabled` 默认为关，`quota.cron_per_tenant` 默认为 1000，分页密钥与时区清单须在启用前校验。
 3. 先滚动部署能识别新定义的全部 scheduler 副本，保持 P2 的旧配置子集。再部署四个新 durable 并核验拉取、确认和拒绝跨服务访问。全部持有者升级完成后开放新授权与系统巡检，先开单租户等待、普通 cron 和降采样，再逐步放量。无业务 HTTP 端口，无新增流或分片租约。混合版本时不向仍会命中旧服务器的客户端开放新 RPC。
-4. `cron.enabled` 控制新业务定义的准入，关闭后仍允许停用、查询和处理既有计划。`cron.system_checks_enabled` 控制内置计划的开通，停用已有系统计划须通过受审计的部署变更明确封闭，保留水位与已决定快照。滚动退出先停止新认领，完成在途页或保留待发，沿用 P2 摘流与分片交接。
+4. `cron.enabled` 控制新业务定义的准入，关闭后仍允许停用、查询和处理既有计划。`cron.system_checks_enabled` 控制内置计划的开通，停用已有系统计划须通过受审计的部署变更明确封闭，保留水位与已决定快照。部署修订 `cron.system_checks_revision` 默认为 1，相同或更低修订不改写已安装计划。默认关闭时不建账。停用已开通计划时将开关置为关并提高修订，重新开通再提高修订。滚动退出先停止新认领，完成在途页或保留待发，沿用 P2 摘流与分片交接。
 5. 回滚先在业务端冻结新动作和登记，持久化停用，按键对账。保留能识别 P3 的持有者与消费者直到活动定义、待发、未决意图及需处置的重放均清零。降级期间不能撤掉用于拒绝迟到事件的水位。若确需回 P2 二进制，先清除新白名单和不识别的配置，禁用所有 P3 登记调用。新增表、审计、历史分区和维护任务保留，生产仅前滚修复，禁止用 Down 或清空 TIMERS 回退。
 
 ## 13. 实施依赖和验收
 
-以下为后续实现任务，当前交付为设计。跨服务变更随契约冻结一起评审，按 [总体验收](p3-acceptance.md) 汇集证据。
+下表列出模块和跨服务验收的责任边界。跨服务变更随契约冻结一起评审，按 [总体验收](p3-acceptance.md) 汇集证据。
 
 | 任务 | 依赖与落点 | 完成证据 |
 |---|---|---|
 | S3-1 日历与协议 | P2 基线、ADR-0051。新增 `pkg/cronexpr`、时区清单，扩展 `api/proto/iot/{scheduler,event}/v1` | 生成、lint、兼容检查。旧协议请求与响应、旧 `TimerFired` 全通过。规则预览与 scheduler 用同一测试向量 |
 | S3-2 存储与迁移 | S3-1。scheduler 的 `internal/data/migrations`、`server/migrate.go`、仓储和配额读取 | 真 PG 17 两租户隔离、无租户报错、平台列权限、唯一冲突、跨月分区及维护。按 PG-37 提供带 RLS 的规模化查询计划 |
 | S3-3 控制面 | S3-1、2。`conf`、`server/register_api.go`、`internal/service`、`internal/biz`、`internal/data/timer.go`、IAM 权限对账 | 权限矩阵、一次性取消水位和查询摘要、API-81 并发、停用先到、过期请求、总量与精确名额并发测试，审计和幂等结果同事务 |
-| S3-4 分片投递 | S3-2、3。`internal/biz/dispatch.go`、`internal/data/{due,timer_event}.go`、`server/server.go` | 真实 NATS、Valkey、PG 故障注入。两持有者并发、流满、待发期间换版、同 ID 重发、先收后记账均可恢复 |
+| S3-4 分片投递 | S3-2、3。`internal/biz/cron_{dispatch,maintenance}.go`、`internal/data/{cron_scan,cron_inspection,timer_event}.go`、`server/server.go` | 真实 NATS、Valkey、PG 故障注入。两持有者并发、流满、待发期间换版、同 ID 重发、先收后记账均可恢复 |
 | S3-5 所有者联调 | S3-3、4。rule、alarm、data、notify 的意图、消费者、核对任务与 ACL | 所有到期与补偿通过同一状态条件。复用原重放测试清单并加入四个 durable，禁止放宽未知消费者检查 |
 | S3-6 部署与验收 | S3-5。compose、Helm、`deploy/observability`、`docs/ops/runbooks/scheduler`、`test/{integration,e2e,load}` | 混合发布与降级演练、告警规则测试、P2 回归、M1 与专项压测，保留配置、输入、原始分位数和逐项对账结果 |
 
@@ -615,8 +617,33 @@ P2 看板新增 cron 分片延迟、最老待发、按原因跳过、重复确�
 - **负载与容量**。按 M1 预热 3 分钟、稳态 30 分钟、排空 5 分钟。另跑 1000 个计划同分钟、一个热租户与分散租户、P2 重连 60 秒叠加、整流满及逐租户配额拒绝。核对每条计划、发生 ID、缺口和业务副作用数。过载专项验证队列有界、业务意图可恢复、原 processor 和 command 的登记与接管目标不退化。单独记录 P5 M10 的预测与实测差距。
 - **实现门禁**。后续在仓库根运行 `make ci` 和 `make test-integration`，对 `pkg/cronexpr` 的覆盖率至少 80%，scheduler biz 至少 70%，变更行至少 80%。所有仓储方法覆盖真实容器，端到端通过模拟器和 REST 驱动规则与告警，不把直接写库冒充业务验收。
 
+### 13.2 调度器模块验证
+
+在 `services/scheduler` 运行 `go test -race -count=1 -shuffle=on -tags integration ./...`。集成套件使用临时 PostgreSQL 17、NATS 和 Valkey 容器，测试结束即清理。下表的直接造数与故障注入仅用于本服务不变量检验。跨服务端到端结果由[总体验收](p3-acceptance.md)汇集。
+
+| 检验 | 复核入口与实际行为 |
+|---|---|
+| 已有卷与部署互斥 | `TestUpgradeFromOneShotSchema` 在 P2 末版 20261224161002 建立已有等待，升级后核实行和版本仍在，分区已建立，重复维护幂等，竞争部署锁时明确失败 |
+| 权限与保留 | `TestCronPostgres` 核实跨租户不可见、平台列权限、子分区追加限制、幂等并发和到期清理。缺月分区时 `TestPartitionRecovery` 验证写入返回 `UNAVAILABLE`，不推进原水位，补分区后同请求成功 |
+| 配额与引用 | `TestThousandthCronSlot` 在已有 999 份占用时让两个请求争最后一份，只成功一个。 `TestCronInspection` 注入孤儿并核实只读定位、进度条件及告警保留 |
+| 发布与回执 | `TestCronRecovery` 注入流满、PubAck 后终态写入被拒、停用再换主和旧 ID 重发。 `TestLateAckAcrossMonth` 用 PG 真实事务和两个受控发布器交错确认，第二个持有者先完成，旧回执跨月迟到仍只有一条发布流水和一次名额释放 |
+| 查询边界 | `TestHistoryCrossesUTCDate` 用独立读写时钟跨日、跨月查询，首页发现签名窗口可能漏行时返回可重试错误，已签发的上一轮游标保持有效，真实缺号和过期仍报告缺失 |
+| 偏差与交接 | `TestCronClockJumpBeforeDecision` 和 `TestCronClockJumpBeforeAck` 在持锁决定、收到回执后分别跳动墙钟，核对序号、下一计划点及原 ID 恢复 |
+| 忙锁与名额 | `TestCronSkipLockedTenantHead` 持有同一租户同一分片前 20 个定义锁，验证第 21 键可发布。`TestCronTenantLimitCountsWork` 检查部分锁冲突、改期与积压混合时，实际处理数每轮不超过 20 |
+| 巡检故障 | `TestCronInspectionFencing`、`TestCronInspectionRetry` 和 `TestCronInspectionIndependentOfSystemRegistration` 分别验证失效持有者、有效代次回退、故障重试及内置计划无法登记时的独立核查 |
+| 证据与时间 | `TestTimerEvidenceBytes` 覆盖同代载荷更换、空载荷、4096 字节及取消水位。日历包 `FuzzParse` 和调度器 `FuzzCronCursor` 各完成单进程 5 分钟校验。另以假时钟和不变式模型核对回拨、闰日、缺口及旧代确认 |
+
+**PG-37 查询计划。** 在服务模块执行 `go test -count=1 -tags integration -v -run '^TestCronQueryPlans$' ./internal/data`。临时库为定义、游标各补入 10000 行，单键的实际月分区含 10000 行终态。造数完成后执行 `ANALYZE`，以业务角色在启用 RLS 的租户事务中执行 `EXPLAIN (ANALYZE, BUFFERS)`。分片候选走受限平台角色。以下为一次功能验证的执行阶段共享缓冲命中页数，可按日志复核计划形状，不作为吞吐或时延指标。
+
+| 查询 | 命中页数 | 计划约束 |
+|---|---:|---|
+| 定义读取、定义及游标锁定 | 8、9 | `uk_cron_schedule_tenant_id_owner_origin_timer_key` 和 `uk_cron_cursor_tenant_id_schedule_id`，未顺序扫描业务表 |
+| 批量重查锁定 | 11 | 定义主键定位，按租户和计划唯一索引取游标 |
+| 终态首次分页、续页 | 16、11 | 同一主库快照取 21 行。明细使用本月租户、计划和序号复合索引。首页另用本月分片时间索引和已预建的 3 个空分区检查上界之外有无已决行，续页裁掉未来分区 |
+| 平台候选续页 | 102 | `idx_cron_cursor_shard_wake_at_id` 按索引顺序读取 100 行，无额外排序 |
+
 ## 14. 已定取舍与评审状态
 
 P3 采用有界的补跑策略、独立 cron 进度、同一到期流、服务内业务复核及只读对账。长期待发与终态流水分开，避免清理未交付消息。后续若要求秒级 cron、逐次补跑、分流优先级、跨区域调度或超过第 10 节的单库容量边界，再按 ADR-0051 的复审条件评估。
 
-当前没有影响任务拆分的待定接口。生产时区清单、PG 清理吞吐和每条实际存储开销由实施验收记录核实。评审状态为待评审，尚无批准记录。
+当前没有影响任务拆分的待定接口。时区清单已固定。PG 清理吞吐和每条实际存储开销待后续性能验收核实。评审状态为待评审，尚无批准记录。

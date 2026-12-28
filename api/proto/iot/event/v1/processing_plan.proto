@@ -1,0 +1,120 @@
+syntax = "proto3";
+
+package iot.event.v1;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/duration.proto";
+
+// ProcessingPlan 是 processor 内部存储的规范化结果（ADR-0053）。仅由本服务读写，禁止从设备、
+// 业务消息和管理接口接收。按源位置及阶段只选一个完整结果，校验通过后原字节发布。
+message ProcessingPlan {
+  // 发布到 EVENTS 的一条不可变消息。列表下标同时为从信封 mid 派生事件 mid 的序号。
+  message Output {
+    // 按实际目标分区确定的完整 subject。
+    string subject = 1 [(buf.validate.field).string.min_len = 1];
+    // 白名单内的单值业务头，包括 mid、来源、租户、类型、时间与原始追踪上下文。
+    map<string, string> headers = 2 [(buf.validate.field).map.max_pairs = 10];
+    // DeviceEvent 的已编码原字节。发布时不再把领域对象序列化。
+    bytes body = 3 [(buf.validate.field).bytes = {
+      min_len: 1
+      max_len: 1048576
+    }];
+    // body 的 SHA-256 摘要。
+    bytes digest = 4 [(buf.validate.field).bytes.len = 32];
+  }
+
+  // 本阶段允许的处置。
+  enum Disposition {
+    // 未指定，拒绝使用。
+    DISPOSITION_UNSPECIFIED = 0;
+    // 已处理，按序发布 outputs。无产出时需提供具体原因。
+    DISPOSITION_DECIDED = 1;
+    // 只向固定的 SCRIPT_RETRY 池转存原信封和计划引用。
+    DISPOSITION_DEFERRED = 2;
+    // 先前所有事件均已确认，只补发系统应答。
+    DISPOSITION_REPLIED = 3;
+    // 当前已在 SCRIPT_RETRY，固定已确认事件和编码输入，在同一投递上重试编码。
+    DISPOSITION_ENCODING = 4;
+    // 模拟上行仅记录跳过判定，不将调试结果作为真实业务输出保存。
+    DISPOSITION_SIMULATED = 5;
+  }
+
+  // 计划格式版本，未知时禁止解释。
+  int32 format_version = 1 [(buf.validate.field).int32.const = 1];
+  // 来源代 UUIDv7。
+  string source_epoch = 2 [(buf.validate.field).string.uuid = true];
+  // 原 UPLINK 分区，零有效。
+  optional int32 source_partition = 3 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 原 UPLINK 流序号。
+  int64 source_seq = 4 [(buf.validate.field).int64.gt = 0];
+  // ingress、decode 或 reply。
+  string phase = 5 [(buf.validate.field).string = {
+    in: [
+      "ingress",
+      "decode",
+      "reply"
+    ]
+  }];
+  // 原信封 mid。
+  string mid = 6 [(buf.validate.field).string.uuid = true];
+  // UplinkEnvelope 原始字节的 SHA-256 摘要。
+  bytes envelope_digest = 7 [(buf.validate.field).bytes.len = 32];
+  // 已核实的租户。
+  string tenant_id = 8 [(buf.validate.field).string.uuid = true];
+  // 已核实的产品。
+  string product_id = 9 [(buf.validate.field).string.uuid = true];
+  // 规范化时的产品修订。
+  int64 product_revision = 10 [(buf.validate.field).int64.gte = 0];
+  // 规范化时的物模型版本。
+  int64 model_version = 11 [(buf.validate.field).int64.gte = 0];
+  // 解释透传输入或编码应答使用的脚本版本。
+  int64 script_version = 12 [(buf.validate.field).int64.gte = 0];
+  // 计算逐点资格采用的产品迟到阈值。
+  google.protobuf.Duration late_threshold = 13 [(buf.validate.field).required = true];
+  // 本阶段结论，须与阶段、原始入口和输出一并核实。
+  Disposition disposition = 14 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 处置原因，包括业务拒绝、重发、转存和明确的无输出。
+  string reason = 15 [(buf.validate.field).string.max_bytes = 128];
+  // 标准事件输出，顺序和内容同时冻结。
+  repeated Output outputs = 16 [(buf.validate.field).repeated.max_items = 500];
+  // 转存时选定的真实脚本池。
+  string script_pool = 17 [(buf.validate.field).string.max_bytes = 32];
+  // 应答 Topic，限原信封所属连接。
+  string reply_topic = 18 [(buf.validate.field).string.max_bytes = 256];
+  // 系统应答原文或透传编码的输入。
+  bytes reply_body = 19 [(buf.validate.field).bytes.max_len = 262144];
+  // 是否还要经原版本脚本编码应答。
+  bool encode_reply = 20;
+  // 设备协议处理结果码。
+  int32 code = 21;
+  // 应答和设备重发窗口中的结果码。
+  int32 reply_code = 22;
+  // 原报文的设备请求 ID，供去重和追踪。
+  string device_message_id = 23;
+  // 原报文的方法，供去重和追踪。
+  string method = 24;
+  // 是否已命中设备重发窗口。
+  bool duplicate = 25;
+  // 是否为本信封自身的重投。
+  bool redelivered = 26;
+  // 事件确认后是否需要登记设备重发窗口。
+  bool record_dedup = 27;
+  // 丢弃的字段，最多 500 项。
+  repeated string dropped = 28 [(buf.validate.field).repeated.max_items = 500];
+  // 上一阶段已确认结果的 SHA-256 摘要，ingress 无前驱。
+  bytes predecessor_digest = 29 [(buf.validate.field).bytes.max_len = 32];
+  // 仅 reply 阶段填写，逐分区保留业务事件已确认的最高序号。
+  repeated int64 max_event_seq = 30 [(buf.validate.field).repeated.items.int64.gte = 0];
+  // 生成追踪时是否保留裁剪后的调试内容。
+  bool debug = 31;
+  // 宽松校验丢弃的属性点数。
+  int32 dropped_properties = 32 [(buf.validate.field).int32.gte = 0];
+  // 宽松校验丢弃的事件数。
+  int32 dropped_events = 33 [(buf.validate.field).int32.gte = 0];
+}

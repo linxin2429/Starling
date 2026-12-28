@@ -19,13 +19,21 @@ import (
 
 // adminServer 提供管理端点：/healthz /readyz /metrics /buildinfo /loglevel 及可选的 /debug/pprof。
 type adminServer struct {
-	a   *App
-	mu  sync.Mutex
-	srv *http.Server
-	ln  net.Listener
+	a               *App
+	mu              sync.Mutex
+	srv             *http.Server
+	ln              net.Listener
+	ready, probedAt metrics.Gauge
 }
 
-func newAdminServer(a *App) *adminServer { return &adminServer{a: a} }
+func newAdminServer(a *App) *adminServer {
+	scope := metrics.NewScope(a.metrics, "app")
+	return &adminServer{
+		a:        a,
+		ready:    scope.Gauge("ready", "最近一次 /readyz 是否通过，未探测时不输出。"),
+		probedAt: scope.Gauge("readiness_timestamp_seconds", "最近一次 /readyz 完成时间，含失败的探测。"),
+	}
+}
 
 func (s *adminServer) addr() string {
 	s.mu.Lock()
@@ -81,7 +89,15 @@ func (s *adminServer) routes() http.Handler {
 		writeReport(w, s.a.health.Liveness(r.Context()))
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		writeReport(w, s.a.health.Readiness(r.Context()))
+		// 抓取 /metrics 不额外检查依赖，探针结束后才发布首个可观察的就绪结果。
+		report := s.a.health.Readiness(r.Context())
+		if report.Up() {
+			s.ready.Set(1)
+		} else {
+			s.ready.Set(0)
+		}
+		s.probedAt.Set(float64(s.a.clock.Now().Unix()))
+		writeReport(w, report)
 	})
 	mux.Handle("GET /metrics", metrics.Handler(s.a.metrics))
 	mux.HandleFunc("GET /buildinfo", func(w http.ResponseWriter, _ *http.Request) {

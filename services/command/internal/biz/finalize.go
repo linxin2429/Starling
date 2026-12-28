@@ -10,11 +10,14 @@ import (
 
 // 后台任务类型。各自使用独立游标。
 const (
-	SweepDeadline  = "deadline"
-	SweepCreated   = "created"
-	SweepBroadcast = "broadcast"
-	SweepRequests  = "requests"
-	batchLimit     = 500
+	SweepResend      = "resend_cursor"
+	SweepRule        = "rule_review"
+	SweepRuleCleanup = "rule_cleanup"
+	SweepDeadline    = "deadline"
+	SweepCreated     = "created"
+	SweepBroadcast   = "broadcast"
+	SweepRequests    = "requests"
+	batchLimit       = 500
 )
 
 // Pending 是跨租户扫描得到的最小定位信息。
@@ -125,6 +128,10 @@ func (m *Maintenance) Sweep(ctx context.Context, kind string) (Work, error) {
 
 func (m *Maintenance) cutoff(kind string, now time.Time) time.Time {
 	switch kind {
+	case SweepRule, SweepResend:
+		return now
+	case SweepRuleCleanup:
+		return now.Add(-m.UseCase.opts.RuleRetention)
 	case SweepDeadline:
 		return now.Add(-m.Grace)
 	case SweepCreated:
@@ -139,6 +146,14 @@ func (m *Maintenance) advance(ctx context.Context, kind string, p Pending) error
 	switch kind {
 	case SweepDeadline:
 		return u.Expire(ctx, p.Ref, p.Mode)
+	case SweepResend:
+		return u.ReviewResend(ctx, p.Ref)
+	case SweepRule:
+		ctx, cancel := context.WithTimeout(ctx, lease)
+		defer cancel()
+		return u.ReviewRule(ctx, p.Ref)
+	case SweepRuleCleanup:
+		return u.Store.PurgeRuleAction(ctx, p.Ref, u.Clock.Now().Add(-u.opts.RuleRetention))
 	case SweepCreated:
 		ctx, cancel := context.WithTimeout(ctx, lease)
 		defer cancel()
@@ -194,7 +209,7 @@ func (m *Maintenance) purge(ctx context.Context, cutoff time.Time) (Work, error)
 }
 
 func (p *pacer) wait(ctx context.Context, u *UseCase, kind string) error {
-	if kind != SweepCreated {
+	if kind != SweepCreated && kind != SweepRule && kind != SweepResend {
 		return ctx.Err()
 	}
 	return p.take(ctx, u)

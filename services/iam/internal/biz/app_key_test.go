@@ -469,6 +469,7 @@ func TestAppDeleteAccessKey(t *testing.T) {
 	deleted := appKey(nil)
 	deleted.SecretCipher = appCipher
 	e.keys.EXPECT().DeleteAccessKey(gomock.Any(), tenantA, appID, appKeyID).Return(deleted, nil)
+	e.expectLockTenant()
 	require.NoError(t, e.uc.DeleteAccessKey(ctx, appID, appKeyID))
 	assert.Equal(t, []biz.AppChanged{{AppID: appID, AccessKeyIDs: []string{appOldAK}, Change: biz.AppAccessKeyDeleted}},
 		e.appChanges())
@@ -510,6 +511,7 @@ func TestAppDeleteAccessKey(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(e)
 			}
+			e.expectLockTenant()
 			err := e.uc.DeleteAccessKey(ctx, appID, appKeyID)
 			if tc.is != nil {
 				require.ErrorIs(t, err, tc.is)

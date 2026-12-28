@@ -1,0 +1,1886 @@
+syntax = "proto3";
+
+package iot.rule.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/rule/v1/definition.proto";
+import "iot/rule/v1/types.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Rule API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// RuleService 管理规则、绑定、发布任务和运行证据。配置权限不自动授予对象访问权。
+// 签名应用只能进入已绑定的 Webhook，托管告警须通过 alarm 修改。
+// (-- api-linter: core::0121::resource-must-support-get=disabled
+//     aip.dev/not-precedent: 组件、等待、归档和更正差异只允许在已核权的范围内列表查询。 --)
+service RuleService {
+  // CreateRule 创建规则定义。
+  rpc CreateRule(CreateRuleRequest) returns (Rule) {
+    option (google.api.http) = {
+      post: "/api/v1/rules"
+      body: "rule"
+    };
+    option (google.api.method_signature) = "rule";
+    option (iot.common.v1.auth) = {
+      permission: "rule:rule:create"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // GetRule 读取规则定义。不可见与不存在返回同一错误。
+  rpc GetRule(GetRuleRequest) returns (Rule) {
+    option (google.api.http) = {get: "/api/v1/{name=rules/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:rule:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListRules 分页列出规则定义。
+  rpc ListRules(ListRulesRequest) returns (ListRulesResponse) {
+    option (google.api.http) = {get: "/api/v1/rules"};
+    option (iot.common.v1.auth) = {
+      permission: "rule:rule:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateRule 按字段掩码更新规则定义。定义、脚本和覆盖集合整体替换。
+  rpc UpdateRule(UpdateRuleRequest) returns (Rule) {
+    option (google.api.http) = {
+      patch: "/api/v1/{rule.name=rules/*}"
+      body: "rule"
+    };
+    option (google.api.method_signature) = "rule,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "rule:rule:update"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // DeleteRule 删除规则定义。未停用或仍有有效引用时拒绝删除。
+  rpc DeleteRule(DeleteRuleRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=rules/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:rule:delete"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // CreateRuleBinding 创建规则绑定。
+  rpc CreateRuleBinding(CreateRuleBindingRequest) returns (RuleBinding) {
+    option (google.api.http) = {
+      post: "/api/v1/{parent=rules/*}/bindings"
+      body: "rule_binding"
+    };
+    option (google.api.method_signature) = "parent,rule_binding";
+    option (iot.common.v1.auth) = {
+      permission: "rule:binding:create"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // GetRuleBinding 读取规则绑定。不可见与不存在返回同一错误。
+  rpc GetRuleBinding(GetRuleBindingRequest) returns (RuleBinding) {
+    option (google.api.http) = {get: "/api/v1/{name=rules/*/bindings/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:binding:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListRuleBindings 分页列出规则绑定。
+  rpc ListRuleBindings(ListRuleBindingsRequest) returns (ListRuleBindingsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=rules/*}/bindings"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "rule:binding:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateRuleBinding 按字段掩码更新规则绑定。定义、脚本和覆盖集合整体替换。
+  rpc UpdateRuleBinding(UpdateRuleBindingRequest) returns (RuleBinding) {
+    option (google.api.http) = {
+      patch: "/api/v1/{rule_binding.name=rules/*/bindings/*}"
+      body: "rule_binding"
+    };
+    option (google.api.method_signature) = "rule_binding,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "rule:binding:update"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // DeleteRuleBinding 删除规则绑定。未停用或仍有有效引用时拒绝删除。
+  rpc DeleteRuleBinding(DeleteRuleBindingRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=rules/*/bindings/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:binding:delete"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // GetRuleVersion 读取不可变版本。不可见与不存在返回同一错误。
+  rpc GetRuleVersion(GetRuleVersionRequest) returns (RuleVersion) {
+    option (google.api.http) = {get: "/api/v1/{name=rules/*/versions/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:version:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListRuleVersions 分页列出不可变版本。
+  rpc ListRuleVersions(ListRuleVersionsRequest) returns (ListRuleVersionsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=rules/*}/versions"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "rule:version:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // GetRuleRelease 读取发布批次。不可见与不存在返回同一错误。
+  rpc GetRuleRelease(GetRuleReleaseRequest) returns (RuleRelease) {
+    option (google.api.http) = {get: "/api/v1/{name=rules/*/releases/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:release:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListRuleReleases 分页列出发布批次。
+  rpc ListRuleReleases(ListRuleReleasesRequest) returns (ListRuleReleasesResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=rules/*}/releases"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "rule:release:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListRuleComponents 分页列出可用组件。
+  rpc ListRuleComponents(ListRuleComponentsRequest) returns (ListRuleComponentsResponse) {
+    option (google.api.http) = {get: "/api/v1/ruleComponents"};
+    option (iot.common.v1.auth) = {
+      permission: "rule:component:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // CreateRuleDiagnostic 创建短时诊断会话。
+  rpc CreateRuleDiagnostic(CreateRuleDiagnosticRequest) returns (RuleDiagnostic) {
+    option (google.api.http) = {
+      post: "/api/v1/{parent=rules/*}/diagnostics"
+      body: "rule_diagnostic"
+    };
+    option (google.api.method_signature) = "parent,rule_diagnostic";
+    option (iot.common.v1.auth) = {
+      permission: "rule:diagnostic:create"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // GetRuleDiagnostic 读取短时诊断会话。不可见与不存在返回同一错误。
+  rpc GetRuleDiagnostic(GetRuleDiagnosticRequest) returns (RuleDiagnostic) {
+    option (google.api.http) = {get: "/api/v1/{name=rules/*/diagnostics/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:diagnostic:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListRuleDiagnostics 分页列出短时诊断会话。
+  rpc ListRuleDiagnostics(ListRuleDiagnosticsRequest) returns (ListRuleDiagnosticsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=rules/*}/diagnostics"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "rule:diagnostic:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DeleteRuleDiagnostic 删除短时诊断会话。未停用或仍有有效引用时拒绝删除。
+  rpc DeleteRuleDiagnostic(DeleteRuleDiagnosticRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=rules/*/diagnostics/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:diagnostic:delete"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // GetRuleExecution 读取执行。不可见与不存在返回同一错误。
+  rpc GetRuleExecution(GetRuleExecutionRequest) returns (RuleExecution) {
+    option (google.api.http) = {get: "/api/v1/{name=ruleExecutions/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:execution:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListRuleExecutions 分页列出执行。
+  rpc ListRuleExecutions(ListRuleExecutionsRequest) returns (ListRuleExecutionsResponse) {
+    option (google.api.http) = {get: "/api/v1/ruleExecutions"};
+    option (iot.common.v1.auth) = {
+      permission: "rule:execution:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // GetRuleAction 读取动作。不可见与不存在返回同一错误。
+  rpc GetRuleAction(GetRuleActionRequest) returns (RuleAction) {
+    option (google.api.http) = {get: "/api/v1/{name=ruleExecutions/*/actions/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:execution:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListRuleActions 分页列出动作。
+  rpc ListRuleActions(ListRuleActionsRequest) returns (ListRuleActionsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=ruleExecutions/*}/actions"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "rule:execution:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListRuleWaits 分页列出等待。
+  rpc ListRuleWaits(ListRuleWaitsRequest) returns (ListRuleWaitsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=rules/*/bindings/*}/waits"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "rule:execution:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListRuleExecutionRecords 分页列出执行归档。
+  rpc ListRuleExecutionRecords(ListRuleExecutionRecordsRequest) returns (ListRuleExecutionRecordsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=rules/*}/executionRecords"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "rule:execution:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // GetRulePublishTask 读取发布任务。不可见与不存在返回同一错误。
+  rpc GetRulePublishTask(GetRulePublishTaskRequest) returns (RulePublishTask) {
+    option (google.api.http) = {get: "/api/v1/{name=rulePublishTasks/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:publishTask:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListRulePublishTasks 分页列出发布任务。
+  rpc ListRulePublishTasks(ListRulePublishTasksRequest) returns (ListRulePublishTasksResponse) {
+    option (google.api.http) = {get: "/api/v1/rulePublishTasks"};
+    option (iot.common.v1.auth) = {
+      permission: "rule:publishTask:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // GetRuleRecomputeTask 读取聚合更正任务。不可见与不存在返回同一错误。
+  rpc GetRuleRecomputeTask(GetRuleRecomputeTaskRequest) returns (RuleRecomputeTask) {
+    option (google.api.http) = {get: "/api/v1/{name=ruleRecomputeTasks/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:recomputeTask:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListRuleRecomputeTasks 分页列出聚合更正任务。
+  rpc ListRuleRecomputeTasks(ListRuleRecomputeTasksRequest) returns (ListRuleRecomputeTasksResponse) {
+    option (google.api.http) = {get: "/api/v1/ruleRecomputeTasks"};
+    option (iot.common.v1.auth) = {
+      permission: "rule:recomputeTask:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListRuleRecomputeDifferences 分页列出更正差异。
+  rpc ListRuleRecomputeDifferences(ListRuleRecomputeDifferencesRequest) returns (ListRuleRecomputeDifferencesResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=ruleRecomputeTasks/*}/differences"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "rule:recomputeTask:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ValidateRule 按指定版本预检图、类型、权限、依赖和资源预算。
+  rpc ValidateRule(ValidateRuleRequest) returns (ValidateRuleResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=rules/*}:validate"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:rule:validate"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // PreviewRule 预览发布影响，不改变任何业务状态。
+  rpc PreviewRule(PreviewRuleRequest) returns (PreviewRuleResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=rules/*}:preview"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:rule:preview"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // TestRule 用虚拟时钟和固定依赖试跑一个版本，禁止实际派发。
+  rpc TestRule(TestRuleRequest) returns (TestRuleResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=rules/*}:test"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:rule:test"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // CancelRulePublishTask 请求取消尚未切换的本人发布任务。
+  rpc CancelRulePublishTask(CancelRulePublishTaskRequest) returns (RulePublishTask) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=rulePublishTasks/*}:cancel"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:publishTask:cancel"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // CancelRuleRecomputeTask 请求取消本人的未完成更正任务。
+  rpc CancelRuleRecomputeTask(CancelRuleRecomputeTaskRequest) returns (RuleRecomputeTask) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleRecomputeTasks/*}:cancel"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:recomputeTask:cancel"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // PublishRule 发布当前规则草稿。返回仅对发起人可见的异步任务。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 按 API-72 返回可独立跟踪的任务或执行资源。 --)
+  rpc PublishRule(PublishRuleRequest) returns (RulePublishTask) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=rules/*}:publish"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:rule:publish"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // RollbackRule 复制历史版本为新的候选发布。返回仅对发起人可见的异步任务。
+  // (-- api-linter: core::0162::rollback-response-message-name=disabled
+  //     aip.dev/not-precedent: 回滚为一次新发布，按 API-72 返回本人可查询的任务资源。 --)
+  rpc RollbackRule(RollbackRuleRequest) returns (RulePublishTask) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=rules/*}:rollback"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:rule:rollback"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // EnableRule 启用已发布的绑定。返回仅对发起人可见的异步任务。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 按 API-72 返回可独立跟踪的任务或执行资源。 --)
+  rpc EnableRule(EnableRuleRequest) returns (RulePublishTask) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=rules/*}:enable"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:rule:enable"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // DisableRule 关闭指定绑定并阻断未授权的新动作。返回仅对发起人可见的异步任务。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 按 API-72 返回可独立跟踪的任务或执行资源。 --)
+  rpc DisableRule(DisableRuleRequest) returns (RulePublishTask) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=rules/*}:disable"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:rule:disable"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // RetryRuleAction 在强复核后仅重试原动作，目标可能执行时拒绝。
+  rpc RetryRuleAction(RetryRuleActionRequest) returns (RuleAction) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleExecutions/*/actions/*}:retry"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:action:retry"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // RunRule 人工触发单个已授权入口，不接受目标或身份覆盖。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 按 API-72 返回可独立跟踪的任务或执行资源。 --)
+  rpc RunRule(RunRuleRequest) returns (RuleExecution) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=rules/*}:run"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:rule:run"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // TriggerRuleWebhook 仅接受指定 APP 的签名触发。按应用、规则和来源事件 ID 去重七天。
+  rpc TriggerRuleWebhook(TriggerRuleWebhookRequest) returns (TriggerRuleWebhookResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=rules/*}:triggerWebhook"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:rule:triggerWebhook"
+      principal_types: [PRINCIPAL_TYPE_APP]
+      audit: true
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      security: {
+        security_requirement: {
+          key: "AccessKeyAuth"
+          value: {}
+        }
+      }
+    };
+  }
+
+  // RecomputeRuleAggregate 针对原始计划点重算统计结果，禁止重新执行关联动作。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 按 API-72 返回可独立跟踪的任务或执行资源。 --)
+  rpc RecomputeRuleAggregate(RecomputeRuleAggregateRequest) returns (RuleRecomputeTask) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=rules/*}:recomputeAggregate"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:rule:recomputeAggregate"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // TestRuleScript 在独立规则脚本池中，以一个裁剪后的样本验证草稿源码。
+  rpc TestRuleScript(TestRuleScriptRequest) returns (TestRuleScriptResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=rules/*}:testScript"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:rule:testScript"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // CompareRuleVersions 使用相同输入对比两个版本。
+  rpc CompareRuleVersions(CompareRuleVersionsRequest) returns (CompareRuleVersionsResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=rules/*}:compareVersions"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:rule:compareVersions"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+}
+
+// CreateRuleRequest 创建规则定义。
+message CreateRuleRequest {
+  // 新规则定义，标识由服务生成。
+  Rule rule = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetRuleRequest 读取规则定义。不可见与不存在返回同一错误。
+message GetRuleRequest {
+  // 规则定义的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListRulesRequest 分页列出规则定义。
+message ListRulesRequest {
+  // 每页条目数，缺省 20，最多 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的令牌，首次请求留空。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 跳过条目数，上限 10000。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 可按 display_name、kind 和 create_time 筛选。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 仅支持 create_time 及其倒序。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+}
+
+// ListRulesResponse 分页查询规则定义的响应。
+message ListRulesResponse {
+  // 本页规则定义。
+  repeated Rule rules = 1;
+  // 下一页令牌。空值表示已读完。
+  string next_page_token = 2;
+  // 当前主体可见条目总数。
+  int32 total_size = 3;
+}
+
+// UpdateRuleRequest 按字段掩码更新规则定义。定义、脚本和覆盖集合整体替换。
+message UpdateRuleRequest {
+  // 须带资源名和当前 etag。
+  Rule rule = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 要更新的字段。缺省使用非空字段，星号替换全部可编辑字段。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DeleteRuleRequest 删除规则定义。未停用或仍有有效引用时拒绝删除。
+// (-- api-linter: core::0135::force-field=disabled
+//     aip.dev/not-precedent: 禁止强制删除，等待和归档证据须按独立保留策略处理。 --)
+message DeleteRuleRequest {
+  // 规则定义的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 并发控制标记，写入时与当前版本匹配。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// CreateRuleBindingRequest 创建规则绑定。
+message CreateRuleBindingRequest {
+  // 父资源的完整名称。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 新规则绑定，标识由服务生成。
+  RuleBinding rule_binding = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetRuleBindingRequest 读取规则绑定。不可见与不存在返回同一错误。
+message GetRuleBindingRequest {
+  // 规则绑定的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleBinding",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}/bindings/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListRuleBindingsRequest 分页列出规则绑定。
+message ListRuleBindingsRequest {
+  // 父资源的完整名称。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 每页条目数，缺省 20，最多 500。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的令牌，首次请求留空。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 跳过条目数，上限 10000。
+  int32 skip = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 可按 display_name 与 enabled 筛选。
+  string filter = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 仅支持 create_time 及其倒序。
+  string order_by = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+}
+
+// ListRuleBindingsResponse 分页查询规则绑定的响应。
+message ListRuleBindingsResponse {
+  // 本页规则绑定。
+  repeated RuleBinding rule_bindings = 1;
+  // 下一页令牌。空值表示已读完。
+  string next_page_token = 2;
+  // 当前主体可见条目总数。
+  int32 total_size = 3;
+}
+
+// UpdateRuleBindingRequest 按字段掩码更新规则绑定。定义、脚本和覆盖集合整体替换。
+message UpdateRuleBindingRequest {
+  // 须带资源名和当前 etag。
+  RuleBinding rule_binding = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 要更新的字段。缺省使用非空字段，星号替换全部可编辑字段。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DeleteRuleBindingRequest 删除规则绑定。未停用或仍有有效引用时拒绝删除。
+// (-- api-linter: core::0135::force-field=disabled
+//     aip.dev/not-precedent: 禁止强制删除，等待和归档证据须按独立保留策略处理。 --)
+message DeleteRuleBindingRequest {
+  // 规则绑定的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleBinding",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}/bindings/[0-9a-f-]{36}$"
+  ];
+  // 并发控制标记，写入时与当前版本匹配。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetRuleVersionRequest 读取不可变版本。不可见与不存在返回同一错误。
+message GetRuleVersionRequest {
+  // 不可变版本的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleVersion",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}/versions/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListRuleVersionsRequest 分页列出不可变版本。
+message ListRuleVersionsRequest {
+  // 父资源的完整名称。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 每页条目数，缺省 20，最多 500。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的令牌，首次请求留空。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 跳过条目数，上限 10000。
+  int32 skip = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 仅支持 create_time 及其倒序。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+}
+
+// ListRuleVersionsResponse 分页查询不可变版本的响应。
+message ListRuleVersionsResponse {
+  // 本页不可变版本。
+  repeated RuleVersion rule_versions = 1;
+  // 下一页令牌。空值表示已读完。
+  string next_page_token = 2;
+  // 当前主体可见条目总数。
+  int32 total_size = 3;
+}
+
+// GetRuleReleaseRequest 读取发布批次。不可见与不存在返回同一错误。
+message GetRuleReleaseRequest {
+  // 发布批次的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleRelease",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}/releases/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListRuleReleasesRequest 分页列出发布批次。
+message ListRuleReleasesRequest {
+  // 父资源的完整名称。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 每页条目数，缺省 20，最多 500。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的令牌，首次请求留空。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 跳过条目数，上限 10000。
+  int32 skip = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 可按 state 筛选。
+  string filter = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 仅支持 create_time 及其倒序。
+  string order_by = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+}
+
+// ListRuleReleasesResponse 分页查询发布批次的响应。
+message ListRuleReleasesResponse {
+  // 本页发布批次。
+  repeated RuleRelease rule_releases = 1;
+  // 下一页令牌。空值表示已读完。
+  string next_page_token = 2;
+  // 当前主体可见条目总数。
+  int32 total_size = 3;
+}
+
+// ListRuleComponentsRequest 分页列出可用组件。
+message ListRuleComponentsRequest {
+  // 每页条目数，缺省 20，最多 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的令牌，首次请求留空。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 跳过条目数，上限 10000。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+}
+
+// ListRuleComponentsResponse 分页查询可用组件的响应。
+message ListRuleComponentsResponse {
+  // 本页可用组件。
+  repeated RuleComponent rule_components = 1;
+  // 下一页令牌。空值表示已读完。
+  string next_page_token = 2;
+  // 当前主体可见条目总数。
+  int32 total_size = 3;
+}
+
+// CreateRuleDiagnosticRequest 创建短时诊断会话。
+message CreateRuleDiagnosticRequest {
+  // 父资源的完整名称。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 新短时诊断会话，标识由服务生成。
+  RuleDiagnostic rule_diagnostic = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetRuleDiagnosticRequest 读取短时诊断会话。不可见与不存在返回同一错误。
+message GetRuleDiagnosticRequest {
+  // 短时诊断会话的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleDiagnostic",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}/diagnostics/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListRuleDiagnosticsRequest 分页列出短时诊断会话。
+message ListRuleDiagnosticsRequest {
+  // 父资源的完整名称。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 每页条目数，缺省 20，最多 500。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的令牌，首次请求留空。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 跳过条目数，上限 10000。
+  int32 skip = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 仅支持 create_time 及其倒序。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+}
+
+// ListRuleDiagnosticsResponse 分页查询短时诊断会话的响应。
+message ListRuleDiagnosticsResponse {
+  // 本页短时诊断会话。
+  repeated RuleDiagnostic rule_diagnostics = 1;
+  // 下一页令牌。空值表示已读完。
+  string next_page_token = 2;
+  // 当前主体可见条目总数。
+  int32 total_size = 3;
+}
+
+// DeleteRuleDiagnosticRequest 删除短时诊断会话。未停用或仍有有效引用时拒绝删除。
+message DeleteRuleDiagnosticRequest {
+  // 短时诊断会话的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleDiagnostic",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}/diagnostics/[0-9a-f-]{36}$"
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetRuleExecutionRequest 读取执行。不可见与不存在返回同一错误。
+message GetRuleExecutionRequest {
+  // 执行的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleExecution",
+    (buf.validate.field).string.pattern = "^ruleExecutions/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListRuleExecutionsRequest 分页列出执行。
+message ListRuleExecutionsRequest {
+  // 每页条数，默认 50，最多 100。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的令牌，首次请求留空。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 可按 rule、binding、version、input_mid、root_mid、status、object_id 和 create_time 筛选。
+  string filter = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+}
+
+// ListRuleExecutionsResponse 分页查询执行的响应。
+message ListRuleExecutionsResponse {
+  // 本页执行。
+  repeated RuleExecution rule_executions = 1;
+  // 下一页令牌。空值表示已读完。
+  string next_page_token = 2;
+}
+
+// GetRuleActionRequest 读取动作。不可见与不存在返回同一错误。
+message GetRuleActionRequest {
+  // 动作的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleAction",
+    (buf.validate.field).string.pattern = "^ruleExecutions/[0-9a-f-]{36}/actions/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListRuleActionsRequest 分页列出动作。
+message ListRuleActionsRequest {
+  // 父资源的完整名称。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleExecution",
+    (buf.validate.field).string.pattern = "^ruleExecutions/[0-9a-f-]{36}$"
+  ];
+  // 每页条数，默认 50，最多 100。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的令牌，首次请求留空。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 可按 status 筛选。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+}
+
+// ListRuleActionsResponse 分页查询动作的响应。
+message ListRuleActionsResponse {
+  // 本页动作。
+  repeated RuleAction rule_actions = 1;
+  // 下一页令牌。空值表示已读完。
+  string next_page_token = 2;
+}
+
+// ListRuleWaitsRequest 分页列出等待。
+message ListRuleWaitsRequest {
+  // 父资源的完整名称。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleBinding",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}/bindings/[0-9a-f-]{36}$"
+  ];
+  // 每页条数，默认 50，最多 100。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的令牌，首次请求留空。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 可按 object_id 和 status 筛选。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+}
+
+// ListRuleWaitsResponse 分页查询等待的响应。
+message ListRuleWaitsResponse {
+  // 本页等待。
+  repeated RuleWait rule_waits = 1;
+  // 下一页令牌。空值表示已读完。
+  string next_page_token = 2;
+}
+
+// ListRuleExecutionRecordsRequest 分页列出执行归档。
+// (-- api-linter: core::0132::request-unknown-fields=disabled
+//     aip.dev/not-precedent: TD-23 要求按明确的时间区间查询归档。 --)
+message ListRuleExecutionRecordsRequest {
+  // 父资源的完整名称。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 每页条数，默认 50，最多 100。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的令牌，首次请求留空。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 可按 version、input_mid、root_mid、execution 筛选。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 查询开始时间，必须提供。
+  google.protobuf.Timestamp start_time = 5 [(google.api.field_behavior) = OPTIONAL];
+  // 查询结束时间，必须提供且与开始时间相隔不超过 31 天。
+  google.protobuf.Timestamp end_time = 6 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// ListRuleExecutionRecordsResponse 分页查询执行归档的响应。
+message ListRuleExecutionRecordsResponse {
+  // 本页执行归档。
+  repeated RuleExecutionRecord rule_execution_records = 1;
+  // 下一页令牌。空值表示已读完。
+  string next_page_token = 2;
+}
+
+// GetRulePublishTaskRequest 读取发布任务。不可见与不存在返回同一错误。
+message GetRulePublishTaskRequest {
+  // 发布任务的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RulePublishTask",
+    (buf.validate.field).string.pattern = "^rulePublishTasks/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListRulePublishTasksRequest 分页列出发布任务。
+message ListRulePublishTasksRequest {
+  // 每页条目数，缺省 20，最多 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的令牌，首次请求留空。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 跳过条目数，上限 10000。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 仅限直接发起人，可按 state 筛选。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 仅支持 create_time 及其倒序。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+}
+
+// ListRulePublishTasksResponse 分页查询发布任务的响应。
+message ListRulePublishTasksResponse {
+  // 本页发布任务。
+  repeated RulePublishTask rule_publish_tasks = 1;
+  // 下一页令牌。空值表示已读完。
+  string next_page_token = 2;
+  // 当前主体可见条目总数。
+  int32 total_size = 3;
+}
+
+// GetRuleRecomputeTaskRequest 读取聚合更正任务。不可见与不存在返回同一错误。
+message GetRuleRecomputeTaskRequest {
+  // 聚合更正任务的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleRecomputeTask",
+    (buf.validate.field).string.pattern = "^ruleRecomputeTasks/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListRuleRecomputeTasksRequest 分页列出聚合更正任务。
+message ListRuleRecomputeTasksRequest {
+  // 每页条目数，缺省 20，最多 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的令牌，首次请求留空。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 跳过条目数，上限 10000。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 仅限直接发起人，可按 state 筛选。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 仅支持 create_time 及其倒序。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+}
+
+// ListRuleRecomputeTasksResponse 分页查询聚合更正任务的响应。
+message ListRuleRecomputeTasksResponse {
+  // 本页聚合更正任务。
+  repeated RuleRecomputeTask rule_recompute_tasks = 1;
+  // 下一页令牌。空值表示已读完。
+  string next_page_token = 2;
+  // 当前主体可见条目总数。
+  int32 total_size = 3;
+}
+
+// ListRuleRecomputeDifferencesRequest 分页列出更正差异。
+message ListRuleRecomputeDifferencesRequest {
+  // 父资源的完整名称。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleRecomputeTask",
+    (buf.validate.field).string.pattern = "^ruleRecomputeTasks/[0-9a-f-]{36}$"
+  ];
+  // 每页条数，默认 50，最多 100。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的令牌，首次请求留空。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+}
+
+// ListRuleRecomputeDifferencesResponse 分页查询更正差异的响应。
+message ListRuleRecomputeDifferencesResponse {
+  // 本页更正差异。
+  repeated RuleRecomputeDifference rule_recompute_differences = 1;
+  // 下一页令牌。空值表示已读完。
+  string next_page_token = 2;
+}
+
+// ValidateRuleRequest 按指定版本预检图、类型、权限、依赖和资源预算。
+message ValidateRuleRequest {
+  // 规则定义的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 并发控制标记，写入时与当前版本匹配。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 指定历史版本，省略时使用当前草稿。
+  string version = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "rule.iot/RuleVersion",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}/versions/[0-9a-f-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 核对的绑定集合，省略时核对全部。
+  repeated RuleBindingRevision bindings = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 100
+  ];
+}
+
+// ValidateRuleResponse 按指定版本预检图、类型、权限、依赖和资源预算。
+message ValidateRuleResponse {
+  // 当前版本、授权和依赖均可发布。
+  bool valid = 1;
+  // 有界、脱敏的问题清单。
+  repeated RuleNodeDiagnostic diagnostics = 2;
+  // 诊断或示例已截断。
+  bool truncated = 3;
+}
+
+// PreviewRuleRequest 预览发布影响，不改变任何业务状态。
+message PreviewRuleRequest {
+  // 规则定义的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 并发控制标记，写入时与当前版本匹配。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 指定历史版本，省略时使用当前草稿。
+  string version = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "rule.iot/RuleVersion",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}/versions/[0-9a-f-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 核对的绑定集合，省略时核对全部。
+  repeated RuleBindingRevision bindings = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 100
+  ];
+}
+
+// PreviewRuleResponse 预览发布影响，不改变任何业务状态。
+message PreviewRuleResponse {
+  // 当前版本、授权和依赖均可发布。
+  bool valid = 1;
+  // 有界、脱敏的问题清单。
+  repeated RuleNodeDiagnostic diagnostics = 2;
+  // 诊断或示例已截断。
+  bool truncated = 3;
+  // 绑定本次预览内容及依赖修订的摘要。
+  string preview_digest = 4;
+  // 逐绑定影响统计。
+  repeated RuleImpact impacts = 5;
+}
+
+// TestRuleRequest 用虚拟时钟和固定依赖试跑一个版本，禁止实际派发。
+message TestRuleRequest {
+  // 规则定义的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 并发控制标记，写入时与当前版本匹配。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 指定历史版本，省略时使用当前草稿。
+  string version = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "rule.iot/RuleVersion",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}/versions/[0-9a-f-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 核对的绑定集合，省略时核对全部。
+  repeated RuleBindingRevision bindings = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 100
+  ];
+  // 有序样本，至多 256 个且不超过 24 小时。
+  repeated RuleSample samples = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 256
+  ];
+  // 模拟依赖和回执。
+  RuleSimulationInputs simulation_inputs = 6 [(google.api.field_behavior) = OPTIONAL];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// TestRuleResponse 用虚拟时钟和固定依赖试跑一个版本，禁止实际派发。
+message TestRuleResponse {
+  // 单版本试跑结果。
+  RuleSimulationResult result = 1;
+}
+
+// CancelRulePublishTaskRequest 请求取消尚未切换的本人发布任务。
+message CancelRulePublishTaskRequest {
+  // 发布任务的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RulePublishTask",
+    (buf.validate.field).string.pattern = "^rulePublishTasks/[0-9a-f-]{36}$"
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// CancelRuleRecomputeTaskRequest 请求取消本人的未完成更正任务。
+message CancelRuleRecomputeTaskRequest {
+  // 聚合更正任务的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleRecomputeTask",
+    (buf.validate.field).string.pattern = "^ruleRecomputeTasks/[0-9a-f-]{36}$"
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// PublishRuleRequest 发布当前规则草稿。返回仅对发起人可见的异步任务。
+message PublishRuleRequest {
+  // 规则定义的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 预期的当前编辑版本标记。
+  string etag = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    }
+  ];
+  // 指定受影响的绑定及各自的编辑修订，缺省为全部。
+  repeated RuleBindingRevision bindings = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 100
+  ];
+  // 预览返回的摘要，草稿、版本或绑定发生变化须重新预览。
+  string preview_digest = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$"
+  ];
+  // 操作原因。
+  string reason = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 512
+    }
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// RollbackRuleRequest 复制历史版本为新的候选发布。返回仅对发起人可见的异步任务。
+// (-- api-linter: core::0162::rollback-request-revision-id-field=disabled
+//     aip.dev/not-precedent: 使用不可变版本的完整资源名，跨规则引用在接收端拒绝。 --)
+message RollbackRuleRequest {
+  // 规则定义的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 预期的当前编辑版本标记。
+  string etag = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    }
+  ];
+  // 指定受影响的绑定及各自的编辑修订，缺省为全部。
+  repeated RuleBindingRevision bindings = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 100
+  ];
+  // 回滚依据的不可变版本。
+  string version = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleVersion",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}/versions/[0-9a-f-]{36}$"
+  ];
+  // 预览返回的摘要，草稿、版本或绑定发生变化须重新预览。
+  string preview_digest = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$"
+  ];
+  // 操作原因。
+  string reason = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 512
+    }
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// EnableRuleRequest 启用已发布的绑定。返回仅对发起人可见的异步任务。
+message EnableRuleRequest {
+  // 规则定义的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 预期的当前编辑版本标记。
+  string etag = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    }
+  ];
+  // 指定受影响的绑定及各自的编辑修订，缺省为全部。
+  repeated RuleBindingRevision bindings = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 100
+  ];
+  // 操作原因。
+  string reason = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 512
+    }
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// DisableRuleRequest 关闭指定绑定并阻断未授权的新动作。返回仅对发起人可见的异步任务。
+message DisableRuleRequest {
+  // 规则定义的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 预期的当前编辑版本标记。
+  string etag = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    }
+  ];
+  // 指定受影响的绑定及各自的编辑修订，缺省为全部。
+  repeated RuleBindingRevision bindings = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 100
+  ];
+  // 操作原因。
+  string reason = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 512
+    }
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// RetryRuleActionRequest 在强复核后仅重试原动作，目标可能执行时拒绝。
+message RetryRuleActionRequest {
+  // 动作的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleAction",
+    (buf.validate.field).string.pattern = "^ruleExecutions/[0-9a-f-]{36}/actions/[0-9a-f-]{36}$"
+  ];
+  // 预期的当前编辑版本标记。
+  string etag = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    }
+  ];
+  // 操作原因。
+  string reason = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 512
+    }
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// RunRuleRequest 人工触发单个已授权入口，不接受目标或身份覆盖。
+message RunRuleRequest {
+  // 规则定义的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 指定入口，仅有一个绑定时可省略。
+  string binding = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "rule.iot/RuleBinding",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}/bindings/[0-9a-f-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 只包含入口声明字段的 JSON 对象，禁止动态指定目标、身份、动作或时间。
+  string input_json = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_bytes: 1
+      max_bytes: 65536
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// TriggerRuleWebhookRequest 仅接受指定 APP 的签名触发。按应用、规则和来源事件 ID 去重七天。
+message TriggerRuleWebhookRequest {
+  // 规则定义的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 应用的原始事件 UUIDv4。
+  string source_event_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 只包含入口声明字段的 JSON 对象，禁止动态指定目标、身份、动作或时间。
+  string input_json = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_bytes: 1
+      max_bytes: 65536
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// TriggerRuleWebhookResponse 仅接受指定 APP 的签名触发。按应用、规则和来源事件 ID 去重七天。
+message TriggerRuleWebhookResponse {
+  // 受理的执行 UUID。
+  string execution_id = 1;
+}
+
+// RecomputeRuleAggregateRequest 针对原始计划点重算统计结果，禁止重新执行关联动作。
+message RecomputeRuleAggregateRequest {
+  // 规则定义的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 计划所属绑定 UUID。
+  string binding_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原始计划发生 UUID。
+  string occurrence_id = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 预期原结果修订。
+  int64 expected_revision = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 操作原因。
+  string reason = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 512
+    }
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// TestRuleScriptRequest 在独立规则脚本池中，以一个裁剪后的样本验证草稿源码。
+message TestRuleScriptRequest {
+  // 规则定义的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 本次提供的节点和脚本。
+  RuleScriptSource script = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 只包含入口声明字段的 JSON 对象，禁止动态指定目标、身份、动作或时间。
+  string input_json = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_bytes: 1
+      max_bytes: 65536
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// TestRuleScriptResponse 在独立规则脚本池中，以一个裁剪后的样本验证草稿源码。
+message TestRuleScriptResponse {
+  // 测试输出，仅返回给授权编辑者。
+  string output_json = 1 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 测试诊断。
+  string reason = 2;
+}
+
+// CompareRuleVersionsRequest 使用相同输入对比两个版本。
+message CompareRuleVersionsRequest {
+  // 规则定义的完整资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/Rule",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
+  ];
+  // 基准版本。
+  string baseline = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleVersion",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}/versions/[0-9a-f-]{36}$"
+  ];
+  // 对比版本，缺省使用草稿。
+  string candidate = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "rule.iot/RuleVersion",
+    (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}/versions/[0-9a-f-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 有序样本。
+  repeated RuleSample samples = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 256
+  ];
+  // 两版共用的模拟依赖和回执。
+  RuleSimulationInputs simulation_inputs = 5 [(google.api.field_behavior) = OPTIONAL];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// CompareRuleVersionsResponse 使用相同输入对比两个版本。
+message CompareRuleVersionsResponse {
+  // 基准试跑结果。
+  RuleSimulationResult baseline = 1;
+  // 对比试跑结果。
+  RuleSimulationResult candidate = 2;
+  // 首次分歧。
+  string first_difference = 3;
+}

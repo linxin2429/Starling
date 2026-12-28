@@ -26,6 +26,7 @@ import (
 // writerUnit 持有可修改时序数据的客户端。生产 api 不创建该对象。
 type writerUnit struct {
 	metrics                           *writerMetrics
+	interrupted                       chan struct{}
 	client                            *tdx.Client
 	reads                             *tdengine.Reads
 	registry                          pg.Registry
@@ -33,6 +34,7 @@ type writerUnit struct {
 	handlers                          service.Consumers
 	td, valkey, product, compensation *circuit.Breaker
 	device, command, trace, tsl, live circuit.Gate
+	receipt, archive                  circuit.Gate
 }
 
 func newWriterUnit(w *wiring) (*writerUnit, error) {
@@ -40,7 +42,7 @@ func newWriterUnit(w *wiring) (*writerUnit, error) {
 	if err != nil {
 		return nil, err
 	}
-	u := &writerUnit{metrics: m}
+	u := &writerUnit{metrics: m, interrupted: make(chan struct{}, 1)}
 	cfg := w.cfg
 	build := func(name string, c conf.BreakerConfig, change func(circuit.State), recovery int) *circuit.Breaker {
 		return circuit.New(circuit.Options{
@@ -54,7 +56,13 @@ func newWriterUnit(w *wiring) (*writerUnit, error) {
 	}
 	u.td = build("tdengine", cfg.TDengine.Breaker, func(s circuit.State) {
 		m.td.Set(float64(s))
-		for _, gate := range []*circuit.Gate{&u.device, &u.command, &u.trace, &u.tsl} {
+		if s == circuit.Open {
+			select {
+			case u.interrupted <- struct{}{}:
+			default:
+			}
+		}
+		for _, gate := range []*circuit.Gate{&u.device, &u.command, &u.trace, &u.tsl, &u.archive} {
 			gate.Set("tdengine", s == circuit.Open)
 		}
 	}, 3)
@@ -105,10 +113,18 @@ func (w *wiring) registerWriter(ctx context.Context) error {
 		return fmt.Errorf("data: 创建事件校验器: %w", err)
 	}
 	store := valkey.Store{Writer: sharedlatest.NewWriter(w.cache)}
+	progress, err := w.openIngest(ctx, &store)
+	if err != nil {
+		return err
+	}
 	q := w.newLatest(store)
 	u.handlers = service.Consumers{
 		Decoder: service.Decoder{Validator: valid, Partitions: cfg.NATS.Partitions},
-		Clock:   a.Clock(), Metrics: u.metrics, Latest: q, Valkey: u.valkey,
+		Clock:   a.Clock(), Metrics: u.metrics, Latest: q, Valkey: u.valkey, Progress: progress,
+	}
+	if progress != nil {
+		u.handlers.Decoder.SourceEpoch = progress.Epoch
+		u.handlers.Decoder.UplinkBase = progress.UplinkBase
 	}
 	a.Add(app.ComponentFunc("latest-backfill", q.Run))
 	w.addProbes(store)
@@ -116,6 +132,9 @@ func (w *wiring) registerWriter(ctx context.Context) error {
 		return err
 	}
 	if err := w.addConsumers(); err != nil {
+		return err
+	}
+	if err := w.addRollupWriter(ctx); err != nil {
 		return err
 	}
 	return w.addLeaders(ctx)
@@ -140,7 +159,7 @@ func (w *wiring) newLatest(store valkey.Store) *latest.Queue {
 	return latest.New(latest.Config{Concurrency: c.BackfillConcurrency, Queue: c.BackfillQueue, Wait: c.BackfillWait},
 		latest.Dependencies{
 			Clock: w.app.Clock(), Store: store, History: u.reads, Routes: w.routes, Schemas: w.schemas,
-			Floor: w.mq, Valkey: u.valkey, TD: u.td, Product: u.product,
+			Proof: w.evidence, Floor: w.mq, Valkey: u.valkey, TD: u.td, Product: u.product,
 			Observe: func(result string) { u.metrics.backfills.WithLabelValues(result).Inc() },
 			Length:  func(n int) { u.metrics.queue.Set(float64(n)) },
 		})

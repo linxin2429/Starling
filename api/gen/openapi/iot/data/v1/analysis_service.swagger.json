@@ -1,0 +1,818 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Data API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "AnalysisService",
+      "description": "AnalysisService 从已落库、当前可见的数据计算状态、插值与小时或日汇总。\n交互分析上限为 4 秒、2 MiB，数据可能不完整时拒绝计算，禁止用缺口推断设备恢复。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/devices/{device}/deviceStates:analyze": {
+      "get": {
+        "summary": "AnalyzeDeviceStates 统计设备的离散状态、连接变化或配对事件形成的段。\n调用者还须具备相应属性、状态流水或事件流水的读取权限。",
+        "operationId": "AnalysisService_AnalyzeDeviceStates",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.AnalyzeDeviceStatesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "startTime",
+            "description": "UTC 毫秒起点，含。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "UTC 毫秒终点，不含。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "maxGap",
+            "description": "证据可持续的最大间隔，1 秒到 7 天。",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "property.propertyPath",
+            "description": "物模型属性路径，支持模块和数值字段。",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "property.runningValues",
+            "description": "被视为运行的离散值。按原类型给规范十进制整数或 true、false，避免 URL 中长整数丢失精度。省略时只统计原始状态。",
+            "in": "query",
+            "required": false,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "connectivity",
+            "description": "设为 true 选择连接状态。按已证明的会话代次及状态秩归并。",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "name": "eventPair.startEventId",
+            "description": "开始事件标识。",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "eventPair.stopEventId",
+            "description": "结束事件标识。",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "countWindow.size",
+            "description": "窗口长度，按观测次数计。",
+            "in": "query",
+            "required": true,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "countWindow.step",
+            "description": "每次向前移动的观测次数，省略时等于 size。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          }
+        ],
+        "tags": [
+          "AnalysisService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/propertyRecords:interpolate": {
+      "get": {
+        "summary": "InterpolatePropertyRecords 在指定时间网格按设备、路径比较数值。\n无合格锚点时保留 MISSING 网格点。结果不落库，也不参加实时规则。",
+        "operationId": "AnalysisService_InterpolatePropertyRecords",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.InterpolatePropertyRecordsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "devices",
+            "description": "同一产品下可见设备的资源名。",
+            "in": "query",
+            "required": true,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "propertyPaths",
+            "description": "互异数值路径。",
+            "in": "query",
+            "required": true,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "startTime",
+            "description": "UTC 毫秒起点，含。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "UTC 毫秒终点，不含。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "step",
+            "description": "网格间隔，1 秒到 1 天的整秒数。",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "maxGap",
+            "description": "锚点最大间隔，线性插值限制左右点的总间隔。",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "mode",
+            "description": "缺测时如何选取锚点。\n\n - INTERPOLATION_MODE_UNSPECIFIED: 未指定。\n - INTERPOLATION_MODE_PREVIOUS: 最近左值。\n - INTERPOLATION_MODE_NEXT: 最近右值。\n - INTERPOLATION_MODE_LINEAR: 双侧相邻点间线性插值。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "enum": [
+              "INTERPOLATION_MODE_UNSPECIFIED",
+              "INTERPOLATION_MODE_PREVIOUS",
+              "INTERPOLATION_MODE_NEXT",
+              "INTERPOLATION_MODE_LINEAR"
+            ],
+            "default": "INTERPOLATION_MODE_UNSPECIFIED"
+          }
+        ],
+        "tags": [
+          "AnalysisService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/propertyRollups:query": {
+      "get": {
+        "summary": "QueryPropertyRollups 查询已发布的 UTC 整点或整日窗口，并给出每一窗的证据质量。\n不回退到原始表，单次查询名册超限返回 DATA_ROSTER_BUDGET_EXCEEDED。",
+        "operationId": "AnalysisService_QueryPropertyRollups",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.QueryPropertyRollupsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "devices",
+            "description": "同一产品下可见设备的资源名。",
+            "in": "query",
+            "required": true,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "propertyPaths",
+            "description": "互异数值路径。",
+            "in": "query",
+            "required": true,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "startTime",
+            "description": "UTC 整点或零点起始，含。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "UTC 整点或零点终止，不含。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "granularity",
+            "description": "精确粒度。\n\n - ROLLUP_GRANULARITY_UNSPECIFIED: 未指定。\n - ROLLUP_GRANULARITY_HOUR: 小时。\n - ROLLUP_GRANULARITY_DAY: 日。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "enum": [
+              "ROLLUP_GRANULARITY_UNSPECIFIED",
+              "ROLLUP_GRANULARITY_HOUR",
+              "ROLLUP_GRANULARITY_DAY"
+            ],
+            "default": "ROLLUP_GRANULARITY_UNSPECIFIED"
+          }
+        ],
+        "tags": [
+          "AnalysisService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.data.v1.AnalyzeDeviceStatesResponse": {
+      "type": "object",
+      "properties": {
+        "segments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.StateSegment"
+          },
+          "title": "按时间排列的互不重叠的状态段，含未知段。"
+        },
+        "totals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.StateTotal"
+          },
+          "title": "各已知原值的累计时长。"
+        },
+        "transitions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.StateTransition"
+          },
+          "title": "相邻且未过期的有效观测之间的真实切换。"
+        },
+        "transitionCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "切换总次数。"
+        },
+        "unknownDuration": {
+          "type": "string",
+          "title": "未知总时长。"
+        },
+        "runningDuration": {
+          "type": "string",
+          "title": "只有明确运行定义时提供。"
+        },
+        "stoppedDuration": {
+          "type": "string",
+          "title": "只有明确运行定义时提供。"
+        },
+        "countWindows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.StateCountWindow"
+          },
+          "title": "完整计数窗口。"
+        },
+        "lookbackClipped": {
+          "type": "boolean",
+          "title": "前置观测的回读范围因完整性下界而被裁切。"
+        },
+        "prefixVerified": {
+          "type": "boolean",
+          "title": "仅连接分析给出。缺少可信会话前缀时为 false，整窗标为未知。"
+        },
+        "prefixTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "实际使用的会话前缀时刻。"
+        }
+      },
+      "title": "AnalyzeDeviceStatesResponse 完整覆盖请求区间。未知不计停机。"
+    },
+    "iot.data.v1.CountWindow": {
+      "type": "object",
+      "properties": {
+        "size": {
+          "type": "integer",
+          "format": "int32",
+          "title": "窗口长度，按观测次数计。"
+        },
+        "step": {
+          "type": "integer",
+          "format": "int32",
+          "title": "每次向前移动的观测次数，省略时等于 size。"
+        }
+      },
+      "title": "CountWindow 只统计连续有效的区间内观测。",
+      "required": [
+        "size"
+      ]
+    },
+    "iot.data.v1.EventPair": {
+      "type": "object",
+      "properties": {
+        "startEventId": {
+          "type": "string",
+          "title": "开始事件标识。"
+        },
+        "stopEventId": {
+          "type": "string",
+          "title": "结束事件标识。"
+        }
+      },
+      "title": "EventPair 选择同一产品中两个不同的事件标识。相同时间结束优先。",
+      "required": [
+        "startEventId",
+        "stopEventId"
+      ]
+    },
+    "iot.data.v1.InterpolatePropertyRecordsResponse": {
+      "type": "object",
+      "properties": {
+        "series": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.InterpolatedSeries"
+          },
+          "title": "按设备、路径的请求顺序排列。"
+        }
+      },
+      "title": "InterpolatePropertyRecordsResponse 插值结果。"
+    },
+    "iot.data.v1.InterpolatedPoint": {
+      "type": "object",
+      "properties": {
+        "ts": {
+          "type": "string",
+          "format": "int64",
+          "title": "UTC Unix 毫秒。"
+        },
+        "value": {
+          "$ref": "#/definitions/iot.data.v1.PropertyValue",
+          "title": "取值，整数线性插值四舍五入，恰半时远离零。"
+        },
+        "quality": {
+          "$ref": "#/definitions/iot.data.v1.InterpolationQuality",
+          "title": "取值来源。"
+        },
+        "leftTs": {
+          "type": "string",
+          "format": "int64",
+          "title": "左侧锚点，精确命中时即当前点。"
+        },
+        "rightTs": {
+          "type": "string",
+          "format": "int64",
+          "title": "右侧锚点，精确命中时即当前点。"
+        }
+      },
+      "title": "InterpolatedPoint 记录实际使用的锚点。缺测点没有值和锚点。"
+    },
+    "iot.data.v1.InterpolatedSeries": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string",
+          "title": "设备资源名。"
+        },
+        "propertyPath": {
+          "type": "string",
+          "title": "属性路径。"
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.InterpolatedPoint"
+          },
+          "title": "网格点，含缺测项。"
+        },
+        "lookbackClipped": {
+          "type": "boolean",
+          "title": "前向回读被可信历史起点裁切。"
+        },
+        "lookaheadClipped": {
+          "type": "boolean",
+          "title": "后向回读被读取时刻裁切。"
+        }
+      },
+      "title": "InterpolatedSeries 单台设备、单条数值路径的时间序列。"
+    },
+    "iot.data.v1.InterpolationMode": {
+      "type": "string",
+      "enum": [
+        "INTERPOLATION_MODE_UNSPECIFIED",
+        "INTERPOLATION_MODE_PREVIOUS",
+        "INTERPOLATION_MODE_NEXT",
+        "INTERPOLATION_MODE_LINEAR"
+      ],
+      "default": "INTERPOLATION_MODE_UNSPECIFIED",
+      "description": "- INTERPOLATION_MODE_UNSPECIFIED: 未指定。\n - INTERPOLATION_MODE_PREVIOUS: 最近左值。\n - INTERPOLATION_MODE_NEXT: 最近右值。\n - INTERPOLATION_MODE_LINEAR: 双侧相邻点间线性插值。",
+      "title": "InterpolationMode 规定缺测时允许使用的锚点。"
+    },
+    "iot.data.v1.InterpolationQuality": {
+      "type": "string",
+      "enum": [
+        "INTERPOLATION_QUALITY_UNSPECIFIED",
+        "INTERPOLATION_QUALITY_OBSERVED",
+        "INTERPOLATION_QUALITY_MISSING",
+        "INTERPOLATION_QUALITY_PREVIOUS",
+        "INTERPOLATION_QUALITY_NEXT",
+        "INTERPOLATION_QUALITY_LINEAR"
+      ],
+      "default": "INTERPOLATION_QUALITY_UNSPECIFIED",
+      "description": "- INTERPOLATION_QUALITY_UNSPECIFIED: 未指定。\n - INTERPOLATION_QUALITY_OBSERVED: 精确观测。\n - INTERPOLATION_QUALITY_MISSING: 无可用锚点。\n - INTERPOLATION_QUALITY_PREVIOUS: 使用左锚点。\n - INTERPOLATION_QUALITY_NEXT: 使用右锚点。\n - INTERPOLATION_QUALITY_LINEAR: 使用左右两侧。",
+      "title": "InterpolationQuality 网格点的实际来源。"
+    },
+    "iot.data.v1.PropertyValue": {
+      "type": "object",
+      "properties": {
+        "intValue": {
+          "type": "string",
+          "format": "int64",
+          "title": "int、long、enum、date（UTC 毫秒）取值；聚合结果使用的字段见 AggregateFunction。"
+        },
+        "doubleValue": {
+          "type": "number",
+          "format": "double",
+          "title": "float、double 取值；聚合结果使用的字段见 AggregateFunction。"
+        },
+        "boolValue": {
+          "type": "boolean",
+          "title": "bool 取值。"
+        },
+        "stringValue": {
+          "type": "string",
+          "title": "text 取值。"
+        },
+        "jsonValue": {
+          "type": "string",
+          "title": "struct、array 取值的 JSON 文本；保留原文而不用 google.protobuf.Struct，避免其中的大整数丢失精度。"
+        }
+      },
+      "title": "PropertyValue 是属性取值，与 iot.event.v1.PropertyValue 一一对应。int64 在 JSON 中为字符串，避免大整数丢失精度（API-91）。"
+    },
+    "iot.data.v1.QueryPropertyRollupsResponse": {
+      "type": "object",
+      "properties": {
+        "series": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.RollupSeries"
+          },
+          "title": "按设备、路径的请求顺序排列。"
+        }
+      },
+      "title": "QueryPropertyRollupsResponse 查询时已发布的整窗结果。"
+    },
+    "iot.data.v1.RollupGranularity": {
+      "type": "string",
+      "enum": [
+        "ROLLUP_GRANULARITY_UNSPECIFIED",
+        "ROLLUP_GRANULARITY_HOUR",
+        "ROLLUP_GRANULARITY_DAY"
+      ],
+      "default": "ROLLUP_GRANULARITY_UNSPECIFIED",
+      "description": "- ROLLUP_GRANULARITY_UNSPECIFIED: 未指定。\n - ROLLUP_GRANULARITY_HOUR: 小时。\n - ROLLUP_GRANULARITY_DAY: 日。",
+      "title": "RollupGranularity 只在 UTC 边界聚合。"
+    },
+    "iot.data.v1.RollupQuality": {
+      "type": "string",
+      "enum": [
+        "ROLLUP_QUALITY_UNSPECIFIED",
+        "ROLLUP_QUALITY_OK",
+        "ROLLUP_QUALITY_EMPTY",
+        "ROLLUP_QUALITY_NOT_COVERED",
+        "ROLLUP_QUALITY_PENDING",
+        "ROLLUP_QUALITY_GAP",
+        "ROLLUP_QUALITY_STALE"
+      ],
+      "default": "ROLLUP_QUALITY_UNSPECIFIED",
+      "description": "- ROLLUP_QUALITY_UNSPECIFIED: 未指定。\n - ROLLUP_QUALITY_OK: 存在已发布的采样。\n - ROLLUP_QUALITY_EMPTY: 确认零采样。\n - ROLLUP_QUALITY_NOT_COVERED: 策略未启用、未选路径或设备不在当时范围。\n - ROLLUP_QUALITY_PENDING: 尚无成功代次。\n - ROLLUP_QUALITY_GAP: 已确认缺口。\n - ROLLUP_QUALITY_STALE: 保留旧结果，最近一次重算失败。",
+      "title": "RollupQuality 每一窗口的证据状态。"
+    },
+    "iot.data.v1.RollupSeries": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string",
+          "title": "设备资源名。"
+        },
+        "propertyPath": {
+          "type": "string",
+          "title": "属性路径。"
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.RollupWindow"
+          },
+          "title": "按窗口时刻正序，包含未覆盖和缺口的质量记录。"
+        }
+      },
+      "title": "RollupSeries 一台设备一个路径的窗口列表。"
+    },
+    "iot.data.v1.RollupWindow": {
+      "type": "object",
+      "properties": {
+        "ts": {
+          "type": "string",
+          "format": "int64",
+          "title": "窗口起点，UTC Unix 毫秒。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "窗口已发布修订。"
+        },
+        "computeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后成功计算时刻。"
+        },
+        "quality": {
+          "$ref": "#/definitions/iot.data.v1.RollupQuality",
+          "title": "覆盖和质量。"
+        },
+        "recomputing": {
+          "type": "boolean",
+          "title": "后台正在重算旧代。"
+        },
+        "sampleCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "去重后的采样数。"
+        },
+        "valueSum": {
+          "type": "number",
+          "format": "double",
+          "title": "双精度总和，超过 2^53 的整数和可能损失精度。"
+        },
+        "average": {
+          "type": "number",
+          "format": "double",
+          "title": "总和除以样本数。"
+        },
+        "minimum": {
+          "$ref": "#/definitions/iot.data.v1.PropertyValue",
+          "title": "最小值。"
+        },
+        "maximum": {
+          "$ref": "#/definitions/iot.data.v1.PropertyValue",
+          "title": "最大值。"
+        },
+        "firstValue": {
+          "$ref": "#/definitions/iot.data.v1.PropertyValue",
+          "title": "首个有效值。"
+        },
+        "lastValue": {
+          "$ref": "#/definitions/iot.data.v1.PropertyValue",
+          "title": "末个有效值。"
+        },
+        "firstTs": {
+          "type": "string",
+          "format": "int64",
+          "title": "首个采样时间。"
+        },
+        "lastTs": {
+          "type": "string",
+          "format": "int64",
+          "title": "末个采样时间。"
+        }
+      },
+      "title": "RollupWindow 汇总代次和证据。未发布或空窗口不提供统计值。"
+    },
+    "iot.data.v1.StateCountWindow": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "首次有效观测时刻。"
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后有效观测时刻，含。"
+        },
+        "lastValue": {
+          "$ref": "#/definitions/iot.data.v1.PropertyValue",
+          "title": "末次观测值。"
+        },
+        "transitionCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "窗内切换次数。"
+        },
+        "duration": {
+          "type": "string",
+          "title": "首末观测时间差。"
+        },
+        "frequencies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.StateFrequency"
+          },
+          "title": "每个原始状态的次数。"
+        }
+      },
+      "title": "StateCountWindow 计数窗口的统计，重叠窗口不能累加时长。"
+    },
+    "iot.data.v1.StateFrequency": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "$ref": "#/definitions/iot.data.v1.PropertyValue",
+          "title": "原始值。"
+        },
+        "count": {
+          "type": "integer",
+          "format": "int32",
+          "title": "观测次数。"
+        }
+      },
+      "title": "StateFrequency 计数窗口中的观测次数。"
+    },
+    "iot.data.v1.StateProperty": {
+      "type": "object",
+      "properties": {
+        "propertyPath": {
+          "type": "string",
+          "title": "物模型属性路径，支持模块和数值字段。"
+        },
+        "runningValues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "被视为运行的离散值。按原类型给规范十进制整数或 true、false，避免 URL 中长整数丢失精度。省略时只统计原始状态。"
+        }
+      },
+      "title": "StateProperty 选择 bool、enum、int 或 long 类型属性。",
+      "required": [
+        "propertyPath"
+      ]
+    },
+    "iot.data.v1.StateSegment": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "区间起点，含。"
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "区间终点，不含。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.data.v1.PropertyValue",
+          "title": "未知段缺席。连接状态为 ONLINE、SLEEP 或 OFFLINE，配对事件为布尔值。"
+        },
+        "duration": {
+          "type": "string",
+          "title": "区间长度。"
+        },
+        "observationCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "区间内观测数，不含前置点。"
+        },
+        "carriedIn": {
+          "type": "boolean",
+          "title": "是否由请求起点前的有效证据延续而来。"
+        },
+        "unknown": {
+          "type": "boolean",
+          "title": "是否为未知段。"
+        }
+      },
+      "title": "StateSegment 依原始取值归并的半开区间。"
+    },
+    "iot.data.v1.StateTotal": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/definitions/iot.data.v1.PropertyValue",
+          "title": "原始状态。"
+        },
+        "duration": {
+          "type": "string",
+          "title": "整窗内总持续时间。"
+        }
+      },
+      "title": "StateTotal 一个已知原始状态的统计。"
+    },
+    "iot.data.v1.StateTransition": {
+      "type": "object",
+      "properties": {
+        "changeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "变化时刻。"
+        },
+        "previousState": {
+          "$ref": "#/definitions/iot.data.v1.PropertyValue",
+          "title": "切换前原始状态。"
+        },
+        "currentState": {
+          "$ref": "#/definitions/iot.data.v1.PropertyValue",
+          "title": "切换后原始状态。"
+        }
+      },
+      "title": "StateTransition 不含跨未知区间的变化。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

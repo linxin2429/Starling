@@ -168,7 +168,8 @@ func newDeviceEnv(t *testing.T) *deviceEnv {
 	}
 	tx := directTx{mu: &sync.Mutex{}, calls: &e.txCalls}
 	e.deps = biz.DeviceDeps{
-		Tx: tx, QueryTx: tx, Events: e.events, Auditor: e.auditor, Clock: clock.NewFake(testNow), IDs: &seqIDs{},
+		Journal: &scopeRecorder{},
+		Tx:      tx, QueryTx: tx, Events: e.events, Auditor: e.auditor, Clock: clock.NewFake(testNow), IDs: &seqIDs{},
 		Devices: e.devices, Queries: e.queries, FilterRefs: e.refs, ProductStates: e.states, Usage: e.usage,
 		Products: e.products, Scope: fakeScope{}, Secrets: e.secrets, BatchLimiter: e.batch, SecretLimiter: e.secret,
 		QueryLimiter: e.query, Metrics: e.metrics, Quota: biz.DeviceQuota{DevicesPerTenant: 100},

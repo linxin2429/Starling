@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"time"
+	"uuid"
 
 	"github.com/golang-jwt/jwt/v5"
 
@@ -62,6 +63,8 @@ type principalJWT struct {
 	DataScope     principal.DataScope `json:"ds,omitempty"`
 	OrgIDs        []string            `json:"orgs,omitempty"`
 	Scopes        []string            `json:"scopes,omitempty"`
+	AccessKeyRef  string              `json:"ak_ref,omitempty"`
+	AppRevision   int64               `json:"app_rev,omitzero"`
 	SessionID     string              `json:"sid,omitempty"`
 	PermVersion   int64               `json:"pv,omitempty"`
 }
@@ -70,6 +73,9 @@ type principalJWT struct {
 func validatePrincipal(p *principal.Principal) error {
 	if p == nil || p.ID == "" {
 		return errors.New("authn: 主体 ID 不能为空")
+	}
+	if !validAppBinding(p) {
+		return errors.New("authn: 应用密钥引用和应用修订必须由本租户应用主体成对携带")
 	}
 	switch p.Type {
 	case principal.TypeUser, principal.TypeApp, principal.TypeDevice:
@@ -82,6 +88,16 @@ func validatePrincipal(p *principal.Principal) error {
 	default:
 		return fmt.Errorf("authn: 未知的主体类型 %d", p.Type)
 	}
+}
+
+// P2 旧 APP 令牌允许两个声明同时缺席，新增的持续授权接口在复核时要求二者齐全。
+func validAppBinding(p *principal.Principal) bool {
+	if p.AccessKeyRef == "" && p.AppRevision == 0 {
+		return true
+	}
+	key, err := uuid.Parse(p.AccessKeyRef)
+	return p.Type == principal.TypeApp && !p.PlatformAdmin && p.HomeTenantID == "" && p.AppRevision > 0 &&
+		err == nil && key != uuid.Nil() && key.String() == p.AccessKeyRef
 }
 
 // PrincipalTokenIssuer 把已认证的调用主体签为短期内部令牌（apigw、接入层与需要服务身份的服务使用）。可并发使用。
@@ -115,7 +131,7 @@ func (i *PrincipalTokenIssuer) Issue(p *principal.Principal) (string, time.Time,
 		Type:             p.Type, Name: p.Name, TenantID: p.TenantID, HomeTenantID: p.HomeTenantID,
 		PlatformAdmin: p.PlatformAdmin, Roles: slices.Clone(p.Roles), DataScope: p.DataScope,
 		OrgIDs: slices.Clone(p.OrgIDs), Scopes: slices.Clone(p.Scopes), SessionID: p.SessionID,
-		PermVersion: p.PermVersion,
+		PermVersion: p.PermVersion, AccessKeyRef: p.AccessKeyRef, AppRevision: p.AppRevision,
 	}
 	tok, err := signToken(i.keys, typPrincipal, c)
 	if err != nil {
@@ -200,7 +216,7 @@ func (v *PrincipalTokenVerifier) VerifyPrincipalToken(ctx context.Context, token
 	p := &principal.Principal{
 		Type: c.Type, ID: c.Subject, Name: c.Name, TenantID: c.TenantID, HomeTenantID: c.HomeTenantID,
 		PlatformAdmin: c.PlatformAdmin, Roles: c.Roles, DataScope: c.DataScope, OrgIDs: c.OrgIDs, Scopes: c.Scopes,
-		SessionID: c.SessionID, PermVersion: c.PermVersion,
+		SessionID: c.SessionID, PermVersion: c.PermVersion, AccessKeyRef: c.AccessKeyRef, AppRevision: c.AppRevision,
 	}
 	if err := validatePrincipal(p); err != nil {
 		return nil, ErrTokenInvalid.WithCause(err)

@@ -311,3 +311,49 @@ groups:
           summary: "脚本人工干预结果审计写入失败"
           description: "10 分钟内 {{ $value | humanize }} 次操作执行后未能写入结果审计。"
           runbook_url: "docs/ops/runbooks/processor/iot-processor-audit-result-failing.md"
+  - name: iot-processor-p3
+    interval: 15s
+    rules:
+      - alert: IotProcessorRulePointMissing
+        expr: |
+          sum(increase(iot_processor_rule_points_total{result="missing"}[5m])) > 0
+        labels:
+          severity: critical
+          service: processor
+        annotations:
+          summary: "切换后的规则样本缺少资格标记"
+          description: "近 5 分钟有 {{ $value | humanize }} 个新点缺少必要标记，冻结相交窗口。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-rule-point-missing.md"
+
+      - alert: IotProcessorPlanPressure
+        expr: |
+          max by (partition) (iot_processor_ingest_plan_usage_ratio) >= 0.7
+        labels:
+          severity: warning
+          service: processor
+        annotations:
+          summary: "上行计划分区需限制新输入"
+          description: "分区 {{ $labels.partition }} 计划占用 {{ $value | humanizePercentage }}，达到 70% 保护线。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-plan-pressure.md"
+
+      - alert: IotProcessorPlanPressure
+        expr: |
+          max by (partition) (iot_processor_ingest_plan_usage_ratio) >= 0.8
+        labels:
+          severity: critical
+          service: processor
+        annotations:
+          summary: "上行计划分区需停止新接入"
+          description: "分区 {{ $labels.partition }} 计划占用 {{ $value | humanizePercentage }}，达到 80% 保护线。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-plan-pressure.md"
+
+      - alert: IotProcessorIngestProofFailure
+        expr: |
+          sum by (stage) (increase(iot_processor_ingest_failures_total{stage=~"guard|verify_timeout|corrupt"}[5m])) > 0
+        labels:
+          severity: critical
+          service: processor
+        annotations:
+          summary: "上行决定的保护或校验失败"
+          description: "{{ $labels.stage }} 近 5 分钟出现 {{ $value | humanize }} 次保护失败，核查分区和来源代。"
+          runbook_url: "docs/ops/runbooks/processor/iot-processor-ingest-proof-failure.md"

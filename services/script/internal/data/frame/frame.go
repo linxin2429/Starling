@@ -23,7 +23,8 @@ const (
 
 const (
 	headerSize = 5
-	keySize    = 16 + 16 + 8
+	// 前 40 字节保留产品脚本键布局，规则另编码来源、版本、节点和摘要。草稿全零。
+	keySize    = 16 + 16 + 8 + 1 + 16 + 32 + 32
 	timeSize   = 8 + 8
 	runSize    = 1 + 2
 	resultSize = timeSize + 2

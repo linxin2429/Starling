@@ -108,7 +108,8 @@ func newTasks(w *wireCtx, o taskOptions) (*tasks, error) {
 	// 产品（含节点类型）、部门与 DSL 规则与建设备相同：只使用 DeviceUsecase 的这几项规则，因此只注入它们的依赖。
 	rules := biz.NewDeviceUsecase(biz.DeviceDeps{Products: w.products, Scope: w.scope, Metrics: deviceMetrics})
 	uc := biz.NewTaskUsecase(biz.TaskDeps{
-		Tx: w.tx, Tasks: data.NewTaskStore(w.data, store), Usage: usage, DeviceUsage: usage,
+		Journal: w.journal,
+		Tx:      w.tx, Tasks: data.NewTaskStore(w.data, store), Usage: usage, DeviceUsage: usage,
 		Rows: data.NewImportRowRepo(w.data), Savepoints: data.NewSavepoints(w.data), Objects: objects,
 		Exports: data.NewExportQueryRepo(w.data), FilterRefs: data.NewFilterRefRepo(w.data),
 		Devices: data.NewDeviceRepo(w.data), ProductStates: data.NewProductStateRepo(w.data), Secrets: secrets,

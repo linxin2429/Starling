@@ -29,17 +29,24 @@ type Trigger struct {
 	Version  int64
 	Stream   string
 	Sequence uint64
+	FillID   uuid.UUID
+	FillTime time.Time
 }
 
 // Report 是一条待合并的属性上报。
 type Report struct {
 	Trigger
-	Points []ingest.Point
+	Points   []ingest.Point
+	MID      uuid.UUID
+	Received time.Time
+	Backfill bool
 }
 
 // Merged 是一条上报的合并结果。Complete 表示该设备已有回填标记。
 type Merged struct {
 	Complete bool
+	FillID   uuid.UUID
+	FillTime time.Time
 	Err      error
 }
 
@@ -50,10 +57,17 @@ type Store interface {
 	MarkBackfilled(ctx context.Context, d ingest.Device, points []ingest.Point) error
 }
 
+// Samples 同时记录可用于展示的值和本次查询是否实际覆盖目录内的所有物理列。
+// 缺少子表或列时，空值仍可按旧契约展示，但不能用于缩短证明等待时间。
+type Samples struct {
+	Points     []ingest.Point
+	AllColumns bool
+}
+
 // History 对单个库查询各列自己的采样时刻。
 type History interface {
 	Load(ctx context.Context, d ingest.Device, db route.Database, dir schema.Directory,
-		now time.Time) ([]ingest.Point, error)
+		now time.Time) (Samples, error)
 }
 
 // Floor 查询某个分区的已确认流序号。
@@ -70,6 +84,7 @@ type Dependencies struct {
 	Schemas interface {
 		Directory(context.Context, uuid.UUID, uuid.UUID, int64) (schema.Directory, error)
 	}
+	Proof               ProofGuard
 	Floor               Floor
 	Valkey, TD, Product *circuit.Breaker
 	Observe             func(result string)
@@ -112,7 +127,8 @@ func New(cfg Config, deps Dependencies) *Queue {
 func (q *Queue) Apply(ctx context.Context, reports []Report) []error {
 	merged := q.deps.Store.Apply(ctx, reports)
 	errs := make([]error, len(reports))
-	for i, r := range reports {
+	for i := range reports {
+		r := &reports[i]
 		if err := merged[i].Err; err != nil {
 			q.writeFailure(r.Device, err)
 			errs[i] = fmt.Errorf("合并最新值: %w", err)
@@ -120,7 +136,9 @@ func (q *Queue) Apply(ctx context.Context, reports []Report) []error {
 		}
 		q.deps.Valkey.Success(circuit.Write)
 		if !merged[i].Complete {
-			q.enqueue(r.Trigger)
+			trigger := r.Trigger
+			trigger.FillID, trigger.FillTime = merged[i].FillID, merged[i].FillTime
+			q.enqueue(trigger)
 		}
 	}
 	return errs
@@ -239,13 +257,14 @@ func (q *Queue) fill(ctx context.Context, t Trigger) string {
 }
 
 func (q *Queue) merge(ctx context.Context, t Trigger, dbs []route.Database, dir schema.Directory) string {
+	before := q.guard(ctx, t, dbs, dir)
 	merged := make(map[string]ingest.Point, len(dir))
 	now := q.deps.Clock.Now()
 	for _, db := range dbs {
 		if q.deps.TD.IsOpen() {
 			return "tdengine_open"
 		}
-		points, err := q.deps.History.Load(ctx, t.Device, db, dir, now)
+		samples, err := q.deps.History.Load(ctx, t.Device, db, dir, now)
 		if err != nil {
 			if errors.Is(err, ingest.ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) {
 				q.deps.TD.Failure(circuit.Read, circuit.Target{})
@@ -253,15 +272,20 @@ func (q *Queue) merge(ctx context.Context, t Trigger, dbs []route.Database, dir 
 			return "query_error"
 		}
 		q.deps.TD.Success(circuit.Read)
-		for _, p := range points {
+		before.Accelerated = before.Accelerated && samples.AllColumns
+		for _, p := range samples.Points {
 			if old, ok := merged[p.ID]; !ok || !p.Time.Before(old.Time) {
 				merged[p.ID] = p
 			}
 		}
 	}
-	if err := q.deps.Store.MarkBackfilled(ctx, t.Device, slices.Collect(maps.Values(merged))); err != nil {
+	verified := before.checked(q.guard(ctx, t, dbs, dir))
+	if err := q.mark(ctx, t, slices.Collect(maps.Values(merged)), verified); err != nil {
 		q.writeFailure(t.Device, err)
 		return "valkey_error"
+	}
+	if t.FillID != uuid.Nil && !verified.Complete {
+		return "unproven"
 	}
 	return "succeeded"
 }

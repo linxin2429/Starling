@@ -56,6 +56,7 @@ type Session struct {
 	access                                grants
 	minimumUV                             int64
 	revision                              uint64
+	authGeneration                        uint64
 	permissionRetry                       bool
 
 	state                                            string
@@ -236,6 +237,9 @@ func (s *Session) pauseLocked(reason pauseReason, enable bool) {
 	}
 	if s.paused == before {
 		return
+	}
+	if enable && reason&authorizationPause != 0 {
+		s.invalidateHintsLocked()
 	}
 	if before == 0 {
 		s.pausedAt = s.now()

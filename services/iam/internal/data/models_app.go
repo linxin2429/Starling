@@ -25,12 +25,13 @@ var accessKeyColumns = []string{
 
 // appModel 对应 app。
 type appModel struct {
-	ID          uuid.UUID `gorm:"column:id;primaryKey"`
-	TenantID    uuid.UUID `gorm:"column:tenant_id"`
-	DisplayName string    `gorm:"column:display_name"`
-	Description string    `gorm:"column:description"`
-	State       string    `gorm:"column:state"`
-	Scopes      textArray `gorm:"column:scopes"`
+	PrincipalEpoch int64     `gorm:"column:principal_epoch;default:1"`
+	ID             uuid.UUID `gorm:"column:id;primaryKey"`
+	TenantID       uuid.UUID `gorm:"column:tenant_id"`
+	DisplayName    string    `gorm:"column:display_name"`
+	Description    string    `gorm:"column:description"`
+	State          string    `gorm:"column:state"`
+	Scopes         textArray `gorm:"column:scopes"`
 	// IPAllowlist 为 cidr[] 的文本元素。
 	IPAllowlist    textArray `gorm:"column:ip_allowlist"`
 	RateLimitRPS   *int32    `gorm:"column:rate_limit_rps"`

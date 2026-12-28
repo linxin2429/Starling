@@ -1,0 +1,993 @@
+syntax = "proto3";
+package iot.rule.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/rule/v1/sink.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Rule API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// SinkService 管理受控转发目标及其独立投递记录。管理变更只允许直接租户用户在全部数据范围内执行。
+service SinkService {
+  // CreateRuleSink 创建一个没有凭据和发布修订的草稿。
+  rpc CreateRuleSink(CreateRuleSinkRequest) returns (RuleSink) {
+    option (google.api.http) = {
+      post: "/api/v1/ruleSinks"
+      body: "rule_sink"
+    };
+    option (google.api.method_signature) = "rule_sink";
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:create"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // GetRuleSink 读取目标及草稿配置，响应中不含秘密。
+  rpc GetRuleSink(GetRuleSinkRequest) returns (RuleSink) {
+    option (google.api.http) = {get: "/api/v1/{name=ruleSinks/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // UpdateRuleSink 仅允许更新显示名和候选配置，配置变化产生新草稿。
+  rpc UpdateRuleSink(UpdateRuleSinkRequest) returns (RuleSink) {
+    option (google.api.http) = {
+      patch: "/api/v1/{rule_sink.name=ruleSinks/*}"
+      body: "rule_sink"
+    };
+    option (google.api.method_signature) = "rule_sink,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:update"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // DeleteRuleSink 删除已停用或未发布且无在用引用、未结投递和试连的目标。
+  rpc DeleteRuleSink(DeleteRuleSinkRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=ruleSinks/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:delete"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // TestRuleSinkConnection 登记一次对指定配置与凭据的只读连接测试，最迟 30 秒结束。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 试连返回独立可查询的测试资源。 --)
+  rpc TestRuleSinkConnection(TestRuleSinkConnectionRequest) returns (RuleSinkTest) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSinks/*}:testConnection"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:testConnection"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // GetRuleSinkTest 查看只读测试分阶段结果，不返回对端原文。
+  rpc GetRuleSinkTest(GetRuleSinkTestRequest) returns (RuleSinkTest) {
+    option (google.api.http) = {get: "/api/v1/{name=ruleSinks/*/tests/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // StageRuleSinkCredential 暂存新的目标专属凭据。
+  rpc StageRuleSinkCredential(StageRuleSinkCredentialRequest) returns (RuleSink) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSinks/*}:stageCredential"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:stageCredential"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // ActivateRuleSinkCredential 在同一修订最近试连成功后激活候选凭据。
+  rpc ActivateRuleSinkCredential(ActivateRuleSinkCredentialRequest) returns (RuleSink) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSinks/*}:activateCredential"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:activateCredential"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // RevokeRuleSinkCredential 阻断已撤销代次的后续使用。
+  rpc RevokeRuleSinkCredential(RevokeRuleSinkCredentialRequest) returns (RuleSink) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSinks/*}:revokeCredential"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:revokeCredential"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // PreviewRuleSink 比较草稿与活动修订，返回本次影响及发布所需摘要。
+  rpc PreviewRuleSink(PreviewRuleSinkRequest) returns (PreviewRuleSinkResponse) {
+    option (google.api.http) = {get: "/api/v1/{name=ruleSinks/*}:preview"};
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // PublishRuleSink 核对差异摘要和最近成功的测试，将草稿发布为停用目标。
+  rpc PublishRuleSink(PublishRuleSinkRequest) returns (RuleSink) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSinks/*}:publish"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:publish"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // EnableRuleSink 启用已发布且有有效凭据的目标。
+  rpc EnableRuleSink(EnableRuleSinkRequest) returns (RuleSink) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSinks/*}:enable"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:enable"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // DisableRuleSink 停用目标并撤销旧的发送代次。
+  rpc DisableRuleSink(DisableRuleSinkRequest) returns (RuleSink) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSinks/*}:disable"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:disable"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // ResetRuleSinkCircuit 允许唯一的半开探测，不能解除认证和策略阻断。
+  rpc ResetRuleSinkCircuit(ResetRuleSinkCircuitRequest) returns (RuleSink) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSinks/*}:resetCircuit"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:resetCircuit"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // GetRuleSinkStats 查看当前目标的未结预算、最老工作及结果计数。
+  rpc GetRuleSinkStats(GetRuleSinkStatsRequest) returns (RuleSinkStats) {
+    option (google.api.http) = {get: "/api/v1/{name=ruleSinks/*}:stats"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // GetRuleSinkDelivery 查看投递摘要、尝试和协议结论，不含业务原文。
+  rpc GetRuleSinkDelivery(GetRuleSinkDeliveryRequest) returns (RuleSinkDelivery) {
+    option (google.api.http) = {get: "/api/v1/{name=ruleSinks/*/deliveries/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // ReconcileRuleSinkDelivery 仅登记原键的只读核对，禁止提交核对结果或触发重发。
+  rpc ReconcileRuleSinkDelivery(ReconcileRuleSinkDeliveryRequest) returns (RuleSinkDelivery) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSinks/*/deliveries/*}:reconcile"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:reconcile"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // ListRuleSinks 分页列出目标，允许按 state 和协议过滤。
+  rpc ListRuleSinks(ListRuleSinksRequest) returns (ListRuleSinksResponse) {
+    option (google.api.http) = {get: "/api/v1/ruleSinks"};
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // ListRuleSinkTests 分页列出试连记录，按创建时间倒序。
+  rpc ListRuleSinkTests(ListRuleSinkTestsRequest) returns (ListRuleSinkTestsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=ruleSinks/*}/tests"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // ListRuleSinkDeliveries 分页列出投递记录，每次查询范围最多 24 小时。
+  rpc ListRuleSinkDeliveries(ListRuleSinkDeliveriesRequest) returns (ListRuleSinkDeliveriesResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=ruleSinks/*}/deliveries"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// CreateRuleSinkRequest 是 CreateRuleSink 的请求。
+message CreateRuleSinkRequest {
+  // 转发目标。
+  RuleSink rule_sink = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 客户端生成的 UUIDv4，相同请求键在 24 小时内去重。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetRuleSinkRequest 是 GetRuleSink 的请求。
+message GetRuleSinkRequest {
+  // 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^ruleSinks/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "rule.iot/RuleSink"
+  ];
+}
+
+// UpdateRuleSinkRequest 是 UpdateRuleSink 的请求。
+message UpdateRuleSinkRequest {
+  // 转发目标。
+  RuleSink rule_sink = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 更新范围，未指定时更新有值字段，星号替换可写配置。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DeleteRuleSinkRequest 是 DeleteRuleSink 的请求。
+// (-- api-linter: core::0135::force-field=disabled
+//     aip.dev/not-precedent: 禁止级联强删投递和试连，未结证据阻止目标删除。 --)
+message DeleteRuleSinkRequest {
+  // 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^ruleSinks/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "rule.iot/RuleSink"
+  ];
+  // 预期的并发控制标记，执行变更时需与当前修订一致。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+}
+
+// TestRuleSinkConnectionRequest 是 TestRuleSinkConnection 的请求。
+message TestRuleSinkConnectionRequest {
+  // 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^ruleSinks/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "rule.iot/RuleSink"
+  ];
+  // 指定目标修订。
+  int64 target_revision = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 指定凭据代次。
+  int64 credential_version = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 预期的并发控制标记，执行变更时需与当前修订一致。
+  string etag = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 客户端生成的 UUIDv4，相同请求键在 24 小时内去重。
+  string request_id = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetRuleSinkTestRequest 是 GetRuleSinkTest 的请求。
+message GetRuleSinkTestRequest {
+  // 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^ruleSinks/[0-9a-f-]{36}/tests/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "rule.iot/RuleSinkTest"
+  ];
+}
+
+// StageRuleSinkCredentialRequest 是 StageRuleSinkCredential 的请求。
+message StageRuleSinkCredentialRequest {
+  // 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^ruleSinks/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "rule.iot/RuleSink"
+  ];
+  // 指定目标修订。
+  int64 target_revision = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 仅可写入的独立认证材料。
+  SinkCredential credential = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = INPUT_ONLY,
+    (buf.validate.field).required = true,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 预期的并发控制标记，执行变更时需与当前修订一致。
+  string etag = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 本次操作的原因，用于审计。
+  string reason = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 256
+    }
+  ];
+  // 客户端生成的 UUIDv4，相同请求键在 24 小时内去重。
+  string request_id = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ActivateRuleSinkCredentialRequest 是 ActivateRuleSinkCredential 的请求。
+message ActivateRuleSinkCredentialRequest {
+  // 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^ruleSinks/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "rule.iot/RuleSink"
+  ];
+  // 指定目标修订。
+  int64 target_revision = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 指定凭据代次。
+  int64 credential_version = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 预期的并发控制标记，执行变更时需与当前修订一致。
+  string etag = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 本次操作的原因，用于审计。
+  string reason = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 256
+    }
+  ];
+  // 客户端生成的 UUIDv4，相同请求键在 24 小时内去重。
+  string request_id = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// RevokeRuleSinkCredentialRequest 是 RevokeRuleSinkCredential 的请求。
+message RevokeRuleSinkCredentialRequest {
+  // 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^ruleSinks/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "rule.iot/RuleSink"
+  ];
+  // 指定目标修订。
+  int64 target_revision = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 指定凭据代次。
+  int64 credential_version = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 预期的并发控制标记，执行变更时需与当前修订一致。
+  string etag = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 本次操作的原因，用于审计。
+  string reason = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 256
+    }
+  ];
+  // 客户端生成的 UUIDv4，相同请求键在 24 小时内去重。
+  string request_id = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// PreviewRuleSinkRequest 是 PreviewRuleSink 的请求。
+message PreviewRuleSinkRequest {
+  // 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^ruleSinks/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "rule.iot/RuleSink"
+  ];
+  // 预览对应的草稿修订。
+  int64 draft_revision = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+}
+
+// PublishRuleSinkRequest 是 PublishRuleSink 的请求。
+message PublishRuleSinkRequest {
+  // 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^ruleSinks/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "rule.iot/RuleSink"
+  ];
+  // 预览对应的草稿修订。
+  int64 draft_revision = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 预览返回的 SHA-256 摘要。
+  bytes diff_digest = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32
+  ];
+  // 预期的并发控制标记，执行变更时需与当前修订一致。
+  string etag = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 本次操作的原因，用于审计。
+  string reason = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 256
+    }
+  ];
+  // 客户端生成的 UUIDv4，相同请求键在 24 小时内去重。
+  string request_id = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// EnableRuleSinkRequest 是 EnableRuleSink 的请求。
+message EnableRuleSinkRequest {
+  // 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^ruleSinks/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "rule.iot/RuleSink"
+  ];
+  // 预期的并发控制标记，执行变更时需与当前修订一致。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 本次操作的原因，用于审计。
+  string reason = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 256
+    }
+  ];
+  // 客户端生成的 UUIDv4，相同请求键在 24 小时内去重。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// DisableRuleSinkRequest 是 DisableRuleSink 的请求。
+message DisableRuleSinkRequest {
+  // 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^ruleSinks/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "rule.iot/RuleSink"
+  ];
+  // 预期的并发控制标记，执行变更时需与当前修订一致。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 本次操作的原因，用于审计。
+  string reason = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 256
+    }
+  ];
+  // 客户端生成的 UUIDv4，相同请求键在 24 小时内去重。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ResetRuleSinkCircuitRequest 是 ResetRuleSinkCircuit 的请求。
+message ResetRuleSinkCircuitRequest {
+  // 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^ruleSinks/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "rule.iot/RuleSink"
+  ];
+  // 预期的并发控制标记，执行变更时需与当前修订一致。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 本次操作的原因，用于审计。
+  string reason = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 256
+    }
+  ];
+  // 客户端生成的 UUIDv4，相同请求键在 24 小时内去重。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetRuleSinkStatsRequest 是 GetRuleSinkStats 的请求。
+message GetRuleSinkStatsRequest {
+  // 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^ruleSinks/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "rule.iot/RuleSink"
+  ];
+}
+
+// GetRuleSinkDeliveryRequest 是 GetRuleSinkDelivery 的请求。
+message GetRuleSinkDeliveryRequest {
+  // 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^ruleSinks/[0-9a-f-]{36}/deliveries/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "rule.iot/RuleSinkDelivery"
+  ];
+}
+
+// ReconcileRuleSinkDeliveryRequest 是 ReconcileRuleSinkDelivery 的请求。
+message ReconcileRuleSinkDeliveryRequest {
+  // 资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^ruleSinks/[0-9a-f-]{36}/deliveries/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "rule.iot/RuleSinkDelivery"
+  ];
+  // 预期的并发控制标记，执行变更时需与当前修订一致。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 本次操作的原因，用于审计。
+  string reason = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 256
+    }
+  ];
+  // 客户端生成的 UUIDv4，相同请求键在 24 小时内去重。
+  string request_id = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// ListRuleSinksRequest 是 ListRuleSinks 的请求。
+message ListRuleSinksRequest {
+  // 每页条数，管理列表默认 20、最多 500 条，流水默认 50、最多 100 条。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页返回的令牌。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 4096
+  ];
+  // 受限过滤表达式。
+  string filter = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+  // 跳过的条数。
+  int32 skip = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 按 create_time desc 排序。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+}
+
+// ListRuleSinksResponse 是目标，允许按 state 和协议过滤的分页结果。
+message ListRuleSinksResponse {
+  // 本页资源。
+  repeated RuleSink rule_sinks = 1;
+  // 下一页令牌，为空表示无后续数据。
+  string next_page_token = 2;
+  // 符合条件的目标总数。
+  int32 total_size = 3;
+}
+
+// ListRuleSinkTestsRequest 是 ListRuleSinkTests 的请求。
+// (-- api-linter: core::0132::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 流水查询限定 24 小时，需要结构化时间窗。 --)
+message ListRuleSinkTestsRequest {
+  // 父目标资源名。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^ruleSinks/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "rule.iot/RuleSink"
+  ];
+  // 每页条数，管理列表默认 20、最多 500 条，流水默认 50、最多 100 条。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页返回的令牌。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 4096
+  ];
+  // 受限过滤表达式。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+  // 查询起点，包含，未指定时取结束前 24 小时。
+  google.protobuf.Timestamp start_time = 5 [(google.api.field_behavior) = OPTIONAL];
+  // 查询终点，不含，未指定时为当前时刻。
+  google.protobuf.Timestamp end_time = 6 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// ListRuleSinkTestsResponse 是试连记录，按创建时间倒序的分页结果。
+message ListRuleSinkTestsResponse {
+  // 本页资源。
+  repeated RuleSinkTest rule_sink_tests = 1;
+  // 下一页令牌，为空表示无后续数据。
+  string next_page_token = 2;
+}
+
+// ListRuleSinkDeliveriesRequest 是 ListRuleSinkDeliveries 的请求。
+// (-- api-linter: core::0132::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 流水查询限定 24 小时，需要结构化时间窗。 --)
+message ListRuleSinkDeliveriesRequest {
+  // 父目标资源名。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^ruleSinks/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "rule.iot/RuleSink"
+  ];
+  // 每页条数，管理列表默认 20、最多 500 条，流水默认 50、最多 100 条。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页返回的令牌。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 4096
+  ];
+  // 受限过滤表达式。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+  // 查询起点，包含，未指定时取结束前 24 小时。
+  google.protobuf.Timestamp start_time = 5 [(google.api.field_behavior) = OPTIONAL];
+  // 查询终点，不含，未指定时为当前时刻。
+  google.protobuf.Timestamp end_time = 6 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// ListRuleSinkDeliveriesResponse 是投递记录，每次查询范围最多 24 小时的分页结果。
+message ListRuleSinkDeliveriesResponse {
+  // 本页资源。
+  repeated RuleSinkDelivery rule_sink_deliveries = 1;
+  // 下一页令牌，为空表示无后续数据。
+  string next_page_token = 2;
+}
+
+// RuleSinkTest 记录指定目标、凭据和策略组合的一次只读探测。
+message RuleSinkTest {
+  option (google.api.resource) = {
+    type: "rule.iot/RuleSinkTest"
+    pattern: "ruleSinks/{rule_sink}/tests/{test}"
+    singular: "ruleSinkTest"
+    plural: "ruleSinkTests"
+  };
+  // State 表示试连进度。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 等待领取。
+    STATE_QUEUED = 1;
+    // 执行中。
+    STATE_RUNNING = 2;
+    // 通过。
+    STATE_PASSED = 3;
+    // 失败。
+    STATE_FAILED = 4;
+    // 超时。
+    STATE_EXPIRED = 5;
+  }
+  // 测试资源名。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 测试的目标修订。
+  int64 target_revision = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 测试的凭据代次。
+  int64 credential_version = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 测试的策略修订。
+  int64 policy_revision = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 试连状态。
+  State state = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 按实际先后排列的阶段结果。
+  repeated SinkTestPhase phases = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 本次是否证实写入能力。只读探测默认无法证明。
+  bool write_verified = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 登记时间。
+  google.protobuf.Timestamp create_time = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最新结果时间。
+  google.protobuf.Timestamp update_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// SinkTestPhase 只提供受控的阶段和结果，不含解析地址、证书或远端响应。
+message SinkTestPhase {
+  // State 表示阶段结论。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 未执行。
+    STATE_NOT_RUN = 1;
+    // 通过。
+    STATE_PASSED = 2;
+    // 失败。
+    STATE_FAILED = 3;
+  }
+  // 阶段名，依次为 POLICY、DNS、TCP、TLS、AUTH、RESOURCE。
+  string phase = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 阶段结论。
+  State state = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 该阶段用时。
+  google.protobuf.Duration duration = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 稳定原因。
+  string reason = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// PreviewRuleSinkResponse 将影响清单和本次差异摘要绑定在一起。
+message PreviewRuleSinkResponse {
+  // 当前发布修订。
+  int64 active_revision = 1;
+  // 待发布修订。
+  int64 draft_revision = 2;
+  // 协议、端点、投影等发生变化的字段路径。
+  repeated string changed_fields = 3;
+  // 当前引用数量。
+  int64 binding_count = 4;
+  // 未结投递数量。
+  int64 pending_count = 5;
+  // 提交发布请求时须原样返回的摘要。
+  bytes diff_digest = 6;
+}
+
+// RuleSinkStats 汇总未结条数、字节和协议处置。
+message RuleSinkStats {
+  // 未结条数。
+  int64 pending_count = 1;
+  // 未结密文字节数。
+  int64 pending_bytes = 2;
+  // 最早未结动作创建时间。
+  google.protobuf.Timestamp oldest_time = 3;
+  // 断路器状态。
+  SinkCircuit circuit = 4;
+  // 下次允许半开探测的时间。
+  google.protobuf.Timestamp probe_time = 5;
+  // 按投递状态统计的当前条数。
+  map<string, int64> result_counts = 6;
+}
+
+// RuleSinkDelivery 对应唯一的业务动作。外部响应丢失不能作为未执行证据。
+message RuleSinkDelivery {
+  option (google.api.resource) = {
+    type: "rule.iot/RuleSinkDelivery"
+    pattern: "ruleSinks/{rule_sink}/deliveries/{delivery}"
+    singular: "ruleSinkDelivery"
+    plural: "ruleSinkDeliveries"
+  };
+  // State 表示持久投递进度。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 本地接管，等待传输确认或发送预算。
+    STATE_READY = 1;
+    // 已领取但未进入写出。
+    STATE_CLAIMED = 2;
+    // 可能已产生业务写入。
+    STATE_SENDING = 3;
+    // 等待下次获准的安全重试。
+    STATE_RETRY_WAIT = 4;
+    // 只读核对中。
+    STATE_VERIFYING = 5;
+    // 结果不明。
+    STATE_UNKNOWN = 6;
+    // 接收方已确认。
+    STATE_SUCCEEDED = 7;
+    // 明确失败，且无早先未决写入。
+    STATE_FAILED = 8;
+    // 发送前取消。
+    STATE_CANCELED = 9;
+    // 明确没有写出，已超过时限。
+    STATE_EXPIRED = 10;
+  }
+  // 投递资源名。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 冻结的动作标识。
+  string action_id = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 原始目标修订。
+  int64 target_revision = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 投递状态。
+  State state = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 结果修订。
+  int64 result_revision = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 实际写出次数。
+  int32 write_count = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 仍有无法排除的写出。
+  bool unresolved = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 本次处置的稳定原因。
+  string reason = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 首次可能写出时间。
+  google.protobuf.Timestamp first_write_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 下次尝试时间。
+  google.protobuf.Timestamp next_attempt_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 原始发送截止时间。
+  google.protobuf.Timestamp deadline_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 单项查询返回最近 32 次尝试，不含对端文本和载荷。
+  repeated SinkAttempt attempts = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 接管时间。
+  google.protobuf.Timestamp create_time = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最新变更时间。
+  google.protobuf.Timestamp update_time = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 并发控制标记。
+  string etag = 15 [(google.api.field_behavior) = OPTIONAL];
+  // 移交仍无法核对的记录的时间，移交不代表成功。
+  google.protobuf.Timestamp close_time = 16 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// SinkAttempt 保存一次租约下的脱敏证据。
+message SinkAttempt {
+  // 尝试 ID。
+  string attempt_id = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 租约代次。
+  int64 lease_generation = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // SEND 或 QUERY。
+  string purpose = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 实际凭据代次。
+  int64 credential_version = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 领取时间。
+  google.protobuf.Timestamp create_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 授权时间。
+  google.protobuf.Timestamp authorize_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 开始写出时间。
+  google.protobuf.Timestamp write_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 结束时间。
+  google.protobuf.Timestamp finish_time = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 标准化结论。
+  string outcome = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 稳定原因。
+  string reason = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 去敏证据摘要。
+  bytes evidence_digest = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+}

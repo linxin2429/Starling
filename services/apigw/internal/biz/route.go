@@ -7,6 +7,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/linxin2429/Starling/pkg/principal"
 )
 
 // AnonymousClass 是匿名路由的限流类别（设计第 8.6 节、D9）：登录类与刷新类分别计数，纪元重置时的刷新尖峰不会耗尽登录额度。
@@ -55,12 +57,18 @@ type Route struct {
 	RPC string
 	// Backend 为后端名（与配置 backends.<名> 一致）。
 	Backend string
+	// RequestGroup 指定请求计数器上的固定路由分组。空值表示保留独立路由模板。
+	RequestGroup string
 	// Anonymous 为 AuthRule.allow_anonymous。
 	Anonymous bool
 	// AnonymousClass 为匿名限流类别；非匿名路由为 AnonymousClassNone。
 	AnonymousClass AnonymousClass
 	// Permission 为 AuthRule 的权限码（审计记录使用）。
 	Permission string
+	// RequiredType 为该路由唯一允许的北向主体，零值表示 USER 和 APP 均可调用。
+	RequiredType principal.Type
+	// RequireAppIdentity 表示 APP 签名入口要求 HTTPS、密钥引用与应用修订（P3）。
+	RequireAppIdentity bool
 	// Audit 为 AuthRule.audit：后端是否为该方法写业务审计。
 	Audit bool
 	// Replayable 表示响应中不可能输出 SENSITIVITY_SECRET 字段（INPUT_ONLY 字段不计），幂等记录可以保存响应体。

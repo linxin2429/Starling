@@ -1,0 +1,1617 @@
+syntax = "proto3";
+
+package iot.rule.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Rule API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// SubscriptionService 管理托管订阅及其独立消费组。管理变更要求本租户用户具备全部数据范围。
+// 消费只允许获准的签名应用，拉取只授予临时租约，连续进度仅由逐项确认推进。
+service SubscriptionService {
+  // CreateRuleSubscription 创建订阅，初始为停用。来源与投影契约在创建后不可修改。
+  rpc CreateRuleSubscription(CreateRuleSubscriptionRequest) returns (RuleSubscription) {
+    option (google.api.http) = {
+      post: "/api/v1/ruleSubscriptions"
+      body: "rule_subscription"
+    };
+    option (google.api.method_signature) = "rule_subscription";
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscription:create"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // GetRuleSubscription 读取订阅。对象不可见和不存在均返回 NOT_FOUND。
+  rpc GetRuleSubscription(GetRuleSubscriptionRequest) returns (RuleSubscription) {
+    option (google.api.http) = {get: "/api/v1/{name=ruleSubscriptions/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscription:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // ListRuleSubscriptions 按创建时间、资源名降序列出可见订阅，允许按状态过滤。
+  rpc ListRuleSubscriptions(ListRuleSubscriptionsRequest) returns (ListRuleSubscriptionsResponse) {
+    option (google.api.http) = {get: "/api/v1/ruleSubscriptions"};
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscription:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // UpdateRuleSubscription 按掩码和 etag 更新订阅。缩减保留须先预览并显式接受损失。
+  rpc UpdateRuleSubscription(UpdateRuleSubscriptionRequest) returns (RuleSubscription) {
+    option (google.api.http) = {
+      patch: "/api/v1/{rule_subscription.name=ruleSubscriptions/*}"
+      body: "rule_subscription"
+    };
+    option (google.api.method_signature) = "rule_subscription,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscription:update"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // DeleteRuleSubscription 删除已停用、无绑定及消费组的订阅。
+  rpc DeleteRuleSubscription(DeleteRuleSubscriptionRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=ruleSubscriptions/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscription:delete"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // EnableRuleSubscription 授权启用订阅并固定授权代次。
+  rpc EnableRuleSubscription(EnableRuleSubscriptionRequest) returns (RuleSubscription) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSubscriptions/*}:enable"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscription:enable"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // DisableRuleSubscription 停用订阅，停止发布与读取，保留期限照常推进。
+  rpc DisableRuleSubscription(DisableRuleSubscriptionRequest) returns (RuleSubscription) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSubscriptions/*}:disable"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscription:disable"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // PreviewRuleSubscriptionRetention 预览缩短保留的影响范围。
+  rpc PreviewRuleSubscriptionRetention(PreviewRuleSubscriptionRetentionRequest) returns (PreviewRuleSubscriptionRetentionResponse) {
+    option (google.api.http) = {get: "/api/v1/{name=ruleSubscriptions/*}:previewRetention"};
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscription:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // CreateSubscriptionGroup 创建消费组，必须指定 EARLIEST 或 LATEST。每订阅至多 8 组。
+  rpc CreateSubscriptionGroup(CreateSubscriptionGroupRequest) returns (SubscriptionGroup) {
+    option (google.api.http) = {
+      post: "/api/v1/{parent=ruleSubscriptions/*}/groups"
+      body: "subscription_group"
+    };
+    option (google.api.method_signature) = "parent,subscription_group";
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscriptionGroup:create"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // GetSubscriptionGroup 读取消费组。对象不可见和不存在均返回 NOT_FOUND。
+  rpc GetSubscriptionGroup(GetSubscriptionGroupRequest) returns (SubscriptionGroup) {
+    option (google.api.http) = {get: "/api/v1/{name=ruleSubscriptions/*/groups/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscriptionGroup:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // ListSubscriptionGroups 按创建时间、资源名降序列出可见消费组，允许按状态过滤。
+  rpc ListSubscriptionGroups(ListSubscriptionGroupsRequest) returns (ListSubscriptionGroupsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=ruleSubscriptions/*}/groups"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscriptionGroup:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // UpdateSubscriptionGroup 按掩码和 etag 更新消费组。变更成员立即收回旧票据和租约，保留确认进度。
+  rpc UpdateSubscriptionGroup(UpdateSubscriptionGroupRequest) returns (SubscriptionGroup) {
+    option (google.api.http) = {
+      patch: "/api/v1/{subscription_group.name=ruleSubscriptions/*/groups/*}"
+      body: "subscription_group"
+    };
+    option (google.api.method_signature) = "subscription_group,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscriptionGroup:update"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // DeleteSubscriptionGroup 删除已暂停、无在途和缺口且已处理至尾部的消费组。
+  rpc DeleteSubscriptionGroup(DeleteSubscriptionGroupRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=ruleSubscriptions/*/groups/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscriptionGroup:delete"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // PauseSubscriptionGroup 暂停领取和续租，允许当前租期内确认与否定确认。
+  rpc PauseSubscriptionGroup(PauseSubscriptionGroupRequest) returns (SubscriptionGroup) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSubscriptions/*/groups/*}:pause"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscriptionGroup:pause"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // ResumeSubscriptionGroup 恢复消费，不越过未处置的缺口。
+  rpc ResumeSubscriptionGroup(ResumeSubscriptionGroupRequest) returns (SubscriptionGroup) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSubscriptions/*/groups/*}:resume"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscriptionGroup:resume"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // PreviewSubscriptionGroupSeek 预览重定位将跳过或再次交付的位置。
+  rpc PreviewSubscriptionGroupSeek(PreviewSubscriptionGroupSeekRequest) returns (PreviewSubscriptionGroupSeekResponse) {
+    option (google.api.http) = {get: "/api/v1/{name=ruleSubscriptions/*/groups/*}:previewSeek"};
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscriptionGroup:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // SeekSubscriptionGroup 核对预览后显式重定位，生成新代并保持暂停。
+  rpc SeekSubscriptionGroup(SeekSubscriptionGroupRequest) returns (SubscriptionGroup) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSubscriptions/*/groups/*}:seek"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscriptionGroup:seek"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+  // GetSubscriptionGroupStats 读取进度快照。应用只可读取自己获准的组。
+  rpc GetSubscriptionGroupStats(GetSubscriptionGroupStatsRequest) returns (SubscriptionGroupStats) {
+    option (google.api.http) = {get: "/api/v1/{name=ruleSubscriptions/*/groups/*}:stats"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscriptionGroup:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      security: {
+        security_requirement: {
+          key: "BearerAuth"
+          value: {}
+        }
+      }
+      security: {
+        security_requirement: {
+          key: "AccessKeyAuth"
+          value: {}
+        }
+      }
+    };
+  }
+  // ListSubscriptionGroupGaps 按时间倒序列出消费缺口，查询跨度最多 24 小时。
+  rpc ListSubscriptionGroupGaps(ListSubscriptionGroupGapsRequest) returns (ListSubscriptionGroupGapsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=ruleSubscriptions/*/groups/*}/gaps"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscriptionGroup:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+  // IssueSubscriptionGroupTicket 签发 30 秒单次票据。同请求重试不能重放机密。
+  rpc IssueSubscriptionGroupTicket(IssueSubscriptionGroupTicketRequest) returns (IssueSubscriptionGroupTicketResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSubscriptions/*/groups/*}:issueTicket"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscriptionGroup:issueTicket"
+      principal_types: [PRINCIPAL_TYPE_APP]
+      audit: true
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      security: {
+        security_requirement: {
+          key: "AccessKeyAuth"
+          value: {}
+        }
+      }
+    };
+  }
+  // PullSubscriptionMessages 拉取可见前缀，最多等待 2 秒。同请求重试不能重放载荷。
+  rpc PullSubscriptionMessages(PullSubscriptionMessagesRequest) returns (PullSubscriptionMessagesResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSubscriptions/*/groups/*}:pull"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscriptionGroup:pull"
+      principal_types: [PRINCIPAL_TYPE_APP]
+      audit: true
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      security: {
+        security_requirement: {
+          key: "AccessKeyAuth"
+          value: {}
+        }
+      }
+    };
+  }
+  // AckSubscriptionMessages 逐项确认，允许部分成功。乱序确认不跳过低位。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 三种回执操作与 WebSocket 共用同一批量结果，遵循逐项回执协议。 --)
+  rpc AckSubscriptionMessages(AckSubscriptionMessagesRequest) returns (SubscriptionReceiptBatch) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSubscriptions/*/groups/*}:ack"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscriptionGroup:ack"
+      principal_types: [PRINCIPAL_TYPE_APP]
+      audit: true
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      security: {
+        security_requirement: {
+          key: "AccessKeyAuth"
+          value: {}
+        }
+      }
+    };
+  }
+  // NackSubscriptionMessages 逐项延后重投，允许部分成功。旧回执失效。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 三种回执操作与 WebSocket 共用同一批量结果，遵循逐项回执协议。 --)
+  rpc NackSubscriptionMessages(NackSubscriptionMessagesRequest) returns (SubscriptionReceiptBatch) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSubscriptions/*/groups/*}:nack"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscriptionGroup:nack"
+      principal_types: [PRINCIPAL_TYPE_APP]
+      audit: true
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      security: {
+        security_requirement: {
+          key: "AccessKeyAuth"
+          value: {}
+        }
+      }
+    };
+  }
+  // ExtendSubscriptionLeases 逐项续租，允许部分成功。不延长原文保留。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 三种回执操作与 WebSocket 共用同一批量结果，遵循逐项回执协议。 --)
+  rpc ExtendSubscriptionLeases(ExtendSubscriptionLeasesRequest) returns (SubscriptionReceiptBatch) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=ruleSubscriptions/*/groups/*}:extend"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "rule:subscriptionGroup:extend"
+      principal_types: [PRINCIPAL_TYPE_APP]
+      audit: true
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      security: {
+        security_requirement: {
+          key: "AccessKeyAuth"
+          value: {}
+        }
+      }
+    };
+  }
+}
+// RuleSubscription 是一个只接收指定来源和投影的托管订阅。
+message RuleSubscription {
+  option (google.api.resource) = {
+    type: "rule.iot/RuleSubscription"
+    pattern: "ruleSubscriptions/{rule_subscription}"
+    singular: "ruleSubscription"
+    plural: "ruleSubscriptions"
+  };
+
+  // State 控制发布和消费，停用不延长保留。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 已停用。
+    STATE_DISABLED = 1;
+    // 已启用。
+    STATE_ENABLED = 2;
+  }
+  // 订阅资源名。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 租户内唯一的显示名。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 固定的来源清单，创建时至少一项。
+  repeated SubscriptionSource sources = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).repeated.max_items = 64
+  ];
+  // JSON 投影的字段清单。原始二进制来源不接受 JSON 字段。
+  repeated SubscriptionField projection = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).repeated.max_items = 64
+  ];
+  // 投影契约修订，默认 1。
+  int64 schema_revision = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 逻辑保留时长，默认 72 小时。
+  google.protobuf.Duration retention_duration = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 3600}
+      lte: {seconds: 259200}
+    }
+  ];
+  // 最大保留条数，默认 300000。
+  int32 max_messages = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 1000000
+    }
+  ];
+  // 当前状态。
+  State state = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 配置修订。
+  int64 revision = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后修改配置的时间。
+  google.protobuf.Timestamp update_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观锁标记。
+  string etag = 12 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// SubscriptionSource 是发布和读取均须复核的来源上界。
+message SubscriptionSource {
+  // Kind 标识原始事件类型。
+  enum Kind {
+    // 禁止未指定类型。
+    KIND_UNSPECIFIED = 0;
+    // 属性上报。
+    KIND_PROPERTY = 1;
+    // 设备事件。
+    KIND_EVENT = 2;
+    // 设备状态。
+    KIND_STATUS = 3;
+    // 指令结果。
+    KIND_COMMAND = 4;
+    // 告警实例变化。
+    KIND_ALARM = 5;
+    // 获准的原始上行。
+    KIND_RAW = 6;
+  }
+  // 原始事件类型。
+  Kind kind = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 设备来源绑定的产品资源名，平台告警不得指定产品。
+  string product = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 仅原始上报必填，限定一个上行 Topic 类，不允许通配。
+  string topic_class = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 150
+  ];
+}
+
+// SubscriptionField 定义准许交付的单个标量。调用者不能把任意上下文作为载荷。
+message SubscriptionField {
+  // Type 是投影值的精确类型。
+  enum Type {
+    // 未指定，拒绝。
+    TYPE_UNSPECIFIED = 0;
+    // UTF-8 字符串。
+    TYPE_STRING = 1;
+    // 布尔值。
+    TYPE_BOOL = 2;
+    // 有符号 64 位整数，不允许舍入。
+    TYPE_INT64 = 3;
+    // 有限浮点数。
+    TYPE_DOUBLE = 4;
+  }
+  // 原始路径。对照动作审查，禁止动态插值。
+  string source_path = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-zA-Z_][a-zA-Z0-9_.]{0,127}$"
+  ];
+  // 输出字段名。
+  string output_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$"
+  ];
+  // 期望的标量类型。
+  Type scalar_type = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 指定时限制小数位数，不隐式舍入。
+  optional int32 precision = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 15
+    }
+  ];
+  // 该字段的单位。
+  string unit = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 32
+  ];
+  // 缺少时跳过该字段；未设置则拒绝该动作。
+  bool skip_missing = 6 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// SubscriptionGroup 是应用共同消费的独立进度。同组竞争，组间互不推进。
+// (-- api-linter: core::0123::resource-pattern-plural=disabled
+//     aip.dev/not-precedent: 托管订阅使用固定嵌套路径 ruleSubscriptions/*/groups/*，避免重复父层语义。 --)
+message SubscriptionGroup {
+  option (google.api.resource) = {
+    type: "rule.iot/SubscriptionGroup"
+    pattern: "ruleSubscriptions/{rule_subscription}/groups/{subscription_group}"
+    singular: "subscriptionGroup"
+    plural: "subscriptionGroups"
+  };
+  // Start 指定新建时从哪个位置开始。
+  enum Start {
+    // 创建时必须明确选择。
+    START_UNSPECIFIED = 0;
+    // 最早可读位置。
+    START_EARLIEST = 1;
+    // 创建时尾部之后的第一个位置。
+    START_LATEST = 2;
+  }
+  // State 是当前的消费状态。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 允许领取。
+    STATE_ACTIVE = 1;
+    // 人工或连续失败导致的暂停。
+    STATE_PAUSED = 2;
+    // 首个未处理位置存在缺口。
+    STATE_GAP = 3;
+  }
+  // 消费组资源名。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 订阅内唯一的显示名。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 允许消费的应用资源名，创建时至少一项。
+  repeated string apps = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/App",
+    (buf.validate.field).repeated = {
+      max_items: 16
+      unique: true
+      items: {
+        string: {pattern: "^apps/[0-9a-f-]{36}$"}
+      }
+    }
+  ];
+  // 创建时的起点选择。
+  Start start = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 默认每次领取 30 秒租期。
+  google.protobuf.Duration lease_duration = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 10}
+      lte: {seconds: 120}
+    }
+  ];
+  // 窗口大小，默认 32，设为 1 可逐条串行。
+  int32 max_inflight = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 128
+    }
+  ];
+  // 组状态。
+  State state = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 只在重定位后增加的消费代次。
+  int64 generation = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 本代实际起点的前一位置。
+  int64 anchor = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 本代已连续确认的最远位置。
+  int64 committed = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已经纳入消费窗口的最大位置。
+  int64 issued = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 订阅最后分配的位置。
+  int64 tail = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 不可回退的保留下界。
+  int64 retention_floor = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最早保留的位置，实际可以领取与否仍须核验。
+  int64 earliest_available = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否已经淘汰过历史内容。
+  bool history_truncated = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 连续失败导致暂停的位置；没有时为零。
+  int64 poison_position = 16 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前组成员的授权修订。
+  int64 group_revision = 17 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 18 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后修改配置的时间。
+  google.protobuf.Timestamp update_time = 19 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观锁标记，消费进度不改变此值。
+  string etag = 20 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// CreateRuleSubscriptionRequest 创建订阅的请求。
+message CreateRuleSubscriptionRequest {
+  // 待创建的订阅。
+  RuleSubscription rule_subscription = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 可选的 UUIDv4，24 小时内仅用于同一主体的同一请求。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetRuleSubscriptionRequest 查询订阅的请求。
+message GetRuleSubscriptionRequest {
+  // 订阅资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleSubscription",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListRuleSubscriptionsRequest 分页列出订阅的请求。
+message ListRuleSubscriptionsRequest {
+  // 每页条数，默认 20，最多 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页的 next_page_token。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 要跳过的条数。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 支持状态等值过滤。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 固定为 create_time desc, name desc。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// ListRuleSubscriptionsResponse 返回一页结果。
+message ListRuleSubscriptionsResponse {
+  // 当前页。
+  repeated RuleSubscription rule_subscriptions = 1;
+  // 下一页令牌，末页为空。
+  string next_page_token = 2;
+  // 符合条件的总数。
+  int32 total_size = 3;
+}
+
+// UpdateRuleSubscriptionRequest 更新订阅的请求。
+// (-- api-linter: core::0134::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 保留期缩短需额外提交损失确认依据，不能作为订阅属性保存。 --)
+message UpdateRuleSubscriptionRequest {
+  // 待更新的订阅，须包含资源名和 etag。
+  RuleSubscription rule_subscription = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 仅允许更新显示名、保留期限和条数。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 预览返回的差异摘要，变化时须重新预览。
+  bytes diff_digest = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).bytes.len = 32,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 明确接受保留缩短的损失。
+  bool accept_loss = 4 [(google.api.field_behavior) = OPTIONAL];
+  // 原因，仅填不含敏感数据的说明。
+  string reason = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {max_len: 256}
+  ];
+}
+
+// DeleteRuleSubscriptionRequest 删除订阅的请求。
+// (-- api-linter: core::0135::force-field=disabled
+//     aip.dev/not-precedent: 有消费组时不能删除订阅，禁止绕过逐组缺口处置和授权审计。 --)
+message DeleteRuleSubscriptionRequest {
+  // 订阅资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleSubscription",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}$"
+  ];
+  // 当前配置的乐观锁标记，缺失时取 If-Match。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+}
+
+// EnableRuleSubscriptionRequest 切换订阅状态的请求。
+message EnableRuleSubscriptionRequest {
+  // 订阅资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleSubscription",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}$"
+  ];
+  // 当前配置的乐观锁标记，缺失时取 If-Match。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 原因，仅填不含敏感数据的说明。
+  string reason = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {max_len: 256}
+  ];
+  // 可选的 UUIDv4，24 小时内仅用于同一主体的同一请求。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// DisableRuleSubscriptionRequest 切换订阅状态的请求。
+message DisableRuleSubscriptionRequest {
+  // 订阅资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleSubscription",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}$"
+  ];
+  // 当前配置的乐观锁标记，缺失时取 If-Match。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 原因，仅填不含敏感数据的说明。
+  string reason = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {max_len: 256}
+  ];
+  // 可选的 UUIDv4，24 小时内仅用于同一主体的同一请求。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// CreateSubscriptionGroupRequest 创建消费组的请求。
+message CreateSubscriptionGroupRequest {
+  // 所属订阅资源名。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleSubscription",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}$"
+  ];
+  // 待创建的消费组。
+  SubscriptionGroup subscription_group = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 可选的 UUIDv4，24 小时内仅用于同一主体的同一请求。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetSubscriptionGroupRequest 查询消费组的请求。
+message GetSubscriptionGroupRequest {
+  // 消费组资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/SubscriptionGroup",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}/groups/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListSubscriptionGroupsRequest 分页列出消费组的请求。
+message ListSubscriptionGroupsRequest {
+  // 所属订阅资源名。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleSubscription",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}$"
+  ];
+  // 每页条数，默认 20，最多 500。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页的 next_page_token。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 要跳过的条数。
+  int32 skip = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 支持状态等值过滤。
+  string filter = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 固定为 create_time desc, name desc。
+  string order_by = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// ListSubscriptionGroupsResponse 返回一页结果。
+message ListSubscriptionGroupsResponse {
+  // 当前页。
+  repeated SubscriptionGroup subscription_groups = 1;
+  // 下一页令牌，末页为空。
+  string next_page_token = 2;
+  // 符合条件的总数。
+  int32 total_size = 3;
+}
+
+// UpdateSubscriptionGroupRequest 更新消费组的请求。
+// (-- api-linter: core::0134::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 变更应用白名单的审计原因不属于可修改的组配置。 --)
+message UpdateSubscriptionGroupRequest {
+  // 待更新的消费组，须包含资源名和 etag。
+  SubscriptionGroup subscription_group = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 仅允许更新显示名、应用、租期和窗口。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 原因，仅填不含敏感数据的说明。
+  string reason = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {max_len: 256}
+  ];
+}
+
+// DeleteSubscriptionGroupRequest 删除消费组的请求。
+message DeleteSubscriptionGroupRequest {
+  // 消费组资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/SubscriptionGroup",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}/groups/[0-9a-f-]{36}$"
+  ];
+  // 当前配置的乐观锁标记，缺失时取 If-Match。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+}
+
+// PauseSubscriptionGroupRequest 切换消费组状态的请求。
+message PauseSubscriptionGroupRequest {
+  // 消费组资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/SubscriptionGroup",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}/groups/[0-9a-f-]{36}$"
+  ];
+  // 当前配置的乐观锁标记，缺失时取 If-Match。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 原因，仅填不含敏感数据的说明。
+  string reason = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {max_len: 256}
+  ];
+  // 可选的 UUIDv4，24 小时内仅用于同一主体的同一请求。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ResumeSubscriptionGroupRequest 切换消费组状态的请求。
+message ResumeSubscriptionGroupRequest {
+  // 消费组资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/SubscriptionGroup",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}/groups/[0-9a-f-]{36}$"
+  ];
+  // 当前配置的乐观锁标记，缺失时取 If-Match。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 原因，仅填不含敏感数据的说明。
+  string reason = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {max_len: 256}
+  ];
+  // 可选的 UUIDv4，24 小时内仅用于同一主体的同一请求。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// PreviewRuleSubscriptionRetentionRequest 预览新的保留策略。
+message PreviewRuleSubscriptionRetentionRequest {
+  // 订阅资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/RuleSubscription",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}$"
+  ];
+  // 当前配置的乐观锁标记，缺失时取 If-Match。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 拟议保留时长，1～72 小时。
+  google.protobuf.Duration retention_duration = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {seconds: 3600}
+      lte: {seconds: 259200}
+    }
+  ];
+  // 拟议最大条数。
+  int32 max_messages = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1000000
+    }
+  ];
+}
+
+// GetSubscriptionGroupStatsRequest 查询一个消费组进度。
+message GetSubscriptionGroupStatsRequest {
+  // 消费组资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/SubscriptionGroup",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}/groups/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListSubscriptionGroupGapsRequest 查询缺口流水。
+// (-- api-linter: core::0132::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 缺口流水用类型化时间界限限制检索跨度。 --)
+message ListSubscriptionGroupGapsRequest {
+  // 所属消费组资源名。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/SubscriptionGroup",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}/groups/[0-9a-f-]{36}$"
+  ];
+  // 每页条数，默认 50，最多 100。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页的 next_page_token。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 包含的起始时刻，默认截至时间前 24 小时。
+  google.protobuf.Timestamp start_time = 4 [(google.api.field_behavior) = OPTIONAL];
+  // 不含的结束时刻，默认当前时间。
+  google.protobuf.Timestamp end_time = 5 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// ListSubscriptionGroupGapsResponse 返回一页结果。
+message ListSubscriptionGroupGapsResponse {
+  // 当前页。
+  repeated SubscriptionGroupGap subscription_group_gaps = 1;
+  // 下一页令牌，末页为空。
+  string next_page_token = 2;
+}
+
+// PreviewSubscriptionGroupSeekRequest 预览消费组重定位。
+message PreviewSubscriptionGroupSeekRequest {
+  // 消费组资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/SubscriptionGroup",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}/groups/[0-9a-f-]{36}$"
+  ];
+  // 当前配置的乐观锁标记，缺失时取 If-Match。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 新一代首个要读的位置，允许到当前尾部的下一位置。
+  int64 target_position = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+}
+
+// SeekSubscriptionGroupRequest 显式接受跳过或重读并重定位。
+message SeekSubscriptionGroupRequest {
+  // 消费组资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/SubscriptionGroup",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}/groups/[0-9a-f-]{36}$"
+  ];
+  // 当前配置的乐观锁标记，缺失时取 If-Match。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 已知的消费代次。
+  int64 generation = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 新一代首个要读的位置，允许到当前尾部的下一位置。
+  int64 target_position = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 预览返回的差异摘要，变化时须重新预览。
+  bytes diff_digest = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32
+  ];
+  // 原因，仅填不含敏感数据的说明。
+  string reason = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      max_len: 256
+      min_len: 1
+    }
+  ];
+  // 接受跳过尚未处置的位置。
+  bool accept_loss = 7 [(google.api.field_behavior) = OPTIONAL];
+  // 接受可能再次交付已经确认的位置。
+  bool accept_duplicates = 8 [(google.api.field_behavior) = OPTIONAL];
+  // 如针对特定缺口，须匹配其 ID。
+  string gap_id = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 可选的 UUIDv4，24 小时内仅用于同一主体的同一请求。
+  string request_id = 10 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// IssueSubscriptionGroupTicketRequest 签发单次连接票据。
+message IssueSubscriptionGroupTicketRequest {
+  // 消费组资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/SubscriptionGroup",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}/groups/[0-9a-f-]{36}$"
+  ];
+  // 当前配置的乐观锁标记，缺失时取 If-Match。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 可选的 UUIDv4，24 小时内仅用于同一主体的同一请求。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// PullSubscriptionMessagesRequest 读取有限条消息。
+message PullSubscriptionMessagesRequest {
+  // 消费组资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/SubscriptionGroup",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}/groups/[0-9a-f-]{36}$"
+  ];
+  // 当前配置的乐观锁标记，缺失时取 If-Match。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 可选的 UUIDv4，24 小时内仅用于同一主体的同一请求。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 本次最多领取条数，默认 16。
+  int32 max_messages = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 64
+    }
+  ];
+  // 没有可见项时最长等待时间，默认不等待。
+  google.protobuf.Duration wait_duration = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {}
+      lte: {seconds: 2}
+    }
+  ];
+}
+
+// AckSubscriptionMessagesRequest 逐项确认收件。
+message AckSubscriptionMessagesRequest {
+  // 消费组资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/SubscriptionGroup",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}/groups/[0-9a-f-]{36}$"
+  ];
+  // 当前配置的乐观锁标记，缺失时取 If-Match。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 可选的 UUIDv4，24 小时内仅用于同一主体的同一请求。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 已知的消费代次。
+  int64 generation = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 按位置独立处理，同一请求中位置不可重复。
+  repeated SubscriptionReceipt receipts = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 64
+    }
+  ];
+}
+
+// NackSubscriptionMessagesRequest 逐项请求重投。
+message NackSubscriptionMessagesRequest {
+  // 消费组资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/SubscriptionGroup",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}/groups/[0-9a-f-]{36}$"
+  ];
+  // 当前配置的乐观锁标记，缺失时取 If-Match。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 可选的 UUIDv4，24 小时内仅用于同一主体的同一请求。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 已知的消费代次。
+  int64 generation = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 按位置独立处理，同一请求中位置不可重复。
+  repeated SubscriptionNack receipts = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 64
+    }
+  ];
+}
+
+// ExtendSubscriptionLeasesRequest 逐项延长租期。
+message ExtendSubscriptionLeasesRequest {
+  // 消费组资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "rule.iot/SubscriptionGroup",
+    (buf.validate.field).string.pattern = "^ruleSubscriptions/[0-9a-f-]{36}/groups/[0-9a-f-]{36}$"
+  ];
+  // 当前配置的乐观锁标记，缺失时取 If-Match。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 可选的 UUIDv4，24 小时内仅用于同一主体的同一请求。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 已知的消费代次。
+  int64 generation = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 按位置独立处理，同一请求中位置不可重复。
+  repeated SubscriptionExtension receipts = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 64
+    }
+  ];
+}
+
+// SubscriptionReceipt 单项确认凭据。
+message SubscriptionReceipt {
+  // 该组内的业务位置。
+  int64 position = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 当前领取的回执令牌。
+  string receipt_token = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{43}$",
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+}
+
+// SubscriptionNack 单项否定确认参数。
+message SubscriptionNack {
+  // 该组内的业务位置。
+  int64 position = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 当前领取的回执令牌。
+  string receipt_token = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{43}$",
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 再次可见前的延迟，默认立即可见。
+  google.protobuf.Duration retry_delay = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {}
+      lte: {seconds: 300}
+    }
+  ];
+  // 请求重投的原因。
+  SubscriptionNackReason reason = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+}
+
+// SubscriptionExtension 单项续租参数。
+message SubscriptionExtension {
+  // 该组内的业务位置。
+  int64 position = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 当前领取的回执令牌。
+  string receipt_token = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{43}$",
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 增加的租期，受首次领取后 300 秒和消息过期时间约束。
+  google.protobuf.Duration extension = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {seconds: 1}
+      lte: {seconds: 60}
+    }
+  ];
+}
+// PreviewRuleSubscriptionRetentionResponse 是本次修改涉及的最大损失边界。
+message PreviewRuleSubscriptionRetentionResponse {
+  // 快照时刻。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 保留契约中的 as_of_time，指统计或预览所依据的快照时刻。 --)
+  google.protobuf.Timestamp as_of_time = 1;
+  // 最大受影响位置，零表示不会额外淘汰。
+  int64 through_position = 2;
+  // 各组可能丢失的位置数。
+  repeated SubscriptionRetentionImpact impacts = 3;
+  // 提交修改时回传的摘要。
+  bytes diff_digest = 4;
+}
+
+// SubscriptionRetentionImpact 描述一个组的影响。
+message SubscriptionRetentionImpact {
+  // 组资源名。
+  string group = 1 [(google.api.resource_reference).type = "rule.iot/SubscriptionGroup"];
+  // 会被提前淘汰的未确认条数，排除已经确认的高位。
+  int64 unacknowledged = 2;
+}
+
+// SubscriptionPositionRange 描述包含两端的订阅位置区间。
+message SubscriptionPositionRange {
+  // 首个位置。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 保留契约中的 from_position，与 through_position 表示包含两端的连续区间。 --)
+  int64 from_position = 1;
+  // 最后一个位置。
+  int64 through_position = 2;
+}
+
+// PreviewSubscriptionGroupSeekResponse 是以组进度为依据的重定位预览。
+message PreviewSubscriptionGroupSeekResponse {
+  // 当前代次。
+  int64 generation = 1;
+  // 当前连续进度。
+  int64 committed = 2;
+  // 跳过的未确认区间。
+  repeated SubscriptionPositionRange skipped = 3;
+  // 可能再次交付的已经确认的高位。
+  repeated int64 redelivered_positions = 4;
+  // 定位到连续确认的范围时，可能重见的区间。
+  SubscriptionPositionRange repeated_prefix = 5;
+  // 决定重定位时回传此摘要。
+  bytes diff_digest = 6;
+  // 当前尾部。
+  int64 tail = 7;
+}
+
+// SubscriptionGroupGap 是某一代消费范围内有明确原因的一段缺失。
+message SubscriptionGroupGap {
+  // Cause 描述缺口的依据。
+  enum Cause {
+    // 未确认缺失。
+    CAUSE_UNSPECIFIED = 0;
+    // 逻辑保留到期。
+    CAUSE_AGE = 1;
+    // 条数上限裁剪。
+    CAUSE_COUNT = 2;
+    // 经存储权威确认的缺失。
+    CAUSE_STREAM_EVICTED = 3;
+    // 截止仍无法核实索引。
+    CAUSE_INDEX_GAP = 4;
+    // 恢复后确认缺失。
+    CAUSE_RESTORE_GAP = 5;
+    // 原来源成员段或授权已撤销。
+    CAUSE_SOURCE_REVOKED = 6;
+  }
+  // 缺口标识。
+  string gap_id = 1;
+  // 发现时的消费代次。
+  int64 generation = 2;
+  // 起始位置，包含。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 保留契约中的 from_position，与 through_position 表示包含两端的连续区间。 --)
+  int64 from_position = 3;
+  // 结束位置，包含。
+  int64 through_position = 4;
+  // 发生原因。
+  Cause cause = 5;
+  // 检出时最早可读的位置。
+  int64 earliest_available = 6;
+  // 检出时最后连续确认的位置。
+  int64 last_committed = 7;
+  // 检出时订阅尾部。
+  int64 tail = 8;
+  // 发现时间。
+  google.protobuf.Timestamp create_time = 9;
+  // 通过受权重定位处置的时间，未处置时缺席。
+  google.protobuf.Timestamp resolve_time = 10;
+}
+
+// SubscriptionGroupStats 在同一快照下统计，应用不获得其他成员的身份或租约。
+message SubscriptionGroupStats {
+  // 进度所属的消费组。
+  string group = 1 [(google.api.resource_reference).type = "rule.iot/SubscriptionGroup"];
+  // 统计时刻。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 保留契约中的 as_of_time，指统计或预览所依据的快照时刻。 --)
+  google.protobuf.Timestamp as_of_time = 2;
+  // 当前代次。
+  int64 generation = 3;
+  // 连续确认水位。
+  int64 committed = 4;
+  // 已分配窗口尾部。
+  int64 issued = 5;
+  // 订阅尾部。
+  int64 tail = 6;
+  // 窗口上限。
+  int32 max_inflight = 7;
+  // 有效在途项数。
+  int32 inflight = 8;
+  // 现在可重投的条数。
+  int32 retryable = 9;
+  // 当前未处置数量，含缺口，不含已确认的高位。
+  int64 outstanding = 10;
+  // 其中缺口位置数。
+  int64 missing = 11;
+  // 未完成索引的位置数。
+  int64 indexing = 12;
+  // 最老未确认写入时间，未知时省略。
+  google.protobuf.Timestamp oldest_unacknowledged_time = 13;
+  // 最早可读位置。
+  int64 earliest_available = 14;
+  // 不可回退的保留下界。
+  int64 retention_floor = 15;
+  // 最近索引完成时间，未知时省略。
+  google.protobuf.Timestamp last_index_time = 16;
+  // 当前状态。
+  SubscriptionGroup.State state = 17 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 用于后续操作的配置标记。
+  string etag = 18;
+  // 当前阻塞的首个缺口。
+  SubscriptionGroupGap gap = 19;
+}
+
+// IssueSubscriptionGroupTicketResponse 只在首次成功提供单次票据。
+message IssueSubscriptionGroupTicketResponse {
+  // 首帧所用的随机票据，禁止通过 URL 传递。
+  string ticket = 1 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 失效时刻。
+  google.protobuf.Timestamp expire_time = 2;
+  // 组成员授权修订。
+  int64 group_revision = 3;
+}
+
+// PullSubscriptionMessagesResponse 是一批临时领取的消息或当前进度。
+message PullSubscriptionMessagesResponse {
+  // State 表示本次拉取的可见性。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 成功，有消息或当前没有可见消息。
+    STATE_READY = 1;
+    // 窗口内暂时没有可用位置。
+    STATE_WINDOW_FULL = 2;
+    // 正在核实当前位置的内容。
+    STATE_INDEX_PENDING = 3;
+    // 已确认缺失，须管理员显式处置。
+    STATE_GAP = 4;
+    // 触及连续重投上限，已暂停。
+    STATE_PAUSED = 5;
+  }
+  // 临时领取的消息，正文总量不超过 512 KiB。
+  repeated SubscriptionDelivery messages = 1 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 消费代次，操作回执时必须携带。
+  int64 generation = 2;
+  // 连续确认进度。
+  int64 committed = 3;
+  // 当前尾部。
+  int64 tail = 4;
+  // 最早保留位置。
+  int64 earliest_available = 5;
+  // 本次状态。
+  State state = 6;
+  // 建议的重试间隔。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 与订阅协议的 retry_after 重试间隔保持一致。 --)
+  google.protobuf.Duration retry_after = 7;
+  // 首个阻塞位置的缺口。
+  SubscriptionGroupGap gap = 8;
+}
+
+// SubscriptionDelivery 是指定消费组的单条消息，不包含 broker 路径或凭据。
+message SubscriptionDelivery {
+  // 业务消息 ID，重领不变，消费者按组和此 ID 去重。
+  string message_id = 1;
+  // 订阅内位置。
+  int64 position = 2;
+  // 原始事件时间。
+  google.protobuf.Timestamp event_time = 3;
+  // 发布时刻。
+  google.protobuf.Timestamp publish_time = 4;
+  // 投影契约修订。
+  int64 schema_revision = 5;
+  // 载荷的媒体类型。
+  // (-- api-linter: core::0143::standardized-codes=disabled
+  //     aip.dev/not-precedent: 与内部 SubscriptionMessage 的投影契约 content_type 对应。 --)
+  string content_type = 6;
+  // 仅包含已批准字段的载荷。
+  bytes payload = 7 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 在本消费代内的领取次数。
+  int32 delivery_count = 8;
+  // 当前租约到期时刻。
+  google.protobuf.Timestamp lease_expire_time = 9;
+  // 随机回执令牌，仅本次领取可用。
+  string receipt_token = 10 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+}
+
+// SubscriptionReceiptBatch 是逐项确认、否定确认或续租的结果。
+message SubscriptionReceiptBatch {
+  // 按输入顺序逐项返回。
+  repeated SubscriptionReceiptResult results = 1;
+  // 本次提交后的连续确认位置。
+  int64 committed = 2;
+  // 当前消费代次。
+  int64 generation = 3;
+}
+
+// SubscriptionReceiptResult 是一个位置的独立处理结论。
+message SubscriptionReceiptResult {
+  // Result 描述回执操作的业务结果。
+  enum Result {
+    // 未指定。
+    RESULT_UNSPECIFIED = 0;
+    // 本次确认成功。
+    RESULT_ACKED = 1;
+    // 同一主体的同一令牌此前已经确认。
+    RESULT_ALREADY_ACKED = 2;
+    // 已登记重投时间。
+    RESULT_REQUEUED = 3;
+    // 续租成功。
+    RESULT_EXTENDED = 4;
+    // 凭据不再有效或不属于当前主体。
+    RESULT_STALE_RECEIPT = 5;
+  }
+  // 请求中的业务位置。
+  int64 position = 1;
+  // 处理结论。
+  Result result = 2;
+  // 否定确认后的可见时间。
+  google.protobuf.Timestamp visible_time = 3;
+  // 成功续租后的到期时间。
+  google.protobuf.Timestamp lease_expire_time = 4;
+}
+
+// SubscriptionNackReason 限制否定确认的原因，不接受自由文本。
+enum SubscriptionNackReason {
+  // 未指定。
+  SUBSCRIPTION_NACK_REASON_UNSPECIFIED = 0;
+  // 业务暂时失败。
+  SUBSCRIPTION_NACK_REASON_TRANSIENT = 1;
+  // 消费者主动减速。
+  SUBSCRIPTION_NACK_REASON_BUSY = 2;
+  // 载荷不符合消费方的契约。
+  SUBSCRIPTION_NACK_REASON_INVALID_PAYLOAD = 3;
+}

@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+package iot.rule.v1;
+
+import "iot/common/v1/annotations.proto";
+
+// SinkErrorReason 定义转发控制面特有的错误。协议确认与结果未知用投递状态表达。
+enum SinkErrorReason {
+  option (iot.common.v1.error_default_code) = FAILED_PRECONDITION;
+  // 未指定，禁止使用。
+  SINK_ERROR_REASON_UNSPECIFIED = 0;
+  // 地址、资源、授权组合或映射不符合受控端点要求。
+  SINK_ERROR_REASON_RULE_SINK_ENDPOINT_INVALID = 1 [(iot.common.v1.error_code) = INVALID_ARGUMENT];
+  // 需要对同一修订、凭据与策略完成新的连接测试。
+  SINK_ERROR_REASON_RULE_SINK_TEST_REQUIRED = 2;
+  // 目标、测试或未结投递超过限额。
+  SINK_ERROR_REASON_RULE_SINK_QUOTA = 3 [(iot.common.v1.error_code) = RESOURCE_EXHAUSTED];
+  // 按当前修订、租约或验证证据不允许执行该操作。
+  SINK_ERROR_REASON_RULE_SINK_STATE_INVALID = 4;
+  // 适配器或授权的外部资源未完成验收，禁止发布、试连和实际写出。
+  SINK_ERROR_REASON_RULE_SINK_UNVERIFIED = 5;
+}

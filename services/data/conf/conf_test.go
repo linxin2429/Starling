@@ -14,6 +14,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/authn"
 	pkgconf "github.com/linxin2429/Starling/pkg/conf"
+	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/tdx"
 )
 
@@ -44,6 +45,8 @@ func settings(t *testing.T, unit string) []string {
 	require.NoError(t, err)
 	vars := []string{
 		"UNITS=" + unit,
+		"OSS__ACCESS_KEY=data-" + unit,
+		"OSS__SECRET_KEY_FILE=" + secret(t, rand.Text()+rand.Text()),
 		"NATS__USER=data-" + unit,
 		"CACHE__USERNAME=data-" + unit,
 		"CACHE__PASSWORD_FILE=" + secret(t, rand.Text()+rand.Text()),
@@ -52,13 +55,22 @@ func settings(t *testing.T, unit string) []string {
 		"SERVICE_TOKEN__KEYS__DATADEV1__PRIVATE_KEY_FILE=" + secret(t, string(key)),
 	}
 	if unit == UnitWriter {
-		return append(vars, "TDENGINE__USER="+tdx.WriterAccount)
+		return append(vars, "TDENGINE__USER="+tdx.WriterAccount,
+			"WRITER__INGEST__SOURCE_EPOCH="+idgen.New().String(),
+			"WRITER__INGEST__BASELINE_PATH="+t.TempDir()+"/baseline.json",
+			"WRITER__INGEST__PLAN_MAINTAINER_NATS__PASSWORD_FILE="+secret(t, rand.Text()+rand.Text()),
+			"LATEST__PROOF_EPOCH="+idgen.New().String())
 	}
 	gateway, err := authn.GenerateSigningKey()
 	require.NoError(t, err)
 	pub, err := authn.MarshalPublicKeyPEM(gateway.Public().Key)
 	require.NoError(t, err)
+	rule, err := authn.GenerateSigningKey()
+	require.NoError(t, err)
+	pubRule, err := authn.MarshalPublicKeyPEM(rule.Public().Key)
+	require.NoError(t, err)
 	return append(vars, "TDENGINE__USER="+tdx.ReaderAccount,
+		"PRINCIPAL_TOKEN__KEYS__RULEDEV1__PUBLIC_KEY_FILE="+secret(t, string(pubRule)),
 		"PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PUBLIC_KEY_FILE="+secret(t, string(pub)),
 		"PAGINATION__KEY_FILE="+secret(t, rand.Text()+rand.Text()))
 }
@@ -175,4 +187,37 @@ func TestMigration(t *testing.T) {
 	require.ErrorContains(t, err, "角色必须不同")
 	_, err = LoadMigration(configFile, env("MIGRATE__APP_ROLE=bad.thing"))
 	require.Error(t, err)
+}
+
+func TestAnalyticsSettings(t *testing.T) {
+	t.Parallel()
+	vars := settings(t, UnitAPI)
+	cfg, err := LoadConfig(configFile, env(vars...))
+	require.NoError(t, err)
+	require.Equal(t, 2*time.Second, cfg.Scheduler.Timeout)
+	require.Len(t, cfg.Internal.Callers["rule"], 3)
+	for _, tc := range []struct {
+		name   string
+		change func(*Config)
+		want   string
+	}{
+		{"非法调用方", func(c *Config) { c.Internal.Callers = map[string][]string{"other": {"data:property:aggregate"}} }, "internal.callers"},
+		{"野权限", func(c *Config) { c.Internal.Callers = map[string][]string{"rule": {"data:*:*"}} }, "internal.callers"},
+		{"非法签发方", func(c *Config) {
+			c.PrincipalToken.Keys = map[string]authn.VerifierKeyConfig{"a": {Service: "rule", PrincipalTypes: []string{"user"}}}
+		}, "rule"},
+		{"请求时间", func(c *Config) { c.OSS.RequestTimeout = 11 * time.Second }, "oss.request_timeout"},
+		{"缺少密钥", func(c *Config) { c.OSS.SecretKey = "" }, "oss.secret_key"},
+		{"派发间隔", func(c *Config) { c.Rollup.DispatchInterval = 0 }, "rollup"},
+		{"导出限额", func(c *Config) { c.Export.Concurrency = 3 }, "export"},
+		{"短签", func(c *Config) { c.Export.DownloadTTL = 10 * time.Minute }, "export"},
+		{"调度超时", func(c *Config) { c.Scheduler.Timeout = 3 * time.Second }, "scheduler"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := cfg
+			tc.change(&c)
+			require.ErrorContains(t, c.Validate(), tc.want)
+		})
+	}
 }

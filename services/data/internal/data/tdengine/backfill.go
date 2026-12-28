@@ -9,6 +9,7 @@ import (
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	"github.com/linxin2429/Starling/pkg/tdx"
 	"github.com/linxin2429/Starling/services/data/internal/biz/ingest"
+	"github.com/linxin2429/Starling/services/data/internal/biz/latest"
 	"github.com/linxin2429/Starling/services/data/internal/biz/route"
 	"github.com/linxin2429/Starling/services/data/internal/biz/schema"
 )
@@ -16,24 +17,25 @@ import (
 // Load 查询单设备在一个档位库的全部最新属性，连续分块读取共用同一时限。
 func (r *Reads) Load(ctx context.Context, d ingest.Device, db route.Database, dir schema.Directory,
 	now time.Time,
-) ([]ingest.Point, error) {
+) (latest.Samples, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	release, err := r.acquire(ctx)
 	if err != nil {
-		return nil, err
+		return latest.Samples{}, err
 	}
 	var pending <-chan struct{}
-	values, err := Latest(ctx, r.Client, LatestRequest{
+	read := latestRead{LatestRequest: LatestRequest{
 		TenantID: d.TenantID, ProductID: d.ProductID, DeviceID: d.DeviceID, Database: db,
 		Directory: dir, Now: now, Pending: func(done <-chan struct{}) { pending = done },
-	})
+	}}
+	values, err := read.values(ctx, r.Client)
 	release(pending)
 	if err != nil {
 		if errors.Is(err, tdx.ErrUnavailable) {
-			return nil, errors.Join(ingest.ErrUnavailable, err)
+			return latest.Samples{}, errors.Join(ingest.ErrUnavailable, err)
 		}
-		return nil, fmt.Errorf("回填查询: %w", err)
+		return latest.Samples{}, fmt.Errorf("回填查询: %w", err)
 	}
 	points := make([]ingest.Point, 0, len(values))
 	for id, v := range values {
@@ -50,9 +52,9 @@ func (r *Reads) Load(ctx context.Context, d ingest.Device, db route.Database, di
 		case *eventv1.PropertyValue_JsonValue:
 			p.Value = ingest.JSON(raw.JsonValue)
 		default:
-			return nil, schema.ErrInvalidSchema
+			return latest.Samples{}, schema.ErrInvalidSchema
 		}
 		points = append(points, p)
 	}
-	return points, nil
+	return latest.Samples{Points: points, AllColumns: !read.clipped}, nil
 }

@@ -19,7 +19,9 @@ import (
 	"github.com/linxin2429/Starling/services/scheduler/internal/service"
 )
 
-func registerAPI(a *app.App, cfg *conf.Config, m *data.Metrics, r service.Registrar) (*grpcx.Server, error) {
+func registerAPI(a *app.App, cfg *conf.Config, m *data.Metrics, r service.Registrar, c service.Calendar) (
+	*grpcx.Server, error,
+) {
 	keys, policies, err := authn.NewVerifierKeys(cfg.PrincipalToken.Keys)
 	if err != nil {
 		return nil, fmt.Errorf("scheduler: principal_token.keys: %w", err)
@@ -35,6 +37,11 @@ func registerAPI(a *app.App, cfg *conf.Config, m *data.Metrics, r service.Regist
 	methods := []string{
 		schedulerv1.InternalService_ScheduleTimers_FullMethodName,
 		schedulerv1.InternalService_CancelTimers_FullMethodName,
+		schedulerv1.InternalService_GetTimer_FullMethodName,
+		schedulerv1.InternalService_UpsertCron_FullMethodName,
+		schedulerv1.InternalService_DisableCron_FullMethodName,
+		schedulerv1.InternalService_GetCron_FullMethodName,
+		schedulerv1.InternalService_ListCronOccurrences_FullMethodName,
 	}
 	az, err := authz.NewCallerAuthorizer(users, cfg.Internal.Callers, methods, m.InternalCall)
 	if err != nil {
@@ -45,6 +52,9 @@ func registerAPI(a *app.App, cfg *conf.Config, m *data.Metrics, r service.Regist
 	}
 	messages := errorx.NewCatalog()
 	authn.RegisterMessages(messages)
+	messages.Register(errorx.LangEnUS, map[string]string{
+		"CRON_REVISION_CONFLICT": "The calendar contents conflict with the current revision or effective time.",
+	})
 	gs, err := grpcx.NewServer(cfg.GRPC, grpcx.ServerDeps{
 		Logger: a.Logger(), Registry: a.Metrics(), Health: a.Health(), Verifier: verifier, Authorizer: az,
 		Catalog: messages, Domain: conf.Name + ".iot",
@@ -52,7 +62,7 @@ func registerAPI(a *app.App, cfg *conf.Config, m *data.Metrics, r service.Regist
 	if err != nil {
 		return nil, fmt.Errorf("scheduler: gRPC 服务端: %w", err)
 	}
-	schedulerv1.RegisterInternalServiceServer(gs.GRPC(), service.NewInternalService(r))
+	schedulerv1.RegisterInternalServiceServer(gs.GRPC(), service.NewInternalService(r, c, a.Clock(), m))
 	return gs, nil
 }
 
@@ -63,7 +73,12 @@ func countUnauthenticated(m *data.Metrics) grpc.UnaryServerInterceptor {
 		if status.Code(err) == codes.Unauthenticated {
 			switch info.FullMethod {
 			case schedulerv1.InternalService_ScheduleTimers_FullMethodName,
-				schedulerv1.InternalService_CancelTimers_FullMethodName:
+				schedulerv1.InternalService_CancelTimers_FullMethodName,
+				schedulerv1.InternalService_GetTimer_FullMethodName,
+				schedulerv1.InternalService_UpsertCron_FullMethodName,
+				schedulerv1.InternalService_DisableCron_FullMethodName,
+				schedulerv1.InternalService_GetCron_FullMethodName,
+				schedulerv1.InternalService_ListCronOccurrences_FullMethodName:
 				m.InternalCall(authz.UnknownCaller, info.FullMethod, authz.CallDenied)
 			}
 		}

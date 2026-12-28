@@ -10,7 +10,6 @@ import (
 	"uuid"
 
 	googleuuid "github.com/google/uuid"
-	"github.com/nats-io/nats.go"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
@@ -41,10 +40,18 @@ func sample(t *testing.T, kind, typ string) *mq.Message {
 	t.Helper()
 	body, err := os.ReadFile("../../../../api/testdata/events/" + typ + ".binpb")
 	require.NoError(t, err)
-	return &mq.Message{
-		Subject: mq.RealtimeSubject(googleuuid.MustParse(sampleTenant), kind),
-		Header:  nats.Header{mq.HeaderTenant: {sampleTenant}, mq.HeaderType: {typ}}, Data: body,
+	// 与 api/events_sample_test.go 中的样本时刻一致。按实际发布者构造标准 CloudEvents 头。
+	at := time.Date(2026, time.November, 9, 8, 0, 0, 0, time.UTC)
+	tenant := googleuuid.MustParse(sampleTenant)
+	source, _, _ := strings.Cut(strings.TrimPrefix(typ, "iot."), ".")
+	if kind == mq.EventTypeProp || kind == mq.EventTypeStatus {
+		source = "processor"
 	}
+	m, err := mq.NewBuilder(source, clock.NewFake(at), idgen.V7{}).Build(t.Context(), &mq.Event{
+		Subject: mq.RealtimeSubject(tenant, kind), Type: typ, Time: at, Tenant: tenant, Data: body,
+	})
+	require.NoError(t, err)
+	return &mq.Message{Subject: m.Subject, Header: m.Header, Data: m.Data}
 }
 
 func recorder(t *testing.T) *Metrics {
@@ -70,6 +77,12 @@ func TestGoldenEvents(t *testing.T) {
 		{"task", mq.TaskUpdatedType("device", "import"), "import"},
 		{"task", mq.TaskUpdatedType("device", "export"), "export"},
 		{"task", mq.TaskUpdatedType("data", "dlq_replay"), "dlq_replay"},
+		{"task", mq.TaskUpdatedType("data", "export"), "data_export"},
+		{"task", mq.TaskUpdatedType("alarm", "export"), "alarm_export"},
+		{"task", mq.TaskUpdatedType("rule", "publish"), "rule_publish"},
+		{"task", mq.TaskUpdatedType("rule", "recompute"), "rule_recompute"},
+		{"alarm", mq.CETypeAlarmUpdated, "alarm"},
+		{"inbox", mq.CETypeInboxUpdated, "inbox"},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			r := Realtime{Metrics: recorder(t), Clock: clock.Real()}
@@ -215,11 +228,14 @@ func TestMetrics(t *testing.T) {
 	m.Dropped("tenant_memory", 8)
 	m.Notice("queue_overflow")
 	m.Delivery("status", 2*time.Millisecond, origin)
+	m.UpdateAge("alarm", 5*time.Second, origin)
+	m.UpdateDropped("task", "authorization")
 	m.Revocations(7, 3)
 	for _, e := range []error{nil, context.DeadlineExceeded, biz.ErrInternal, errorx.ResourceExhausted(errorx.ReasonRateLimited, "限流")} {
 		m.Resolve(ctx, "subscribe", time.Second, e)
 	}
 	require.Equal(t, 8.0, testutil.ToFloat64(m.dropped.WithLabelValues("tenant_memory")))
+	require.Equal(t, 1.0, testutil.ToFloat64(m.updateDrops.WithLabelValues("task", "authorization")))
 	require.Equal(t, 0.0, testutil.ToFloat64(m.messages.WithLabelValues("command", invalid)))
 	require.Equal(t, 4, testutil.CollectAndCount(m.resolves))
 	families, err := reg.Gather()
@@ -230,11 +246,16 @@ func TestMetrics(t *testing.T) {
 			for _, bucket := range series.GetHistogram().GetBucket() {
 				if bucket.GetExemplar() != nil {
 					exemplars = append(exemplars, family.GetName())
+					if family.GetName() == "iot_push_p3_update_age_seconds" {
+						require.Equal(t, 5.0, bucket.GetUpperBound())
+						require.Equal(t, uint64(1), bucket.GetCumulativeCount())
+					}
 				}
 			}
 		}
 	}
 	require.ElementsMatch(t, []string{
 		"iot_push_handshake_duration_seconds", "iot_push_visibility_resolve_duration_seconds", "iot_push_delivery_duration_seconds",
+		"iot_push_p3_update_age_seconds",
 	}, exemplars)
 }

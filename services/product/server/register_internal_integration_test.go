@@ -146,6 +146,7 @@ func TestInternalServiceFlow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), cfg2.GetThingModelVersion())
 	assert.Greater(t, cfg2.GetRevision(), cfg.GetRevision())
+	checkPinnedConsumers(t, f, tenant, pid, cfg2)
 	other := idgen.New()
 	_, err = data.ResolveProductConfig(ctx, productclient.ByID(other, pid))
 	assert.Equal(t, "PRODUCT_NOT_FOUND", errorx.ReasonOf(err))
@@ -401,4 +402,32 @@ func TestInternalCorruptedProduct(t *testing.T) {
 	_, err = client.ResolveProductConfig(t.Context(), productclient.ByID(idgen.New(), idgen.New()))
 	require.Error(t, err)
 	assert.NotContains(t, errorx.From(err).Metadata(), "cause")
+}
+
+func checkPinnedConsumers(t *testing.T, f *flowEnv, tenant, pid uuid.UUID, want *productv1.ProductConfig) {
+	t.Helper()
+	checked := 0
+	for _, signer := range f.otherCallers {
+		name := signer.Verifier.Service
+		if name != "rule" && name != "alarm" {
+			continue
+		}
+		caller := f.downstream(t, signer)
+		cfg, err := caller.ResolveProductConfig(t.Context(), productclient.ByID(tenant, pid))
+		require.NoError(t, err)
+		assert.True(t, proto.Equal(want, cfg))
+		m, err := caller.ResolveThingModel(t.Context(), tenant, pid, cfg.GetThingModelVersion())
+		require.NoError(t, err)
+		assert.NotEmpty(t, m.GetContentSha256())
+		_, err = caller.ResolveThingModel(t.Context(), tenant, pid, 0)
+		assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err))
+		_, err = caller.ResolveProductConfig(t.Context(), productclient.ByProductKey(want.GetProductKey()))
+		assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err))
+		_, err = caller.ResolveStorageSchema(t.Context(), tenant, pid)
+		assert.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(err))
+		_, err = caller.ResolveProductScript(t.Context(), tenant, pid, 1)
+		assert.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(err))
+		checked++
+	}
+	require.Equal(t, 2, checked)
 }

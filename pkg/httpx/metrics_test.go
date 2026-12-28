@@ -131,6 +131,32 @@ iot_http_requests_total{code="204",method="GET",route="/healthz",server="http"} 
 	require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(want), "iot_http_requests_total"))
 }
 
+func TestMetricsRequestRouteGroups(t *testing.T) {
+	t.Parallel()
+	reg := prometheus.NewRegistry()
+	groups := map[string]string{"/new": "/group/*", "/other": "/group/*"}
+	mw, err := httpx.Metrics(reg, "api", httpx.WithRequestRouteGroups(groups), httpx.WithDurationSkipRoutes("/new"))
+	require.NoError(t, err)
+	clear(groups)
+	h := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpx.SetRoute(r.Context(), r.URL.Path)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	for _, path := range []string{"/new", "/other", "/existing"} {
+		do(t, h, http.MethodGet, path, "", nil)
+	}
+	do(t, h, http.MethodPost, "/other", "", nil)
+	want := `
+# HELP iot_http_requests_total HTTP 请求总数。
+# TYPE iot_http_requests_total counter
+iot_http_requests_total{code="400",method="GET",route="/existing",server="api"} 1
+iot_http_requests_total{code="400",method="GET",route="/group/*",server="api"} 2
+iot_http_requests_total{code="400",method="POST",route="/group/*",server="api"} 1
+`
+	require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(want), "iot_http_requests_total"))
+	assert.Equal(t, 3, testutil.CollectAndCount(reg, "iot_http_request_duration_seconds"))
+}
+
 func TestMetricsDurationSkipRoutes(t *testing.T) {
 	t.Parallel()
 	reg := prometheus.NewRegistry()

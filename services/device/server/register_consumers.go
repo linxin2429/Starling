@@ -87,7 +87,8 @@ func newProductDeletedConsumer(w *wireCtx) (*mq.Consumer, error) {
 	}
 	devices := data.NewDeviceRepo(w.data)
 	uc := biz.NewProductDeletedUsecase(biz.ProductDeletedDeps{
-		Tx: w.tx, Products: w.products, Tombstones: data.NewProductStateRepo(w.data), Devices: devices,
+		Journal: w.journal,
+		Tx:      w.tx, Products: w.products, Tombstones: data.NewProductStateRepo(w.data), Devices: devices,
 		DeviceRepo: devices, Usage: data.NewUsageRepo(w.data, w.metrics), Events: w.events, Auditor: w.auditor,
 		Clock: w.clock, Metrics: metrics, DeviceMetrics: deviceMetrics,
 	})

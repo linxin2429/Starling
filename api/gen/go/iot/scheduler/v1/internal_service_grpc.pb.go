@@ -19,8 +19,13 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	InternalService_ScheduleTimers_FullMethodName = "/iot.scheduler.v1.InternalService/ScheduleTimers"
-	InternalService_CancelTimers_FullMethodName   = "/iot.scheduler.v1.InternalService/CancelTimers"
+	InternalService_ScheduleTimers_FullMethodName      = "/iot.scheduler.v1.InternalService/ScheduleTimers"
+	InternalService_CancelTimers_FullMethodName        = "/iot.scheduler.v1.InternalService/CancelTimers"
+	InternalService_GetTimer_FullMethodName            = "/iot.scheduler.v1.InternalService/GetTimer"
+	InternalService_UpsertCron_FullMethodName          = "/iot.scheduler.v1.InternalService/UpsertCron"
+	InternalService_DisableCron_FullMethodName         = "/iot.scheduler.v1.InternalService/DisableCron"
+	InternalService_GetCron_FullMethodName             = "/iot.scheduler.v1.InternalService/GetCron"
+	InternalService_ListCronOccurrences_FullMethodName = "/iot.scheduler.v1.InternalService/ListCronOccurrences"
 )
 
 // InternalServiceClient is the client API for InternalService service.
@@ -29,7 +34,7 @@ const (
 //
 // InternalService 是只供平台内部服务调用的定时器接口（internal: true，仅 PRINCIPAL_TYPE_SERVICE），不声明 HTTP 映射，
 // apigw 不得注册或转发。scheduler 对服务主体按配置的调用方白名单（internal.callers：服务名 → 允许的权限码）逐方法放行，
-// 不在白名单内返回 PERMISSION_DENIED；P2 登记 processor、command（principal_token.keys 登记二者的 kid），P3 起登记 rule、data。
+// 不在白名单内返回 PERMISSION_DENIED；P2 登记 processor、command（principal_token.keys 登记二者的 kid），P3 按方法另授权 rule、alarm、data。
 // 定时器身份为（owner, tenant_id, kind, key）：owner 取调用方的服务身份（内部主体令牌绑定的服务名，即令牌的 IssuedBy），
 // 不接受请求指定，因此一个服务不能登记或取消其他服务的定时器。到期后发布 iot.event.v1.TimerFired 到 timer.{owner}.{kind}
 // （Nats-Msg-Id = fire_id），收到 PubAck 后才结束定时器，发布与结束之间崩溃会以同一 fire_id 重发。
@@ -56,15 +61,16 @@ type InternalServiceClient interface {
 	// 返回 UNCHANGED 或 SUPERSEDED，结果确定。
 	// 错误：整批请求非法返回 INVALID_ARGUMENT（metadata field.timers[i].…，含 fire_time 晚于现在加 7 天再加 1 小时，调用方
 	// 按 field.timers[i] 定位并隔离出错的条目）；存储不可用返回 UNAVAILABLE；调用方未登记返回 PERMISSION_DENIED。
-	// 调用方白名单：processor、command（P3 起登记 rule、data）。
+	// 调用方白名单：processor、command、rule、alarm。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ScheduleTimers(ctx context.Context, in *ScheduleTimersRequest, opts ...grpc.CallOption) (*ScheduleTimersResponse, error)
 	// CancelTimers 批量取消定时器，逐条按版本条件处理，结果与请求同序。
-	// 不带 max_version 时无条件取消该身份未结束的定时器；带 max_version 时只取消版本不大于 max_version 的定时器，并把最高版本
+	// processor、command 不带 max_version 时无条件取消该身份未结束的定时器；带 max_version 时只取消版本不大于 max_version 的定时器，并把最高版本
 	// 提升到不小于 max_version（之后版本不大于 max_version 的登记返回 SUPERSEDED），存在更高版本的定时器时保留它。
 	// 已过计划到期时刻、尚未投递的定时器被取消时结果仍为 CANCELED，原 fire_id 的到期消息照常投递一次；被更高版本的登记取代
 	// 时相同。
+	// rule、alarm 必须显式带正数 max_version。
 	// processor 在 CONNECT(e) 时以 max_version = e − 1 取消离线防抖，使迟到的 DISCONNECT 登记不再生效。
 	// 幂等，可安全重试。整个调用的总 deadline 由调用方设定（processor 为 1 s）；pkg/grpcx 只对 UNAVAILABLE 透明重试（最多
 	// 3 次尝试，含首次，都在该 deadline 内完成）；DEADLINE_EXCEEDED 不自动重试。各调用方的预算、重试与降级见
@@ -73,10 +79,34 @@ type InternalServiceClient interface {
 	// 不带 request_id，属 API-80 的内部天然幂等批量方法例外（ADR-0040）：重试幂等由（owner, tenant_id, kind, key）加版本
 	// 条件保证，按租户分组执行与部分提交后的重试语义同 ScheduleTimers。
 	// 错误：整批请求非法返回 INVALID_ARGUMENT（metadata field.timers[i].…）；存储不可用返回 UNAVAILABLE；调用方未登记返回
-	// PERMISSION_DENIED。调用方白名单：processor、command（P3 起登记 rule、data）。
+	// PERMISSION_DENIED。调用方白名单：processor、command、rule、alarm。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	CancelTimers(ctx context.Context, in *CancelTimersRequest, opts ...grpc.CallOption) (*CancelTimersResponse, error)
+	// GetTimer 核对本服务单个一次性等待的最高版本与到期证据。仅限 rule、alarm，不返回原载荷。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0131::method-signature=disabled
+	//     api-linter: core::0131::response-message-name=disabled
+	//     aip.dev/not-precedent: 内部按完整复合键核对进度，无北向资源名或 HTTP 映射，响应只含对账证据。 --)
+	GetTimer(ctx context.Context, in *GetTimerRequest, opts ...grpc.CallOption) (*GetTimerResponse, error)
+	// UpsertCron 为 rule、data 登记或替换一条周期计划。相同修订内容不一致或更高修订起点未前进时返回 CRON_REVISION_CONFLICT。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+	UpsertCron(ctx context.Context, in *UpsertCronRequest, opts ...grpc.CallOption) (*UpsertCronResponse, error)
+	// DisableCron 为 rule、data 停用不超过指定修订的计划。即使首次登记尚未到达也保留停用水位，已决定的待发仍可投递。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+	DisableCron(ctx context.Context, in *DisableCronRequest, opts ...grpc.CallOption) (*DisableCronResponse, error)
+	// GetCron 查询调用方名下计划的修订、游标与待发证据。停用墓碑仍可查。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0131::method-signature=disabled
+	//     api-linter: core::0131::response-message-name=disabled
+	//     aip.dev/not-precedent: 内部按完整复合键核对进度，无北向资源名或 HTTP 映射，响应只含对账证据。 --)
+	GetCron(ctx context.Context, in *GetCronRequest, opts ...grpc.CallOption) (*GetCronResponse, error)
+	// ListCronOccurrences 按连续流水号跨修订分页列出本服务已发布的计划点和策略跳过的区间。保留期内未见的序号显式返回缺失范围。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+	ListCronOccurrences(ctx context.Context, in *ListCronOccurrencesRequest, opts ...grpc.CallOption) (*ListCronOccurrencesResponse, error)
 }
 
 type internalServiceClient struct {
@@ -107,13 +137,63 @@ func (c *internalServiceClient) CancelTimers(ctx context.Context, in *CancelTime
 	return out, nil
 }
 
+func (c *internalServiceClient) GetTimer(ctx context.Context, in *GetTimerRequest, opts ...grpc.CallOption) (*GetTimerResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetTimerResponse)
+	err := c.cc.Invoke(ctx, InternalService_GetTimer_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) UpsertCron(ctx context.Context, in *UpsertCronRequest, opts ...grpc.CallOption) (*UpsertCronResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpsertCronResponse)
+	err := c.cc.Invoke(ctx, InternalService_UpsertCron_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) DisableCron(ctx context.Context, in *DisableCronRequest, opts ...grpc.CallOption) (*DisableCronResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DisableCronResponse)
+	err := c.cc.Invoke(ctx, InternalService_DisableCron_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) GetCron(ctx context.Context, in *GetCronRequest, opts ...grpc.CallOption) (*GetCronResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetCronResponse)
+	err := c.cc.Invoke(ctx, InternalService_GetCron_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) ListCronOccurrences(ctx context.Context, in *ListCronOccurrencesRequest, opts ...grpc.CallOption) (*ListCronOccurrencesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListCronOccurrencesResponse)
+	err := c.cc.Invoke(ctx, InternalService_ListCronOccurrences_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // InternalServiceServer is the server API for InternalService service.
 // All implementations must embed UnimplementedInternalServiceServer
 // for forward compatibility.
 //
 // InternalService 是只供平台内部服务调用的定时器接口（internal: true，仅 PRINCIPAL_TYPE_SERVICE），不声明 HTTP 映射，
 // apigw 不得注册或转发。scheduler 对服务主体按配置的调用方白名单（internal.callers：服务名 → 允许的权限码）逐方法放行，
-// 不在白名单内返回 PERMISSION_DENIED；P2 登记 processor、command（principal_token.keys 登记二者的 kid），P3 起登记 rule、data。
+// 不在白名单内返回 PERMISSION_DENIED；P2 登记 processor、command（principal_token.keys 登记二者的 kid），P3 按方法另授权 rule、alarm、data。
 // 定时器身份为（owner, tenant_id, kind, key）：owner 取调用方的服务身份（内部主体令牌绑定的服务名，即令牌的 IssuedBy），
 // 不接受请求指定，因此一个服务不能登记或取消其他服务的定时器。到期后发布 iot.event.v1.TimerFired 到 timer.{owner}.{kind}
 // （Nats-Msg-Id = fire_id），收到 PubAck 后才结束定时器，发布与结束之间崩溃会以同一 fire_id 重发。
@@ -140,15 +220,16 @@ type InternalServiceServer interface {
 	// 返回 UNCHANGED 或 SUPERSEDED，结果确定。
 	// 错误：整批请求非法返回 INVALID_ARGUMENT（metadata field.timers[i].…，含 fire_time 晚于现在加 7 天再加 1 小时，调用方
 	// 按 field.timers[i] 定位并隔离出错的条目）；存储不可用返回 UNAVAILABLE；调用方未登记返回 PERMISSION_DENIED。
-	// 调用方白名单：processor、command（P3 起登记 rule、data）。
+	// 调用方白名单：processor、command、rule、alarm。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ScheduleTimers(context.Context, *ScheduleTimersRequest) (*ScheduleTimersResponse, error)
 	// CancelTimers 批量取消定时器，逐条按版本条件处理，结果与请求同序。
-	// 不带 max_version 时无条件取消该身份未结束的定时器；带 max_version 时只取消版本不大于 max_version 的定时器，并把最高版本
+	// processor、command 不带 max_version 时无条件取消该身份未结束的定时器；带 max_version 时只取消版本不大于 max_version 的定时器，并把最高版本
 	// 提升到不小于 max_version（之后版本不大于 max_version 的登记返回 SUPERSEDED），存在更高版本的定时器时保留它。
 	// 已过计划到期时刻、尚未投递的定时器被取消时结果仍为 CANCELED，原 fire_id 的到期消息照常投递一次；被更高版本的登记取代
 	// 时相同。
+	// rule、alarm 必须显式带正数 max_version。
 	// processor 在 CONNECT(e) 时以 max_version = e − 1 取消离线防抖，使迟到的 DISCONNECT 登记不再生效。
 	// 幂等，可安全重试。整个调用的总 deadline 由调用方设定（processor 为 1 s）；pkg/grpcx 只对 UNAVAILABLE 透明重试（最多
 	// 3 次尝试，含首次，都在该 deadline 内完成）；DEADLINE_EXCEEDED 不自动重试。各调用方的预算、重试与降级见
@@ -157,10 +238,34 @@ type InternalServiceServer interface {
 	// 不带 request_id，属 API-80 的内部天然幂等批量方法例外（ADR-0040）：重试幂等由（owner, tenant_id, kind, key）加版本
 	// 条件保证，按租户分组执行与部分提交后的重试语义同 ScheduleTimers。
 	// 错误：整批请求非法返回 INVALID_ARGUMENT（metadata field.timers[i].…）；存储不可用返回 UNAVAILABLE；调用方未登记返回
-	// PERMISSION_DENIED。调用方白名单：processor、command（P3 起登记 rule、data）。
+	// PERMISSION_DENIED。调用方白名单：processor、command、rule、alarm。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	CancelTimers(context.Context, *CancelTimersRequest) (*CancelTimersResponse, error)
+	// GetTimer 核对本服务单个一次性等待的最高版本与到期证据。仅限 rule、alarm，不返回原载荷。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0131::method-signature=disabled
+	//     api-linter: core::0131::response-message-name=disabled
+	//     aip.dev/not-precedent: 内部按完整复合键核对进度，无北向资源名或 HTTP 映射，响应只含对账证据。 --)
+	GetTimer(context.Context, *GetTimerRequest) (*GetTimerResponse, error)
+	// UpsertCron 为 rule、data 登记或替换一条周期计划。相同修订内容不一致或更高修订起点未前进时返回 CRON_REVISION_CONFLICT。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+	UpsertCron(context.Context, *UpsertCronRequest) (*UpsertCronResponse, error)
+	// DisableCron 为 rule、data 停用不超过指定修订的计划。即使首次登记尚未到达也保留停用水位，已决定的待发仍可投递。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+	DisableCron(context.Context, *DisableCronRequest) (*DisableCronResponse, error)
+	// GetCron 查询调用方名下计划的修订、游标与待发证据。停用墓碑仍可查。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0131::method-signature=disabled
+	//     api-linter: core::0131::response-message-name=disabled
+	//     aip.dev/not-precedent: 内部按完整复合键核对进度，无北向资源名或 HTTP 映射，响应只含对账证据。 --)
+	GetCron(context.Context, *GetCronRequest) (*GetCronResponse, error)
+	// ListCronOccurrences 按连续流水号跨修订分页列出本服务已发布的计划点和策略跳过的区间。保留期内未见的序号显式返回缺失范围。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+	ListCronOccurrences(context.Context, *ListCronOccurrencesRequest) (*ListCronOccurrencesResponse, error)
 	mustEmbedUnimplementedInternalServiceServer()
 }
 
@@ -176,6 +281,21 @@ func (UnimplementedInternalServiceServer) ScheduleTimers(context.Context, *Sched
 }
 func (UnimplementedInternalServiceServer) CancelTimers(context.Context, *CancelTimersRequest) (*CancelTimersResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CancelTimers not implemented")
+}
+func (UnimplementedInternalServiceServer) GetTimer(context.Context, *GetTimerRequest) (*GetTimerResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetTimer not implemented")
+}
+func (UnimplementedInternalServiceServer) UpsertCron(context.Context, *UpsertCronRequest) (*UpsertCronResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpsertCron not implemented")
+}
+func (UnimplementedInternalServiceServer) DisableCron(context.Context, *DisableCronRequest) (*DisableCronResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DisableCron not implemented")
+}
+func (UnimplementedInternalServiceServer) GetCron(context.Context, *GetCronRequest) (*GetCronResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetCron not implemented")
+}
+func (UnimplementedInternalServiceServer) ListCronOccurrences(context.Context, *ListCronOccurrencesRequest) (*ListCronOccurrencesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListCronOccurrences not implemented")
 }
 func (UnimplementedInternalServiceServer) mustEmbedUnimplementedInternalServiceServer() {}
 func (UnimplementedInternalServiceServer) testEmbeddedByValue()                         {}
@@ -234,6 +354,96 @@ func _InternalService_CancelTimers_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _InternalService_GetTimer_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetTimerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).GetTimer(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_GetTimer_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).GetTimer(ctx, req.(*GetTimerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_UpsertCron_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpsertCronRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).UpsertCron(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_UpsertCron_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).UpsertCron(ctx, req.(*UpsertCronRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_DisableCron_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DisableCronRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).DisableCron(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_DisableCron_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).DisableCron(ctx, req.(*DisableCronRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_GetCron_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCronRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).GetCron(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_GetCron_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).GetCron(ctx, req.(*GetCronRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_ListCronOccurrences_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListCronOccurrencesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ListCronOccurrences(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ListCronOccurrences_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ListCronOccurrences(ctx, req.(*ListCronOccurrencesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // InternalService_ServiceDesc is the grpc.ServiceDesc for InternalService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -248,6 +458,26 @@ var InternalService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CancelTimers",
 			Handler:    _InternalService_CancelTimers_Handler,
+		},
+		{
+			MethodName: "GetTimer",
+			Handler:    _InternalService_GetTimer_Handler,
+		},
+		{
+			MethodName: "UpsertCron",
+			Handler:    _InternalService_UpsertCron_Handler,
+		},
+		{
+			MethodName: "DisableCron",
+			Handler:    _InternalService_DisableCron_Handler,
+		},
+		{
+			MethodName: "GetCron",
+			Handler:    _InternalService_GetCron_Handler,
+		},
+		{
+			MethodName: "ListCronOccurrences",
+			Handler:    _InternalService_ListCronOccurrences_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

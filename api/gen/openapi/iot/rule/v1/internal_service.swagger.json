@@ -1,0 +1,21 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "iot/rule/v1/internal_service.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "InternalService",
+      "description": "InternalService 由 rule-eval 提供。仅接受独立签发的服务身份、登记的方法和租户作用域。\n调用方按业务键核对事实，未取得明确结论时不可派生新的副作用。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {},
+  "definitions": {}
+}

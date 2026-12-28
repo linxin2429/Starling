@@ -53,6 +53,8 @@ message TenantStateChangedPayload {
   bool disabled = 1;
   // 状态变化的时间；停用时等于 tenant.sessions_not_before，push 据此判定停用前签发的令牌（ADR-0045）。
   google.protobuf.Timestamp change_time = 2;
+  // 租户授权代次。旧写者缺省的零值只可用于触发重新核对。
+  int64 tenant_epoch = 3;
 }
 
 // PermissionChangedPayload 对应 dom.iam.permission.changed（iot.iam.permission.changed.v1）：租户的权限版本或部门树版本已递增。
@@ -75,13 +77,16 @@ message PermissionChangedPayload {
     REASON_DEPARTMENT_TREE_CHANGED = 4;
     // 平台目录升级使内置角色的权限变化（递增 perm_version）。
     REASON_ROLE_TEMPLATE_CHANGED = 5;
+    // 无会话用户被禁用或删除、租户权益收缩，授权代次已推进（递增 perm_version）。
+    // 各副本使既有授权租约和在途复核失效，不改变其他用户的登录会话。
+    REASON_GRANT_EPOCH_CHANGED = 6;
   }
 
   // 租户当前权限版本（未变化时为当前值）。
   int64 perm_version = 1;
   // 原因。
   Reason reason = 2;
-  // 受影响的角色编码（部门树变化时为空）。
+  // 受影响的角色编码（部门树变化、授权代次失效时为空）。
   repeated string role_codes = 3;
   // 租户当前部门树版本（未变化时为当前值）。
   int64 org_tree_version = 4;

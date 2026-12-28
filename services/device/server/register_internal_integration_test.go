@@ -794,7 +794,7 @@ func TestInternalLatency(t *testing.T) {
 	}
 }
 
-// TestDeviceTargetsCallers 核对 P2 的真实内部签发方。能按数据范围解析目标不代表能读取认证凭据。
+// TestDeviceTargetsCallers 核对真实内部签发方。能按数据范围解析目标不代表能读取认证凭据。
 func TestDeviceTargetsCallers(t *testing.T) {
 	e := newInternalEnv(t)
 	f := e.newScopeFixture(t)
@@ -805,7 +805,7 @@ func TestDeviceTargetsCallers(t *testing.T) {
 		}},
 	}
 	for name, signer := range map[string]*testutil.Signer{
-		"connector": e.connector, "command": e.command, "push": e.push, "data": e.data,
+		"connector": e.connector, "command": e.command, "push": e.push, "data": e.data, "rule": e.rule, "alarm": e.alarm,
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := serviceCtx(t, signer)

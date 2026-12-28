@@ -1,0 +1,21 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "iot/alarm/v1/internal_service.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "InternalService",
+      "description": "InternalService 只接受 rule 和 notify 的服务身份，并按方法校验签发者。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {},
+  "definitions": {}
+}

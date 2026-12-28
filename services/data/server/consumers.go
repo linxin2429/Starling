@@ -14,6 +14,7 @@ import (
 	"github.com/linxin2429/Starling/services/data/internal/biz/ingest"
 	"github.com/linxin2429/Starling/services/data/internal/biz/route"
 	"github.com/linxin2429/Starling/services/data/internal/biz/schema"
+	"github.com/linxin2429/Starling/services/data/internal/data/pg"
 	"github.com/linxin2429/Starling/services/data/internal/data/tdengine"
 	"github.com/linxin2429/Starling/services/data/internal/service"
 )
@@ -31,6 +32,15 @@ func consumerSpec(name string, partitions int) mq.ConsumerSpec {
 			mq.EventTypeFilter(mq.EventTypeStatus),
 		}
 		s.MaxAckPending = 6512
+	case service.WriterRuleExec:
+		s.Streams = []string{mq.StreamRuleExec}
+		s.FilterSubjects = []string{mq.RuleExecFilter()}
+		s.MaxAckPending, s.BatchSize, s.MaxBatch, s.Concurrency = 8192, 256, 500, 2
+	case service.WriterReceipt:
+		s.Streams = []string{mq.StreamIngestReceipts}
+		s.FilterSubjects = []string{mq.IngestReceiptFilter()}
+		s.MaxAckPending, s.BatchSize, s.MaxBatch, s.Concurrency = 2048, 64, 0, 4
+		s.AckWait, s.HandlerTimeout, s.MaxWait = 30*time.Second, 10*time.Second, 0
 	case service.WriterTrace:
 		s.Streams = mq.TraceStreamNames(partitions)
 		s.FilterSubjects = []string{"iot.trace.*"}
@@ -64,9 +74,14 @@ func consumerSpec(name string, partitions int) mq.ConsumerSpec {
 func (w *wiring) batch(name string, gate *circuit.Gate, guard func(context.Context) error) mq.BatchHandler {
 	u, cfg := w.write, w.cfg.Writer
 	trace, _ := tdx.LookupDatabase(schema.TraceDatabase)
+	ops, _ := tdx.LookupDatabase(schema.OpsDatabase)
 	planner := ingest.Planner{
 		Clock: w.app.Clock(), Routes: w.routes, Schemas: w.schemas,
 		Trace: route.Database{Name: trace.Name, KeepDays: trace.KeepDays},
+		Ops:   route.Database{Name: ops.Name, KeepDays: ops.KeepDays},
+	}
+	if name == service.WriterTD && u.handlers.Progress != nil {
+		planner.Models = pg.WriteModels{Evidence: w.evidence, Epoch: u.handlers.Progress.Epoch}
 	}
 	sink := &ingest.Coalescer{Sink: tdengine.Writer{Client: u.client, Clock: w.app.Clock(), Guard: guard}}
 	writer := &ingest.Writer{
@@ -83,7 +98,7 @@ func (w *wiring) batch(name string, gate *circuit.Gate, guard func(context.Conte
 
 func (w *wiring) addConsumers() error {
 	u := w.write
-	for _, item := range []struct {
+	items := []struct {
 		name string
 		gate *circuit.Gate
 	}{
@@ -91,9 +106,26 @@ func (w *wiring) addConsumers() error {
 		{service.WriterTrace, &u.trace},
 		{service.WriterLatest, &u.live},
 		{service.DomainTenant, nil},
-	} {
+		{service.WriterReceipt, &u.receipt},
+		{service.WriterRuleExec, &u.archive},
+	}
+	for _, item := range items {
+		if u.handlers.Progress == nil && (item.name == service.WriterReceipt || item.name == service.WriterRuleExec) {
+			continue
+		}
 		spec := consumerSpec(item.name, w.cfg.NATS.Partitions)
+		if u.handlers.Progress != nil {
+			switch item.name {
+			case service.WriterTD:
+				spec.FilterSubjects = []string{mq.EventsFilter()}
+				spec.BindExisting = true
+			case service.WriterLatest, service.WriterReceipt, service.WriterRuleExec:
+				spec.BindExisting = true
+			}
+		}
 		switch item.name {
+		case service.WriterReceipt:
+			spec.Handler = u.handlers.Progress.Receipt
 		case service.WriterLatest:
 			spec.BatchHandler = u.handlers.Apply
 		case service.DomainTenant:

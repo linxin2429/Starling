@@ -71,11 +71,11 @@ message UnsubscribeRequest {
 
 // Subscription 是一个订阅：在 devices 上接收 types 中的更新。同一连接的多个订阅可以重叠，同一条更新在一个连接上只推送一次。
 message Subscription {
-  // devices 与 types 必须匹配：订阅了属性、状态或指令时至少一台设备，只订阅任务时不得带设备。
+  // 属性、状态、指令和设备告警在指定设备上生效。只有这些类型需要设备列表。
   option (buf.validate.message).cel = {
     id: "subscription.devices_match_types"
-    message: "订阅属性、状态或指令时 devices 至少一项，只订阅任务时 devices 必须为空"
-    expression: "this.types.exists(t, t != 4) == (size(this.devices) > 0)"
+    message: "订阅属性、状态、指令或设备告警时 devices 至少一项，其余情况 devices 必须为空"
+    expression: "this.types.exists(t, t in [1, 2, 3, 5]) == (size(this.devices) > 0)"
   };
 
   // 客户端生成的订阅标识，连接内唯一。
@@ -88,7 +88,7 @@ message Subscription {
     (google.api.field_behavior) = REQUIRED,
     (buf.validate.field).repeated = {
       min_items: 1
-      max_items: 4
+      max_items: 7
       unique: true
       items: {
         enum: {
@@ -153,6 +153,10 @@ message ServerFrame {
     StreamError error = 9;
     // 心跳，只用于 WebSocket；SSE 以注释行代替。
     Heartbeat heartbeat = 10;
+    // 设备或平台告警的显示状态变化。
+    AlarmUpdate alarm = 11;
+    // 登录用户本人的站内信变化。
+    InboxUpdate inbox = 12;
   }
 }
 
@@ -311,6 +315,91 @@ message TaskUpdate {
   google.protobuf.Timestamp update_time = 7;
 }
 
+// AlarmUpdate 提示客户端按 alarm 保留显示修订较大的一条，并向 alarm 服务读取当前有权查看的详情。
+message AlarmUpdate {
+  option (buf.validate.message).cel = {
+    id: "push_alarm_update.object"
+    message: "平台告警不得带设备，设备告警必须带设备"
+    expression: "this.platform == (this.device == '')"
+  };
+  // Change 是需要重新读取告警的原因。
+  enum Change {
+    // 未指定，不会出现在合法消息中。
+    CHANGE_UNSPECIFIED = 0;
+    // 新开告警。
+    CHANGE_RAISED = 1;
+    // 已确认。
+    CHANGE_ACKNOWLEDGED = 2;
+    // 处理中。
+    CHANGE_HANDLING = 3;
+    // 已解除。
+    CHANGE_CLEARED = 4;
+    // 已关闭。
+    CHANGE_CLOSED = 5;
+    // 告警复发。
+    CHANGE_RESUMED = 6;
+    // 重复命中，显示次数变化。
+    CHANGE_COUNT = 7;
+  }
+
+  // 告警资源名（alarms/{id}）。
+  // (-- api-linter: core::0124::reference-same-package=disabled
+  //     aip.dev/not-precedent: push 仅提示其他服务资源的变化。 --)
+  string alarm = 1 [
+    (google.api.resource_reference).type = "alarm.iot/Alarm",
+    (buf.validate.field).string.pattern = "^alarms/[0-9a-f-]{36}$"
+  ];
+  // 显示修订，重复命中也递增，不能用于控制操作的并发校验。
+  int64 revision = 2 [(buf.validate.field).int64.gt = 0];
+  // 关联设备（devices/{id}），平台告警时为空。
+  string device = 3 [
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f-]{36}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 本条是否为平台安全告警。
+  bool platform = 4;
+  // 变化类型。
+  Change change = 5 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 更新时刻。
+  google.protobuf.Timestamp update_time = 6 [(buf.validate.field).required = true];
+}
+
+// InboxUpdate 提示登录用户按 inbox_message 保留修订较大的一条，正文和未读数从 notify 服务查询。
+message InboxUpdate {
+  // Change 是站内信的变化类型。
+  enum Change {
+    // 未指定，不会出现在合法消息中。
+    CHANGE_UNSPECIFIED = 0;
+    // 收到站内信。
+    CHANGE_CREATED = 1;
+    // 已读。
+    CHANGE_READ = 2;
+    // 已删除。
+    CHANGE_DELETED = 3;
+  }
+
+  // 本人的站内信资源名（inboxMessages/{id}）。
+  // (-- api-linter: core::0124::reference-same-package=disabled
+  //     aip.dev/not-precedent: push 仅提示其他服务资源的变化。 --)
+  string inbox_message = 1 [
+    (google.api.resource_reference).type = "notify.iot/InboxMessage",
+    (buf.validate.field).string.pattern = "^inboxMessages/[0-9a-f-]{36}$"
+  ];
+  // 当前站内信修订。
+  int64 revision = 2 [(buf.validate.field).int64.gt = 0];
+  // 变化类型。
+  Change change = 3 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 更新时刻。
+  google.protobuf.Timestamp update_time = 4 [(buf.validate.field).required = true];
+}
+
 // DataLoss 通知客户端部分更新没有送达。客户端应在 0～5 秒的随机延迟后重新读取受影响类型的最新值。
 message DataLoss {
   // Cause 是丢失原因。
@@ -360,4 +449,10 @@ enum UpdateType {
   UPDATE_TYPE_COMMAND = 3;
   // 长任务状态变化（TaskUpdate），按租户订阅，不需要设备列表。
   UPDATE_TYPE_TASK = 4;
+  // 设备告警（AlarmUpdate），按有权查看的设备订阅。
+  UPDATE_TYPE_ALARM = 5;
+  // 平台安全告警（AlarmUpdate），需要租户全部数据范围和专门的读权限。
+  UPDATE_TYPE_PLATFORM_ALARM = 6;
+  // 本人站内信（InboxUpdate），没有角色也可订阅。
+  UPDATE_TYPE_INBOX = 7;
 }

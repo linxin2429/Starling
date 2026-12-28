@@ -71,6 +71,7 @@ func GoMigrations(r Roles) ([]*goose.Migration, error) {
 	return []*goose.Migration{
 		goose.NewGoMigration(20261216145600, exec(outbox.SchemaUp), exec(outbox.SchemaDown)),
 		goose.NewGoMigration(20261216145800, exec(strings.Join(up, ";\n")), exec(strings.Join(down, ";\n"))),
+		securityRoles(r),
 	}, nil
 }
 
@@ -81,4 +82,23 @@ func exec(stmt string) *goose.GoFunc {
 		}
 		return nil
 	}}
+}
+
+// securityRoles 只开放平台枚举需要的列，不允许读取证书主体或安全样本值。
+func securityRoles(r Roles) *goose.Migration {
+	up := []string{
+		"REVOKE ALL ON security_sample FROM " + r.Platform + ", " + r.Importer + ", " + r.ReadOnly,
+		"REVOKE UPDATE, TRUNCATE ON security_sample FROM " + r.App,
+		"GRANT SELECT, INSERT, DELETE ON security_sample TO " + r.App,
+		"GRANT SELECT (tenant_id) ON device_certificate TO " + r.Platform,
+		"GRANT SELECT (tenant_id, resolved) ON security_sample TO " + r.Platform,
+		"CREATE POLICY rls_security_sample_platform ON security_sample FOR SELECT TO " + r.Platform +
+			" USING (current_setting('app.bypass_rls', true) = 'on')",
+	}
+	down := []string{
+		"DROP POLICY rls_security_sample_platform ON security_sample",
+		"REVOKE SELECT (tenant_id) ON device_certificate FROM " + r.Platform,
+		"REVOKE ALL ON security_sample FROM " + r.Platform,
+	}
+	return goose.NewGoMigration(20261227051902, exec(strings.Join(up, ";\n")), exec(strings.Join(down, ";\n")))
 }

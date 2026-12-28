@@ -11,6 +11,7 @@ import (
 // userModel 对应 iam_user（T2；表结构见迁移 20261111010200_create_org.sql）。经 database/sql 读取时 text[] 与 inet
 // 以文本格式返回：password_history 用 textArray 解码，last_login_ip 读为字符串（写入时同样传字符串，由 PostgreSQL 转换）。
 type userModel struct {
+	PrincipalEpoch           int64      `gorm:"column:principal_epoch;default:1"`
 	ID                       uuid.UUID  `gorm:"column:id;primaryKey"`
 	TenantID                 uuid.UUID  `gorm:"column:tenant_id"`
 	Username                 string     `gorm:"column:username"`

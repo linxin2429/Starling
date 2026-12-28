@@ -76,6 +76,8 @@ func newRoleSvcEnv(t *testing.T) *roleSvcEnv {
 	e.ctx = principal.WithPrincipal(context.Background(), &principal.Principal{
 		Type: principal.TypeUser, ID: uuid.NewString(), TenantID: roleSvcTenant.String(), PlatformAdmin: true,
 	})
+	e.vrepo.EXPECT().AdvanceEpochs(gomock.Any(), gomock.Any(), biz.EpochGrant, gomock.Any()).
+		DoAndReturn(epochAdvanced).AnyTimes()
 	return e
 }
 
@@ -322,7 +324,7 @@ func TestRoleServiceWriteMethods(t *testing.T) {
 	e.roles.EXPECT().DeleteRole(gomock.Any(), roleSvcTenant, roleSvcID).Return(nil)
 	e.vrepo.EXPECT().BumpPermVersion(gomock.Any(), roleSvcTenant).Return(&biz.TenantSetting{TenantID: roleSvcTenant}, nil)
 	e.events.EXPECT().Publish(gomock.Any(), gomock.Any()).Return(nil)
-	e.audit.EXPECT().Record(gomock.Any(), gomock.Any()).Return(nil)
+	e.audit.EXPECT().Record(gomock.Any(), gomock.Any()).Return(nil).Times(2)
 	ctx := metadata.NewIncomingContext(e.ctx, metadata.Pairs("if-match", `"3"`))
 	_, err = e.svc.DeleteRole(ctx, &iamv1.DeleteRoleRequest{Name: "roles/" + roleSvcID.String()})
 	require.NoError(t, err)

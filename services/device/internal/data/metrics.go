@@ -80,6 +80,7 @@ func preinit(vec *prometheus.CounterVec, dims ...[]string) {
 
 // Metrics 是 T1 定义的 device 业务指标。方法对 nil 接收者安全（测试中可不注册指标）。
 type Metrics struct {
+	securityWindows *prometheus.CounterVec
 	quotaRejections *prometheus.CounterVec
 	queryTimeouts   *prometheus.CounterVec
 	queryRejections *prometheus.CounterVec
@@ -89,6 +90,7 @@ type Metrics struct {
 // NewMetrics 创建并注册 T1 的指标（reg 为 nil 时只创建不注册），并预置全部标签组合。
 func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 	m := &Metrics{
+		securityWindows: newCounterVec("security_windows_total", "设备安全分钟窗口总数，按启动实例覆盖完整性统计。", "result"),
 		quotaRejections: newCounterVec("quota_rejections_total",
 			"配额拒绝次数，quota 为 devices_per_tenant / device_groups_per_tenant / devices_per_static_group / "+
 				"active_tasks_per_tenant / import_uploads_per_tenant_per_day / export_tasks_per_tenant_per_day。",
@@ -101,10 +103,12 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 			"服务主体调用内部接口的次数，caller 为登记的服务名或 unknown，result 为 allowed / denied。",
 			"caller", "method", "result"),
 	}
-	err := registerCollectors(reg, m.quotaRejections, m.queryTimeouts, m.queryRejections, m.internalCalls)
+	err := registerCollectors(reg, m.securityWindows, m.quotaRejections, m.queryTimeouts,
+		m.queryRejections, m.internalCalls)
 	if err != nil {
 		return nil, err
 	}
+	preinit(m.securityWindows, []string{"complete", "incomplete"})
 	preinit(m.quotaRejections, biz.Quotas)
 	preinit(m.queryTimeouts, queryTimeoutOps)
 	preinit(m.queryRejections, queryRejectionOps)
@@ -145,4 +149,16 @@ func (m *Metrics) InternalCall(caller, method, result string) {
 	if m != nil {
 		m.internalCalls.WithLabelValues(caller, method, result).Inc()
 	}
+}
+
+// SecurityWindow 只在规范窗口首次提交后记录覆盖结果。
+func (m *Metrics) SecurityWindow(complete bool) {
+	if m == nil {
+		return
+	}
+	result := "incomplete"
+	if complete {
+		result = "complete"
+	}
+	m.securityWindows.WithLabelValues(result).Inc()
 }

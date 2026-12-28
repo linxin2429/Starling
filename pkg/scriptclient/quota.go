@@ -39,13 +39,14 @@ const (
 
 // ticket 是一次排队的批量调用。in 已通过校验，不超过单次请求的上限。
 type ticket struct {
-	ref    ScriptRef
-	method method
-	in     []Input
-	bytes  int
-	stage  stage
-	grant  chan []*ticket // 得到名额时收到并入本次的其他调用
-	done   chan answer    // 并入其他调用时收到自己的结果
+	ref       ScriptRef
+	requestID uuid.UUID
+	method    method
+	in        []Input
+	bytes     int
+	stage     stage
+	grant     chan []*ticket // 得到名额时收到并入本次的其他调用
+	done      chan answer    // 并入其他调用时收到自己的结果
 }
 
 // answer 是代为执行的结果。requeue 表示请求没有发出，应重新排队。
@@ -170,7 +171,9 @@ func (q *quota) leave(id uuid.UUID) {
 		if t == head {
 			return true
 		}
-		if t.ref != head.ref || t.method != head.method || count+len(t.in) > maxItems || size+t.bytes > maxBytes {
+		// 规则的批次有独立请求键，不能因等待名额而与其他动作重组。
+		if t.method == transformRule || t.ref != head.ref || t.method != head.method ||
+			count+len(t.in) > maxItems || size+t.bytes > maxBytes {
 			return false
 		}
 		count += len(t.in)

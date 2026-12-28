@@ -1,0 +1,16 @@
+{{- if .Values.dashboards.enabled }}
+{{- range $path, $_ := .Files.Glob "grafana/dashboards/*.json" }}
+{{- $file := base $path }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-%s" $.Release.Name (trimSuffix ".json" $file) }}
+  labels:
+    {{- $labels := dict "app.kubernetes.io/name" $.Chart.Name "app.kubernetes.io/instance" $.Release.Name }}
+    {{- merge $labels $.Values.dashboards.labels | toYaml | nindent 4 }}
+data:
+  {{ $file }}: |-
+    {{- $.Files.Get $path | trim | nindent 4 }}
+{{- end }}
+{{- end }}

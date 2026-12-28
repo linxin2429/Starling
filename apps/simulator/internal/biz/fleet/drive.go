@@ -137,15 +137,18 @@ func (r *Runner) send(ctx context.Context, s *Slot, phase int, offset time.Durat
 	if !s.enabled() || ctx.Err() != nil {
 		return false
 	}
-	m := s.generator.Next(offset, r.deps.Clock.Now().UnixMilli())
+	m := s.generator.Scheduled(offset, at.UnixMilli(), r.deps.Clock.Now().UnixMilli())
 	if m.Kind == load.Reply && r.balances[s.Device.Group].Consume() {
 		return true
 	}
-	sampled := r.samples.Add(1)%10000 == 0
+	n := r.samples.Add(1)
+	sampled := n%10000 == 0 || m.PlannedMS != 0 && n == 1
 	lag := max(0, r.deps.Clock.Since(at))
 	err := s.driver.Submit(ctx, phase, m, sampled)
-	r.Stats.Lag(phase, lag)
-	r.deps.Metrics.Lag(lag)
+	if m.PlannedMS == 0 {
+		r.Stats.Lag(phase, lag)
+		r.deps.Metrics.Lag(lag)
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			r.Stats.Check("records", false)

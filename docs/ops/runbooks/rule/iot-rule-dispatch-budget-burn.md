@@ -1,0 +1,110 @@
+# Runbook · IotRuleDispatchBudgetBurn
+
+| 项目 | 内容 |
+|---|---|
+| 告警名称 | `IotRuleDispatchBudgetBurn` |
+| 所属服务 | `rule`，rule-eval 与 rule-sink 各组 |
+| 严重级别 | critical / warning |
+| 负责人 | 规则与交付服务负责人 |
+| 值班组 | 平台值班 |
+| 看板 | [IoT 平台 / 规则、转发与订阅 rule](http://127.0.0.1:3000/d/iot-rule)，UID `iot-rule` |
+| 关联 SLO | `dispatch` |
+| 最后验证 | 2026-12-27，promtool 合成序列测试。生产演练未执行 |
+
+## 1. 告警定义
+
+```yaml
+- alert: IotRuleDispatchBudgetBurn
+  expr: |
+    (
+        max(slo:sli_error:ratio_rate5m{sloth_id="rule-dispatch", sloth_service="rule", sloth_slo="dispatch"} > (14.4 * 0.01)) without (sloth_window)
+        and
+        max(slo:sli_error:ratio_rate1h{sloth_id="rule-dispatch", sloth_service="rule", sloth_slo="dispatch"} > (14.4 * 0.01)) without (sloth_window)
+    )
+    or
+    (
+        max(slo:sli_error:ratio_rate30m{sloth_id="rule-dispatch", sloth_service="rule", sloth_slo="dispatch"} > (6 * 0.01)) without (sloth_window)
+        and
+        max(slo:sli_error:ratio_rate6h{sloth_id="rule-dispatch", sloth_service="rule", sloth_slo="dispatch"} > (6 * 0.01)) without (sloth_window)
+    )
+  labels:
+    service: rule
+    severity: critical
+    sloth_severity: page
+  annotations:
+    description: 滚动 30 天目标为 99%，当前短窗错误比例为 {{ $value | humanizePercentage }}。请核对快慢窗口及未完成项。
+    runbook_url: docs/ops/runbooks/rule/iot-rule-dispatch-budget-burn.md
+    summary: 规则就绪意图在 2 秒内首次派发的错误预算消耗过快
+    title: '{{ $labels.sloth_service }} {{ $labels.sloth_slo }} 预算告警'
+- alert: IotRuleDispatchBudgetBurn
+  expr: |
+    (
+        max(slo:sli_error:ratio_rate2h{sloth_id="rule-dispatch", sloth_service="rule", sloth_slo="dispatch"} > (3 * 0.01)) without (sloth_window)
+        and
+        max(slo:sli_error:ratio_rate1d{sloth_id="rule-dispatch", sloth_service="rule", sloth_slo="dispatch"} > (3 * 0.01)) without (sloth_window)
+    )
+    or
+    (
+        max(slo:sli_error:ratio_rate6h{sloth_id="rule-dispatch", sloth_service="rule", sloth_slo="dispatch"} > (1 * 0.01)) without (sloth_window)
+        and
+        max(slo:sli_error:ratio_rate3d{sloth_id="rule-dispatch", sloth_service="rule", sloth_slo="dispatch"} > (1 * 0.01)) without (sloth_window)
+    )
+  labels:
+    service: rule
+    severity: warning
+    sloth_severity: ticket
+  annotations:
+    description: 滚动 30 天目标为 99%，当前短窗错误比例为 {{ $value | humanizePercentage }}。请核对快慢窗口及未完成项。
+    runbook_url: docs/ops/runbooks/rule/iot-rule-dispatch-budget-burn.md
+    summary: 规则就绪意图在 2 秒内首次派发的错误预算消耗过快
+    title: '{{ $labels.sloth_service }} {{ $labels.sloth_slo }} 预算告警'
+```
+
+## 2. 含义
+
+按合格事件计算 30 天错误比例。规则就绪意图在 2 秒内首次派发的目标为 99%。无合格请求时不产生错误比例。
+
+短窗与长窗都超过预算倍数才触发。5 分钟和 1 小时超过 14.4 倍，或 30 分钟和 6 小时超过 6 倍时告急。2 小时和 1 天超过 3 倍，或 6 小时和 3 天超过 1 倍时提醒。
+
+## 3. 影响
+
+对应 SLO 可能提前耗尽预算。查看 `sloth_id` 区分目标。用真实业务记录核对最老未完成项，不能单凭当前分位数判定服务已恢复。
+
+## 4. 严重级别与响应时限
+
+critical 由平台值班在 5 分钟内电话或 IM 确认，目标 30 分钟内缓解。warning 由平台值班在 30 分钟内通过 IM 确认，目标 4 小时内缓解。
+
+## 5. 排查步骤
+
+先在看板核实告警时间、发布版本和抓取。核对活动修订、未决意图、首次派发与核销。订阅故障只停受影响的消费组。转发故障按组查目标接管和原报告。
+
+```promql
+slo:current_burn_rate:ratio{sloth_service="rule",sloth_slo=~"dispatch"}
+slo:period_error_budget_remaining:ratio{sloth_service="rule",sloth_slo=~"dispatch"}
+```
+
+在 Loki 限定相同时间窗，按结构化字段关联对应服务。经 exemplar 定位 Tempo，再由追踪关联授权业务查询。
+
+```logql
+{service_name=~"rule(-eval|-sink-.+)?"} | level=~"WARN|ERROR"
+```
+
+## 6. 处置
+
+比较授权延迟、组预算、最老待派发和独立池占用。隔离单组慢目标，核实主动等待截止，保持原意图和首次就绪时间。
+
+用 DisableRule 停用相关规则，托管规则由 alarm 发起。转发用 DisableRuleSink 停用对应绑定，订阅用 PauseSubscriptionGroup 保留位置。每次切换须先复核在途义务，不能把停用当作撤销既有动作。
+
+## 7. 升级路径
+
+存在丢失或重复执行风险时立即通知上下游服务负责人。严重故障 15 分钟未缓解升级至规则与交付服务负责人，30 分钟未缓解升级至架构组。
+
+## 8. 事后
+
+获准意图的首次派发按原时刻结算。技术重试和显式等待没有重复计入。
+
+至少再观察 30 分钟。记录首次发生、影响范围、原提交点数量、处置人和未结项。仅保存受控别名及摘要，工单不附载荷、凭据或收件资料。
+
+## 9. 相关链接
+
+[服务值班入口](README.md) · [升级与恢复](../../p3-upgrade.md) · [领域设计](../../../design/rule.md) · [实际规则](../../../../deploy/observability/prometheus/rules/rule.slo.rules.yaml)

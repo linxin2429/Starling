@@ -33,6 +33,7 @@ type DeviceQuota struct {
 
 // DeviceDeps 是设备用例的依赖。
 type DeviceDeps struct {
+	Journal ScopeJournal
 	// Tx 为业务池的事务入口（写操作与点查询）；Devices、ProductStates、Usage 绑定业务池。
 	Tx Transactor
 	// QueryTx 为查询池的事务入口（DSL 列表与计数，语句超时 query.statement_timeout）；Queries、FilterRefs 绑定查询池。
@@ -162,7 +163,10 @@ func (uc *DeviceUsecase) create(ctx context.Context, tenantID uuid.UUID, items [
 		if err != nil {
 			return err
 		}
-		return uc.d.Usage.AddDevices(ctx, tenantID, len(created), uc.d.Quota.DevicesPerTenant)
+		if err := uc.d.Usage.AddDevices(ctx, tenantID, len(created), uc.d.Quota.DevicesPerTenant); err != nil {
+			return err
+		}
+		return recordDevices(ctx, uc.d.Journal, tenantID, created, true)
 	})
 	if err != nil {
 		return nil, err
@@ -359,6 +363,9 @@ func (uc *DeviceUsecase) Update(ctx context.Context, in UpdateDeviceInput) (*Dev
 			return err
 		}
 		out = updated
+		if err := uc.recordUpdate(ctx, cur, updated); err != nil {
+			return err
+		}
 		entry := deviceAudit(updated, "updated")
 		entry.Old, entry.New = patchAudit(cur, updated, changed)
 		entry.ChangedFields = changed
@@ -455,6 +462,9 @@ func (uc *DeviceUsecase) setEnabled(ctx context.Context, tenantID, id uuid.UUID,
 		}
 		updated.Connectivity = cur.Connectivity
 		out = updated
+		if err := uc.recordUpdate(ctx, cur, updated); err != nil {
+			return err
+		}
 		events := []Event{changedEvent(updated, ChangeEnabled)}
 		action := "enabled"
 		if !enabled {
@@ -490,7 +500,10 @@ func (uc *DeviceUsecase) Delete(ctx context.Context, tenantID, id uuid.UUID, exp
 		if err := uc.deleteLocked(ctx, cur, CauseUser, nil); err != nil {
 			return err
 		}
-		return uc.d.Usage.RemoveDevices(ctx, tenantID, 1)
+		if err := uc.d.Usage.RemoveDevices(ctx, tenantID, 1); err != nil {
+			return err
+		}
+		return recordDevices(ctx, uc.d.Journal, tenantID, []*Device{cur}, false)
 	})
 	if err != nil {
 		return err

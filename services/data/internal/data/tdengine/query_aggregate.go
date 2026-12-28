@@ -29,6 +29,10 @@ func (q Queries) Aggregate(ctx context.Context, r query.AggregateRead, p query.P
 		Select(fields.selects(r.Column.Name)...).WhereAnyNotNull(r.Column.Name).PartitionByTbname().
 		Interval(r.Interval, r.Offset, tdx.FillNone).SLimit(len(devices)).Limit(r.Windows)
 	scan := func(rows *sql.Rows) (query.Bucket, error) { return fields.scan(rows, r.DeviceIDs, r.Column) }
+	if query.WorkloadFrom(ctx) == query.Export {
+		t := schema.ProductTable(r.Database.Name, schema.Key{TenantID: r.TenantID, ProductID: r.ProductID})
+		return q.scoped(t).strictRead(ctx, stmt, p, scan)
+	}
 	items, err := q.read(ctx, stmt, p, scan)
 	if errors.Is(err, tdx.ErrColumnNotFound) {
 		known, lookupErr := q.actualColumns(ctx, r.Database.Name, r.ProductID, p)

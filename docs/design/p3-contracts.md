@@ -117,7 +117,7 @@
 |---|---|---|
 | rule、alarm | `notify.GetRoute`，`notify:routeSnapshot:read` | 精确路由修订，返回状态、适用来源、变量类型、期限、摘要和可证明的送达能力 |
 | 原请求来源 | `notify.GetNotificationResult`、`RetryNotification`，`notify:notificationResult:read`、`notify:notification:retry` | `notification_id,action_id` 查聚合修订和可重试资格。人工补偿另验 `expected_revision,request_id`，只碰符合条件的失败项 |
-| notify | `rule.CheckNotificationAuthorization`、`alarm.CheckNotificationAuthorization`，`rule:notification:check`、`alarm:notification:check` | `notification_id,action_id,route_id,route_revision,request_digest` 换授权判定和最长 5 s 有效期。外发强复核仍限 1 s |
+| notify | `rule.CheckNotificationAuthorization`、`alarm.CheckNotificationAuthorization`，`rule:notification:check`、`alarm:notification:check` | `notification_id,action_id,route_id,route_revision,request_digest` → `authorized,valid_until,event_type,merge_scope,storm,original_mid`。首次制定计划和每批发送前均强复核。仅获准时返回原意图的事件类型、合并范围、风暴标记和初始 mid。缺少证据时停止派发，先升级 rule、alarm。有效期最长 5 s，外发复核仍限 1 s |
 | notify | `alarm.ResolveOnCall`，`alarm:onCallGroup:resolve` | `on_call_group_id,at` 按原发生时间取排班修订和 ≤500 用户 ID，成员失效不补入未获准的人 |
 | notify-egress | `notify.GetDispatchOffer`、`ArmDispatch`，`notify:dispatchOffer:read`、`notify:dispatch:arm` | 先取租户、任务 ID、代次、提示期限。带证明摘要与请求 ID 领取一个尝试和启动期限 |
 | notify-egress | `notify.GetDispatchMaterial`、`ReportDispatch`，`notify:dispatchMaterial:read`、`notify:dispatch:report` | 尝试 ID 与持有证明换最少材料。按同一尝试报告操作、观测时间、结果和证据。报告丢失可重报，冲突隔离 |
@@ -281,7 +281,7 @@ sequenceDiagram
 |---|---|---|---|
 | `EVENTS_{p}` | `iot.evt.{p}.>` | Interest / 24 h / new / 2 min | 生产 8 个分区。新增消费者会延长保留。RAW 要先建匹配的 durable |
 | `PROC_PLAN_{p}` | `ingest.plan.<e>.<p>.block.>` | Limits / 不自动过期 / new / 条件创建 | 临时存储，每 subject 一条，禁止覆盖或单删，关闭后按精确范围回收。八区合计开发、M1、M10 各 2、32、256 GiB |
-| `PROC_GUARD` | `ingest.control.<e>.*.guard` 和 `ingest.control.<e>.*.verify.*` | Limits / 不自动过期 / new / 条件校验 | 全局 16 MiB，每 subject 留最新一条，禁止删除与 Purge。每分区 64 个静态校验槽 |
+| `PROC_GUARD` | `ingest.control.<e>.*.guard` 和 `ingest.control.<e>.*.verify.*` | Limits / 不自动过期 / new / 条件校验 | 八分区共 16 MiB，其他规模取 16 MiB 与分区数 × 65 × 2 KiB × 2 的较大值。每 subject 留最新一条，禁止删除与 Purge。每分区 64 个静态校验槽 |
 | `INGEST_RECEIPTS` | `ingest.receipt.*` | WorkQueue / 24 h / new / 10 min | 开发 1 GiB、生产 8 GiB。消费后在 PG 保留连续证明 |
 | `DOMAIN` | `dom.>` | Limits / 7 d / old / 10 min | 核对实际最早可读时间。命中 MaxBytes 会早于 7 天淘汰 |
 | `TIMERS` | `timer.>` | WorkQueue / 7 d / new / 10 min | 按 owner 过滤，cron 和预置巡检不另建流 |

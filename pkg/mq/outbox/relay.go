@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm"
 
 	"github.com/linxin2429/Starling/pkg/clock"
@@ -158,6 +161,7 @@ type Relay struct {
 	logger  *slog.Logger
 	clock   clock.Clock
 	metrics *mq.Metrics
+	archive *archiveOptions
 }
 
 // NewRelay 创建 relay。db 为根连接（通常为 (*db.DB).Gorm()，直连或经会话池）；svc 为服务名（指标标签）；
@@ -179,6 +183,9 @@ func NewRelay(db *gorm.DB, pub Publisher, elector Elector, svc string, cfg Relay
 	for _, o := range opts {
 		o(r)
 	}
+	if err := r.configureArchive(db); err != nil {
+		return nil, err
+	}
 	if r.metrics == nil {
 		r.metrics = mq.NewMetrics(nil)
 	}
@@ -199,6 +206,16 @@ func (r *Relay) Run(ctx context.Context) error {
 
 // lead 是 leader 的工作循环：轮询发布、定期清理与刷新指标，直到 ctx 取消（失去 leadership 或退出）。
 func (r *Relay) lead(ctx context.Context) error {
+	if r.archive == nil {
+		return r.loop(ctx)
+	}
+	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() error { return r.loop(ctx) })
+	g.Go(func() error { return r.archiveLoop(ctx) })
+	return g.Wait()
+}
+
+func (r *Relay) loop(ctx context.Context) error {
 	defer func() {
 		// 不再是 leader：清零本实例的积压指标，避免多实例汇总时重复计算。
 		r.metrics.OutboxPending(r.svc).Set(0)
@@ -303,11 +320,19 @@ func (r *Relay) publish(ctx context.Context, recs []record) []outcome {
 			out[i].err = rec.bad
 			continue
 		}
+		stream, err := rec.expectedStream()
+		if err != nil {
+			out[i].err = err
+			continue
+		}
 		h := rec.header
 		if h == nil {
 			h = nats.Header{}
 		}
 		h[mq.HeaderMsgID] = []string{rec.id.String()}
+		if stream != "" {
+			h[jetstream.ExpectedStreamHeader] = []string{stream}
+		}
 		msgs = append(msgs, &nats.Msg{Subject: rec.subject, Header: h, Data: rec.payload})
 		idx = append(idx, i)
 	}
@@ -315,25 +340,66 @@ func (r *Relay) publish(ctx context.Context, recs []record) []outcome {
 		pctx, cancel := context.WithTimeout(ctx, r.cfg.PublishTimeout)
 		results := r.pub.PublishMsgs(pctx, msgs)
 		cancel()
-		for j, res := range results {
-			i := idx[j]
-			out[i].err = res.Err
-			switch {
-			case res.Err != nil:
-			case res.Ack.Duplicate:
-				r.metrics.OutboxRelayed(r.svc, "duplicate").Inc()
-			default:
-				r.metrics.OutboxRelayed(r.svc, "published").Inc()
-			}
-		}
+		r.checkResults(msgs, idx, results, out)
 	}
 	now := r.clock.Now()
-	for i := range out {
+	for i, rec := range recs {
 		if out[i].err != nil {
-			r.fail(ctx, recs[i], &out[i], now)
+			r.fail(ctx, rec, &out[i], now)
 		}
 	}
 	return out
+}
+
+// expectedStream 在外发前交叉核对租户、路由与不可变业务键。只对 P3 专用
+// 工作流设置服务器端目标流断言，兼容其他服务既有的领域和内部事件。
+func (rec record) expectedStream() (string, error) {
+	var stream, subject, typ string
+	switch {
+	case strings.HasPrefix(rec.subject, "rule.exec."):
+		stream, subject, typ = mq.StreamRuleExec, mq.RuleExecSubject(rec.tenantID), mq.CETypeRuleExecutionRecorded
+	case strings.HasPrefix(rec.subject, "notify.") && strings.HasSuffix(rec.subject, ".request"):
+		stream = mq.StreamNotify
+		subject, typ = mq.NotifySubject(rec.tenantID, "request"), mq.CETypeNotificationRequested
+	default:
+		return "", nil
+	}
+	if rec.tenantID == uuid.Nil || rec.subject != subject || rec.id == uuid.Nil {
+		return "", fmt.Errorf("%w: 任务缺失租户或路由与业务键不符", errBadRecord)
+	}
+	for k, want := range map[string]string{
+		mq.HeaderTenant: rec.tenantID.String(), mq.HeaderID: rec.id.String(), mq.HeaderType: typ,
+	} {
+		if len(rec.header[k]) != 1 || rec.header.Get(k) != want {
+			return "", fmt.Errorf("%w: 任务信封与记录不符", errBadRecord)
+		}
+	}
+	return stream, nil
+}
+
+// checkResults 只认可一一对应的确认。异常的截断或多余回包都保留原件重试。
+func (r *Relay) checkResults(msgs []*nats.Msg, idx []int, results []mq.PublishResult, out []outcome) {
+	for j, i := range idx {
+		if len(results) != len(msgs) {
+			out[i].err = errors.New("outbox: 发布结果数与批次数不符")
+			continue
+		}
+		res := results[j]
+		want := msgs[j].Header.Get(jetstream.ExpectedStreamHeader)
+		if want == mq.StreamRuleExec {
+			out[i].sequence = res.Ack.Sequence
+		}
+		switch {
+		case res.Err != nil:
+			out[i].err = res.Err
+		case want != "" && (res.Ack.Stream != want || res.Ack.Sequence == 0):
+			out[i].err = errors.New("outbox: 消息确认缺少目标流或有效序号")
+		case res.Ack.Duplicate:
+			r.metrics.OutboxRelayed(r.svc, "duplicate").Inc()
+		default:
+			r.metrics.OutboxRelayed(r.svc, "published").Inc()
+		}
+	}
 }
 
 // fail 为发布失败的记录决定隔离或退避重试，并记录指标与日志。

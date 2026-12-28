@@ -20,6 +20,7 @@ import (
 	"github.com/linxin2429/Starling/services/connector/internal/biz/auth"
 	"github.com/linxin2429/Starling/services/connector/internal/biz/connevent"
 	"github.com/linxin2429/Starling/services/connector/internal/biz/reaper"
+	"github.com/linxin2429/Starling/services/connector/internal/biz/security"
 	"github.com/linxin2429/Starling/services/connector/internal/biz/session"
 	"github.com/linxin2429/Starling/services/connector/internal/biz/tenants"
 	"github.com/linxin2429/Starling/services/connector/internal/biz/uplink"
@@ -51,6 +52,7 @@ type node struct {
 	broadcasts   []*broadcast.Broadcast
 	parts        *uplink.Partitions
 	reaper       *reaper.Reaper
+	security     *security.Collector
 }
 
 func newNode(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*node, error) {
@@ -117,8 +119,10 @@ func (n *node) sessions() error {
 		func(ctx context.Context, id uuid.UUID, all bool) error { return n.hub.KickTenant(ctx, id, all) }, clk, m, l)
 	n.certificates = certificates.New(in.pki, c.X509, c.MQTT.MaxConnections, clk, l, m)
 	source := &deviceauth.Source{Products: in.products, Devices: n.devices, Log: l}
+	n.security = security.New(clk, deviceauth.SecurityReporter{Client: in.device, Log: l}, m)
 	authn := &auth.Service{
-		Node: in.id, Wait: c.MQTT.SessionWait, Clock: clk, Metrics: m, Log: l, Source: source,
+		Security: n.security,
+		Node:     in.id, Wait: c.MQTT.SessionWait, Clock: clk, Metrics: m, Log: l, Source: source,
 		Admission: gate, Tenants: n.tenants, Certificates: n.certificates, Registry: in.registry,
 	}
 	tasks := biz.NewTasks()
@@ -132,6 +136,7 @@ func (n *node) sessions() error {
 		RecheckRate: c.AuthCache.RecheckRate,
 		DrainRatio:  c.Drain.RatioPerSecond,
 	}, session.Dependencies{
+		Security: n.security,
 		Registry: in.registry, Auth: authn, Gate: gate, Control: n.control,
 		Tasks: tasks, Metrics: m, Log: l, Clock: clk,
 		Events:            connevent.New(c.ConnEvents, count, c.Uplink.CommitTimeout, n.parts, pub, clk, tasks, l),

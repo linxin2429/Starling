@@ -9,7 +9,8 @@ app:
     insecure: true
     sample_ratio: 1
   shutdown:
-    timeout: 45s
+    # data-api 允许导出步骤收尾。data-writer 通过 IOT_DATA_APP__SHUTDOWN__TIMEOUT 覆盖为 45s。
+    timeout: 120s
     drain_delay: 1s
 grpc:
   addr: ":9000"
@@ -31,6 +32,9 @@ tdengine:
   max_stmts_per_conn: 256
 principal_token:
   keys:
+    ruledev1:
+      service: rule
+      principal_types: [service]
     apigwdev1:
       service: apigw
       principal_types: [user, app, service]
@@ -42,3 +46,23 @@ product:
   target: dns:///product:9000
 device:
   target: dns:///device:9000
+scheduler:
+  target: dns:///scheduler:9000
+  timeout: 2s
+internal:
+  callers:
+    rule: ["data:property:aggregate", "data:ruleExecution:read", "data:ruleExecution:batchCheck"]
+# 两个单元独立的访问标识与密钥从各自进程环境注入。
+oss:
+  endpoint: http://seaweedfs:8333
+  public_endpoint: http://127.0.0.1:8333
+  path_style: true
+  checksum: when_required
+# 契约代次与基线在空库引导时固定。旧卷不得在未排空和核对原有处理水位时启用。
+writer:
+  ingest:
+    block_size: 4096
+    script_pools: [p0, p1]
+    plan_maintainer_nats:
+      servers: ["nats://nats:4222"]
+      user: ingest-plan-maintainer

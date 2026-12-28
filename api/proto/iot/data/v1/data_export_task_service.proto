@@ -1,0 +1,585 @@
+syntax = "proto3";
+
+package iot.data.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "google/rpc/status.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/data/v1/analysis_service.proto";
+import "iot/data/v1/property_service.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Data API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// DataExportTaskService 将已授权的数据异步导出为 CSV 或 XLSX。创建后设备和时间范围固定。
+// 只有全部范围或任务创建者可以查看和取消，签发前还要复核原创建者、当前申请者与全部源数据权限。
+// 终态元数据保留 30 天。结果对象最多保留 7 天，暂存文件不能下载。
+service DataExportTaskService {
+  // CreateDataExportTask 登记异步任务。原始数据和事件或状态流水最长 90 天，其他选择器沿用源查询范围。
+  // 不接受代租户管理员的短期授权。后台按当前授权及创建时固定的设备集合复核每一步。
+  rpc CreateDataExportTask(CreateDataExportTaskRequest) returns (DataExportTask) {
+    option (google.api.http) = {
+      post: "/api/v1/dataExportTasks"
+      body: "data_export_task"
+    };
+    option (google.api.method_signature) = "data_export_task";
+    option (iot.common.v1.auth) = {
+      permission: "data:dataExportTask:create"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+  // GetDataExportTask 获取任务元数据。不可见的任务返回 DATA_EXPORT_TASK_NOT_FOUND。
+  rpc GetDataExportTask(GetDataExportTaskRequest) returns (DataExportTask) {
+    option (google.api.http) = {get: "/api/v1/{name=dataExportTasks/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "data:dataExportTask:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+  // ListDataExportTasks 分页列出可见任务。过滤支持 state、create_time、creator。
+  rpc ListDataExportTasks(ListDataExportTasksRequest) returns (ListDataExportTasksResponse) {
+    option (google.api.http) = {get: "/api/v1/dataExportTasks"};
+    option (iot.common.v1.auth) = {
+      permission: "data:dataExportTask:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+  // CancelDataExportTask 取消未结束的任务。已取消时幂等返回，已完成或失败返回 DATA_EXPORT_TASK_FINISHED。
+  rpc CancelDataExportTask(CancelDataExportTaskRequest) returns (DataExportTask) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=dataExportTasks/*}:cancel"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "data:dataExportTask:cancel"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+  // GenerateDataExportTaskDownloadUrl 在复核授权、对象存在性并提交审计后返回短期预签名 GET 地址。
+  // 不可用的成品返回 DATA_EXPORT_FILE_UNAVAILABLE。地址既不入库也不缓存，成功后重复请求号返回 CONFLICT。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 自定义动作名省略重复的 DataExportTask 资源类型。 --)
+  rpc GenerateDataExportTaskDownloadUrl(GenerateDataExportTaskDownloadUrlRequest) returns (GenerateDataExportTaskDownloadUrlResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=dataExportTasks/*}:generateDownloadUrl"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "data:dataExportTask:generateDownloadUrl"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+}
+
+// DataExportTask 记录导出任务生命周期，输出不包含设备、对象键和地址。
+message DataExportTask {
+  option (google.api.resource) = {
+    type: "data.iot/DataExportTask"
+    pattern: "dataExportTasks/{data_export_task}"
+    singular: "dataExportTask"
+    plural: "dataExportTasks"
+  };
+  // State 是长任务状态。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 等待执行。
+    STATE_QUEUED = 1;
+    // 执行中。
+    STATE_RUNNING = 2;
+    // 成品已经确认。
+    STATE_SUCCEEDED = 3;
+    // 导出失败。
+    STATE_FAILED = 4;
+    // 已取消，禁止下载。
+    STATE_CANCELED = 5;
+  }
+  // Format 规定导出文件编码。
+  enum Format {
+    // 未指定。
+    FORMAT_UNSPECIFIED = 0;
+    // UTF-8 编码的 CSV，每个单元格均引用并转义，最多 50 万条数据行。
+    FORMAT_CSV = 1;
+    // 单一工作表、所有内容为内联文本，最多 10 万条数据行。
+    FORMAT_XLSX = 2;
+  }
+  // 任务资源名 dataExportTasks/{data_export_task}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 任务状态。
+  State state = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已提交的进度百分比。
+  int32 progress_percent = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 任务开始执行时间。
+  google.protobuf.Timestamp start_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 任务终止时间。
+  google.protobuf.Timestamp end_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 结果格式，创建后不变。
+  Format format = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 创建请求的范围和选择器，响应不回显设备清单。
+  DataExportQuery query = 8 [
+    (google.api.field_behavior) = INPUT_ONLY,
+    (google.api.field_behavior) = REQUIRED
+  ];
+  // 仅成功后提供结果元数据。
+  DataExportResult result = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失败时提供的脱敏状态。
+  google.rpc.Status error = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否已请求取消。
+  bool cancel_requested = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建者标识 user:<ID> 或 app:<ID>。
+  string creator = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// DataExportQuery 设备清单限定为同一产品内的显式 ID，禁止后台扩展。
+message DataExportQuery {
+  // 产品资源名。
+  string product = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "product.iot/Product",
+    (buf.validate.field).string.pattern = "^products/[0-9a-f-]{36}$"
+  ];
+  // 设备资源名列表。
+  repeated string devices = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+      unique: true
+      items: {
+        string: {pattern: "^devices/[0-9a-f-]{36}$"}
+      }
+    }
+  ];
+  // 数据起点，UTC 毫秒，含。
+  google.protobuf.Timestamp start_time = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 数据终点，UTC 毫秒，不含。
+  google.protobuf.Timestamp end_time = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 数据源与查询方式，只能选择一种。
+  oneof selector {
+    option (buf.validate.oneof).required = true;
+    // 原始属性，最多 20 个。
+    RawExport raw = 5 [(google.api.field_behavior) = OPTIONAL];
+    // 普通窗口聚合。
+    AggregateExport aggregate = 6 [(google.api.field_behavior) = OPTIONAL];
+    // 离散状态段及切换。
+    StateExport state = 7 [(google.api.field_behavior) = OPTIONAL];
+    // 插值点与来源。
+    InterpolationExport interpolation = 8 [(google.api.field_behavior) = OPTIONAL];
+    // 已发布整窗汇总与覆盖质量。
+    RollupExport rollup = 9 [(google.api.field_behavior) = OPTIONAL];
+    // 事件流水，不含参数正文。
+    EventExport event = 10 [(google.api.field_behavior) = OPTIONAL];
+    // 为 true 时导出状态流水，不含地址等接入信息。
+    bool status = 11 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).bool.const = true
+    ];
+  }
+  option (buf.validate.message).cel = {
+    id: "export_range"
+    message: "数据范围须为正"
+    expression: "!has(this.start_time) || !has(this.end_time) || this.start_time < this.end_time"
+  };
+}
+
+// RawExport 原始属性输出选择器。
+message RawExport {
+  // 属性标识，扩展属性按原精度 JSON 导出。
+  repeated string property_ids = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 20
+      unique: true
+      items: {
+        string: {
+          max_len: 64
+          pattern: "^[A-Za-z][A-Za-z0-9_]*(:[A-Za-z][A-Za-z0-9_]*)?$"
+        }
+      }
+    }
+  ];
+}
+
+// AggregateExport 参数语义同 AggregatePropertyRecords。
+message AggregateExport {
+  // 数值路径或其他函数允许的类型。
+  repeated string property_paths = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 10
+      unique: true
+      items: {
+        string: {
+          max_len: 129
+          pattern: "^[A-Za-z][A-Za-z0-9_]*(:[A-Za-z][A-Za-z0-9_]*)?([.][A-Za-z][A-Za-z0-9_]*)?$"
+        }
+      }
+    }
+  ];
+  // 互异函数，按请求顺序输出。
+  repeated AggregateFunction functions = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 10
+      unique: true
+      items: {
+        enum: {
+          defined_only: true
+          not_in: [0]
+        }
+      }
+    }
+  ];
+  // 窗口长度，整秒。
+  google.protobuf.Duration interval = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {seconds: 1}
+      lte: {seconds: 31622400}
+    }
+  ];
+  // 空窗填充模式。
+  AggregatePropertyRecordsRequest.FillMode fill = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 固定起点偏移的 IANA 时区名称，默认 UTC。
+  string time_zone = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 64
+  ];
+}
+
+// StateExport 只输出状态段和切换，参数同 AnalyzeDeviceStates。
+message StateExport {
+  // 证据最长有效间隔。
+  google.protobuf.Duration max_gap = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {seconds: 1}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 状态来源。
+  oneof source {
+    option (buf.validate.oneof).required = true;
+    // 离散属性。
+    StateProperty property = 2 [(google.api.field_behavior) = OPTIONAL];
+    // 连接状态。
+    bool connectivity = 3 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).bool.const = true
+    ];
+    // 配对事件。
+    EventPair event_pair = 4 [(google.api.field_behavior) = OPTIONAL];
+  }
+}
+
+// InterpolationExport 以同一网格导出多台设备的插值与锚点。
+message InterpolationExport {
+  // 数值路径。
+  repeated string property_paths = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 10
+      unique: true
+      items: {
+        string: {
+          max_len: 129
+          pattern: "^[A-Za-z][A-Za-z0-9_]*(:[A-Za-z][A-Za-z0-9_]*)?([.][A-Za-z][A-Za-z0-9_]*)?$"
+        }
+      }
+    }
+  ];
+  // 网格步长，整秒。
+  google.protobuf.Duration step = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {seconds: 1}
+      lte: {seconds: 86400}
+    }
+  ];
+  // 最大锚点间隔。
+  google.protobuf.Duration max_gap = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {seconds: 1}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 插值方式。
+  InterpolationMode mode = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+}
+
+// RollupExport 查询已发布汇总。
+message RollupExport {
+  // 数值路径。
+  repeated string property_paths = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 10
+      unique: true
+      items: {
+        string: {
+          max_len: 129
+          pattern: "^[A-Za-z][A-Za-z0-9_]*(:[A-Za-z][A-Za-z0-9_]*)?([.][A-Za-z][A-Za-z0-9_]*)?$"
+        }
+      }
+    }
+  ];
+  // UTC 整点或整日。
+  RollupGranularity granularity = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+}
+
+// EventExport 事件日志筛选条件，省略时输出所有级别及标识。
+message EventExport {
+  // 事件标识。
+  string event_id = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      max_len: 64
+      pattern: "^[A-Za-z][A-Za-z0-9_]*(:[A-Za-z][A-Za-z0-9_]*)?$"
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 级别。
+  string level = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      in: [
+        "info",
+        "alert",
+        "error"
+      ]
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// DataExportResult 已确认成品的非敏感元数据，不含 URL、对象键和原始数据。
+message DataExportResult {
+  // 数据行数，不含表头。
+  int64 row_count = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 成品字节数。
+  int64 size_bytes = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 首次实际取数时间。
+  google.protobuf.Timestamp read_start_time = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后一次取数完成时间。
+  google.protobuf.Timestamp read_end_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最晚签发时刻。
+  google.protobuf.Timestamp expire_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已过期的文件不可签发。
+  bool expired = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 固定为 CURSOR，已提交的行不会被后到数据改写。
+  string consistency = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// CreateDataExportTaskRequest 建立一个异步导出。
+message CreateDataExportTaskRequest {
+  // 格式和查询必填。
+  DataExportTask data_export_task = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 客户端生成的幂等 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  option (buf.validate.message).cel = {
+    id: "export_query"
+    message: "创建任务必须指定查询"
+    expression: "!has(this.data_export_task) || has(this.data_export_task.query)"
+  };
+}
+
+// GetDataExportTaskRequest 读取任务元数据。
+message GetDataExportTaskRequest {
+  // 任务资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "data.iot/DataExportTask",
+    (buf.validate.field).string.pattern = "^dataExportTasks/[0-9a-f-]{36}$"
+  ];
+}
+
+// ListDataExportTasksRequest 分页列出范围内的任务。
+message ListDataExportTasksRequest {
+  // 默认 20，最大 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应的签名令牌。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 最多跳过 10000 个结果。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // AIP-160 的 AND 子集。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // create_time 升序或降序，默认降序。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+}
+
+// ListDataExportTasksResponse 可见任务列表。
+message ListDataExportTasksResponse {
+  // 当前页。
+  repeated DataExportTask data_export_tasks = 1;
+  // 下一页令牌，空表示没有后续。
+  string next_page_token = 2;
+  // 满足条件的可见任务数。
+  int32 total_size = 3;
+}
+
+// CancelDataExportTaskRequest 请求取消任务。
+message CancelDataExportTaskRequest {
+  // 任务资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "data.iot/DataExportTask",
+    (buf.validate.field).string.pattern = "^dataExportTasks/[0-9a-f-]{36}$"
+  ];
+  // 客户端生成的幂等 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateDataExportTaskDownloadUrlRequest 签发已确认文件的短期下载凭证。
+message GenerateDataExportTaskDownloadUrlRequest {
+  // 任务资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "data.iot/DataExportTask",
+    (buf.validate.field).string.pattern = "^dataExportTasks/[0-9a-f-]{36}$"
+  ];
+  // 客户端生成的 UUIDv4；同号不能重复签发。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateDataExportTaskDownloadUrlResponse 不能写入日志或回放缓存。
+message GenerateDataExportTaskDownloadUrlResponse {
+  // 最长 5 分钟有效的下载地址。
+  string download_url = 1 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 签发凭证的精确失效时刻。
+  google.protobuf.Timestamp expire_time = 2;
+}

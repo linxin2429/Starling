@@ -485,6 +485,7 @@ func eventSamples() map[string]eventSample {
 			}),
 	}
 	maps.Copy(samples, dataPlaneSamples())
+	maps.Copy(samples, p3EventSamples())
 	return samples
 }
 

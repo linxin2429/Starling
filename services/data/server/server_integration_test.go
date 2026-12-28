@@ -161,6 +161,7 @@ func newWriterRig(t *testing.T, opts ...pkgtest.TDengineOption) *writerRig {
 	cfg.DBPlatform = testutil.Config(d.PlatformDSN, d.Password, func(c *db.Config) { c.AllowPlatform = true })
 	cfg.Migrate.Config = testutil.Config(d.MigratorDSN, d.Password, nil)
 	cfg.Migrate.AppRole, cfg.Migrate.PlatformRole = d.AppRole(), d.PlatformRole()
+	cfg.Migrate.WriterRole = r.pg.Roles.Writer
 	require.NoError(t, RunMigrate(ctx, cfg, []string{db.MigrateUp}, io.Discard))
 	vk, err := pkgtest.StartValkey(ctx)
 	require.NoError(t, err)

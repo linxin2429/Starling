@@ -134,6 +134,9 @@ func (s *Service) Aggregate(ctx context.Context, r AggregateRequest) ([]Series, 
 	if err != nil {
 		return nil, err
 	}
+	if err := s.checkModels(ctx, &r); err != nil {
+		return nil, err
+	}
 	rows := make([][]Bucket, len(jobs))
 	// 一条语句扫描全部设备，读取量随设备数增长，按设备数折算名额。
 	cost := (len(r.DeviceIDs) + devicesPerSlot - 1) / devicesPerSlot
@@ -145,7 +148,18 @@ func (s *Service) Aggregate(ctx context.Context, r AggregateRequest) ([]Series, 
 	if err := FirstError(errs); err != nil {
 		return nil, err
 	}
+	if err := s.checkModels(ctx, &r); err != nil {
+		return nil, err
+	}
 	return sequences(r, w, rows, len(dbs)), nil
+}
+
+// 聚合跨多库读取时可能发生路径冻结或切换，读前与读后都要核对，不跨 TDengine 请求持锁。
+func (s *Service) checkModels(ctx context.Context, r *AggregateRequest) error {
+	if s.AggregateModels == nil {
+		return nil
+	}
+	return s.AggregateModels.CheckAggregate(ctx, r.Actor.TenantID, r.ProductID, r.Paths, r.Range)
 }
 
 func planAggregate(r AggregateRequest, dir schema.Directory, dbs []route.Database, w Windows) ([]AggregateRead, error) {

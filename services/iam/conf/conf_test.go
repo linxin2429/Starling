@@ -63,8 +63,11 @@ func TestDefaultsAndValid(t *testing.T) {
 		"device":    {PermResolveRolePermissions, PermExpandDepartments},
 		"pki":       {PermResolveRolePermissions, PermExpandDepartments},
 		"connector": {PermListTenantStates, PermResolveRolePermissions},
-		"command":   {PermResolveRolePermissions},
-		"data":      {PermListTenantStates, PermResolveRolePermissions},
+		"command":   {PermResolveRolePermissions, PermBatchCheckGrants},
+		"data":      {PermListTenantStates, PermResolveRolePermissions, PermBatchCheckGrants},
+		"rule":      {PermResolveRolePermissions, PermBatchCheckGrants},
+		"alarm":     {PermResolveRolePermissions, PermBatchCheckGrants},
+		"notify":    {PermResolveRolePermissions, PermBatchCheckGrants, PermResolveNotificationRecipients},
 		"push":      {PermResolveRolePermissions},
 	}, d.Internal.Callers)
 	require.Error(t, d.Validate(), "默认配置缺少密钥与连接，不能通过校验")
@@ -96,6 +99,8 @@ func TestValidateErrors(t *testing.T) {
 		"密钥复用":           func(c *Config) { c.PII.HMACKey = c.Captcha.Key },
 		"未知内部权限码":        func(c *Config) { c.Internal.Callers["device"] = []string{"iam:user:read"} },
 		"AK 解析授予非 apigw": func(c *Config) { c.Internal.Callers["device"] = []string{PermResolveAccessKey} },
+		"外发进程越权复核":       func(c *Config) { c.Internal.Callers["notify-egress"] = []string{PermBatchCheckGrants} },
+		"告警越权读取联系方式":     func(c *Config) { c.Internal.Callers["alarm"] = []string{PermResolveNotificationRecipients} },
 		"限额非法":           func(c *Config) { c.Login.IPLimit.Rate = 0 },
 		"降级参数非法":         func(c *Config) { c.Login.DegradedCounterSize = 1 },
 		"口令长度边界":         func(c *Config) { c.PolicyBounds.MinPasswordLength = 6 },
@@ -206,7 +211,10 @@ func composeEnviron(t *testing.T) map[string]string {
 	priv, err := k.MarshalPEM()
 	require.NoError(t, err)
 	files["JWT__KEYS__IAMDEV1__PRIVATE_KEY"] = string(priv)
-	for _, kid := range []string{"APIGWDEV1", "PRODUCTDEV1", "DEVICEDEV1", "PKIDEV1", "CONNECTORDEV1", "COMMANDDEV1", "DATADEV1", "PUSHDEV1"} {
+	for _, kid := range []string{
+		"APIGWDEV1", "PRODUCTDEV1", "DEVICEDEV1", "PKIDEV1", "CONNECTORDEV1", "COMMANDDEV1",
+		"DATADEV1", "PUSHDEV1", "RULEDEV1", "ALARMDEV1", "NOTIFYDEV1",
+	} {
 		sk, err := authn.GenerateSigningKey()
 		require.NoError(t, err)
 		pub, err := authn.MarshalPublicKeyPEM(sk.Public().Key)

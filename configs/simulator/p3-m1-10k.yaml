@@ -1,0 +1,26 @@
+version: 1
+name: p3-m1-10k
+seed: 20261227
+targets: ['tcp://127.0.0.1:1883', 'tcp://127.0.0.1:11883', 'tcp://127.0.0.1:21883', 'tcp://127.0.0.1:31883']
+tenants: [load_a, load_b, load_c, load_d, load_e, load_f, load_g, load_h, load_i, load_j]
+groups:
+  - {name: passive-1, profile: json2, product: p01, count: 1500}
+  - {name: passive-2, profile: json2, product: p02, count: 1500}
+  - {name: passive-3, profile: json2, product: p03, count: 1500}
+  - {name: passive-4, profile: json2, product: p04, count: 1500}
+  - {name: passive-5, profile: json2, product: p05, count: 1500}
+  - {name: passive-6, profile: json2, product: p06, count: 1500}
+  - {name: filtered, profile: json2, product: p07, count: 800}
+  - {name: ordered, profile: json2, product: p08, count: 100, temperature: 18.5}
+  - {name: https, profile: json2, product: p09, count: 80}
+  - {name: subscription, profile: json2, product: p10, count: 10, temperature: 21.5}
+  - {name: inbox, profile: json2, product: p10, count: 10, temperature: 22.5}
+connect: {rate: 1000}
+load:
+  rate: 1000
+  sample_interval: 10s
+  mix: {property: 100}
+phases:
+  - {name: warmup, duration: 3m, load_ratio: 0.2}
+  - {name: steady, duration: 30m, measure: true}
+  - {name: drain, duration: 5m, load_ratio: 0}

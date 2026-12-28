@@ -4,6 +4,7 @@ package iot.iam.v1;
 
 import "buf/validate/validate.proto";
 import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
 import "google/protobuf/timestamp.proto";
 import "iot/common/v1/annotations.proto";
 import "iot/iam/v1/app_service.proto";
@@ -11,7 +12,7 @@ import "iot/iam/v1/tenant_service.proto";
 import "iot/iam/v1/types.proto";
 
 // InternalService 是只供平台内部服务调用的接口（internal: true，仅 PRINCIPAL_TYPE_SERVICE），不声明 HTTP 映射，
-// apigw 不得注册或转发。调用方必须在本地缓存结果（见各方法注释），不得在热路径上无缓存地同步调用（LAY-43）。
+// apigw 不得注册或转发。调用方按各方法的注释决定缓存或强复核，不得在热路径上无缓存地同步调用（LAY-43）。
 // 调用身份（ADR-0027）：调用方一律以自己的服务身份调用，即使处于用户请求的处理链路中也要丢弃上游主体令牌
 //（pkg/iamclient 的客户端已内置）；服务令牌的签名密钥按服务独立分配 kid，验签时 kid 与服务名绑定。
 // iam 的内部令牌受众为 iot-internal-iam（iam 专用），受众为 iot-internal 的令牌（包括 grpcx 透传的上游用户令牌）一律被拒。
@@ -19,6 +20,32 @@ import "iot/iam/v1/types.proto";
 // 租户 ID 由调用方从它正在处理的主体或消息中取出后传入；除 ListTenantStates（平台级租户状态列表）外，
 // iam 只按传入租户读取，不做跨租户扫描。
 service InternalService {
+  // BatchCheckGrants 在主库同一快照核验一批长效授权，供 rule、alarm、notify、command、data 调用。
+  // 续租与派发须传原始三代次，真实派发从本次核验发起时算起至多一秒有效，不使用幂等缓存。
+  // 仅 notify 可单独核验直接 USER 本人的地址验证资格，结果不得用于业务操作。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc BatchCheckGrants(BatchCheckGrantsRequest) returns (BatchCheckGrantsResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "iam:grant:batchCheck"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ResolveNotificationRecipients 仅供 notify 内侧工作进程按本次发送所需字段解析收件人。
+  // 不缓存联系方式。每次访问都审计业务引用、选择器种类、人数与结果，不记录联系方式。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc ResolveNotificationRecipients(ResolveNotificationRecipientsRequest) returns (ResolveNotificationRecipientsResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "iam:notificationRecipient:resolve"
+      internal: true
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
   // ResolveRolePermissions 返回租户内某个角色的权限模式与租户当前权限版本，实现 pkg/authz.RoleProvider。
   // 内置角色与自定义角色一样从库中读取（内置角色的权限由平台目录同步任务写入，见设计文档第 5.3 节）。
   // 权限与版本在同一个只读快照（REPEATABLE READ，主库）中读出，保证不会出现「旧权限 + 新版本」。
@@ -167,6 +194,10 @@ message ResolveAccessKeyResponse {
   App.RateLimit rate_limit = 10;
   // 访问密钥的过期时间；为空表示长期有效。apigw 缓存不得越过该时间。
   google.protobuf.Timestamp expire_time = 11;
+  // 通过校验的访问密钥内部标识，仅作为 APP 授权复核的引用。
+  string access_key_ref = 12;
+  // 应用修订，与访问密钥引用成对签入 APP 内部主体令牌。
+  int64 app_revision = 13;
 }
 
 // ListTenantStatesRequest 列出租户状态的请求。
@@ -198,4 +229,297 @@ message TenantState {
   StorageTier storage_tier = 3;
   // 租户聚合版本（即 tenant.revision），与 dom.iam.tenant.* 事件的 aggregate_version 同源、单调递增。
   int64 aggregate_version = 4;
+  // 租户授权代次，停用时递增，重新启用不会归还。
+  int64 tenant_epoch = 5;
+}
+
+// GrantEpochs 是同一份原始授权绑定的三个独立代次。任何代次变化都使旧授权失效。
+message GrantEpochs {
+  // 租户授权代次。
+  int64 tenant_epoch = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 用户或应用的授权代次。
+  int64 principal_epoch = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 租户共享授权依据的代次。
+  int64 grant_epoch = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+}
+
+// GrantCheck 是对一个主体的一组具体权限或本人挑战资格的复核。
+message GrantCheck {
+  option (buf.validate.message).cel = {
+    id: "grant_check.purpose"
+    message: "仅本人地址验证允许 USER 使用空权限集合"
+    expression: "this.purpose == 1 ? this.required_permissions.size() > 0 : this.principal_type == 1 && this.required_permissions.size() == 0"
+  };
+  option (buf.validate.message).cel = {
+    id: "grant_check.app"
+    message: "仅 APP 须同时提供密钥引用和正应用修订"
+    expression: "this.principal_type == 2 ? this.access_key_ref != '' && this.app_revision > 0 : this.access_key_ref == '' && this.app_revision == 0"
+  };
+
+  // 批内唯一编号，用于逐项按位置核对。
+  // (-- api-linter: core::0141::forbidden-types=disabled
+  //     aip.dev/not-precedent: 内部对账与批次复核共用无符号编号，取值 1～100，不暴露北向 JSON。 --)
+  uint32 check_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).uint32 = {
+      gte: 1
+      lte: 100
+    }
+  ];
+  // 被核验主体，只接受用户或应用。
+  iot.common.v1.PrincipalType principal_type = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      in: [
+        1,
+        2
+      ]
+    }
+  ];
+  // 用户或应用的 UUID。
+  string authorizer_id = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 用途，与结果逐项比对。
+  GrantPurpose purpose = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      in: [
+        1,
+        2
+      ]
+    }
+  ];
+  // 常规复核须提供 1～64 个调用方获准复核的具体业务权限码。
+  repeated string required_permissions = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 64
+      unique: true
+      items: {
+        string: {
+          max_bytes: 256
+          pattern: "^[a-zA-Z0-9_-]+:[a-zA-Z0-9_-]+:[a-zA-Z0-9_-]+$"
+        }
+      }
+    }
+  ];
+  // 首次授权可省略，续租或派发必传原授权的三个代次。
+  GrantEpochs expected_epochs = 6 [(google.api.field_behavior) = OPTIONAL];
+  // APP 强制指定本次签名使用的密钥的内部 UUID。
+  string access_key_ref = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // APP 强制指定签名时的应用修订。
+  int64 app_revision = 8 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// BatchCheckGrantsRequest 请求单个租户的主库授权快照。
+message BatchCheckGrantsRequest {
+  option (buf.validate.message).cel = {
+    id: "batch_check_grants.self"
+    message: "本人地址验证只能单独复核"
+    expression: "this.checks.size() == 1 || this.checks.all(c, c.purpose == 1)"
+  };
+  // 租户 UUID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 1～100 个编号各不相同的检查项。
+  repeated GrantCheck checks = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+    }
+  ];
+  // 可选请求标识。不复用历史复核结果。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GrantResult 是单项授权结论。拒绝时不返回数据范围或主体详情。
+message GrantResult {
+  // 请求项编号。
+  // (-- api-linter: core::0141::forbidden-types=disabled
+  //     aip.dev/not-precedent: 内部对账与批次复核共用无符号编号，取值 1～100，不暴露北向 JSON。 --)
+  uint32 check_id = 1;
+  // 请求用途。
+  GrantPurpose purpose = 2;
+  // 租户、主体、用途、权限与预期代次同时有效才允许。
+  bool allowed = 3;
+  // 获准主体的当前代次。
+  int64 principal_epoch = 4;
+  // 当前数据范围。本人验证只返回 SELF。
+  DataScope scope = 5;
+  // 部门类范围引用的部门，最多 50 个。
+  repeated string department_ids = 6;
+  // 用户授权版本。应用使用负责人的用户授权版本。
+  int64 uv = 7;
+  // 应用修订，仅 APP 返回。
+  int64 app_revision = 8;
+  // 当前密钥过期时间，永久密钥和用户不填写。
+  google.protobuf.Timestamp expire_time = 9;
+}
+
+// BatchCheckGrantsResponse 含同一次可重复读快照内的版本与逐项结果。
+message BatchCheckGrantsResponse {
+  // 租户 UUID。
+  string tenant_id = 1;
+  // 租户是否启用。
+  bool enabled = 2;
+  // 租户授权代次。
+  int64 tenant_epoch = 3;
+  // 共享授权代次。
+  int64 grant_epoch = 4;
+  // 租户当前修订。
+  int64 tenant_revision = 5;
+  // 权限版本。
+  int64 pv = 6;
+  // 部门树版本。
+  int64 org_tree_version = 7;
+  // 复核时刻，调用方的许可仍按发起时刻计算。
+  google.protobuf.Timestamp check_time = 8;
+  // 严格按输入的项数和顺序返回。
+  repeated GrantResult results = 9;
+}
+
+// RecipientSelector 是租户内受限的收件人选择器。
+message RecipientSelector {
+  option (buf.validate.message).cel = {
+    id: "recipient_selector.descendants"
+    message: "仅部门可包含下级"
+    expression: "!this.include_descendants || has(this.department_id)"
+  };
+  // 选择用户、角色或部门之一。
+  oneof selector {
+    option (buf.validate.oneof).required = true;
+    // 直接用户 UUID。
+    string user_id = 1 [(buf.validate.field).string.uuid = true];
+    // 角色 UUID。
+    string role_id = 2 [(buf.validate.field).string.uuid = true];
+    // 部门 UUID。
+    string department_id = 3 [(buf.validate.field).string.uuid = true];
+  }
+  // 是否同时包含该部门的下级部门。
+  bool include_descendants = 4 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// ResolveNotificationRecipientsRequest 请求解析本次投递的收件人。
+message ResolveNotificationRecipientsRequest {
+  // 租户 UUID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 本次解析的选择器，按原顺序编号。
+  repeated RecipientSelector selectors = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 64
+    }
+  ];
+  // 本次最少字段，不允许同时请求电话与邮箱。
+  RecipientFields requested_fields = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      in: [
+        1,
+        2,
+        3
+      ]
+    }
+  ];
+  // 重试只可缩小原收件人集合。先检查原组规模，再取交集。
+  repeated string only_user_ids = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 500
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+  // 可选业务引用 UUID，用于关联审计。
+  string business_id = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 可选请求标识。不缓存收件人资料。
+  string request_id = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// NotificationRecipient 是本次解析命中的单个有效用户。联系方式不得进入日志和事件。
+message NotificationRecipient {
+  // 用户 UUID。
+  string user_id = 1;
+  // 用户修订，挑战和投递前须重新核对。
+  int64 revision = 2;
+  // 匹配的选择器下标，从零开始并按升序排列。
+  repeated int32 matched_selector_indexes = 3;
+  // 所请求字段可用。无需联系方式时为真。
+  bool available = 4;
+  // 本次请求的邮箱。
+  string email = 5 [(iot.common.v1.sensitivity) = SENSITIVITY_PII];
+  // 本次请求的电话。
+  string phone = 6 [(iot.common.v1.sensitivity) = SENSITIVITY_PII];
+}
+
+// ResolveNotificationRecipientsResponse 在同一租户快照中返回去重后的结果。
+message ResolveNotificationRecipientsResponse {
+  // 租户 UUID。
+  string tenant_id = 1;
+  // 租户是否启用。
+  bool enabled = 2;
+  // 租户授权代次。
+  int64 tenant_epoch = 3;
+  // 按用户 UUID 升序排列，最多 500 人，超过上限整批拒绝。
+  repeated NotificationRecipient recipients = 4;
+}
+
+// GrantPurpose 区分业务权限复核与本人联系方式验证。
+enum GrantPurpose {
+  // 未指定，一律拒绝。
+  GRANT_PURPOSE_UNSPECIFIED = 0;
+  // 逐一核验非空的业务权限集合。
+  GRANT_PURPOSE_PERMISSIONS = 1;
+  // 仅验证当前用户是否可发起本人地址挑战，无资源授权效果。
+  GRANT_PURPOSE_SELF_ADDRESS_VERIFY = 2;
+}
+
+// RecipientFields 指定本次解析需要的最少联系方式。
+enum RecipientFields {
+  // 未指定，拒绝解析。
+  RECIPIENT_FIELDS_UNSPECIFIED = 0;
+  // 仅取用户 ID、版本与匹配来源，用于站内信。
+  RECIPIENT_FIELDS_NONE = 1;
+  // 仅取邮箱。
+  RECIPIENT_FIELDS_EMAIL = 2;
+  // 仅取电话。
+  RECIPIENT_FIELDS_PHONE = 3;
 }

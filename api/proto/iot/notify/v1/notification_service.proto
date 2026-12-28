@@ -1,0 +1,227 @@
+syntax = "proto3";
+
+package iot.notify.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/notify/v1/reading.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Notify API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// NotificationService 按原业务授权查询脱敏结果。
+// (-- api-linter: core::0121::resource-must-support-get=disabled
+//     aip.dev/not-precedent: 目标与尝试均为通知下的脱敏流水，只能按受权父资源分页查询。 --)
+service NotificationService {
+  // GetNotification 获取获准查看的通知。
+  rpc GetNotification(GetNotificationRequest) returns (Notification) {
+    option (google.api.http) = {get: "/api/v1/{name=notifications/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "notify:notification:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListNotifications 按创建时间倒序分页查看通知。可按 source、route、state、root_mid、create_time 过滤。
+  rpc ListNotifications(ListNotificationsRequest) returns (ListNotificationsResponse) {
+    option (google.api.http) = {get: "/api/v1/notifications"};
+    option (iot.common.v1.auth) = {
+      permission: "notify:notification:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListDeliveries 额外检查通知读取权限，按受权父通知查询目标，仅支持时间窗筛选。
+  rpc ListDeliveries(ListDeliveriesRequest) returns (ListDeliveriesResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=notifications/*}/deliveries"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "notify:delivery:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListAttempts 校验完整父路径和通知权限，查询目标的尝试，仅支持时间窗筛选。
+  rpc ListAttempts(ListAttemptsRequest) returns (ListAttemptsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=notifications/*/deliveries/*}/attempts"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "notify:delivery:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// GetNotificationRequest 获取获准查看的通知。
+message GetNotificationRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notifications/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Notification"
+  ];
+}
+
+// ListNotificationsRequest 分页查询通知。
+// (-- api-linter: core::0132::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 明确起止时刻，以便校验流水时间范围及按月裁剪分区。 --)
+message ListNotificationsRequest {
+  // 单页数量，默认 50，最多 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页的令牌，使用时不可改变过滤和排序。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 时间窗下限，包含。
+  google.protobuf.Timestamp start_time = 3 [(google.api.field_behavior) = OPTIONAL];
+  // 时间窗上限，不包含，单次至多 31 天。
+  google.protobuf.Timestamp end_time = 4 [(google.api.field_behavior) = OPTIONAL];
+  // 过滤表达式，可用字段见方法注释。
+  string filter = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 排序，默认 create_time desc, name desc。
+  string order_by = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// ListNotificationsResponse 通知查询结果。
+message ListNotificationsResponse {
+  // 当前页的通知。
+  repeated Notification notifications = 1;
+  // 下一页令牌，末页为空。
+  string next_page_token = 2;
+}
+
+// ListDeliveriesRequest 分页查询目标。
+// (-- api-linter: core::0132::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 明确起止时刻，以便校验流水时间范围及按月裁剪分区。 --)
+message ListDeliveriesRequest {
+  // 上级资源名。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notifications/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Notification"
+  ];
+  // 单页数量，默认 50，最多 500。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页的令牌，使用时不可改变过滤和排序。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 时间窗下限，包含。
+  google.protobuf.Timestamp start_time = 4 [(google.api.field_behavior) = OPTIONAL];
+  // 时间窗上限，不包含，单次至多 31 天。
+  google.protobuf.Timestamp end_time = 5 [(google.api.field_behavior) = OPTIONAL];
+  // 过滤表达式，可用字段见方法注释。
+  string filter = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 排序，默认 create_time desc, name desc。
+  string order_by = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// ListDeliveriesResponse 目标查询结果。
+message ListDeliveriesResponse {
+  // 当前页的目标。
+  repeated Delivery deliveries = 1;
+  // 下一页令牌，末页为空。
+  string next_page_token = 2;
+}
+
+// ListAttemptsRequest 分页查询尝试。
+// (-- api-linter: core::0132::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 明确起止时刻，以便校验流水时间范围及按月裁剪分区。 --)
+message ListAttemptsRequest {
+  // 上级资源名。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notifications/[0-9a-f-]{36}/deliveries/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Delivery"
+  ];
+  // 单页数量，默认 50，最多 500。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页的令牌，使用时不可改变过滤和排序。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 时间窗下限，包含。
+  google.protobuf.Timestamp start_time = 4 [(google.api.field_behavior) = OPTIONAL];
+  // 时间窗上限，不包含，单次至多 31 天。
+  google.protobuf.Timestamp end_time = 5 [(google.api.field_behavior) = OPTIONAL];
+  // 过滤表达式，可用字段见方法注释。
+  string filter = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 排序，默认 create_time desc, name desc。
+  string order_by = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// ListAttemptsResponse 尝试查询结果。
+message ListAttemptsResponse {
+  // 当前页的尝试。
+  repeated Attempt attempts = 1;
+  // 下一页令牌，末页为空。
+  string next_page_token = 2;
+}

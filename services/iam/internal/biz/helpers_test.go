@@ -46,18 +46,30 @@ func (r *recordingEvents) Publish(_ context.Context, events ...biz.Event) error 
 
 // recordingAuditor 记录审计；与真实实现一样，ctx 已取消时写入失败。
 type recordingAuditor struct {
-	entries []biz.AuditEntry
-	err     error
+	entries  []biz.AuditEntry
+	epochs   []biz.AuditEntry
+	err      error
+	epochErr error
 }
 
 func (r *recordingAuditor) Record(ctx context.Context, entries ...biz.AuditEntry) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if r.err != nil {
+	if len(entries) > 0 && entries[0].Entity == "grant_epoch" {
+		if r.epochErr != nil {
+			return r.epochErr
+		}
+	} else if r.err != nil {
 		return r.err
 	}
-	r.entries = append(r.entries, entries...)
+	for i := range entries {
+		if entries[i].Entity == "grant_epoch" {
+			r.epochs = append(r.epochs, entries[i])
+		} else {
+			r.entries = append(r.entries, entries[i])
+		}
+	}
 	return nil
 }
 
@@ -84,4 +96,12 @@ type seqIDs struct{ n byte }
 func (s *seqIDs) New() uuid.UUID {
 	s.n++
 	return uuid.UUID{15: s.n, 6: 0x70, 8: 0x80}
+}
+
+// epochAdvanced 模拟仓储成功递增单行代次。负责人的联动更新由事务集成测试核对。
+func epochAdvanced(_ context.Context, _ uuid.UUID, kind biz.EpochKind, id uuid.UUID) ([]biz.EpochStep, error) {
+	if kind == biz.EpochOwner {
+		kind = biz.EpochUser
+	}
+	return []biz.EpochStep{{Kind: kind, ID: id, After: 2}}, nil
 }

@@ -53,29 +53,7 @@ type capturedQuery struct {
 func TestUserRepoSubtreeUsesPathIndex(t *testing.T) {
 	u := newUserEnv(t)
 	ctx := t.Context()
-	seed := u.tenant.String()
-	// 部门与用户 ID 由 md5(种子/根序号/下级序号) 确定，路径段即 ID 的紧凑十六进制；下级序号 0 为根部门。
-	u.exec(t, `INSERT INTO department (id, tenant_id, parent_id, display_name, path, depth, created_by, updated_by)
-SELECT md5(s.v || '/' || r || '/' || c)::uuid, s.t,
-  CASE WHEN c = 0 THEN NULL ELSE md5(s.v || '/' || r || '/0')::uuid END,
-  'd' || r || '-' || c,
-  '/' || md5(s.v || '/' || r || '/0') || '/' || CASE WHEN c = 0 THEN '' ELSE md5(s.v || '/' || r || '/' || c) || '/' END,
-  CASE WHEN c = 0 THEN 1 ELSE 2 END, 's', 's'
-FROM (SELECT ?::uuid AS t, ?::text AS v) AS s, generate_series(1, ?) AS r, generate_series(0, ?) AS c`,
-		u.tenant, seed, planRoots, planChildrenEach)
-	u.exec(t, `INSERT INTO iam_user (id, tenant_id, username, department_id, password_hash, password_updated_at,
-  created_by, updated_by)
-SELECT md5(s.v || '/u/' || g)::uuid, s.t, 'u' || g,
-  md5(s.v || '/' || (g / (? + 1) % ? + 1) || '/' || (g % (? + 1)))::uuid, 'h', now(), 's', 's'
-FROM (SELECT ?::uuid AS t, ?::text AS v) AS s, generate_series(1, ?) AS g`,
-		planChildrenEach, planRoots, planChildrenEach, u.tenant, seed, planUsers)
-	require.NoError(t, u.d.Migrator.Gorm().WithContext(ctx).Exec("ANALYZE department, iam_user").Error)
-
-	var roots []uuid.UUID
-	require.NoError(t, u.run(ctx, func(ctx context.Context) error {
-		return u.d.App.Conn(ctx).Table("department").Where("depth = 1").Order("path").Pluck("id", &roots).Error
-	}))
-	require.Len(t, roots, planRoots)
+	roots := seedUserPlan(t, u)
 	perRoot := planUsers / planRoots
 
 	var captured []capturedQuery
@@ -158,4 +136,35 @@ func explainJSON(ctx context.Context, t *testing.T, u *userEnv, q capturedQuery)
 func explainText(ctx context.Context, t *testing.T, u *userEnv, q capturedQuery) string {
 	t.Helper()
 	return strings.Join(explainQuery(ctx, t, u, "ANALYZE, BUFFERS", q), "\n")
+}
+
+// seedUserPlan 写入部门与用户目录的上限规模夹具，供 RLS 下的查询计划测试共用。
+func seedUserPlan(t *testing.T, u *userEnv) []uuid.UUID {
+	t.Helper()
+	ctx := t.Context()
+	seed := u.tenant.String()
+	// 部门与用户 ID 由 md5(种子/根序号/下级序号) 确定，路径段即 ID 的紧凑十六进制；下级序号 0 为根部门。
+	u.exec(t, `INSERT INTO department (id, tenant_id, parent_id, display_name, path, depth, created_by, updated_by)
+SELECT md5(s.v || '/' || r || '/' || c)::uuid, s.t,
+  CASE WHEN c = 0 THEN NULL ELSE md5(s.v || '/' || r || '/0')::uuid END,
+  'd' || r || '-' || c,
+  '/' || md5(s.v || '/' || r || '/0') || '/' || CASE WHEN c = 0 THEN '' ELSE md5(s.v || '/' || r || '/' || c) || '/' END,
+  CASE WHEN c = 0 THEN 1 ELSE 2 END, 's', 's'
+FROM (SELECT ?::uuid AS t, ?::text AS v) AS s, generate_series(1, ?) AS r, generate_series(0, ?) AS c`,
+		u.tenant, seed, planRoots, planChildrenEach)
+	u.exec(t, `INSERT INTO iam_user (id, tenant_id, username, department_id, password_hash, password_updated_at,
+  created_by, updated_by)
+SELECT md5(s.v || '/u/' || g)::uuid, s.t, 'u' || g,
+  md5(s.v || '/' || (g / (? + 1) % ? + 1) || '/' || (g % (? + 1)))::uuid, 'h', now(), 's', 's'
+FROM (SELECT ?::uuid AS t, ?::text AS v) AS s, generate_series(1, ?) AS g`,
+		planChildrenEach, planRoots, planChildrenEach, u.tenant, seed, planUsers)
+	require.NoError(t, u.d.Migrator.Gorm().WithContext(ctx).Exec("ANALYZE department, iam_user").Error)
+
+	var roots []uuid.UUID
+	require.NoError(t, u.run(ctx, func(ctx context.Context) error {
+		return u.d.App.Conn(ctx).Table("department").Where("depth = 1").Order("path").Pluck("id", &roots).Error
+	}))
+	require.Len(t, roots, planRoots)
+
+	return roots
 }

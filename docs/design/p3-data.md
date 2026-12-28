@@ -181,17 +181,21 @@ stateDiagram-v2
 
 **存量和长寿命设备的连接前缀。** P2 `services/device/internal/data/connectivity.go` 的条件 UPSERT 在 `device_connectivity` 每台设备只留获胜 epoch、状态和事件 change_time，低代次覆盖不会生效。`internal_targets.go` 当前只取 ID、产品、创建时刻和名称。P3 增加以下强读及滚动维护，不用管理状态、在线缓存或访问日志补造连接事件。
 
-1. 首次切换先封相关上行、状态发布和设备增删，排空待发、重试与在途，核清 device-status 以及时序端点的状态输入、死信和未处理缺口。防抖待办也要排清，或逐一证明不早于切点。以静止时刻 K 为新服务基线，所有纳入前缀的变化时刻须严格小于 K。data-api 以受审计的 `system:data` 逐租户取 ALL，先用 `ResolveDeviceTargets` 固定过滤 `state=STATE_DISABLED OR state!=STATE_DISABLED` 遍历全部有效设备。对每页至多 1000 个明确设备 ID 再调用一次，只在第二次设置 `require_current_scope=true,include_connectivity=true`（第 11 字段），核准当前组织树版本与完整 ID 集。记录批号、设备数和完成标记。静止条件破坏则丢弃本轮并重做，不能把先后的快照拼成同一时刻。
+1. 首次切换先封相关上行、状态发布和设备增删，排空待发、重试与在途，核清 device-status 以及时序端点的状态输入、死信和未处理缺口。防抖待办也要排清，或逐一证明不早于切点。以静止期间的激活记录 `ingest_health.source_from` 向上对齐到毫秒作为 K，所有纳入前缀的变化时刻须严格小于 K。data-api 以受审计的 `system:data` 逐租户取 ALL，先用 `ResolveDeviceTargets` 固定过滤 `state=STATE_DISABLED OR state!=STATE_DISABLED` 遍历全部有效设备。对每页至多 1000 个明确设备 ID 再调用一次，只在第二次设置 `require_current_scope=true,include_connectivity=true`（第 11 字段），核准当前组织树版本与完整 ID 集。记录批号、设备数和完成标记。静止条件破坏则丢弃本轮并重做，不能把先后的快照拼成同一时刻。
 2. 仅 data 可请求 `DeviceTarget.connectivity=6`，只取 `DeviceConnectivity.state,epoch,change_time`，按第 4.1 节映射。基线记 `max_epoch,max_rank,last_effective_at`，保持原变化时刻，不能用 K 刷新证据。仅 `connectivity` 存在、`state=STATE_UNSPECIFIED,epoch=0` 且无 change_time 才表示主库查明无连接记录，可建空基线，旧端、缺项、未来时刻、未核清损失或缺少设备的页均不可作为空证据。基线只证明 K 之后的起始条件，不能用于 K 以前的时间段。切换后新创建设备可从自身创建边界建空基线，若切换时未采集该设备且创建早于切点，则须在下次有证据的静止切换补建。
 3. `status_prefix` 每台仅存滚动边界及版本，实际状态事件仍只在 TDengine。维持 `K≤a` 且 `[K,b)` 完整。每 6 h 提前计算未来 6 h 的第 3.4 节下界，向上对齐 6 h 并裁到当前已证范围，新 K 不小于旧 K。先在历史仍可读时用复合游标折叠 `[旧 K,新 K)`，用 STATUS 版本和覆盖修订条件提交。提前最多舍去临近保留边缘 12 h 的可分析窗口，返回该设备的实际前缀起点。每批最多 100 台、200000 行，满页保存元数据游标和已折叠的前缀，再续读。换到较短 KEEP 前必须先确认旧段仍覆盖折叠区。误过原始保留期则先阻断，再按静止切换补建，不会因设备创建早于 KEEP 而永久未知。
 4. STATUS 写入成功、登记第 5.6 节已处理序号前，writer 按租户和设备 ID 顺序锁定前缀。已锁定的 `status_revision` 每个提交批递增，背景折叠若观察到并发写则丢弃旧候选。迟到观测 `t<K` 可精确修正前缀，因为它只需保存整个前缀中最大的 `(epoch,rank)` 和这个最大对首次生效的时间。更高对替换，等对取更早的时刻，低对不动。对 `t≥K` 保留原前缀，后续查询按时间重读。重复投递不能续期。若原 STATUS 本身无法验证、覆盖修订不相容或发现丢失，标为待重算，不能只把覆盖版本改新。缺口补齐再重算，无法重算走新静止切点。已到龄样本仅登记缺口，不绕过 TD-36 补写。
 5. 每次原始写入、折叠与连接查询遵守相同状态秩。设备连续在线半年但最后一次有效变化早于 max_gap 时，保留半年前高代次阻止迟到低代次，时长仍未知。之后新一代 ONLINE 到达便从该时刻继续统计。切点等于 a 时，恰在 K 的变化只由原始段处理一次。
 
+缺口登记能从已校验 STATUS 信封和主题确定同一租户、产品、设备时，限定到该设备。存在身份冲突时扩大到产品或租户。每次使用已存前缀之前，另查该范围在设备创建后、K 以前的状态缺口。开放中则临时撤销资格。补写后，writer 必须先在同设备锁下修正最大对，再以事件水位核销。永久损失登记时保存租户状态根行已推进的修订 `coverage_gap.status_loss_revision`。若静止采集的 `status_prefix.status_gap_revision` 尚未涵盖这次损失，该设备保持未知，即使缺口右界早于 K。滚动折叠、普通迟到写入和同一事故重投均不能更新这个静止证明。
+
+确认永久损失或误过保留期后，按[定向补建手册](../ops/p3-upgrade.md#53-指定设备的连接前缀补建)执行 `data repair-prefix`。同一来源代每批显式指定单一租户和至多 100 台设备。静止时取最近 15 分钟内的已证三段截点，前后复验全部 U、R、E 尾和连续位置，核对同一覆盖修订、设备状态版本和当前设备强读。只对已失效或缺失的前缀整批提交，保留原最大对的首次生效时刻，已证基线不被提前裁短。跨代切换仍须归档旧状态并完成新一轮全量静止采集。
+
 ### 4.2 指定时刻插值
 
 `InterpolatePropertyRecords` 请求 `parent=products/{id}`、1～100 个 `devices`、1～10 个数值 `property_paths`、起止时间、`step`（1 s～1 d 整秒）、`max_gap`（1 s～7 d）和 `mode`。范围最长 31 天，网格为 `a+k×step < b`，点数 `ceil((b-a)/step)`，预乘设备数和路径数前先校验溢出。与 P2 的聚合后空窗口填充分开。
 
-- 每库取范围内非空原始点，必要时各补左、右最近一个非空点，外扩不超过 `max_gap`，裁到完整性下界和查询开始的当前时刻。右侧可以用恰在 `b` 的点作参考，不能输出 `b`。首尾裁切在元数据标出。逐设备逐列归并，维护相邻两点和下一个网格时刻，内存与页长及输出点数成正比。
+- 每库取范围内非空原始点，必要时各补左、右最近一个非空点，外扩不超过 `max_gap`，裁到完整性下界和查询开始的当前时刻。右侧可以用恰在 `b` 的点作参考，不能输出 `b`。若 `b` 正是请求开始时刻，右锚点的开区间上界取该毫秒加 1 ms，仍排除所有晚于请求开始的观测。单侧模式只扩展和核查实际需要的一侧。首尾裁切在元数据标出。逐设备逐列归并，维护相邻两点和下一个网格时刻，内存与页长及输出点数成正比。
 - 结果按设备、路径请求顺序和 ts 升序返回 `{ts,value?,quality,left_ts?,right_ts?}`。精确命中为 `OBSERVED`，左右来源均为该点。缺合格锚点为 `MISSING`，无值也保留网格点。单侧 `PREVIOUS` 或 `NEXT` 只允许距离 ≤ `max_gap` 的最近对应侧样本，记录使用侧时间和同名质量。无授权或读失败不得按 `MISSING` 返回。
 - `LINEAR` 必须两侧齐全且 `r-l ≤ max_gap`。按 `((r-t)×v_l+(t-l)×v_r)/(r-l)` 计算，质量 `LINEAR`。整数用宽精度整数算分子，最后一次除法四舍五入，恰半时远离零。浮点先规范为有限数，以双精度凸组合计算，非有限结果整次失败。输出字段随原始类型，与 P2 `PropertyValue` 一致。
 - 例取 `[0,30)` 每 10 s，样本为 0 s 的 1、20 s 的 4、30 s 的 9。最大间隔 20 s 时整数线性结果为 `1,3,4`，10 s 标明锚点 0 和 20。上限调至 19 s 后中间点为 `MISSING`。不写回 TDengine、最新值、规则状态或事件流。
@@ -277,7 +281,7 @@ P2 不在属性行保存 backfill、接收时间与原 mid。事后对普通表�
 1. `ingest_decode.go` 先验证来源、事件与路由，向 `ingest.Point` 传递资格存在位和值、sample_time、原 mid、receive_time、product_id、thing_model_version 和上述三项原始来源。simulated 按 P2 跳过。资格缺失或 false 不写镜像，不因普通属性写成功而补造资格。与信封冲突的 true 视为非法，记录受影响区间并隔离。可信切点后出现缺位的旧来源也登记缺口。重投保留原判定，不用今天的阈值重判过去。
 2. 沿用唯一 `data-writer-tdengine`，按原 receive_time 一次选库。`Planner.properties` 的普通表、扩展表保持 P2 后写覆盖。另对同一 PROPERTY 的点按原列表顺序展开，只有合格数值列与 struct 本次给出的合格数值字段入选。先按 `(device_id,ts,mid,物理列)` 合并，重复列取同一报告中最后一个明确给出的值，未给出的字段不清空已提供的列。重复点资格位冲突时整项隔离。再按 `(超级表,子表,ts,mid)` 组行，含 receive_time、source_partition、source_seq 及按字典序排列的实际合格列，不用 NULL 填补。两个不同的合格 mid 在相同毫秒仍然保留两行。跨副本、跨批重投只能重写自己不可变的那一行，不能覆盖其他 mid。原始资格缺位、原序号或分区缺失、代次不符、已确认为同键异内容时禁止补签、禁止计入合格覆盖。
 3. 同一事件的全部普通、扩展及镜像行都成功，且完成第 5.6 节的序号登记才 ack。沿用 `Parts.Index` 追溯每条原消息，一侧失败、超时、DDL 未就绪时只有另一侧成功不能确认，按原路由、主键和稀疏列重做。两个计划共用消费 deadline 和连接池，允许并行，预算耗尽整项重投。非法项或超龄项先落缺口证据，按 TD-36 执行 DLQ 或过期处置。PG 不可用不能先确认丢失，缺口账不可信时停止相关分析。不得增加第二个 EVENTS durable 或把该项写入挪给规则消费者。
-4. 启用的可信起点以第 11 节停旧写者、排空旧输入、启用同一资格代、物模型登记完成并且新 processor 与 writer 已核验的切点为准。任何 P2 原始行均不能回填为合格。记录每产品、路径的模型版本、类型、单位、换算比例和语义摘要。由 schema 管理器按 `product.ResolveThingModel(version)` 取不可变模型登记摘要，api 以版本 0 核对当前版本，缺失时先补证，不逐点同步 RPC。按授权 product 版本和发布顺序核对，只在已证实语义相同时允许旧绑定继续使用同一物理列。新路径、单位、比例或类型改变、版本链断裂和无法判定的目录变更先冻结该路径，排清旧版本在途，重新确认后从新的可信切点设置 `model_from`。语义不相容的旧绑定必须重新发布。重放的旧版本若可能写到新语义区间，先冻结并隔离，不能覆写该区间。普通汇总跨单位边界同样不能把两种值合计。
+4. 启用的可信起点以第 11 节停旧写者、排空旧输入、启用同一资格代、物模型登记完成并且新 processor 与 writer 已核验的切点为准。任何 P2 原始行均不能回填为合格。记录每产品、路径的模型版本、类型、单位、换算比例和语义摘要。由 schema 管理器按 `product.ResolveThingModel(version)` 取不可变模型登记摘要，api 以版本 0 核对当前版本，缺失时先补证，不逐点同步 RPC。按授权 product 版本和发布顺序核对，只在已证实语义相同时允许旧绑定继续使用同一物理列。新路径、单位、比例或类型改变、版本链断裂和无法判定的目录变更先冻结该路径，排清旧版本在途，重新确认后从新的可信切点设置 `model_from`。语义不相容的旧绑定必须重新发布。重放的旧版本若可能写到新语义区间，先冻结并隔离，不能覆写该区间。普通汇总跨单位边界同样不能把两种值合计。同批写入在合并前、写入后和补列或拆批重交前，以租户为界复核主库中的产品、路径版本和语义摘要。排空后运行 `data ingest-recovery inspect --action model`，静止状态保持超过 302 秒，经双人审批并核实同一现场后用 `apply` 确认新下界。每次核定都追加 `data_model_boundary`。旧版本、无版本报告及新语义中采样早于最近核定下界的点均不得跨界写入。交互聚合在读取前后核实所有请求路径，路径冻结或存在严格位于请求区间内部的切点时返回 `DATA_COVERAGE_INCOMPLETE`。左闭右开区间恰在切点结束或开始均不跨界。普通原始历史查询保留逐行回查能力，首次登记、兼容扩列和来源切换不构成单位切点。
 5. 数据缓存由独立的 `data-writer-latest` 负责。按 [运行时](rule-runtime.md) 让 `biz/latest.Report`、`internal/data/valkey.toPoints` 和 `pkg/latest.Update` 保留同一资格、模型、原时刻和来源。`iot:dp:<tenant32>:{<device32>}` 与 `iot:dp-proof:<tenant32>:{<device32>}` 同槽、同一 `@proof_epoch`（`p3/` 加 UUID 紧凑小写）。普通值和证明在同一 Lua 处理。暖键上首次出现的字段或严格较新的合格点才可新签。较旧点不动。**同一毫秒普通值仍按 P2 后写覆盖，只有旧证明同代且旧值字节和 97 B 完整证明都一致时才保留。** mid、资格、模型或原字节有冲突立即撤证。同毫秒原本缺证或已撤证的字段不因重投恢复，须等严格较新的合格点。`MarkBackfilled` 不能产生新证明，仅同毫秒且旧值字节完全相同时保留已有证明。冷键在完整回填和运行时规定的安全等待结束前只写普通值，缩短等待必须核对第 5.6 节检查点及普通历史完整性。规则读不到有效证明即未知，不能改查普通属性。镜像与证明各自服务不同查询，互相不能代替。
 
 ### 5.5 执行摘要核销
@@ -286,7 +290,14 @@ P2 不在属性行保存 backfill、接收时间与原 mid。事后对普通表�
 
 - rule 发布后 60 s 起按租户、规则和 UTC 日每 10 s 合批。data-api 仅在认证主体为 rule、对应授权码及租户合法时读确定的 `iot_ops.rule_exec`。用 `tenant_id,rule_id`、`ts≥min(record_time) AND ts<max(record_time)+1ms`、`mid IN (...)`、`LIMIT n+1` 构造查询，n 为去重请求条数。只投影 ts、mid 和 wire_digest。核对实际返回的时间与 ID，按请求位置回填原 check_id。check_id 只作批内相关标识，不入 TDengine、不代替业务键。禁止按记录时间范围向服务调用方返回任意内容。
 - 仅当同一 `(ts,mid)` 恰好一行且摘要逐字匹配才 MATCH。对应记录不同内容或同一 ID 在本批可见范围中另有时间冲突为 CONFLICT。已证实表、读端和保留范围完好，完整查完仍缺少该键才 MISSING。预算用尽、超量截断、路由或结构不明、修复中和超出可信保留期均为 UNKNOWN。身份、参数或传输错误按 RPC 整体失败，rule 不得将其当作 MISSING。只读结果不能凭 request_id 复用旧缓存。
+- PostgreSQL 平台租户的 `data_archive_guard` 为 `iot_ops` 记录可信范围。迁移须先于首次发布归档，初始下界是迁移时刻向下取整至毫秒。每次核销在查 TDengine 前后各直读同一主库，验证已核准的时间线、恢复标志及修订。缺登记、切换期间、后一次修订变化或记录早于可信范围均返回 `UNKNOWN`。即使数据库已能响应空查询，也不能跳过复核。400 天 KEEP 的最后 24 小时不用于推断缺失。
 - [规则侧](rule.md) 先核条数、位置、check_id 及状态枚举。缺项、多项、重复、错序或非法值都按整批失败重查，不核销也不补发。核对通过后仅在 MATCH 时核销。MISSING 必须过**最近一次发送**的 10 min 去重窗口后再权威复查，仍缺失才限速补发原 record_id、原 record_time、原字节。CONFLICT 隔离、告警并审计，UNKNOWN 延后查证。按 [共享契约](p3-contracts.md) 记 `rule_replay` 并复用原 ce-id，传输键 `<mid>-r<n>`。已核销且有 MATCH 存根的已发 outbox 正常按 7 天清理。未决项清理已发 outbox 之前必须在同租户事务内把 `published_at` 保存到待核销项，核对未决项仍有原字节。存根、未决项都缺失则禁止清理并告警。待核销证据保留到 MATCH 或 30 天后显式登记并审计 GAP。核销不能重跑业务规则、动作或通知。保留更长的 TDengine 查询不等于 400 天内都能恢复原始字节。
+
+**归档恢复操作。** 值班员使用独立迁移作业的配置和授权，普通 API、writer 及扫描池都不能变更恢复状态。每次进入或离开恢复均递增修订并在同一事务写平台审计。请求号为 UUIDv4，同一次操作应答丢失时沿用原请求号及原修订。
+
+1. 在切换读端、恢复归档库或变更留存前，执行 `data archive-recovery status` 读取当前修订，再用 `data archive-recovery begin --expected-revision N --request-id ID` 冻结核销。确认 `recovering=true` 后再动库。
+2. 在主库已核准当前时间线后，核实目标 `iot_ops.rule_exec` 的表结构、子表恢复进度、读写一致性、真实 KEEP 及完整留存起点。抽检历史记录原键与摘要。恢复证据不足时维持冻结，不按空结果补发。
+3. 执行 `data archive-recovery finish --expected-revision N --request-id ID --verified --trusted-from T`，用本次冻结后的修订和新请求号。T 为经核实的 UTC 毫秒 RFC3339 时间，不得早于原可信下界或晚于当前时刻。重新查询状态确认 `timeline_ok=true` 且 `recovering=false`，再观察核销积压及平台审计。读端切换期间无法证明完整的时间段继续按 `UNKNOWN` 处理。
 
 ### 5.6 从上行到时序库的连续处理检查点
 
@@ -332,7 +343,7 @@ sequenceDiagram
 1. 每个流每 8192 个正序号一块，块号 `(seq−1)/8192` 向下取整，位 `(seq−1) mod 8192`。PG 事务先按流名升序锁进度行，再按块号升序锁位图。校验来源、流代、序号及实际池，将已处理位做 OR，按分量取大更新本流已见产出上界。已折叠进前缀的序号重投不重建旧块。缺位留 0，绝不对序号区间直接填 1。多个副本共享同一份 PG 水位。
 2. 锁住 `ingest_progress` 后仅从 `contiguous_seq+1` 连续前推，遇到第一个未证明的位即停下。每次至多折叠 32 块，更多交给下一轮。已完全覆盖的块在提交高水位及产出上界的同一事务删除。原始写和处理凭证均在相应 PG 事务提交后才 ack。若暂时失败只重试缺提交的批，跨 TDengine 和 PG 的崩溃由同键重写吸收。PG 连接耗尽或整体失败暂停相应拉取。iot_data 主从切换必须核实所有已确认提交点，无法证明时封闭旧代，冻结读与清理，核账后重新切换，不能只靠较旧副本的完整位图继续决策。这里的位图是已达成事实，不能把已见最高序号当成连续前缀。
 3. 失败隔离依据是**原始来源**。原消息重发在新序号成功只证明新位置。只有同时核清原 stream、epoch、seq、mid、原字节、首次规范化结论和实际补齐结果，才可由受控修复作业补原位。没有这些证据的 DLQ 丢弃、跳号和过龄只会登记事故。不可恢复时封入口、审计缺口并推进受影响的 `loss_through`，以新代和新完整性边界恢复。旧代未处理项永久保留 GAP 结论，禁止把它们填成成功。规范化回收只读同代、无未决缺口的已决前缀，另核例外、未完成重试、审计与保留期限。
-4. 按[上行设计](p3-ingest.md)逐分区退役已证的上行块。开发、M1、M10 块长分别为 4096、262144、1048576。低流量 10 min 未满时可按同一协议先关闭连续前缀并逐条精确回收。该分区 UPLINK 及对应 SCRIPT_RETRY 已有连续处理证明，才能释放已产出事件的规范化计划，无需等待 EVENTS 落库。退役不推进读检查点。先以租约版本锁定 `ingest_plan_gc` 记录意图，再用独立 NATS 身份 `ingest-plan-maintainer` 对 16 MiB 的 PROC_GUARD 执行条件更新，确认新边界生效并按原意图先提交 guard 序号与退役位置，再按批准分区与边界执行精确 PURGE，最后登记清理游标。维护连接仅允许上述操作与必要 INFO，不读计划正文。普通 writer 连接无权退役。主切、租约变化或提交不明时先比对 PG 意图、保护记录的序号和计划流状态，已生效的保护界不回退，前缀或意图不可证时停止回收并告警。
+4. 按[上行设计](p3-ingest.md)逐分区退役已证的上行块。开发、M1、M10 块长分别为 4096、262144、1048576。低流量 10 min 未满时可按同一协议先关闭连续前缀并逐条精确回收。该分区 UPLINK 及对应 SCRIPT_RETRY 已有连续处理证明，才能释放已产出事件的规范化计划，无需等待 EVENTS 落库。退役不推进读检查点。按[重放与回收并发](p3-ingest.md#重放与回收并发)核对未决重放，先以租约版本锁定 `ingest_plan_gc` 记录意图，再用独立 NATS 身份 `ingest-plan-maintainer` 对 16 MiB 的 PROC_GUARD 执行条件更新，确认新边界生效并按原意图先提交 guard 序号与退役位置，再按批准分区与边界执行精确 PURGE，最后登记清理游标。维护连接仅允许上述操作与必要 INFO，不读计划正文。普通 writer 连接无权退役。主切、租约变化或提交不明时先比对 PG 意图、保护记录的序号和计划流状态，已生效的保护界不回退，前缀或意图不可证时停止回收并告警。
 
 **每秒一次检查点。** 同一部署只由一个受 PG 租约及代次约束的 writer 主动取样。使用 [Stream INFO](https://docs.nats.io/reference/jetstream/api/stream) 和 [Consumer INFO](https://docs.nats.io/reference/jetstream/api/consumer)，扩展 P2 `pkg/mq/inspect.go` 返回实时响应。核实预期集群、流的创建时刻与副本、活跃 leader 和健康状态、未丢失数据、已登记 durable 及过滤集合。取样前后复核流代与配置，期间换主、时钟不可信、响应过期、出现倒退或无法断定身份时暂停，不用本地旧缓存，也不声称跨流 INFO 原子一致。
 
@@ -365,6 +376,8 @@ sequenceDiagram
 - 只对创建时可见的集合导出。有限任务允许受限范围和 APP，`BatchCheckGrants(tenant_id,checks)` 每批去重到 1～100 项，带 check_id、principal_type、authorizer_id、required_permissions。APP 从 apigw 签验的 `ak_ref,app_rev` 冻结 `access_key_ref,app_revision`，缺字段、密钥过期或版本不符拒绝。每个 Prepare 及签发前用 iam 主库复核创建者当前身份、三项代次及必需权限，再以当前 scope 和创建时已核准的固定设备 ID 集合取交集。签发者另验任务可见性、任务及源权限，按其范围复核全部设备。任一设备失去权限则停止任务或拒绝整个文件。不可用走暂时失败，不能使用上次授权。签发权限与读取任务元数据分开。
 
 ### 6.2 步骤与提交点
+
+新导出在授权复核后、占用配额前，对本租户 `data/export-stage/probe/{UUIDv7}` 执行限定时间的写入、读回与删除。写入应答不明或请求取消仍单独尝试清理，异常时拒绝创建，残留按暂存对象生命周期回收。普通查询和写入不受导出存储故障影响，服务账号无需列桶能力。
 
 创建在短事务中写入任务、授权条件、配额、首步 outbox 和审计。导出在 data-api 执行，`task.data.export` 由 writer 的唯一 relay 发布。未完成任务同一时间只安排一个步骤。状态机沿用 `pkg/lro`，取消和失败不注册收尾步骤。
 
@@ -425,6 +438,8 @@ sequenceDiagram
 | 完成 | 复核清单、长度与分片顺序，`CompleteMultipartUpload`，响应丢失时重试。上传已不存在则对本任务唯一键 `Head`，必须存在且与检查点总长度一致，目标键从不复用 | 只有仍处于本步骤、未取消且确认完整对象才 `Succeed`，写结果引用和终态审计，进度 100% |
 
 - 采用暂存是为避免某次 Prepare 已上传、提交前重试又恰有迟到数据，导致同一片号的内容变化。每次暂存使用不同 UUIDv7，只有获胜事务选中的引用可用于上传。重做已经提交的同片时字节一致。最终文件符合 [S3 分片下限](https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html)，以自托管 SeaweedFS 实测为上线条件。禁止把局部 ZIP 直接拼接成工作簿。
+- 除已发布汇总外，创建、每个取数批次前后、合并上传前和应答后均核实完整请求时间段。主库事务一次读取授权设备集合、选中路径的覆盖修订和相关缺口。普通 struct 按全部物理字段展开，扩展属性独立按标识符核实，状态流水按设备集合核实。目录摘要与写入代次、覆盖修订、路由修订、模型版本和修复序号共同存入任务条件。任一批次出现缺口或跨版本时，已暂存的数据不得组成成功结果。
+- 导出普通属性、扩展属性和事件状态流水时通过超级表按租户和设备标签定位。某台设备尚无子表可返回空结果。缺少预期超级表或列时，向 schema leader 登记补偿请求，当前批次按依赖失败处理。重试仍须复核完整性和权限。
 - 原始游标为 `(设备序号,ts)`，流水追加 mid。扩展属性读取须完整经过该时刻，跨库合并只推进到两侧都读取完成的最后一个 ts。序列查询在单设备、单路径内完成整序列再切片，已切出的尾部连同下一游标在同一步暂存并登记。单次序列和状态计算另限 16 MiB 临时编码，超限要求缩短范围。CSV 与 XML 暂存总量分别受成品或原始上限控制。授权条件放 `data_export_spec`，检查点最多 256 个暂存引用，每个 ≤ 512 字节，超限确定失败。
 - 时间上界固定为请求 end_time。读取不跨步骤持有 TDengine 快照。后到的数据可能进入尚未读取的区间，已提交片保持原样，结果注明读取起止和 `consistency=CURSOR`。换档重读依第 3.2 节，保留窗口已移过未读范围则失败，禁止静默缩短。
 - `task_id,step` 与行状态保护 Apply。取消与步骤竞争同一行锁，排队直接结束，运行中置 `cancel_requested`。已成功或失败时再取消返回 `DATA_EXPORT_TASK_FINISHED`，重复取消已取消任务只读。确定的行数、文件或授权失败由 `Fail` 结束，临时错误退避，永久错误或投递耗尽按 LRO 置失败并进 DLQ。超过 1 h 未推进由共享 Cleaner 按小时处置，整任务另限 12 h，早于未完成分片生命周期。
@@ -582,6 +597,8 @@ erDiagram
   ingest_checkpoint ||--o{ rule_aggregate_read : "固定同一轮的 U"
   rule_aggregate_read ||--o{ rule_aggregate_batch : "按设备批次续算"
   data_coverage ||--o{ status_prefix : "状态前缀"
+  data_coverage ||--o{ data_model_boundary : "原始路径的历次语义切点"
+  data_prefix_checkpoint ||--o{ status_prefix : "按完成批号公开静止前缀"
   data_coverage }o--o{ coverage_gap : "按租户与影响范围核对"
   ingest_progress {
     uuid id PK
@@ -624,14 +641,28 @@ erDiagram
     bytea params_digest
     bigint next_part
   }
+  data_prefix_checkpoint {
+    uuid id PK
+    uuid tenant_id
+    uuid source_epoch
+    uuid batch_id
+    timestamptz cut_at
+    bigint device_count
+    timestamptz finished_at
+    bigint lease_version
+    uuid fold_after
+  }
   status_prefix {
     uuid id PK
     uuid tenant_id
     uuid device_id
     timestamptz cut_at
-    bigint max_epoch
-    bigint max_rank
-    timestamptz last_effective_at
+    bigint epoch
+    bigint rank
+    timestamptz effective_at
+    bigint status_revision
+    bigint status_gap_revision
+    uuid bootstrap_batch_id
   }
   data_coverage {
     uuid id PK
@@ -641,10 +672,20 @@ erDiagram
     timestamptz source_from
     timestamptz loss_through
   }
+  data_model_boundary {
+    uuid id PK
+    uuid tenant_id
+    uuid product_id
+    text property_path
+    bigint model_version
+    timestamptz effective_at
+  }
   coverage_gap {
     uuid id PK
     uuid tenant_id
     uuid incident_id
+    uuid device_id
+    bigint status_loss_revision
     bigint repair_seq
     timestamptz range_start
     timestamptz range_end
@@ -738,17 +779,24 @@ erDiagram
 
 | 表 | 其余关键列、约束、索引及保留 |
 |---|---|
-| `ingest_health` | 按 PG-27 登记平台级表，无 tenant_id、无 RLS，保留其他必备列，COMMENT 明示平台级。每 EVENTS 分区唯一一行，含分区号、健康版本、最近复核时刻、阻断标记、故障编号、流尾与连续确认位置，无租户及设备信息。仅 writer 的平台健康检查组件更新，api 只读判定是否可算。业务数据及修复明细仍受租户 RLS |
-| `ingest_progress` | PG-27 平台级。唯一 `(source_epoch,stream)`，保存该代起始界、流及持久消费者创建时刻、拓扑摘要、近期流尾、连续已处理的 `contiguous_seq`、已确认的下游最大序号向量与冻结原因。每代 UPLINK、EVENTS 各 P 行，SCRIPT_RETRY 一行，记录所有池的配置与版本。已决水位保留到所有引用及受控退役完成 |
+| `ingest_health` | 按 PG-27 登记平台级表，无 tenant_id、无 RLS，保留其他必备列，COMMENT 明示平台级。每 EVENTS 分区唯一一行，含分区号、健康版本、最近复核时刻、阻断标记、故障编号、流尾与连续确认位置、本分区最近一秒预留的计划维护次数。零分区另存物理写入链摘要。全局阻断恢复期间仅零分区的 `recovery_tenant` 记录上个完成事故登记的租户主键。它只用于有序分页和条件提交，恢复完成即清空，旧代封存快照排除该列。表中无租户业务明细和设备信息。writer 核实身份、登记计划维护预算并更新健康状态，api 只读判定是否可算。业务数据及修复明细仍受租户 RLS |
+| `ingest_recovery_audit` | PG-27 平台级。按双人审批单 ID 记录[受控恢复](p3-ingest-recovery.md)的动作、代次、主库时间线、WAL 位置、审批人与清单摘要及完成时刻。只有离线作业可写，保留至审计归档和相关代次退役核销全部完成 |
+| `ingest_retired_epoch` | PG-27 平台级。按已封存的来源代唯一保存封存时刻、各分区健康快照、待启用的唯一新代及清单摘要、完成时刻。长期保留代次墓碑，禁止将旧代作为新部署启动。writer 只可读已封存的代号 |
+| `data_replay_witness` | 强制租户 RLS。按来源代、流与真实重放目标序号唯一，按原流、原位置检索。仅 data-api 写入经核验的死信序号、mid、原始头与正文摘要、首次规范化坐标和非重复 PubAck 的位置。凭据不能单独补位，事故及审计归档完成前保留 |
+| `data_retired_prefix` | 强制租户 RLS。按旧来源代和原表检索静止切换时完整转存的状态前缀与批次检查点。仅离线恢复作业写入，常规读取方不可见。保留至旧来源核销和租户保留期届满，随租户删除清单处理 |
+| `ingest_progress` | PG-27 平台级。唯一 `(source_epoch,stream)`，保存该代起始界、流及持久消费者创建时刻、拓扑摘要、近期流尾、连续已处理的 `contiguous_seq`、已确认的下游最大序号向量与冻结原因。每代 UPLINK、EVENTS 各 P 行，SCRIPT_RETRY 一行，记录所有池的配置与版本。已决水位保留到所有引用及受控退役完成。`data_app` 仅可读取 `source_epoch,stream,stream_created_at,base_seq,tail_seq,contiguous_seq,frozen_reason`，用于重放和检查点的交叉核实 |
 | `ingest_bitmap` | PG-27 平台级。唯一 `(progress_id,block_no)`，bits 固定 1024 B。只持有未合并窗口中的已核实位，无原文或设备信息。不能对未折叠的页执行基于时间的清理 |
 | `ingest_checkpoint` | PG-27 平台级。唯一 `(source_epoch,cut_at)`，索引 `(state,cut_at)`。保存身份摘要、U/R/E 及产出上界、阶段、租约版本、首次观察与完成时刻。阶段 `uplink / retry / events / ready / gap`。至少保留 48 h。未完成、仍有读取或退役引用及未决缺口的点禁止清理。已提交前缀另存于 progress，不按 48 h 重置 |
-| `ingest_plan_gc` | PG-27 平台级。唯一 `(source_epoch,source_partition)`，存 `guard_seq,retired_through,intent`、块长、目标源序号上界、清理游标、依据的检查点与上行和重试水位、租约版本和最近核实时间。不存上行内容。每代每分区一行，整代退役并完成审计前不清理 |
-| `status_prefix` | 唯一 `(device_id)`，索引 `(cut_at,device_id)`。保存截点、最大连接代次和秩、最后生效时间、空前缀标记、来源、覆盖与路由版本、status_revision 和候选折叠游标。每台只留当前状态基线与正在计算的下一基线，不存状态流水。与设备寿命一致，删除走 P4 清单 |
+| `data_dlq_replay_fence` | 仅限平台租户。按尝试 ID 保存原代、分区、原上行序号、重放流名及条件发布的目标序号，不含载荷。data-api 只登记和撤回本次尝试，writer 依据 U/R 连续证明分批清理。按源代、原分区和上行序号检查未决重放，每日与退役位置一起巡检 |
+| `ingest_plan_gc` | PG-27 平台级。唯一 `(source_epoch,source_partition)`，存 `guard_seq,retired_through,intent`、计划流创建时间、块长、目标源序号上界、清理游标、依据的检查点与上行和重试水位、租约版本和最近核实时间。不存上行内容。每代每分区一行，整代退役并完成审计前不清理。`data_app` 仅可读取 `source_epoch,source_partition,guard_seq,block_size,retired_through,intent,plan_created_at`，用以排除已关闭和正在退役的位置 |
+| `status_prefix` | 唯一 `(device_id)`，索引 `(cut_at,device_id)`。保存截点、最大连接代次和秩、最后生效时间、空前缀标记、来源、覆盖与路由版本、状态并发修订 status_revision、静止证明修订 status_gap_revision 和候选折叠游标。每台只留当前状态基线与正在计算的下一基线，不存状态流水。静止批次的候选带 `bootstrap_batch_id`，仅同来源代、相同切点的完整批次可读。与设备寿命一致，删除走 P4 清单 |
+| `data_prefix_checkpoint` | 每租户一行。存 `source_epoch`、`cut_at`、`batch_id`、静止设备数、`finished_at`、租约版本和截止、下次折叠与位置、巡检历史抽查位置。未完成的租约被接管时更换批号，从第一页重做。批次和完成标志核对前，读取方不得使用其连接证据 |
 | `rule_aggregate_read` | 唯一 `(read_id)`，索引 `(binding_id,version_id,occurrence_id)`。保存原窗口、correction、首次受理、checkpoint_id、锁定的 U、来源代与截止。受理范围内保留至少 24 h，过期后只保留不可复用的墓碑至 35 天。首次受理验证 UUIDv7 创建时刻不早于 24 h 前、不得超出时钟容差，防止墓碑清理后旧轮复活 |
-| `rule_aggregate_batch` | 唯一 `(read_id,params_digest)`，非空 `request_id` 另做租户内唯一索引。含参数、覆盖、设备集摘要、分组界、各库候选数与游标、租约、片号、短期私有对象键和摘要。计划 ≤ 32 KiB。完成后移除临时引用和游标，摘要随受理记录至少保留 24 h。PG 不存数值、逐点记录或完整 RPC 结果 |
+| `rule_aggregate_batch` | 唯一 `(read_id,params_digest)`，非空 `request_id` 另做租户内唯一索引。含参数、覆盖、设备集摘要、分组界、各库候选数与游标、租约、片号、短期私有对象键和摘要。计划 ≤ 32 KiB。无进度超过一小时且无活跃租约时先撤销租约和暂存引用，把失效尝试号转入 `retired_stage_id`。提交后按原私有键删除，成功再核销，失败可重试。完成后移除临时引用和游标，摘要随受理记录至少保留 24 h。PG 不存数值、逐点记录或完整 RPC 结果 |
 | `tenant_storage` | 沿用 P2 平台级路由表。增加 raw、mirror 各自的 `pruned_through`、本地 `route_revision`，按租户主键在剪枝或路由变更的同一事务推进。跨表版本以路由修订与下述覆盖修订的组合比较 |
 | `data_coverage` | 唯一 `(source,product_id,property_path) NULLS NOT DISTINCT`。租户级行空产品、空路径，产品或路径级行进一步收紧。source 为 raw、mirror、status，存 source_from、model_from、loss_through、已证 complete_from、覆盖修订、可信写代、已核实模型版本、语义摘要、最近健康检查和 `next_repair_seq`（仅租户级 raw 行可递增，初值 0，为最近一次已分配号）。只保存来源证明元数据，无观测值 |
-| `coverage_gap` | 唯一 `(tenant_id,incident_id)`，部分唯一 `(tenant_id,repair_seq) WHERE repair_seq IS NOT NULL`，索引 `(tenant_id,state,range_start)`。存来源位集、可空 product_id 与 property_path、受影响区间、分区水位、异常原因、恢复证据、修复序号、展开游标和时间。开放、待展开及未验证项保留，已处理项至少 35 天且须等受影响窗口已修复或已记永久缺口才清理明细。保留终结存根至相应窗口的留存期结束。长期下界在 data_coverage 中保留 |
+| `data_model_boundary` | 唯一 `(tenant_id,product_id,property_path,effective_at)`。核定操作与审计共用 ID，原始列与数值镜像在同一事务推进 `data_coverage.model_from` 和 `compatible_since`。保存新版本、生效毫秒及前后语义摘要，不含观测值。只有恢复作业可追加，API 与写者只读必需列。多次核定和来源换代后仍保留全部切点，普通聚合据此检查历史区间 |
+| `coverage_gap` | 唯一 `(tenant_id,incident_id)`，部分唯一 `(tenant_id,repair_seq) WHERE repair_seq IS NOT NULL`，索引 `(tenant_id,state,range_start)`。存来源位集、可空 product_id、device_id 与 property_path、永久状态损失修订 status_loss_revision、受影响区间、分区水位、异常原因、恢复证据、修复序号、展开游标和时间。开放、待展开及未验证项保留，已处理项至少 35 天且须等受影响窗口已修复或已记永久缺口才清理明细。保留终结存根至相应窗口的留存期结束。涉及永久状态损失时，尚有旧前缀依赖该存根的期间不得删除。长期下界在 data_coverage 中保留 |
 | `data_request` | 唯一 `(method,request_id)`，请求 ID 为 UUIDv4，主体、规范化请求摘要、结果类型、首次安全响应或不可回放标记，结果 ≤ 64 KiB。按过期时间分批清除，保留 24 h。不得持有锁调用下游，先做只读授权，事务内唯一插入与业务同提交 |
 | `data_tenant_usage` | 保留原 `active_task_count` 给 DLQ。新增非负 bigint `active_export_count,export_count,active_policies,reserved_series` 和 UTC 配额日起点 `export_period`。导出每租户默认同时 2 个、每天 10 个，跨日以同一条件 UPDATE 归零后加一 |
 | `data_task`、`data_export_spec` | 复用原 LRO，params ≤ 8 KiB，只给 spec ID、版本和格式。checkpoint ≤ 256 KiB，result ≤ 64 KiB。spec 唯一 `(task_id)`，含不可变设备集合、模型映射、查询条件、授权快照、三项代次、组织树版本和格式版本，两个 jsonb 各 ≤ 32 KiB。任务清除与孤立 spec 处理在同租户清理事务中完成 |
@@ -757,17 +805,29 @@ erDiagram
 | `rollup_policy` | 唯一 `(product_id)`，索引 `(schedule_id,id)`、`(state,id)`、`(created_at,id)`。含 enabled、revision、路径列表、授权快照、启用时刻、计数游标、已预留序列数、上次已安排小时和日边界、缺口数与故障码。路径和授权各 ≤ 8 KiB，停用不物理删除 |
 | `rollup_window` | 唯一 `(policy_id,granularity,window_start)`，索引 `(state,next_attempt_at,id)`。granularity 为 hour/day。保存 policy_revision、coverage_revision、target_fire_at、repair_seq（默认 0）、正在计算和最后发布的目标二元组、状态、代次与游标、页数、预期及确认行数、published_revision、已发布代次、候选与已发布名册的摘要、设备数和页数、路径快照、完成时间和最近失败码。旧代指针仅在提交新代时替换。按窗口起点超过 3650 天清理 |
 | `rollup_batch` | 唯一 `(window_id,generation_id,page_no)`，索引 `(state,next_attempt_at,id)`。含批次引用、设备清单、内容摘要、字节数、预期行数、状态、lease_until、lease_version、attempts 与退避时间。整代关闭后清理对象，批次元数据保留 24 h 供对账 |
-| `rollup_roster_page` | 唯一 `(policy_id,roster_digest,page_no)`，按 `(policy_id,roster_digest,first_device_id)` 查候选页，索引包含 last_device_id 和正文字节数，另存最多 16000 B 的成员字节串。发布前核实各页边界有序、完整无重。候选和已发布窗口均不再引用且距最后使用超过 24 h 才分批清除 |
+| `rollup_roster_page` | 唯一 `(policy_id,roster_digest,page_no)`，按 `(policy_id,roster_digest,first_device_id)` 查候选页，索引包含 last_device_id 和正文字节数，另存最多 16000 B 的成员字节串。发布前核实各页边界有序、完整无重。候选和已发布窗口均不再引用且距最后使用超过 24 h 才分批清除。以 `unreferenced_at` 记录首次核实无引用的时刻，复用时清除标记 |
+| `data_archive_guard` | 平台租户下的 RLS 行。固定 `iot_ops`，保存修订、主库时间线、恢复标记、可信留存下界和最近一次请求号。仅迁移账号可写，API 只读。 |
 | `data_orphan_check` | 平台租户下的普通 RLS 行，UTC 计划日 `plan_day` 唯一，记录已扫描租户游标、最近开始/完成时刻、平台表核对完成日与计数、租约、缺口日数和发现计数，保留 35 天 |
 
-五张 `ingest_*` 平台表只存不含租户业务内容的流位置与运行元数据，COMMENT 明示平台级，不含 tenant_id、不启用 RLS。仅 writer 内部的平台组件可以写。P2 的两个进程共用运行账号，升级时将 writer 的业务池切到独立登录 `data_writer_app`。两个应用账号均非 owner、NOBYPASSRLS、无相互角色成员关系，沿用 PG-42 业务超时，PgBouncer 保留登录身份。清除 PUBLIC 和默认表级授权后按职责授权。
+五张常驻 `ingest_*` 平台表只存流位置与运行元数据，COMMENT 明示平台级，不含 tenant_id、不启用 RLS。恢复分页游标用毕清除。日常写入仅由 writer 内部的平台组件执行。另有 `ingest_recovery_audit`、`ingest_retired_epoch` 两张平台表只允许[离线恢复作业](p3-ingest-recovery.md)写入。七张表均撤销建库时 `data_ro` 的默认读取权。P2 的两个进程共用运行账号，升级时将 writer 的业务池切到独立登录 `data_writer_app`。两个应用账号均非 owner、NOBYPASSRLS、无相互角色成员关系，沿用 PG-42 业务超时，PgBouncer 保留登录身份。清除 PUBLIC 和默认表级授权后按职责授权。
 
-- `data_app` 供 api 使用。对平台表只授 `ingest_health` 和 `ingest_checkpoint` 判定可算、选取截点所需列的 SELECT，不可修改前缀、位图或清理位置。`data_platform` 不参与凭证处理。
-- `data_writer_app` 按列获得五表处理与核对权限，清理限可回收的位图与检查点。原有 writer 业务表和新增租户表按实际读写列逐项授权，巡检只读当日登记并更新平台表核对完成日、计数和审计列，照常应用租户策略，不授平台池或导出任务权限。计划维护循环在该进程内复用同一 PG 池与审计主体，只有 NATS 维护连接单独授权，见第 5.6 节。
+- `data_app` 供 api 使用。对平台表只授 `ingest_health`、`ingest_checkpoint`、`ingest_progress`、`ingest_plan_gc` 判定可算、选取截点、核实重放来源和关闭边界所需列的 SELECT，不可修改前缀、位图或清理位置。`data_platform` 无权访问这七张表，清理 `data_task` 只可读取 `tenant_id, id, state, end_time, progress_time`。
+- `data_writer_app` 另可读 `ingest_retired_epoch.source_epoch` 以排除退役来源，按列获得五张常驻表的处理与核对权限，清理限可回收的位图与检查点。原有 writer 业务表和新增租户表按实际读写列逐项授权，巡检只读当日登记并更新平台表核对完成日、计数和审计列，照常应用租户策略，不授平台池或导出任务权限。计划维护循环在该进程内复用同一 PG 池与审计主体，只有 NATS 维护连接单独授权，见第 5.6 节。
 
 所有枚举为小写有界 text 加 CHECK，时间 timestamptz，计数 bigint，过滤列独立建列。代次、游标、未完成或未发布的时间允许为空并在 COMMENT 写明含义。SQL 迁移与列注释同文件。涉及部署角色的授权另用 goose Go 迁移校验角色名。租户表 ENABLE 和 FORCE RLS，`pkg/db` 在事务内设置租户并显式带 `tenant_id`。后台主体为 `system:data`。服务身份使用 PG-24 的白名单及 `db.WithTenant`，不能以服务令牌缺少租户为由跳过过滤。
 
-**跨租户任务登记**沿用 api 的 `data_platform`。任务清理只读列举过期或停滞的任务。新增调度候选只读列出 `rollup_schedule` 的 tenant_id、id、next_attempt_at。PG-18 巡检从平台级 `tenant_storage` 列举租户，之后一律以 `data_app` 逐租户事务扫描。平台连接无业务写权限，不读取授权清单、设备数据或对象键。持续调度按租约批次汇总，清理和巡检逐次留下范围、主体、时间与结果审计。writer 只在自己的路由快照内逐租户领取，不能取得平台凭据。
+**跨租户任务登记**沿用 api 的 `data_platform`。任务清理只读列举过期或停滞的任务。新增调度候选只读列出 `rollup_schedule` 的 tenant_id、id、next_attempt_at。PG-18 巡检、逾期存量概览、状态前缀维护和到期清理仅读平台级 `tenant_storage.id`，之后一律以 `data_app` 逐租户事务扫描。平台连接无业务写权限，不读取授权清单、设备数据或对象键。writer 只在自己的路由快照内逐租户领取，不能取得平台凭据。
+
+按 [PG-28](../standards/database-postgresql.md) 记录以下任务的执行范围、主体、实例、时间和结果。平台扫描摘要写入平台租户，保留原有的逐租户业务审计。
+
+| 入口 | 周期与审计 |
+|---|---|
+| 降采样候选 | 各 api 副本独立扫描，默认每 5 s 最多 100 行，取得候选后才在租户事务内争用计划和窗口租约。`audit.data.scan.rollup_dispatch` 以每副本首轮读取为起点，按 1 min 汇总。到期后在本批结束或下一页开始前结算，停机结清不足一分钟的余量。非空页沿用 `audit.data.rollup_schedule.dispatched`，写入成功才放行候选 |
+| UTC 每日孤儿巡检 | 每个计划日共用 `data_orphan_check` 的任务 ID。`audit.data.data_orphan_check.registered` 与 `completed` 分别随登记、完成事务提交，零孤儿也写完成记录。已领取的页出现异常时在独立限时事务记录 `failed`，带原租约代次与脱敏原因，进度仍受原条件更新约束。过期接管随新租约提交 `resumed`。未取得页租约的每秒轮询、正常中间页及等待 writer 的空转均不构成一次新巡检 |
+| 前缀和清理 | 证据激活后每分钟全量列举一次的 `audit.data.scan.status_prefix` 与每 5 min 的 `audit.data.scan.analytics_cleanup` 各按完整一轮记账，每页最多 100 个租户。前缀后续仅从本地队列取单租户续算时不再枚举平台目录 |
+| 逾期概览 | 每分钟一轮全量核对沿用 `audit.data.data_coverage.scanned`，记录实际起止、已处理租户数和结果。目录为空也审计，失败、取消、时间回退或审计写入失败时不发布部分统计 |
+
+`audit.data.scan.*` 以同一轮次 ID 关联开始和结束。开始审计失败时禁止取候选，结束提交未确认时先恢复原轮再开始下一轮。计数包含页数、空页、候选行、处理成功、暂缓、失败与失租。处理成功按租户回调返回成功计，不推断已发布窗口数。等待上行水位单列为暂缓，过期或租约代次变化被拒计入失败和失租。扫描摘要不含租户清单、设备、分页键或底层错误。
 
 ### 8.2 TDengine 数据模型
 
@@ -846,11 +906,11 @@ erDiagram
 
 新增 INGEST_RECEIPTS 仅绑定 `ingest.receipt.*`，WorkQueue、DiscardNew、MaxAge 24 h、去重 10 min，生产 8 GiB、开发 1 GiB。消费初始 DeliverAll、显式逐条确认。仅 processor 可按 [上行设计](p3-ingest.md) 发布。流满或 PubAck 不确定时，已产生的业务事件按原字节重试，保留源投递、退避或暂停，不能先 ack 源项。业务完成后至发布凭证之间退出也按原受理事实恢复，不再执行脚本或重复动作。凭证自己过期时，若底层源已确认，不一定还有重投机会，必须靠原始凭据核补，否则按第 5.6 节登记缺口。
 
-**巡检**由 scheduler 每日 UTC 02:10 发 `timer.data.orphan_check`。仅平台租户、owner=data、kind 和 key 为 orphan_check、version 为 UTC 计划日 YYYYMMDD、计划时刻精确匹配且已到、空 payload 才可登记。启动及每小时以当前最近应运行日核对完成水位，漏多天合并一次全量巡检并记缺口。平台部分由 writer 核对流位图、前缀、检查点和退役意图，在平台租户的 `data_orphan_check` 行单独记完成日和结果，api 等两部分均完成后结清。由 api 按租户分页核对状态前缀、聚合读取与暂存引用、导出任务与 spec、策略与计划、窗口与批次及名册引用、配额及失效租约。PG 核对保留断点，每批至多 1000 个元数据引用，同租户串行。TDengine 行数另验前一日新发布窗口和每租户按时间轮转的 100 个历史窗口，复核前后代次一致才比较。只记录异常、计数和告警，不自动删除孤儿。对象到期规则与任务正常清理独立运行。
+**巡检**由 scheduler 每日 UTC 02:10 发 `timer.data.orphan_check`。仅平台租户、owner=data、kind 和 key 为 orphan_check、version 为 UTC 计划日 YYYYMMDD、计划时刻精确匹配且已到、空 payload 才可登记。启动及每小时以当前最近应运行日核对完成水位，漏多天合并一次全量巡检并记缺口。平台部分由 writer 核对流位图、前缀、检查点和退役意图，在平台租户的 `data_orphan_check` 行单独记完成日和结果，api 等两部分均完成后结清。仅当尚未激活接入证据且 `ingest_health` 整表为空，平台侧无核对对象，API 可独立结清并保留空的 `platform_day`。激活后该记录不能代替完整双侧完成证据。由 api 按租户分页核对状态前缀、聚合读取与暂存引用、导出任务与 spec、策略与计划、窗口与批次及名册引用、配额及失效租约。PG 核对保留断点，每批至多 1000 个元数据引用，同租户串行。TDengine 行数另验前一日新发布窗口和每租户按时间轮转的 100 个历史窗口，复核前后代次一致才比较。只记录异常、计数和告警，不自动删除孤儿。对象到期规则与任务正常清理独立运行。
 
 **DLQ 登记和权限**按 [P3 共享契约](p3-contracts.md)、[消息规范](../standards/messaging-nats.md) MQ-59～60 和 [data 设计](data.md) 第 6.9 节执行。
 
-- `registry`、`Recipients`、`MetricConsumers` 与 payload 解码白名单同步所有新 durable，即使禁止重放也须可定位。取真实 `dlq.{service}.{durable}`，校验原 subject 与过滤器、来源和头字段唯一性、ce-source、类型、租户、分区、原 mid 与载荷一致。P3 只暴露脱敏标识、失败原因及计数，密文、模板、收件人与原始正文不回显。仅平台租户有权限的 USER 可以处理死信。单条和批量校验相同，重放、丢弃先提交审计，失败或结果不明补记失败。
+- `registry`、`Recipients`、`MetricConsumers` 与 payload 解码白名单同步所有新 durable，即使禁止重放也须可定位。取真实 `dlq.{service}.{durable}`，校验原 subject 与过滤器、来源和头字段唯一性、ce-source、类型、租户、分区、原 mid 与载荷一致。P3 只暴露脱敏标识、失败原因及计数，激活后截断的旧设备消息仅能审计查看和丢弃，密文、模板、收件人与原始正文不回显。仅平台租户有权限的 USER 可以处理死信。单条和批量校验相同，重放、丢弃先提交审计，失败或结果不明补记失败。
 - 新增允许重放的来源限 `rule-eval` 匹配的 P2 已知设备事件及 `rule-timer/alarm-timer/data-timer` 已登记的业务种类。不能因过滤为 `iot.evt.*.>` 就接受任意新类型。扩宽后的 `data-writer-tdengine` 仍只能按原有 PROPERTY、EVENT、STATUS 白名单重放，其他仅用来登记序号的种类不能由该入口发布。设备事件必须确认类型、分区、产品、设备及发布者，核对原始来源代与首次规范化凭据，保持原始字节及 simulated、backfill、逐点 rule_eligible 的存在位和值、原 receive_time 及原上行坐标，rule 按已决定版本和动作键处理。到期消息由 owner 复核 PG 意图、版本、时间和已定案记录才可推进，data-api 无权跨服务读取定时器。巡检由本地漏日核对恢复，含 `notify-timer` 在内拒绝巡检裸重放。
 - `data-ingest-receipt`、`data-rule-exec`、`data-task-export`、其他 LRO、`rule-sink-<group>`、`rule-sub-index`、NOTIFY 和新增业务 DOMAIN 禁止直接重投。由原服务按本地事实和当前权限补偿，rule 重新发布原始归档记录须沿用 record_id 且核对去重窗口已过。任务已失败时重新授权创建新任务。范围失效的 core 广播没有 durable，按主库版本追赶，禁止把死信改写成广播。获准的 DLQ 重放保持 ce-id，`Nats-Msg-Id=<mid>-r<n>`，设置 `Iot-Replay: <n>`。原消息仅获 PubAck 后方可按流程删除。
 - NATS ACL 为 writer 增加 RULE_EXEC 与 INGEST_RECEIPTS 的消费权，为 api 增加上述两个 durable 的消费权。连同流校验、拉取、确认、MAX_DELIVERIES 通告和按序号转 DLQ 的最小权限一起生成。只有 rule 可发 `rule.exec.*`。api 不持有 INGEST_RECEIPTS、RULE_EXEC、SINK、SUB、NOTIFY、TASKS 的发布权。按 [部署隔离设计](p3-operations.md) 对宽泛的 `dom.>`、`timer.>` 追加明确 deny。保留 P2 已登记的可信来源集合及对 data-api 被攻破后可伪造部分事件的风险告警。
@@ -1021,6 +1081,10 @@ erDiagram
 | D3-7，前述全部 | 更新 `configs`、Compose、Helm、观测、运维手册和 `test/{e2e,load,chaos}`，联动 [部署与运维](p3-operations.md) | `make ci`、`make test-integration`、`make cover-diff`、真实端到端和第 10 节混合负载、故障、恢复和回退。保存原始观测摘要、差异与失败记录 |
 
 ### 11.2 上线与回退顺序
+
+data-api 与 data-writer 使用相同的 `rollout.internal` 租户名单（环境变量 `IOT_DATA_ROLLOUT__INTERNAL`）。每次启动读取一份不可变快照，缺省关闭。名单按逗号分隔小写规范 UUID，只有 dev、test 可显式使用 `*`。预发和生产逐批追加已验收的租户，核对两个单元的全部副本已切换。名单仅收窄已有授权，不能代替 IAM 主库复核、设备范围或覆盖证明。导出与定时降采样使用内部名单，`rollout.external` 不赋予额外数据权限。
+
+从名单撤下租户并收敛旧副本后，停止新建导出和策略、重新授权、启用调度、领取计算与写入、新的发布和下载签发。已完成或结果未明的写入继续核销，未发出的批次保留原代次和重试预算。历史查询、策略停用、导出取消、证据核查与对象清理继续运行。撤下名单不会替代停用策略或取消导出，恢复前先按下列顺序核对遗留任务和远端调度，避免重新放行时继续已不需要的任务。
 
 1. 在隔离环境先演练 P2 升级。核实只读端点边界、固定库 KEEP、测算过的剩余空间、7 天对象回收和 1 天未完成上传回收。备份 PG，记录 writer schema 登记、既有流配置、各 durable 连续确认位置和基准数据行数。
 2. 先扩 PostgreSQL、NATS、IAM 和对象存储权限，预建并验证 `data_writer_app` 的登录、租户隔离和列授权。新增入口和生产者关闭。升级时封上行、冻结相关管理写，核实 UPLINK、各脚本池、状态生产者、device-status 及全部 EVENTS 已排空，排查未处理死信和未确认的发布。停止旧 writer 的新领取、撤就绪、排空在途，禁止旧副本自动扩缩或重调度，停掉全部旧写入及回填进程，撤旧凭据并强制断活连接。生成新部署统一的 UUIDv7 `proof_epoch`，只启动新版 writer 首副本取得 `schema.data`，确认新 `source_epoch` 和旧尾基线，核实镜像与固定表、路由水位、扩宽后的原 TD durable、处理凭证及归档 durable，然后扩副本。按第 4.1 节在静止期间用新版 device 和 data-api 抽取存量连接基线。**禁止 P2 与 P3 writer 混写。**

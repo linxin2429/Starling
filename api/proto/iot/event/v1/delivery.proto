@@ -1,0 +1,164 @@
+syntax = "proto3";
+
+package iot.event.v1;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+
+// SinkDelivery 是 sink.{tenant}.{target} 的待接管指针，ce-type 为 iot.rule.sink.requested.v1。
+// 含头不超过 4 KiB，ce-id 为 action_id。禁止携带投影正文、凭据和地址。
+message SinkDelivery {
+  option (buf.validate.message).cel = {
+    id: "delivery.object"
+    message: "设备来源使用产品和设备，其他来源使用明确的对象类型与 ID"
+    expression: "(this.product_id != '' && this.device_id != '' && this.object_type == '' && this.object_id == '') || (this.product_id == '' && this.device_id == '' && this.object_type != '' && this.object_id != '')"
+  };
+  // 与主题及 ce-tenant 匹配的租户 ID。
+  string tenant_id = 1 [(buf.validate.field).string.uuid = true];
+  // 提交时的租户纪元。
+  int64 tenant_epoch = 2 [(buf.validate.field).int64.gt = 0];
+  // 持久化的派发记录 ID。
+  string dispatch_id = 3 [(buf.validate.field).string.uuid = true];
+  // 稳定动作 ID，重投沿用。
+  string action_id = 4 [(buf.validate.field).string.uuid = true];
+  // 所属执行 ID。
+  string execution_id = 5 [(buf.validate.field).string.uuid = true];
+  // 规则绑定 ID。
+  string binding_id = 6 [(buf.validate.field).string.uuid = true];
+  // 发布时的绑定修订。
+  int64 binding_revision = 7 [(buf.validate.field).int64.gt = 0];
+  // 不可变规则版本 ID。
+  string version_id = 8 [(buf.validate.field).string.uuid = true];
+  // 触发动作的输入 ID。
+  string input_mid = 9 [(buf.validate.field).string.uuid = true];
+  // 链路根 ID。
+  string root_mid = 10 [(buf.validate.field).string.uuid = true];
+  // 直接前因 ID。
+  string causation_mid = 11 [(buf.validate.field).string.uuid = true];
+  // 级联跳数，技术重投不递增。
+  int32 hop = 12 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 8
+  }];
+  // 动作事件时刻，对应 ce-time。
+  google.protobuf.Timestamp event_time = 13 [(buf.validate.field).required = true];
+  // 动作派发截止，与实际存储保留和客户可读期限分开。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 内部派发协议沿用共享契约的 deadline，与执行记录逐项核对。 --)
+  google.protobuf.Timestamp deadline = 14 [(buf.validate.field).required = true];
+  // 设备来源的产品 ID。
+  string product_id = 15 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 设备来源的设备 ID。
+  string device_id = 16 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 非设备对象的种类。
+  string object_type = 17 [(buf.validate.field).string.max_bytes = 64];
+  // 非设备对象的业务 ID。
+  string object_id = 18 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 真实外部目标资源 ID。
+  string target_id = 19 [(buf.validate.field).string.uuid = true];
+  // 目标配置修订。
+  int64 target_revision = 20 [(buf.validate.field).int64.gt = 0];
+  // 目标所在的显式隔离组，必须符合受权租户清单。
+  string group = 21 [(buf.validate.field).string = {
+    pattern: "^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$"
+    not_in: [
+      "app",
+      "confirmed"
+    ]
+  }];
+  // 租户到分组的路由修订。
+  int64 route_revision = 22 [(buf.validate.field).int64.gt = 0];
+  // 已冻结业务内容的 SHA-256 摘要。
+  bytes payload_digest = 23 [(buf.validate.field).bytes.len = 32];
+}
+
+// SubscriptionMessage 是 sub.{tenant}.{subscriptionId} 的订阅消息，ce-type 为 iot.rule.subscription.published.v1。
+// 投影明文最多 32 KiB，传输含头不超过 48 KiB。ce-id 为 action_id。
+message SubscriptionMessage {
+  option (buf.validate.message).cel = {
+    id: "subscription.object"
+    message: "设备来源使用产品和设备，其他来源使用明确的对象类型与 ID"
+    expression: "(this.product_id != '' && this.device_id != '' && this.object_type == '' && this.object_id == '') || (this.product_id == '' && this.device_id == '' && this.object_type != '' && this.object_id != '')"
+  };
+  // 与主题及 ce-tenant 匹配的租户 ID。
+  string tenant_id = 1 [(buf.validate.field).string.uuid = true];
+  // 提交时的租户纪元。
+  int64 tenant_epoch = 2 [(buf.validate.field).int64.gt = 0];
+  // 持久化的派发记录 ID。
+  string dispatch_id = 3 [(buf.validate.field).string.uuid = true];
+  // 稳定动作 ID，重投沿用。
+  string action_id = 4 [(buf.validate.field).string.uuid = true];
+  // 所属执行 ID。
+  string execution_id = 5 [(buf.validate.field).string.uuid = true];
+  // 规则绑定 ID。
+  string binding_id = 6 [(buf.validate.field).string.uuid = true];
+  // 发布时的绑定修订。
+  int64 binding_revision = 7 [(buf.validate.field).int64.gt = 0];
+  // 不可变规则版本 ID。
+  string version_id = 8 [(buf.validate.field).string.uuid = true];
+  // 触发动作的输入 ID。
+  string input_mid = 9 [(buf.validate.field).string.uuid = true];
+  // 链路根 ID。
+  string root_mid = 10 [(buf.validate.field).string.uuid = true];
+  // 直接前因 ID。
+  string causation_mid = 11 [(buf.validate.field).string.uuid = true];
+  // 级联跳数，技术重投不递增。
+  int32 hop = 12 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 8
+  }];
+  // 动作事件时刻，对应 ce-time。
+  google.protobuf.Timestamp event_time = 13 [(buf.validate.field).required = true];
+  // 动作派发截止，与实际存储保留和客户可读期限分开。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 内部派发协议沿用共享契约的 deadline，与执行记录逐项核对。 --)
+  google.protobuf.Timestamp deadline = 14 [(buf.validate.field).required = true];
+  // 设备来源的产品 ID。
+  string product_id = 15 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 设备来源的设备 ID。
+  string device_id = 16 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 非设备对象的种类。
+  string object_type = 17 [(buf.validate.field).string.max_bytes = 64];
+  // 非设备对象的业务 ID。
+  string object_id = 18 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 订阅资源 ID。
+  string subscription_id = 19 [(buf.validate.field).string.uuid = true];
+  // 订阅修订。
+  int64 subscription_revision = 20 [(buf.validate.field).int64.gt = 0];
+  // 投影结构修订。
+  int64 schema_revision = 21 [(buf.validate.field).int64.gt = 0];
+  // 投影明文内容类型。
+  // (-- api-linter: core::0143::standardized-codes=disabled
+  //     aip.dev/not-precedent: 内部订阅消息按投影契约使用 content_type，与客户订阅投递头核对。 --)
+  string content_type = 22 [(buf.validate.field).string = {
+    min_len: 1
+    max_bytes: 128
+  }];
+  // 首次入队前冻结的投影密文。
+  bytes payload_cipher = 23 [(buf.validate.field).bytes = {
+    min_len: 1
+    max_len: 49152
+  }];
+  // 绑定上述密文的 SHA-256 摘要。
+  bytes payload_digest = 24 [(buf.validate.field).bytes.len = 32];
+  // 客户可读截止时刻。
+  google.protobuf.Timestamp expire_time = 25 [(buf.validate.field).required = true];
+}

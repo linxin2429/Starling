@@ -1,0 +1,83 @@
+syntax = "proto3";
+
+package iot.data.v1;
+
+import "google/protobuf/timestamp.proto";
+import "iot/data/v1/analysis_service.proto";
+import "iot/data/v1/types.proto";
+
+// AggregateStage 为跨调用聚合的私有暂存格式。只允许 data-api 使用，不作为业务响应或下载对象。
+message AggregateStage {
+  // 版本号，读取端拒绝未知格式。
+  int32 format_version = 1;
+  // 绑定读取截点、批参数、片号及各库最后已消费游标的 SHA-256。
+  bytes progress_digest = 2;
+  // 与请求设备顺序逐一对应，包含先前已经完成的设备组。
+  repeated StagedMetric metrics = 3;
+  // 当前尚未结清的采样毫秒。所有库超过该毫秒才能结算。
+  optional int64 pending_ts = 4;
+  // 当前毫秒持有获胜候选的设备。顺序按请求序号。
+  repeated AggregateCandidate candidates = 5;
+}
+
+// AggregateCandidate 是一列在单设备同一毫秒的最优非空观测。
+message AggregateCandidate {
+  // 从零开始的请求设备序号。
+  int32 device_index = 1;
+  // 可信接收时刻的 UTC 毫秒值。
+  int64 receive_ts = 2;
+  // 原始 PROPERTY 事件 UUID。
+  string mid = 3;
+  // 原始数值类型。
+  PropertyValue value = 4;
+}
+
+// StagedMetric 表示单台设备的单列统计分量，计数为零时不带任何其他字段。
+message StagedMetric {
+  // 完成去重的毫秒数。
+  int64 sample_count = 1;
+  // 最小原始值。
+  PropertyValue minimum = 2;
+  // 最大原始值。
+  PropertyValue maximum = 3;
+  // 首个非空值。
+  PropertyValue first = 4;
+  // 最后一个非空值。
+  PropertyValue last = 5;
+  // 首个非空值的 UTC 毫秒时刻。
+  int64 first_ts = 6;
+  // 最后一个非空值的 UTC 毫秒时刻。
+  int64 last_ts = 7;
+  // 浮点求和主项。已封批的汇总直接给最终值。
+  double value_sum = 8;
+  // 聚合恢复专用的浮点补偿项。
+  double compensation = 9;
+  // 聚合恢复专用的宽整数十进制总和。
+  string integer_sum = 10;
+}
+
+// RollupBatch 是 data-api 写入且仅供 data-writer 消费的不可变私有对象。
+message RollupBatch {
+  // 版本号，读取端拒绝未知格式。
+  int32 format_version = 1;
+  // 归属租户 UUID。
+  string tenant_id = 2;
+  // 产品 UUID。
+  string product_id = 3;
+  // 代次 UUID。
+  string generation_id = 4;
+  // 批次 UUID。
+  string batch_id = 5;
+  // 从零开始的设备页号。
+  int64 page_number = 6;
+  // 对齐 UTC 边界的汇总窗口起点。
+  google.protobuf.Timestamp window_start_time = 7;
+  // UTC 整小时或整日。
+  RollupGranularity granularity = 8;
+  // 按 UUID 字节序升序排列的互异设备 ID。
+  repeated string device_ids = 9;
+  // 按字节序升序排列的互异物模型路径。
+  repeated string property_paths = 10;
+  // 按设备、路径依次展开的稠密记录，包含零样本。
+  repeated StagedMetric metrics = 11;
+}

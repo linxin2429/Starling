@@ -57,7 +57,16 @@ func components(w *wireCtx) ([]app.Component, error) {
 	if err != nil {
 		return nil, err
 	}
+	sampleElector, err := in.elector(ctx, a, cfg.Leader, "security-sample."+data.ServiceName)
+	if err != nil {
+		return nil, err
+	}
+	sampleComponent, err := securitySampleComponent(w, sampleElector)
+	if err != nil {
+		return nil, err
+	}
 	return []app.Component{
+		sampleComponent,
 		relay,
 		broadcast,
 		leaderScoped("partman", partmanElector, maintainer.Run),

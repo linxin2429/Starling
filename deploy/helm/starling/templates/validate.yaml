@@ -1,6 +1,10 @@
 {{- $v := .Values -}}
 {{- $extra := $v.additionalKeyIDs | default dict -}}
 {{- $kids := concat (values $v.keyIDs) ($extra.jwt | default list) ($extra.refresh | default list) -}}
+{{- range $issuer, $additional := $extra.issuers -}}
+  {{- if or (not (hasKey $v.keyIDs $issuer)) (has $issuer (list "jwt" "refresh")) }}{{ fail "旧公钥或预发公钥必须对应服务签发者" }}{{ end -}}
+  {{- $kids = concat $kids $additional -}}
+{{- end -}}
 {{- if ne (len (uniq $kids)) (len $kids) }}{{ fail "kid 不得重复" }}{{ end -}}
 {{- $id := include "starling.instance" . -}}
 {{- $access := compact (list $v.readerAccessFor $v.writerAccessFor $v.migrationAccessFor) -}}
@@ -34,13 +38,14 @@
   {{- if has $host $v.peers.tdengineWriter.hosts }}{{ fail "读写 taosAdapter 不能共用端点" }}{{ end -}}
 {{- end -}}
 
-{{- $pools := concat $v.script.pools $v.script.standbyPools $v.script.drainingPools -}}
+{{- $pools := concat $v.script.pools $v.script.standbyPools $v.script.drainingPools $v.script.rulePools -}}
 {{- if ne (len (uniq $pools)) (len $pools) }}{{ fail "脚本池不能同时处于接收请求、待命或排空状态" }}{{ end -}}
 {{- range $pool := $pools -}}
   {{- if gt (len (printf "%s-script-%s" $id $pool)) 63 }}{{ fail "脚本池 Service 名最多 63 个字符" }}{{ end -}}
 {{- end -}}
+{{- $calls := include "starling.calls" . | fromJson -}}
 {{- range $name, $_ := $v.image.canary -}}
-  {{- if and (ne $name "data-writer") (not (has (trimPrefix "script-" $name) $pools)) }}{{ fail "灰度镜像必须指向已部署的脚本池" }}{{ end -}}
+  {{- if not (hasKey $calls $name) }}{{ fail "灰度镜像必须指向已部署的工作负载" }}{{ end -}}
 {{- end -}}
 {{- range $tenant, $pool := $v.script.dedicated -}}
   {{- if not (has $pool $v.script.pools) }}{{ fail "专属池必须存在于 script.pools" }}{{ end -}}
@@ -48,3 +53,33 @@
 {{- if and (eq $v.environment "prod") (lt (int $v.connector.waitReplicas) 1) }}{{ fail "生产环境必须等待 Valkey 副本持久化" }}{{ end -}}
 {{- if eq (len (values $v.script.dedicated | uniq)) (len $v.script.pools) }}{{ fail "必须至少保留一个共享脚本池" }}{{ end -}}
 {{- if gt (int (last (splitList ":" $v.keda.monitoringEndpoint))) 65535 }}{{ fail "NATS 监控端口不得超过 65535" }}{{ end -}}
+
+{{- $members := dict -}}
+{{- range $group, $policy := $v.sink.groups -}}
+  {{- $unit := printf "rule-sink-%s" $group -}}
+  {{- if gt (len (printf "%s-%s" $id $unit)) 63 }}{{ fail "转发组 Service 名最多 63 个字符" }}{{ end -}}
+  {{- if not (hasKey $v.keyIDs $unit) }}{{ fail (printf "%s 缺少专属签发 kid" $unit) }}{{ end -}}
+  {{- if gt (len $policy.tenants) (int $v.sink.slotsPerGroup) }}{{ fail "每个转发组至少须为每个租户分配一个槽位" }}{{ end -}}
+  {{- range $tenant := $policy.tenants -}}
+    {{- if hasKey $members $tenant }}{{ fail "同一租户不能归属多个转发组" }}{{ end -}}
+    {{- $_ := set $members $tenant $group -}}
+  {{- end -}}
+{{- end -}}
+{{- range $name, $_ := $v.keyIDs -}}
+  {{- if and (hasPrefix "rule-sink-" $name) (not (hasKey $calls $name)) }}{{ fail "签发 kid 指向未登记的转发组" }}{{ end -}}
+{{- end -}}
+{{- $granted := dict -}}
+{{- range $tenant := $v.rollout.internal -}}
+  {{- $_ := set $granted $tenant true -}}
+{{- end -}}
+{{- range $tenant := $v.rollout.external -}}
+  {{- if not (hasKey $granted $tenant) }}{{ fail "外部效果的租户必须先获内部授权" }}{{ end -}}
+{{- end -}}
+{{- $demo := "019ba570-0000-7000-8000-000000000001" -}}
+{{- if and (eq $v.environment "prod") (not $access) (or (hasKey $members $demo) (has $demo $v.subscriptions.tenants) (hasKey $granted $demo)) }}{{ fail "生产部署不得使用演示租户" }}{{ end -}}
+{{- if ne (len ($v.objectIdentities | values | uniq)) (len $v.objectIdentities) }}{{ fail "对象存储账号必须按工作负载隔离" }}{{ end -}}
+{{- if gt (len $v.subscriptions.tenants) (int (min $v.subscriptions.maxEntries $v.subscriptions.bytesPerSecond)) }}{{ fail "每租户的订阅容量和带宽必须为正" }}{{ end -}}
+{{- if and $v.ingress.ruleSubscriptions (not (and $v.ingress.enabled $v.ingress.trustedProxies $v.subscriptions.tenants)) -}}
+  {{- fail "订阅入口必须同时指定 Ingress、可信代理与获准租户" -}}
+{{- end -}}
+{{- include "starling.validateEgress" . -}}

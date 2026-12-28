@@ -74,4 +74,8 @@ enum CommandErrorReason {
   COMMAND_ERROR_REASON_COMMAND_SUPERSEDED = 33;
   // 请求路径未能完成首次下发，后台重新投递达到次数上限。只出现在指令记录中。metadata：无。
   COMMAND_ERROR_REASON_COMMAND_ATTEMPTS_EXHAUSTED = 34;
+  // 已确定未写出，规则授权、成员身份、设备资格或原目标风险清单已失效。
+  COMMAND_ERROR_REASON_COMMAND_RULE_AUTHORIZATION_REVOKED = 35;
+  // 规则目标缺少对应产品、版本或幂等证据的审核项，禁止下发。
+  COMMAND_ERROR_REASON_COMMAND_RULE_TARGET_UNSAFE = 36;
 }

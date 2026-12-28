@@ -75,3 +75,23 @@ curl --fail --silent --show-error http://127.0.0.1:19115/readyz
 | [`IotDataSchemaCheckStale`](iot-data-schema-check-stale.md) | warning | 时序结构核对长期未完成或监控缺失 |
 
 [服务设计](../../../design/data.md) · [SLO](../../../../deploy/observability/slo/data.yaml) · [规则](../../../../deploy/observability/prometheus/rules/data.rules.yaml)
+
+## P3 交接与告警
+
+发布、隔离、审批和恢复顺序见 [P3 升级与恢复](../../p3-upgrade.md)。规则源文件见 [data.rules.yaml](../../../../deploy/observability/prometheus/rules/data.rules.yaml)。预算按 [Sloth 规格](../../../../deploy/observability/slo/data.yaml) 分别结算。
+
+| 告警 | 级别 | 路由 | 现象 |
+|---|---|---|---|
+| [IotDataRuleExecGap](iot-data-rule-exec-gap.md) | critical | 平台值班 | 执行记录过期或出现不可恢复缺口 |
+| [IotDataCheckpointStalled](iot-data-checkpoint-stalled.md) | critical / warning | 平台值班 | 可用时序检查点推进缓慢或时序检查点不可证明或超过 5 分钟 |
+| [IotDataStatusPrefixAtRisk](iot-data-status-prefix-at-risk.md) | warning | 平台值班 | 状态基线临近保留边界 |
+| [IotDataMirrorCoverageLost](iot-data-mirror-coverage-lost.md) | critical | 平台值班 | 镜像出现新的时序覆盖缺口 |
+| [IotDataArchiveMismatch](iot-data-archive-mismatch.md) | critical | 平台值班 | 权威执行记录与原始摘要冲突 |
+| [IotDataRollupLate](iot-data-rollup-late.md) | warning | 平台值班 | 近期汇总窗口持续逾期或汇总巡检未提供近期统计 |
+| [IotDataBatchIntegrityFailure](iot-data-batch-integrity-failure.md) | critical | 平台值班 | 汇总批次未通过完整性检查 |
+| [IotDataExportFailureHigh](iot-data-export-failure-high.md) | warning | 平台值班 | 分析导出的依赖故障率持续偏高 |
+| [IotDataGrantCheckUnavailable](iot-data-grant-check-unavailable.md) | warning | 平台值班 | 分析数据的主库授权复核持续失败 |
+| [IotDataOrphanFound](iot-data-orphan-found.md) | warning | 平台值班 | 分析巡检发现孤儿引用或分析巡检超过每日完成时限 |
+| [IotDataAnalyticsLatencyHigh](iot-data-analytics-latency-high.md) | critical / warning | 平台值班 | 分析查询时延预算消耗过快 |
+| [IotDataRuleExecLagHigh](iot-data-rule-exec-lag-high.md) | critical / warning | 平台值班 | 执行记录在原始时刻后 5 秒内确认写入的错误预算消耗过快 |
+| [IotDataRollupLatencyBudgetBurn](iot-data-rollup-latency-budget-burn.md) | critical / warning | 平台值班 | 小时或日汇总发布预算消耗过快 |

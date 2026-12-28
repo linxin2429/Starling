@@ -7,7 +7,8 @@
 {{- range $dest := get (include "starling.calls" .root | fromJson) .name }}
 {{- $target := printf "dns:///%s-%s:9000" $id $dest -}}
 {{- if hasPrefix "script-" $dest }}
-{{- if not (has (trimPrefix "script-" $dest) $v.script.pools) }}{{ continue }}{{ end }}
+{{- $active := ternary $v.script.rulePools $v.script.pools (eq $.name "rule-eval") -}}
+{{- if not (has (trimPrefix "script-" $dest) $active) }}{{ continue }}{{ end }}
 {{- $pool := printf "%sSCRIPT__POOLS__%s__" $prefix (trimPrefix "script-" $dest | upper) }}
 - name: {{ $pool }}TARGET
   value: {{ $target | quote }}
@@ -19,7 +20,7 @@
 - name: {{ $prefix }}BACKENDS__{{ include "starling.service" $dest | upper }}__TARGET
   value: {{ $target | quote }}
 {{- else }}
-- name: {{ $prefix }}{{ $dest | upper }}__TARGET
+- name: {{ $prefix }}{{ include "starling.service" $dest | upper }}__TARGET
   value: {{ $target | quote }}
 {{- end }}
 {{- end }}
@@ -55,6 +56,9 @@
 {{- end }}
 {{- if eq .role "serve" }}
 {{- with include "starling.targets" . | trim }}
+{{ . }}
+{{- end }}
+{{- with include "starling.p3Env" . | trim }}
 {{ . }}
 {{- end }}
 {{- with get $v.goMemoryLimit (include "starling.resourceKey" .name) }}

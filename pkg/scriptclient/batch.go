@@ -11,17 +11,18 @@ import (
 
 // batch 发出一次请求，返回已处理的输入条数。租户名额占满时，等待中的同类调用会并入同一次请求。
 func (c *Client) batch(ctx context.Context, p *pool, ref ScriptRef, method method,
-	in []Input, out []Output,
+	in []Input, out []Output, requestID uuid.UUID,
 ) (int, result) {
 	if err := ctx.Err(); err != nil {
 		return 0, rejection(p.name, unsent(err))
 	}
 	n := batchSize(in)
-	if ref.TenantID == uuid.Nil || ref.ProductID == uuid.Nil || ref.Version < 1 || !valid(in[:n], method) {
+	if !ref.validFor(method) || !valid(in[:n], method) {
 		return 0, rejection(p.name, ErrInvalidArgument)
 	}
 	until := c.quota.clock.Now().Add(c.quota.wait)
 	t := newTicket(ref, method, in[:n])
+	t.requestID = requestID
 	for {
 		if c.scripts.blocked(ref) {
 			return 0, result{code: 6801, reason: clientOpen}
@@ -74,7 +75,7 @@ func (c *Client) execute(ctx context.Context, p *pool, t *ticket, group []*ticke
 	}
 	group = c.affordable(ctx, len(in), group)
 	if len(group) == 0 {
-		r := c.invoke(ctx, p, t.ref, t.method, in, out[:len(in)])
+		r := c.invoke(ctx, p, t.ref, t.method, in, out[:len(in)], t.requestID)
 		c.scripts.finish(ctx, p.name, t.ref, a, r.outcome)
 		return len(in), r
 	}
@@ -82,7 +83,7 @@ func (c *Client) execute(ctx context.Context, p *pool, t *ticket, group []*ticke
 	defer cancel()
 	all := combine(t, group)
 	results := make([]Output, len(all))
-	r := c.invoke(ctx, p, t.ref, t.method, all, results)
+	r := c.invoke(ctx, p, t.ref, t.method, all, results, t.requestID)
 	c.scripts.finish(ctx, p.name, t.ref, a, r.outcome)
 	distribute(results[len(in):], r, group)
 	restore(results, in)

@@ -1,0 +1,1278 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Notify API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "ChannelService",
+      "description": "ChannelService 仅供直接登录、具有全租户数据范围的用户管理渠道。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/channelTests/{channelTest}": {
+      "get": {
+        "summary": "GetChannelTest 按权限和操作人查询连接测试。",
+        "operationId": "ChannelService_GetChannelTest",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ChannelTest"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "channelTest",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ChannelService"
+        ]
+      }
+    },
+    "/api/v1/notificationChannels": {
+      "get": {
+        "summary": "ListChannels 列出受权渠道。可按 display_name、state、channel_type 过滤。",
+        "operationId": "ChannelService_ListChannels",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ListChannelsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "单页数量，默认 50，最多 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页的令牌，使用时不可改变过滤和排序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "额外跳过的数量。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤表达式，可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序，默认 create_time desc, name desc。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ChannelService"
+        ]
+      },
+      "post": {
+        "summary": "CreateChannel 新建渠道草稿。",
+        "operationId": "ChannelService_CreateChannel",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Channel"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "channel",
+            "description": "待创建的渠道。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Channel"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "可选幂等键，重试时须保持同一个 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ChannelService"
+        ]
+      }
+    },
+    "/api/v1/notificationChannels/{notificationChannel}": {
+      "get": {
+        "summary": "GetChannel 获取渠道，未指定修订时返回当前版本。",
+        "operationId": "ChannelService_GetChannel",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Channel"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationChannel",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "description": "可选已发布修订。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "int64"
+          }
+        ],
+        "tags": [
+          "ChannelService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteChannel 退役无引用的渠道，返回墓碑。",
+        "operationId": "ChannelService_DeleteChannel",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Channel"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationChannel",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "并发控制标记，更新或审批时提交最近一次读取的值。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ChannelService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateChannel 编辑渠道，已生效配置另建草稿。",
+        "operationId": "ChannelService_UpdateChannel",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Channel"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationChannel",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "channel",
+            "description": "含资源名和 etag 的变更。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "displayName": {
+                  "type": "string",
+                  "title": "租户内同类资源唯一的显示名。"
+                },
+                "channelType": {
+                  "$ref": "#/definitions/iot.notify.v1.ChannelType",
+                  "title": "渠道类型，创建后不可修改。"
+                },
+                "endpoint": {
+                  "$ref": "#/definitions/iot.notify.v1.DispatchEndpoint",
+                  "title": "仅写的受控端点及凭据，不返回原文。"
+                },
+                "rateLimit": {
+                  "type": "integer",
+                  "format": "int32",
+                  "title": "每秒发送上限，只能收紧平台配额，0 表示使用平台上限。"
+                },
+                "requireReceipt": {
+                  "type": "boolean",
+                  "title": "要求可核实的送达回证，渠道不支持时拒绝发布。"
+                },
+                "verification": {
+                  "type": "boolean",
+                  "title": "允许该渠道用于固定地址验证挑战。"
+                },
+                "endpointHint": {
+                  "type": "string",
+                  "title": "脱敏端点概览，不含 URL 路径、令牌或地址。",
+                  "readOnly": true
+                },
+                "deliveryCapable": {
+                  "type": "boolean",
+                  "title": "当前渠道能核实送达。",
+                  "readOnly": true
+                },
+                "credentialRevision": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "与已批准渠道绑定的凭据修订。",
+                  "readOnly": true
+                },
+                "state": {
+                  "$ref": "#/definitions/iot.notify.v1.PublicationState",
+                  "title": "当前修订状态。",
+                  "readOnly": true
+                },
+                "candidateDigest": {
+                  "type": "string",
+                  "format": "byte",
+                  "title": "审核内容摘要。",
+                  "readOnly": true
+                },
+                "revision": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "单调递增的修订。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时刻。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后更新时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+                },
+                "verificationTemplate": {
+                  "type": "string",
+                  "title": "仅用于发送验证码的已审核短信模板 ID，参数固定为 code。"
+                },
+                "testTemplate": {
+                  "type": "string",
+                  "title": "仅用于真实测试的已审核短信或语音模板 ID，参数固定为 marker。"
+                }
+              },
+              "title": "含资源名和 etag 的变更。",
+              "required": [
+                "displayName",
+                "channelType"
+              ]
+            }
+          },
+          {
+            "name": "updateMask",
+            "description": "可更新字段掩码，* 替换所有可编辑字段。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ChannelService"
+        ]
+      }
+    },
+    "/api/v1/notificationChannels/{notificationChannel}:disable": {
+      "post": {
+        "summary": "DisableChannel 停用渠道，已撤销的修订无法恢复。",
+        "operationId": "ChannelService_DisableChannel",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Channel"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationChannel",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ChannelService.DisableChannelBody"
+            }
+          }
+        ],
+        "tags": [
+          "ChannelService"
+        ]
+      }
+    },
+    "/api/v1/notificationChannels/{notificationChannel}:publish": {
+      "post": {
+        "summary": "PublishChannel 核对候选摘要与批准人，发布独立修订。",
+        "operationId": "ChannelService_PublishChannel",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Channel"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationChannel",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ChannelService.PublishChannelBody"
+            }
+          }
+        ],
+        "tags": [
+          "ChannelService"
+        ]
+      }
+    },
+    "/api/v1/notificationChannels/{notificationChannel}:reject": {
+      "post": {
+        "summary": "RejectChannel 驳回待审渠道并保留脱敏原因。",
+        "operationId": "ChannelService_RejectChannel",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Channel"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationChannel",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ChannelService.RejectChannelBody"
+            }
+          }
+        ],
+        "tags": [
+          "ChannelService"
+        ]
+      }
+    },
+    "/api/v1/notificationChannels/{notificationChannel}:rotateSecret": {
+      "post": {
+        "summary": "RotateChannelSecret 仅替换同一账号密钥，新版本仍须测试与审批。",
+        "operationId": "ChannelService_RotateChannelSecret",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Channel"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationChannel",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ChannelService.RotateChannelSecretBody"
+            }
+          }
+        ],
+        "tags": [
+          "ChannelService"
+        ]
+      }
+    },
+    "/api/v1/notificationChannels/{notificationChannel}:sendTest": {
+      "post": {
+        "summary": "SendChannelTest 向单个已验证目标发送固定测试标记，不接受自填地址和正文。",
+        "operationId": "ChannelService_SendChannelTest",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Notification"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationChannel",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ChannelService.SendChannelTestBody"
+            }
+          }
+        ],
+        "tags": [
+          "ChannelService"
+        ]
+      }
+    },
+    "/api/v1/notificationChannels/{notificationChannel}:submit": {
+      "post": {
+        "summary": "SubmitChannel 校验并冻结渠道的候选内容，返回候选摘要。",
+        "operationId": "ChannelService_SubmitChannel",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Channel"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationChannel",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ChannelService.SubmitChannelBody"
+            }
+          }
+        ],
+        "tags": [
+          "ChannelService"
+        ]
+      }
+    },
+    "/api/v1/notificationChannels/{notificationChannel}:test": {
+      "post": {
+        "summary": "TestChannel 只验证连通性。超时可用测试记录查询。",
+        "operationId": "ChannelService_TestChannel",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ChannelTest"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationChannel",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ChannelService.TestChannelBody"
+            }
+          }
+        ],
+        "tags": [
+          "ChannelService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.notify.v1.AliyunEndpoint": {
+      "type": "object",
+      "properties": {
+        "accountId": {
+          "type": "string",
+          "title": "已核验的提供商主体标识。"
+        },
+        "accessKeyId": {
+          "type": "string",
+          "title": "专属访问标识。"
+        },
+        "accessKeySecret": {
+          "type": "string",
+          "title": "签名密钥。"
+        },
+        "signName": {
+          "type": "string",
+          "title": "短信签名，语音不填。"
+        },
+        "caller": {
+          "type": "string",
+          "title": "语音的指定外显号码，使用公共号码时省略，短信不填。"
+        }
+      },
+      "title": "AliyunEndpoint 使用阿里云短信或语音的固定域名。",
+      "required": [
+        "accountId",
+        "accessKeyId",
+        "accessKeySecret"
+      ]
+    },
+    "iot.notify.v1.Channel": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 notificationChannels/{channel}。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "租户内同类资源唯一的显示名。"
+        },
+        "channelType": {
+          "$ref": "#/definitions/iot.notify.v1.ChannelType",
+          "title": "渠道类型，创建后不可修改。"
+        },
+        "endpoint": {
+          "$ref": "#/definitions/iot.notify.v1.DispatchEndpoint",
+          "title": "仅写的受控端点及凭据，不返回原文。"
+        },
+        "rateLimit": {
+          "type": "integer",
+          "format": "int32",
+          "title": "每秒发送上限，只能收紧平台配额，0 表示使用平台上限。"
+        },
+        "requireReceipt": {
+          "type": "boolean",
+          "title": "要求可核实的送达回证，渠道不支持时拒绝发布。"
+        },
+        "verification": {
+          "type": "boolean",
+          "title": "允许该渠道用于固定地址验证挑战。"
+        },
+        "endpointHint": {
+          "type": "string",
+          "title": "脱敏端点概览，不含 URL 路径、令牌或地址。",
+          "readOnly": true
+        },
+        "deliveryCapable": {
+          "type": "boolean",
+          "title": "当前渠道能核实送达。",
+          "readOnly": true
+        },
+        "credentialRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "与已批准渠道绑定的凭据修订。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.notify.v1.PublicationState",
+          "title": "当前修订状态。",
+          "readOnly": true
+        },
+        "candidateDigest": {
+          "type": "string",
+          "format": "byte",
+          "title": "审核内容摘要。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "单调递增的修订。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时刻。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "verificationTemplate": {
+          "type": "string",
+          "title": "仅用于发送验证码的已审核短信模板 ID，参数固定为 code。"
+        },
+        "testTemplate": {
+          "type": "string",
+          "title": "仅用于真实测试的已审核短信或语音模板 ID，参数固定为 marker。"
+        }
+      },
+      "title": "Channel 渠道的管理视图，发布后的内容按修订只读。",
+      "required": [
+        "displayName",
+        "channelType"
+      ]
+    },
+    "iot.notify.v1.ChannelService.DisableChannelBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "指定修订，零表示停用全部。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "DisableChannelRequest 停用渠道，已撤销的修订无法恢复。"
+    },
+    "iot.notify.v1.ChannelService.PublishChannelBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "candidateDigest": {
+          "type": "string",
+          "format": "byte",
+          "title": "提交审批时获得的候选内容摘要。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "PublishChannelRequest 核对候选摘要与批准人，发布独立修订。",
+      "required": [
+        "candidateDigest"
+      ]
+    },
+    "iot.notify.v1.ChannelService.RejectChannelBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "candidateDigest": {
+          "type": "string",
+          "format": "byte",
+          "title": "提交审批时获得的候选内容摘要。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "受控原因码，禁止输入敏感信息。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "RejectChannelRequest 驳回待审渠道并保留脱敏原因。",
+      "required": [
+        "candidateDigest",
+        "reason"
+      ]
+    },
+    "iot.notify.v1.ChannelService.RotateChannelSecretBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "endpoint": {
+          "$ref": "#/definitions/iot.notify.v1.DispatchEndpoint",
+          "title": "同一端点的新密钥。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "RotateChannelSecretRequest 仅替换同一账号密钥，新版本仍须测试与审批。",
+      "required": [
+        "endpoint"
+      ]
+    },
+    "iot.notify.v1.ChannelService.SendChannelTestBody": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "渠道修订。"
+        },
+        "recipient": {
+          "$ref": "#/definitions/iot.notify.v1.Selector",
+          "title": "仅允许已验证的测试接收人或固定端点。"
+        },
+        "confirmBilling": {
+          "type": "boolean",
+          "title": "确认接受可能发生的费用。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "SendChannelTestRequest 向单个已验证目标发送固定测试标记，不接受自填地址和正文。",
+      "required": [
+        "revision",
+        "recipient",
+        "confirmBilling"
+      ]
+    },
+    "iot.notify.v1.ChannelService.SubmitChannelBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "SubmitChannelRequest 校验并冻结渠道的候选内容，返回候选摘要。"
+    },
+    "iot.notify.v1.ChannelService.TestChannelBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "TestChannelRequest 只验证连通性。超时可用测试记录查询。"
+    },
+    "iot.notify.v1.ChannelTest": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 channelTests/{channel_test}。"
+        },
+        "channel": {
+          "type": "string",
+          "title": "被测渠道资源名。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "被测的配置代次。",
+          "readOnly": true
+        },
+        "result": {
+          "type": "string",
+          "title": "CONNECTED、FAILED 或 INCONCLUSIVE。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "脱敏的失败阶段或原因。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时刻。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        }
+      },
+      "title": "ChannelTest 一次固定渠道配置的连接检查，不代表收件。"
+    },
+    "iot.notify.v1.ChannelType": {
+      "type": "string",
+      "enum": [
+        "CHANNEL_TYPE_UNSPECIFIED",
+        "CHANNEL_TYPE_INBOX",
+        "CHANNEL_TYPE_SMTP",
+        "CHANNEL_TYPE_ALI_SMS",
+        "CHANNEL_TYPE_TENCENT_SMS",
+        "CHANNEL_TYPE_ALI_VOICE",
+        "CHANNEL_TYPE_DINGTALK",
+        "CHANNEL_TYPE_FEISHU",
+        "CHANNEL_TYPE_WECOM",
+        "CHANNEL_TYPE_WEBHOOK"
+      ],
+      "default": "CHANNEL_TYPE_UNSPECIFIED",
+      "description": "- CHANNEL_TYPE_UNSPECIFIED: 未指定。\n - CHANNEL_TYPE_INBOX: 站内信。\n - CHANNEL_TYPE_SMTP: SMTP over TLS 中继。\n - CHANNEL_TYPE_ALI_SMS: 阿里云短信。\n - CHANNEL_TYPE_TENCENT_SMS: 腾讯云短信。\n - CHANNEL_TYPE_ALI_VOICE: 阿里云语音。\n - CHANNEL_TYPE_DINGTALK: 钉钉机器人。\n - CHANNEL_TYPE_FEISHU: 飞书机器人。\n - CHANNEL_TYPE_WECOM: 企业微信机器人。\n - CHANNEL_TYPE_WEBHOOK: 受控 HTTPS Webhook。",
+      "title": "ChannelType 列出可选渠道，未开通的协议不能发布为生产渠道。"
+    },
+    "iot.notify.v1.ContactReference": {
+      "type": "object",
+      "properties": {
+        "contact": {
+          "type": "string",
+          "title": "联系人资源名。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "已验证的修订。"
+        }
+      },
+      "title": "ContactReference 固定一份获准使用的联系人修订。",
+      "required": [
+        "contact",
+        "revision"
+      ]
+    },
+    "iot.notify.v1.DeliveryCounts": {
+      "type": "object",
+      "properties": {
+        "total": {
+          "type": "integer",
+          "format": "int32",
+          "title": "总逻辑目标数。"
+        },
+        "pending": {
+          "type": "integer",
+          "format": "int32",
+          "title": "待发或正在发送。"
+        },
+        "accepted": {
+          "type": "integer",
+          "format": "int32",
+          "title": "仅取得受理证据。"
+        },
+        "delivered": {
+          "type": "integer",
+          "format": "int32",
+          "title": "已取得送达证据。"
+        },
+        "failed": {
+          "type": "integer",
+          "format": "int32",
+          "title": "失败。"
+        },
+        "suppressed": {
+          "type": "integer",
+          "format": "int32",
+          "title": "抑制。"
+        },
+        "unknown": {
+          "type": "integer",
+          "format": "int32",
+          "title": "结果未知。"
+        },
+        "retryable": {
+          "type": "integer",
+          "format": "int32",
+          "title": "失败中可人工申请补偿的子集。"
+        },
+        "everAccepted": {
+          "type": "integer",
+          "format": "int32",
+          "title": "历史上存在受理证据的目标数，不因后续失败归零。"
+        }
+      },
+      "title": "DeliveryCounts 统计互斥状态、子集和曾受理数，空组按失败占位计。"
+    },
+    "iot.notify.v1.DispatchEndpoint": {
+      "type": "object",
+      "properties": {
+        "smtp": {
+          "$ref": "#/definitions/iot.notify.v1.SmtpEndpoint",
+          "title": "固定中继的 465 端口及隐式 TLS。"
+        },
+        "aliyun": {
+          "$ref": "#/definitions/iot.notify.v1.AliyunEndpoint",
+          "title": "阿里云短信或语音的固定域名。"
+        },
+        "tencent": {
+          "$ref": "#/definitions/iot.notify.v1.TencentEndpoint",
+          "title": "腾讯云短信 2021-01-11 版协议。"
+        },
+        "robot": {
+          "$ref": "#/definitions/iot.notify.v1.RobotEndpoint",
+          "title": "钉钉、飞书或企业微信的固定机器人协议。"
+        },
+        "webhook": {
+          "$ref": "#/definitions/iot.notify.v1.WebhookEndpoint",
+          "title": "HTTPS 443，签收模式同时要求独立响应密钥与同源查证端点。"
+        }
+      },
+      "title": "DispatchEndpoint 是渠道的只写候选配置。所选协议必须与渠道类型一致。查询和审计不返回本消息。"
+    },
+    "iot.notify.v1.ListChannelsResponse": {
+      "type": "object",
+      "properties": {
+        "channels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.Channel"
+          },
+          "title": "当前页的渠道。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，末页为空。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "符合过滤条件的总条数。"
+        }
+      },
+      "title": "ListChannelsResponse 渠道查询结果。"
+    },
+    "iot.notify.v1.Notification": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 notifications/{notification}。"
+        },
+        "source": {
+          "type": "string",
+          "title": "原来源 RULE、ALARM，或本地 SEND_TEST。",
+          "readOnly": true
+        },
+        "route": {
+          "type": "string",
+          "title": "已授权路由资源名。",
+          "readOnly": true
+        },
+        "routeRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "原路由修订。",
+          "readOnly": true
+        },
+        "rootMid": {
+          "type": "string",
+          "title": "原始因果链根标识。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.notify.v1.NotificationState",
+          "title": "通知聚合状态。",
+          "readOnly": true
+        },
+        "counts": {
+          "$ref": "#/definitions/iot.notify.v1.DeliveryCounts",
+          "title": "目标互斥分类与可补偿数。",
+          "readOnly": true
+        },
+        "receiptPending": {
+          "type": "integer",
+          "format": "int32",
+          "title": "仍可查证的目标数。",
+          "readOnly": true
+        },
+        "reconcileEndTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后一次可能写出后的查证上界。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "来源可见的脱敏结论。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "单调递增的修订。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时刻。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        }
+      },
+      "title": "Notification 按来源授权过滤的通知管理视图。"
+    },
+    "iot.notify.v1.NotificationState": {
+      "type": "string",
+      "enum": [
+        "NOTIFICATION_STATE_UNSPECIFIED",
+        "NOTIFICATION_STATE_QUEUED",
+        "NOTIFICATION_STATE_PROCESSING",
+        "NOTIFICATION_STATE_ACCEPTED",
+        "NOTIFICATION_STATE_DELIVERED",
+        "NOTIFICATION_STATE_FAILED",
+        "NOTIFICATION_STATE_SUPPRESSED",
+        "NOTIFICATION_STATE_UNKNOWN",
+        "NOTIFICATION_STATE_PARTIAL"
+      ],
+      "default": "NOTIFICATION_STATE_UNSPECIFIED",
+      "description": "- NOTIFICATION_STATE_UNSPECIFIED: 未指定。\n - NOTIFICATION_STATE_QUEUED: 原意图已核实。\n - NOTIFICATION_STATE_PROCESSING: 仍有待发送目标。\n - NOTIFICATION_STATE_ACCEPTED: 已全部受理，尚未全部取得送达证据。\n - NOTIFICATION_STATE_DELIVERED: 每个目标均已证明送达。\n - NOTIFICATION_STATE_FAILED: 明确失败，仅可按可重试子集申请补偿。\n - NOTIFICATION_STATE_SUPPRESSED: 失权、退订或其他策略抑制。\n - NOTIFICATION_STATE_UNKNOWN: 结果未知，禁止盲目重发。\n - NOTIFICATION_STATE_PARTIAL: 部分成功或多种终态并存。",
+      "title": "NotificationState 为同一通知内所有逻辑目标的聚合结论。未知状态不构成重发许可。"
+    },
+    "iot.notify.v1.PublicationState": {
+      "type": "string",
+      "enum": [
+        "PUBLICATION_STATE_UNSPECIFIED",
+        "PUBLICATION_STATE_DRAFT",
+        "PUBLICATION_STATE_REVIEW",
+        "PUBLICATION_STATE_VERIFYING",
+        "PUBLICATION_STATE_PUBLISHED",
+        "PUBLICATION_STATE_DISABLED",
+        "PUBLICATION_STATE_RETIRED"
+      ],
+      "default": "PUBLICATION_STATE_UNSPECIFIED",
+      "description": "- PUBLICATION_STATE_UNSPECIFIED: 未指定。\n - PUBLICATION_STATE_DRAFT: 草稿，可编辑。\n - PUBLICATION_STATE_REVIEW: 已冻结，待审批。\n - PUBLICATION_STATE_VERIFYING: 外部联系人待验证。\n - PUBLICATION_STATE_PUBLISHED: 已发布，公告还需符合展示时段与受众限制。\n - PUBLICATION_STATE_DISABLED: 已停用或撤回，旧版本不能恢复。\n - PUBLICATION_STATE_RETIRED: 已退役，仅保留墓碑。",
+      "title": "PublicationState 为配置或公告的修订状态。"
+    },
+    "iot.notify.v1.RobotEndpoint": {
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string",
+          "title": "绑定的机器人令牌。"
+        },
+        "signingKey": {
+          "type": "string",
+          "title": "钉钉和飞书需使用独立密钥加签，企业微信不填。"
+        }
+      },
+      "title": "RobotEndpoint 使用钉钉、飞书或企业微信的固定机器人协议。",
+      "required": [
+        "token"
+      ]
+    },
+    "iot.notify.v1.Selector": {
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "title": "IAM 用户。"
+        },
+        "roleId": {
+          "type": "string",
+          "title": "IAM 角色。"
+        },
+        "departmentId": {
+          "type": "string",
+          "title": "IAM 部门。"
+        },
+        "onCallGroupId": {
+          "type": "string",
+          "title": "告警值班组。"
+        },
+        "contact": {
+          "$ref": "#/definitions/iot.notify.v1.ContactReference",
+          "title": "固定修订的外部联系人。"
+        },
+        "endpoint": {
+          "type": "boolean",
+          "title": "机器人或 Webhook 使用已批准渠道的固定端点。"
+        },
+        "includeDescendants": {
+          "type": "boolean",
+          "title": "仅部门选择器有效，是否包括下属部门。"
+        }
+      },
+      "title": "Selector 仅接受本租户内的稳定 ID，禁止在请求中附带目标地址。"
+    },
+    "iot.notify.v1.SmtpEndpoint": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "title": "已核准的中继域名。"
+        },
+        "sender": {
+          "type": "string",
+          "title": "发件邮箱，禁止显示名和邮件头。"
+        },
+        "username": {
+          "type": "string",
+          "title": "SASL PLAIN 用户。"
+        },
+        "password": {
+          "type": "string",
+          "title": "登录凭据。"
+        }
+      },
+      "title": "SmtpEndpoint 使用固定中继的 465 端口及隐式 TLS。",
+      "required": [
+        "host",
+        "sender",
+        "username",
+        "password"
+      ]
+    },
+    "iot.notify.v1.TencentEndpoint": {
+      "type": "object",
+      "properties": {
+        "sdkAppId": {
+          "type": "string",
+          "title": "固定短信应用。"
+        },
+        "secretId": {
+          "type": "string",
+          "title": "API 凭据标识。"
+        },
+        "secretKey": {
+          "type": "string",
+          "title": "API 签名密钥。"
+        },
+        "region": {
+          "type": "string",
+          "title": "应用所属地域。"
+        },
+        "signName": {
+          "type": "string",
+          "title": "已审核的短信签名。"
+        }
+      },
+      "title": "TencentEndpoint 使用腾讯云短信 2021-01-11 版协议。",
+      "required": [
+        "sdkAppId",
+        "secretId",
+        "secretKey",
+        "region",
+        "signName"
+      ]
+    },
+    "iot.notify.v1.WebhookEndpoint": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "title": "固定投递地址。"
+        },
+        "signingKey": {
+          "type": "string",
+          "format": "byte",
+          "title": "请求签名密钥，至少 32 字节。"
+        },
+        "queryUrl": {
+          "type": "string",
+          "title": "仅签收模式所需的固定查证地址。"
+        },
+        "receiptKey": {
+          "type": "string",
+          "format": "byte",
+          "title": "仅限 notify-api 的签收验签密钥，禁止交给出口。"
+        }
+      },
+      "title": "WebhookEndpoint 使用HTTPS 443，签收模式同时要求独立响应密钥与同源查证端点。",
+      "required": [
+        "url",
+        "signingKey"
+      ]
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

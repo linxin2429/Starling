@@ -1,0 +1,943 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Notify API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "TemplateService",
+      "description": "TemplateService 仅供直接登录、具有全租户数据范围的用户管理模板。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/notificationTemplates": {
+      "get": {
+        "summary": "ListTemplates 列出受权模板。可按 display_name、state 过滤。",
+        "operationId": "TemplateService_ListTemplates",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ListTemplatesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "单页数量，默认 50，最多 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页的令牌，使用时不可改变过滤和排序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "额外跳过的数量。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤表达式，可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序，默认 create_time desc, name desc。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TemplateService"
+        ]
+      },
+      "post": {
+        "summary": "CreateTemplate 新建模板草稿。",
+        "operationId": "TemplateService_CreateTemplate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Template"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "template",
+            "description": "待创建的模板。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Template"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "可选幂等键，重试时须保持同一个 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TemplateService"
+        ]
+      }
+    },
+    "/api/v1/notificationTemplates/{notificationTemplate}": {
+      "get": {
+        "summary": "GetTemplate 获取模板，未指定修订时返回当前版本。",
+        "operationId": "TemplateService_GetTemplate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Template"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationTemplate",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "description": "可选已发布修订。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "int64"
+          }
+        ],
+        "tags": [
+          "TemplateService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteTemplate 退役无引用的模板，返回墓碑。",
+        "operationId": "TemplateService_DeleteTemplate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Template"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationTemplate",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "并发控制标记，更新或审批时提交最近一次读取的值。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TemplateService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateTemplate 编辑模板，已生效配置另建草稿。",
+        "operationId": "TemplateService_UpdateTemplate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Template"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationTemplate",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "template",
+            "description": "含资源名和 etag 的变更。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "displayName": {
+                  "type": "string",
+                  "title": "租户内同类资源唯一的显示名。"
+                },
+                "category": {
+                  "$ref": "#/definitions/iot.notify.v1.Category",
+                  "title": "模板分类。"
+                },
+                "variables": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "$ref": "#/definitions/iot.notify.v1.Variable"
+                  },
+                  "title": "唯一的占位符声明。"
+                },
+                "localizations": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "$ref": "#/definitions/iot.notify.v1.Localization"
+                  },
+                  "title": "最多 8 种语言，每种语言提供完整渠道内容。"
+                },
+                "defaultLocale": {
+                  "type": "string",
+                  "title": "默认 BCP 47 语言标签。"
+                },
+                "state": {
+                  "$ref": "#/definitions/iot.notify.v1.PublicationState",
+                  "title": "当前修订状态。",
+                  "readOnly": true
+                },
+                "candidateDigest": {
+                  "type": "string",
+                  "format": "byte",
+                  "title": "审核内容摘要。",
+                  "readOnly": true
+                },
+                "revision": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "单调递增的修订。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时刻。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后更新时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+                }
+              },
+              "title": "含资源名和 etag 的变更。",
+              "required": [
+                "displayName",
+                "category",
+                "localizations",
+                "defaultLocale"
+              ]
+            }
+          },
+          {
+            "name": "updateMask",
+            "description": "可更新字段掩码，* 替换所有可编辑字段。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TemplateService"
+        ]
+      }
+    },
+    "/api/v1/notificationTemplates/{notificationTemplate}:disable": {
+      "post": {
+        "summary": "DisableTemplate 停用模板，已撤销的修订无法恢复。",
+        "operationId": "TemplateService_DisableTemplate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Template"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationTemplate",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.TemplateService.DisableTemplateBody"
+            }
+          }
+        ],
+        "tags": [
+          "TemplateService"
+        ]
+      }
+    },
+    "/api/v1/notificationTemplates/{notificationTemplate}:preview": {
+      "post": {
+        "summary": "PreviewTemplate 使用给定样例预览当前模板，不解析真实收件人或发信。",
+        "operationId": "TemplateService_PreviewTemplate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.PreviewTemplateResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationTemplate",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.TemplateService.PreviewTemplateBody"
+            }
+          }
+        ],
+        "tags": [
+          "TemplateService"
+        ]
+      }
+    },
+    "/api/v1/notificationTemplates/{notificationTemplate}:publish": {
+      "post": {
+        "summary": "PublishTemplate 核对候选摘要与批准人，发布独立修订。",
+        "operationId": "TemplateService_PublishTemplate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Template"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationTemplate",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.TemplateService.PublishTemplateBody"
+            }
+          }
+        ],
+        "tags": [
+          "TemplateService"
+        ]
+      }
+    },
+    "/api/v1/notificationTemplates/{notificationTemplate}:reject": {
+      "post": {
+        "summary": "RejectTemplate 驳回待审模板并保留脱敏原因。",
+        "operationId": "TemplateService_RejectTemplate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Template"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationTemplate",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.TemplateService.RejectTemplateBody"
+            }
+          }
+        ],
+        "tags": [
+          "TemplateService"
+        ]
+      }
+    },
+    "/api/v1/notificationTemplates/{notificationTemplate}:submit": {
+      "post": {
+        "summary": "SubmitTemplate 校验并冻结模板的候选内容，返回候选摘要。",
+        "operationId": "TemplateService_SubmitTemplate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Template"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationTemplate",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.TemplateService.SubmitTemplateBody"
+            }
+          }
+        ],
+        "tags": [
+          "TemplateService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.event.v1.NotificationSource": {
+      "type": "string",
+      "enum": [
+        "NOTIFICATION_SOURCE_UNSPECIFIED",
+        "NOTIFICATION_SOURCE_RULE",
+        "NOTIFICATION_SOURCE_ALARM"
+      ],
+      "default": "NOTIFICATION_SOURCE_UNSPECIFIED",
+      "description": "- NOTIFICATION_SOURCE_UNSPECIFIED: 未指定，不合法。\n - NOTIFICATION_SOURCE_RULE: 已提交的规则动作。\n - NOTIFICATION_SOURCE_ALARM: 已提交的告警处置动作或汇总。",
+      "title": "NotificationSource 是有权向 notify 发出通知请求的业务来源。编号同时用于 notify-request-v1 摘要。"
+    },
+    "iot.event.v1.NotificationVariable": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "title": "参数键。按 UTF-8 字节升序、无重复。"
+        },
+        "enumValue": {
+          "type": "string",
+          "title": "获准枚举名。"
+        },
+        "integerValue": {
+          "type": "string",
+          "format": "int64",
+          "title": "有符号整数，保留完整精度。"
+        },
+        "idValue": {
+          "type": "string",
+          "title": "已脱敏业务标识。"
+        },
+        "timeValue": {
+          "type": "string",
+          "format": "date-time",
+          "title": "UTC 时间，保留纳秒精度。"
+        }
+      },
+      "title": "NotificationVariable 是路由批准的有类型模板参数，编码后每项最多 256 字节，不得携带联系方式。"
+    },
+    "iot.notify.v1.Category": {
+      "type": "string",
+      "enum": [
+        "CATEGORY_UNSPECIFIED",
+        "CATEGORY_ALARM",
+        "CATEGORY_SECURITY",
+        "CATEGORY_RULE"
+      ],
+      "default": "CATEGORY_UNSPECIFIED",
+      "description": "- CATEGORY_UNSPECIFIED: 未指定。\n - CATEGORY_ALARM: 设备告警。\n - CATEGORY_SECURITY: 平台安全告警。\n - CATEGORY_RULE: 规则提醒。",
+      "title": "Category 为通知业务分类，业务变量不得修改。"
+    },
+    "iot.notify.v1.ChannelType": {
+      "type": "string",
+      "enum": [
+        "CHANNEL_TYPE_UNSPECIFIED",
+        "CHANNEL_TYPE_INBOX",
+        "CHANNEL_TYPE_SMTP",
+        "CHANNEL_TYPE_ALI_SMS",
+        "CHANNEL_TYPE_TENCENT_SMS",
+        "CHANNEL_TYPE_ALI_VOICE",
+        "CHANNEL_TYPE_DINGTALK",
+        "CHANNEL_TYPE_FEISHU",
+        "CHANNEL_TYPE_WECOM",
+        "CHANNEL_TYPE_WEBHOOK"
+      ],
+      "default": "CHANNEL_TYPE_UNSPECIFIED",
+      "description": "- CHANNEL_TYPE_UNSPECIFIED: 未指定。\n - CHANNEL_TYPE_INBOX: 站内信。\n - CHANNEL_TYPE_SMTP: SMTP over TLS 中继。\n - CHANNEL_TYPE_ALI_SMS: 阿里云短信。\n - CHANNEL_TYPE_TENCENT_SMS: 腾讯云短信。\n - CHANNEL_TYPE_ALI_VOICE: 阿里云语音。\n - CHANNEL_TYPE_DINGTALK: 钉钉机器人。\n - CHANNEL_TYPE_FEISHU: 飞书机器人。\n - CHANNEL_TYPE_WECOM: 企业微信机器人。\n - CHANNEL_TYPE_WEBHOOK: 受控 HTTPS Webhook。",
+      "title": "ChannelType 列出可选渠道，未开通的协议不能发布为生产渠道。"
+    },
+    "iot.notify.v1.ListTemplatesResponse": {
+      "type": "object",
+      "properties": {
+        "templates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.Template"
+          },
+          "title": "当前页的模板。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，末页为空。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "符合过滤条件的总条数。"
+        }
+      },
+      "title": "ListTemplatesResponse 模板查询结果。"
+    },
+    "iot.notify.v1.Localization": {
+      "type": "object",
+      "properties": {
+        "locale": {
+          "type": "string",
+          "title": "BCP 47 语言标签。"
+        },
+        "inbox": {
+          "$ref": "#/definitions/iot.notify.v1.TextVariant",
+          "title": "站内信内容。"
+        },
+        "smtp": {
+          "$ref": "#/definitions/iot.notify.v1.TextVariant",
+          "title": "邮件内容。"
+        },
+        "aliSms": {
+          "$ref": "#/definitions/iot.notify.v1.TextVariant",
+          "title": "阿里云短信内容。"
+        },
+        "tencentSms": {
+          "$ref": "#/definitions/iot.notify.v1.TextVariant",
+          "title": "腾讯云短信内容。"
+        },
+        "aliVoice": {
+          "$ref": "#/definitions/iot.notify.v1.TextVariant",
+          "title": "阿里云语音内容。"
+        },
+        "dingtalk": {
+          "$ref": "#/definitions/iot.notify.v1.TextVariant",
+          "title": "钉钉内容。"
+        },
+        "feishu": {
+          "$ref": "#/definitions/iot.notify.v1.TextVariant",
+          "title": "飞书内容。"
+        },
+        "wecom": {
+          "$ref": "#/definitions/iot.notify.v1.TextVariant",
+          "title": "企业微信内容。"
+        },
+        "webhook": {
+          "$ref": "#/definitions/iot.notify.v1.TextVariant",
+          "title": "Webhook内容。"
+        }
+      },
+      "title": "Localization 一种语言的完整渠道内容。缺少某渠道时整份回退。",
+      "required": [
+        "locale"
+      ]
+    },
+    "iot.notify.v1.PreviewTemplateResponse": {
+      "type": "object",
+      "properties": {
+        "locale": {
+          "type": "string",
+          "title": "实际使用的语言。",
+          "readOnly": true
+        },
+        "title": {
+          "type": "string",
+          "title": "预览标题。",
+          "readOnly": true
+        },
+        "body": {
+          "type": "string",
+          "title": "预览正文。",
+          "readOnly": true
+        },
+        "missingKeys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "缺少的变量名。",
+          "readOnly": true
+        }
+      },
+      "title": "PreviewTemplateResponse 一次只读预览的结果。"
+    },
+    "iot.notify.v1.PublicationState": {
+      "type": "string",
+      "enum": [
+        "PUBLICATION_STATE_UNSPECIFIED",
+        "PUBLICATION_STATE_DRAFT",
+        "PUBLICATION_STATE_REVIEW",
+        "PUBLICATION_STATE_VERIFYING",
+        "PUBLICATION_STATE_PUBLISHED",
+        "PUBLICATION_STATE_DISABLED",
+        "PUBLICATION_STATE_RETIRED"
+      ],
+      "default": "PUBLICATION_STATE_UNSPECIFIED",
+      "description": "- PUBLICATION_STATE_UNSPECIFIED: 未指定。\n - PUBLICATION_STATE_DRAFT: 草稿，可编辑。\n - PUBLICATION_STATE_REVIEW: 已冻结，待审批。\n - PUBLICATION_STATE_VERIFYING: 外部联系人待验证。\n - PUBLICATION_STATE_PUBLISHED: 已发布，公告还需符合展示时段与受众限制。\n - PUBLICATION_STATE_DISABLED: 已停用或撤回，旧版本不能恢复。\n - PUBLICATION_STATE_RETIRED: 已退役，仅保留墓碑。",
+      "title": "PublicationState 为配置或公告的修订状态。"
+    },
+    "iot.notify.v1.Template": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 notificationTemplates/{template}。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "租户内同类资源唯一的显示名。"
+        },
+        "category": {
+          "$ref": "#/definitions/iot.notify.v1.Category",
+          "title": "模板分类。"
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.Variable"
+          },
+          "title": "唯一的占位符声明。"
+        },
+        "localizations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.Localization"
+          },
+          "title": "最多 8 种语言，每种语言提供完整渠道内容。"
+        },
+        "defaultLocale": {
+          "type": "string",
+          "title": "默认 BCP 47 语言标签。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.notify.v1.PublicationState",
+          "title": "当前修订状态。",
+          "readOnly": true
+        },
+        "candidateDigest": {
+          "type": "string",
+          "format": "byte",
+          "title": "审核内容摘要。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "单调递增的修订。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时刻。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        }
+      },
+      "title": "Template 模板的管理视图，发布后的内容按修订只读。",
+      "required": [
+        "displayName",
+        "category",
+        "localizations",
+        "defaultLocale"
+      ]
+    },
+    "iot.notify.v1.TemplateService.DisableTemplateBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "指定修订，零表示停用全部。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "DisableTemplateRequest 停用模板，已撤销的修订无法恢复。"
+    },
+    "iot.notify.v1.TemplateService.PreviewTemplateBody": {
+      "type": "object",
+      "properties": {
+        "channelType": {
+          "$ref": "#/definitions/iot.notify.v1.ChannelType",
+          "title": "要预览的渠道。"
+        },
+        "locale": {
+          "type": "string",
+          "title": "模拟语言偏好。"
+        },
+        "timeZone": {
+          "type": "string",
+          "title": "模拟时区，默认 UTC。"
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.event.v1.NotificationVariable"
+          },
+          "title": "样例参数。"
+        },
+        "memberCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "合并预览成员数，零表示普通投递。"
+        }
+      },
+      "title": "PreviewTemplateRequest 使用给定样例预览当前模板，不解析真实收件人或发信。",
+      "required": [
+        "channelType"
+      ]
+    },
+    "iot.notify.v1.TemplateService.PublishTemplateBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "candidateDigest": {
+          "type": "string",
+          "format": "byte",
+          "title": "提交审批时获得的候选内容摘要。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "PublishTemplateRequest 核对候选摘要与批准人，发布独立修订。",
+      "required": [
+        "candidateDigest"
+      ]
+    },
+    "iot.notify.v1.TemplateService.RejectTemplateBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "candidateDigest": {
+          "type": "string",
+          "format": "byte",
+          "title": "提交审批时获得的候选内容摘要。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "受控原因码，禁止输入敏感信息。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "RejectTemplateRequest 驳回待审模板并保留脱敏原因。",
+      "required": [
+        "candidateDigest",
+        "reason"
+      ]
+    },
+    "iot.notify.v1.TemplateService.SubmitTemplateBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "SubmitTemplateRequest 校验并冻结模板的候选内容，返回候选摘要。"
+    },
+    "iot.notify.v1.TextVariant": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "title": "标题，禁止换行。"
+        },
+        "body": {
+          "type": "string",
+          "title": "正文，变量格式为 {{key}}。"
+        },
+        "summary": {
+          "type": "string",
+          "title": "合并时使用的摘要，数量使用 {{member_count}}。"
+        },
+        "providerTemplateId": {
+          "type": "string",
+          "title": "短信或语音服务商已批准的模板标识。"
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "对应服务商模板的有序变量名。"
+        }
+      },
+      "title": "TextVariant 同一语言的标题、正文和可选合并摘要。仅支持纯文本。"
+    },
+    "iot.notify.v1.Variable": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "title": "固定的模板变量名。"
+        },
+        "type": {
+          "$ref": "#/definitions/iot.notify.v1.VariableType",
+          "title": "类型须与 NotificationVariable 的对应分支相符。"
+        },
+        "required": {
+          "type": "boolean",
+          "title": "是否必填，默认值只用于可省略的变量。"
+        },
+        "minimum": {
+          "type": "string",
+          "format": "int64",
+          "title": "整数闭区间下限。"
+        },
+        "maximum": {
+          "type": "string",
+          "format": "int64",
+          "title": "整数闭区间上限。"
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "可用枚举，不允许自由文本。"
+        },
+        "maxBytes": {
+          "type": "integer",
+          "format": "int32",
+          "title": "业务编号最大字节数。"
+        },
+        "defaultValue": {
+          "$ref": "#/definitions/iot.event.v1.NotificationVariable",
+          "title": "可选参数的默认值，键必须与本声明相同。"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/iot.event.v1.NotificationSource"
+          },
+          "title": "允许的来源，不指定时沿用路由来源。"
+        }
+      },
+      "title": "Variable 指定一项来源变量约束。相同路由内各模板的变量约束须一致。",
+      "required": [
+        "key",
+        "type"
+      ]
+    },
+    "iot.notify.v1.VariableType": {
+      "type": "string",
+      "enum": [
+        "VARIABLE_TYPE_UNSPECIFIED",
+        "VARIABLE_TYPE_ENUM",
+        "VARIABLE_TYPE_INTEGER",
+        "VARIABLE_TYPE_ID",
+        "VARIABLE_TYPE_TIME"
+      ],
+      "default": "VARIABLE_TYPE_UNSPECIFIED",
+      "description": "- VARIABLE_TYPE_UNSPECIFIED: 未指定。\n - VARIABLE_TYPE_ENUM: 预先批准的枚举。\n - VARIABLE_TYPE_INTEGER: 有范围限制的十进制整数。\n - VARIABLE_TYPE_ID: 业务编号。\n - VARIABLE_TYPE_TIME: 按收件人时区显示的时间。",
+      "title": "VariableType 与通知请求的受限类型一一对应。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

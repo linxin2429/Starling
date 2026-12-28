@@ -121,11 +121,17 @@ func (g *gateway) productRoutes(d scenario.Demand) {
 	if d.Profile == "raw4" {
 		p.ScriptVersion = 1
 	}
+	if d.Profile == "json2" {
+		p.Runtime.LateThreshold = durationpb.New(scenario.SampleThreshold)
+	}
 	g.routes.HandleFunc("POST "+base, func(w http.ResponseWriter, r *http.Request) {
 		var input productv1.Product
 		g.decode(r, &input)
 		assert.Equal(g.t, "fixture", input.GetDisplayName())
 		assert.Equal(g.t, productv1.RuntimeConfig_VALIDATION_MODE_STRICT, input.GetRuntime().GetValidationMode())
+		if d.Profile == "json2" {
+			assert.Equal(g.t, scenario.SampleThreshold, input.GetRuntime().GetLateThreshold().AsDuration())
+		}
 		if d.Profile == "raw4" {
 			assert.Equal(g.t, productv1.DataFormat_DATA_FORMAT_RAW, input.GetDataFormat())
 		}
@@ -207,8 +213,8 @@ func (g *gateway) deviceRoutes() {
 }
 
 func TestPrepare(t *testing.T) {
-	for _, tc := range []struct{ profile, auth string }{{"raw4", "secret"}, {"json4", "x509"}} {
-		t.Run(tc.auth, func(t *testing.T) {
+	for _, tc := range []struct{ profile, auth string }{{"raw4", "secret"}, {"json4", "x509"}, {"json2", "secret"}} {
+		t.Run(tc.profile, func(t *testing.T) {
 			g := newGateway(t)
 			d := scenario.Demand{Key: scenario.Key{Tenant: "demo", Product: tc.profile, Auth: tc.auth}, Profile: tc.profile}
 			g.productRoutes(d)
@@ -217,6 +223,9 @@ func TestPrepare(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, g.pid, p.ProductID)
 			require.EqualValues(t, 5000, p.DebounceMS)
+			if tc.profile == "json2" {
+				require.Equal(t, scenario.SampleThreshold.Milliseconds(), p.LateThresholdMS)
+			}
 			creds, err := g.client.CreateDevices(t.Context(), &p, []string{"d1"})
 			require.NoError(t, err)
 			require.Equal(t, g.id, creds[0].DeviceID)

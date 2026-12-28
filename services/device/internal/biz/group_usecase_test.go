@@ -52,7 +52,8 @@ func newGroupEnv(t *testing.T) *groupEnv {
 // build 以当前依赖创建用例。
 func (e *groupEnv) build() {
 	e.uc = biz.NewGroupUsecase(biz.GroupDeps{
-		Tx: directTx{mu: &sync.Mutex{}, calls: &e.txCalls}, Auditor: e.auditor, IDs: &seqIDs{}, Groups: e.groups,
+		Journal: &scopeRecorder{},
+		Tx:      directTx{mu: &sync.Mutex{}, calls: &e.txCalls}, Auditor: e.auditor, IDs: &seqIDs{}, Groups: e.groups,
 		Usage: e.usage, Scope: e.scope, BatchLimiter: e.batch, Metrics: e.metrics,
 		Quota: biz.GroupQuota{GroupsPerTenant: 10, DevicesPerStaticGroup: 100},
 	})

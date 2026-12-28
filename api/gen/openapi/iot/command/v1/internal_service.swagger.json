@@ -1,0 +1,21 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "iot/command/v1/internal_service.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "InternalService",
+      "description": "InternalService 只接受 rule 的服务身份。动作身份、内容与原授权在首次受理时冻结，后续每次写出前独立复核。\n未确认的投递只能查询和接收回执，重放请求不会再次下发。参见 docs/design/p3-integration.md 第 6 节。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {},
+  "definitions": {}
+}

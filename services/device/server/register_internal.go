@@ -39,7 +39,8 @@ func registerInternal(w *wireCtx) ([]app.Component, error) {
 		Tx: w.internalTx, Products: w.products, Scope: w.scope, Repo: data.NewIdentityRepo(w.internalData),
 	})
 	targets := biz.NewInternalTargetsUsecase(biz.InternalTargetsDeps{
-		QueryTx: w.queryTx, Scope: w.scope, QueryLimiter: w.queryLimiter, Targets: data.NewTargetRepo(w.queryData),
+		Current: w.infra.iam, QueryTx: w.queryTx, Scope: w.scope,
+		QueryLimiter: w.queryLimiter, Targets: data.NewTargetRepo(w.queryData),
 		Groups: data.NewGroupRepo(w.queryData, w.metrics), FilterRefs: data.NewFilterRefRepo(w.queryData),
 		Metrics: deviceMetrics,
 	})
@@ -48,7 +49,14 @@ func registerInternal(w *wireCtx) ([]app.Component, error) {
 	if err != nil {
 		return nil, fmt.Errorf("device: %w", err)
 	}
+	security, worker, err := newSecurityWorker(w)
+	if err != nil {
+		return nil, err
+	}
 	devicev1.RegisterInternalServiceServer(w.grpc.GRPC(),
-		service.NewInternalService(count, auth, targets, identity, targetPager.Codec()))
-	return nil, nil
+		service.NewInternalService(count, auth, targets, identity, targetPager.Codec(), service.RuleDeps{
+			Clock: w.clock, Security: security,
+			Scope: biz.NewRuleScopeUsecase(w.queryTx, data.NewScopeReader(w.queryData), w.queryLimiter),
+		}))
+	return []app.Component{worker}, nil
 }

@@ -31,6 +31,15 @@ func metadata() (provision.Metadata, provision.Credential) {
 		provision.Credential{ProductID: p.ProductID, DeviceID: idgen.NewString(), DeviceName: "p2-name", Auth: p.Auth, Secret: strings.Repeat("a", 32)}
 }
 
+func TestSampleThreshold(t *testing.T) {
+	meta, _ := metadata()
+	p := &meta.Products[0]
+	p.Profile = "json2"
+	require.False(t, validProduct(p))
+	p.LateThresholdMS = scenario.SampleThreshold.Milliseconds()
+	require.True(t, validProduct(p))
+}
+
 func TestRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "creds", "devices")
 	_, err := Open(path, false)

@@ -53,3 +53,12 @@ iam 的告警规则在 `deploy/observability/prometheus/rules/iam.rules.yaml`（
 
 - [iam 设计](../../../design/iam.md) §13（可靠性）、§14（安全）、§15（监控告警）、§18（发布与回滚）
 - [runbook 模板](../../../templates/runbook.md)、[可观测性规范](../../../standards/observability.md) §6
+
+## P3 交接与告警
+
+发布、隔离、审批和恢复顺序见 [P3 升级与恢复](../../p3-upgrade.md)。规则源文件见 [iam.rules.yaml](../../../../deploy/observability/prometheus/rules/iam.rules.yaml)。
+
+| 告警 | 级别 | 路由 | 现象 |
+|---|---|---|---|
+| [IotIamGrantCheckErrors](iot-iam-grant-check-errors.md) | warning | 平台值班 | 授权复核的依赖错误比例偏高 |
+| [IotIamNotificationAccessDenied](iot-iam-notification-access-denied.md) | critical | 安全值班 | 通知解析接口拒绝了调用 |

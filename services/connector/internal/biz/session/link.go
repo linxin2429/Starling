@@ -38,6 +38,7 @@ type link struct {
 	reason                 biz.Reason
 	cancelDrain            context.CancelFunc
 	closeTime, nextReview  time.Time
+	authenticated          time.Time
 	reviewing, reviewAgain bool
 	reviewDelay            time.Duration
 	releaseProbe           func()
@@ -163,6 +164,10 @@ func (l *link) register(ctx context.Context, s biz.Session, epoch int64) {
 	h := l.hub
 	l.mu.Lock()
 	l.session.Epoch = epoch
+	if h.Security != nil {
+		l.authenticated = h.Clock.Now()
+		h.Security.Open(s.TenantID, l.authenticated)
+	}
 	l.events = h.Events.Open(s.Key)
 	l.stream = h.Uplink.NewStream()
 	l.flow = h.Gate.NewFlow(s.Gateway)

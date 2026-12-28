@@ -1,0 +1,739 @@
+syntax = "proto3";
+
+package iot.alarm.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+// AlarmDevice 将设备与不可变产品一起核实。
+message AlarmDevice {
+  // 产品 ID。
+  string product_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 设备 ID。
+  string device_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+}
+
+// AlarmPlatform 只能引用已登记的平台安全来源。
+message AlarmPlatform {
+  // 来源服务，限 iam、device、pki。
+  string source = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      in: [
+        "iam",
+        "device",
+        "pki"
+      ]
+    }
+  ];
+  // 样本类型。
+  string kind = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      in: [
+        "AUTH_FAILURE",
+        "CONNECTION_FLAP",
+        "CERT_EXPIRING",
+        "QUOTA_NEAR_LIMIT"
+      ]
+    }
+  ];
+  // 来源范围。
+  string scope = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      in: [
+        "IAM",
+        "MQTT",
+        "LEAF",
+        "DEVICE_COUNT"
+      ]
+    }
+  ];
+  // 租户或证书 UUID。策略模板不填，由实际样本给出。
+  string subject_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// AlarmObject 设备与平台对象不能混用。
+message AlarmObject {
+  // 信号的实际目标。
+  oneof target {
+    option (buf.validate.oneof).required = true;
+    // 设备。
+    AlarmDevice device = 1;
+    // 平台对象。
+    AlarmPlatform platform = 2;
+  }
+}
+
+// AlarmGrantRef 固定发布者及其当次有效的授权代次，不保存令牌。
+message AlarmGrantRef {
+  // 直接发布者 ID。
+  string authorizer_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 租户纪元。
+  int64 tenant_epoch = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 主体纪元。
+  int64 principal_epoch = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 共享授权纪元。
+  int64 grant_epoch = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 从计划依赖导出的有序权限集合。
+  repeated string required_permissions = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 64
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_bytes: 128
+        }
+      }
+    }
+  ];
+  // 当次授权记录 ID。
+  string grant_id = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+}
+
+// AlarmParameters 可按设备覆盖的参数。未给出的字段从产品策略、继而从模板继承。
+message AlarmParameters {
+  // 触发阈值，等于边界时成立。
+  optional double threshold = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).double.finite = true
+  ];
+  // 恢复阈值，等于边界时成立。
+  optional double clear_threshold = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).double.finite = true
+  ];
+  // 触发持续时长，缺报策略表示有效报告的最大间隔。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 与同一规则内核的时间算子参数名称一致。 --)
+  google.protobuf.Duration raise_after = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 连续恢复时长。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 与同一规则内核的时间算子参数名称一致。 --)
+  google.protobuf.Duration clear_after = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 连续观测的最大间隔。
+  google.protobuf.Duration max_gap = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gt: {}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 乱序预算。
+  google.protobuf.Duration lateness = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {}
+      lte: {seconds: 60}
+    }
+  ];
+  // 首报宽限。
+  google.protobuf.Duration first_grace = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 重复计数间隔，缺省只在异常入态触发。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 与同一规则内核的时间算子参数名称一致。 --)
+  google.protobuf.Duration repeat_after = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 60}
+      lte: {seconds: 604800}
+    }
+  ];
+}
+
+// AlarmOverride 每台设备只存差异；批量更新时缺省 parameters 表示删除。
+message AlarmOverride {
+  // 显式设备 UUID。
+  string device_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 覆盖字段。
+  AlarmParameters parameters = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DedupDimension 定义有界的去重字段。各维组合总数不得超过 64。
+message DedupDimension {
+  // 维度标识。
+  // (-- api-linter: core::0140::abbreviations=disabled
+  //     aip.dev/not-precedent: 沿用物模型的 identifier，与平台资源 UUID 区分。 --)
+  string identifier = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+  ];
+  // ENUM、BOOL 或 INT。
+  string type = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      in: [
+        "ENUM",
+        "BOOL",
+        "INT"
+      ]
+    }
+  ];
+  // ENUM 的全部合法值。
+  repeated string values = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 64
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_bytes: 64
+        }
+      }
+    }
+  ];
+  // INT 的闭区间下界。
+  int64 minimum = 4 [(google.api.field_behavior) = OPTIONAL];
+  // INT 的闭区间上界。
+  int64 maximum = 5 [(google.api.field_behavior) = OPTIONAL];
+  // 有状态条件必须指定常量。事件和场景可从命中记录提取。
+  string constant = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+}
+
+// AlarmAggregate 按计划时刻取已结束的合格窗口。
+message AlarmAggregate {
+  // 受限运算符。
+  string operation = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      in: [
+        "AVG",
+        "MIN",
+        "MAX",
+        "SUM",
+        "COUNT",
+        "FIRST",
+        "LAST"
+      ]
+    }
+  ];
+  // 窗口长度。
+  google.protobuf.Duration window = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {seconds: 1}
+      lte: {seconds: 2678400}
+    }
+  ];
+  // 五字段日历表达式。
+  string expression = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // IANA 时区。
+  string time_zone = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 固定的时区数据库版本。
+  string tzdb_version = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 16
+  ];
+  // 周期聚合最少有效样本数，空窗或不足此值均为未知。
+  int64 min_samples = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+}
+
+// AlarmPolicySpec 仅包含托管判定所需的数据，不允许附加动作、脚本或通知联系人。
+message AlarmPolicySpec {
+  // 受控判定类别。
+  AlarmKind kind = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 产品 ID。不指定设备或组时作用于本产品。
+  string product_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 固化的物模型版本。
+  int64 model_version = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 显式设备，不能与分组并存。
+  repeated string device_ids = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 500
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+  // 静态或动态组。
+  string group_id = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 测点标识或触发事件标识。
+  // (-- api-linter: core::0140::abbreviations=disabled
+  //     aip.dev/not-precedent: 沿用物模型的 identifier，与平台资源 UUID 区分。 --)
+  string identifier = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 触发测点单位。
+  string unit = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+  // 低值异常。缺省为高值异常。
+  bool low = 8 [(google.api.field_behavior) = OPTIONAL];
+  // 事件型策略的退出事件。
+  string clear_event = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 产品级具体判定参数。
+  AlarmParameters parameters = 10 [(google.api.field_behavior) = OPTIONAL];
+  // 仅覆盖已声明的设备差异。
+  repeated AlarmOverride overrides = 11 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 500
+  ];
+  // 平台安全来源，不与设备字段并存。
+  AlarmPlatform platform = 12 [(google.api.field_behavior) = OPTIONAL];
+  // 去重维度，定义信号中各值的类型与次序。
+  repeated DedupDimension dedup_dimensions = 13 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 4
+  ];
+  // 场景允许的信号。
+  repeated SignalKind allowed_signals = 14 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 2
+      unique: true
+      items: {
+        enum: {
+          defined_only: true
+          not_in: [0]
+        }
+      }
+    }
+  ];
+  // 周期聚合的运算与计划。
+  AlarmAggregate aggregate = 15 [(google.api.field_behavior) = OPTIONAL];
+  // 事件参数的类型化相等条件，值使用规范十进制、布尔字面量或枚举。
+  map<string, string> event_parameters = 16 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).map = {
+      max_pairs: 16
+      keys: {
+        string: {
+          min_len: 1
+          max_len: 64
+        }
+      }
+      values: {
+        string: {max_bytes: 128}
+      }
+    }
+  ];
+}
+
+// AlarmEvidence 最多 4 KiB 的结构化判定证据，禁止携带原始报文。
+message AlarmEvidence {
+  // 对应策略种类。
+  AlarmKind kind = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 触发的测点或事件。
+  // (-- api-linter: core::0140::abbreviations=disabled
+  //     aip.dev/not-precedent: 沿用物模型的 identifier，与平台资源 UUID 区分。 --)
+  string identifier = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 首个有效样本。
+  google.protobuf.Timestamp first_time = 3 [(google.api.field_behavior) = OPTIONAL];
+  // 末个有效样本。
+  google.protobuf.Timestamp last_time = 4 [(google.api.field_behavior) = OPTIONAL];
+  // 有效观测数。
+  int64 sample_count = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 最大间隔。
+  google.protobuf.Duration max_gap = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration.gte = {}
+  ];
+  // 业务截止。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 与运行时判定证据字段保持一致。 --)
+  google.protobuf.Timestamp deadline = 7 [(google.api.field_behavior) = OPTIONAL];
+  // 已核实的观测水位。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 与运行时判定证据字段保持一致。 --)
+  google.protobuf.Timestamp watermark = 8 [(google.api.field_behavior) = OPTIONAL];
+  // 判定原因码。
+  string reason = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 测点单位。
+  string unit = 10 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+  // 聚合窗口的修订。
+  int64 window_revision = 11 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 样本或窗口发生标识。
+  string reference = 12 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// AlarmSignal 由 rule 在首次可派发时提交，重试保留同一动作、序号和证据。
+message AlarmSignal {
+  // 租户。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 业务动作 UUID。
+  string action_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 策略 ID。
+  string policy_id = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 对应策略修订。
+  int64 policy_revision = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 原绑定 UUID。
+  string binding_id = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 已发布计划 UUID。
+  string version_id = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 设备的范围修订。
+  int64 scope_revision = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 设备连续成员段。
+  string membership_segment_id = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 授权引用。
+  AlarmGrantRef grant_ref = 9 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 规范对象。
+  AlarmObject object = 10 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 规范去重值，按策略定义顺序。
+  repeated string dedup_values = 11 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 4
+      items: {
+        string: {
+          min_len: 1
+          max_bytes: 64
+        }
+      }
+    }
+  ];
+  // 同一策略修订、对象和去重组合的连续号。
+  int64 signal_seq = 12 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 明确触发或解除。
+  SignalKind signal = 13 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 当次输入 UUID。
+  string mid = 14 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 根输入 UUID。
+  string root_mid = 15 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 上游因果 UUID。
+  string causation_mid = 16 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 跳数。
+  int32 hop = 17 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 8
+    }
+  ];
+  // 证据发生时刻。
+  google.protobuf.Timestamp event_time = 18 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 可信接收时刻。
+  google.protobuf.Timestamp receive_time = 19 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 经过策略验证的证据。
+  AlarmEvidence evidence = 20 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 模拟输入拒绝产生业务状态。
+  bool simulated = 21 [(google.api.field_behavior) = OPTIONAL];
+  // 补传输入拒绝产生实时处置。
+  bool backfill = 22 [(google.api.field_behavior) = OPTIONAL];
+  // 场景来源版本。
+  string scene_version_id = 23 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 场景的动作节点。
+  string action_node = 24 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// AlarmSample 供托管预演使用的单条模拟输入。
+message AlarmSample {
+  // 设备 ID。
+  string device_id = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 观察发生时刻。
+  google.protobuf.Timestamp event_time = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 可信接收时刻。
+  google.protobuf.Timestamp receive_time = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 属性标识。
+  // (-- api-linter: core::0140::abbreviations=disabled
+  //     aip.dev/not-precedent: 沿用物模型的 identifier，与平台资源 UUID 区分。 --)
+  string identifier = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 数值读数。
+  double value = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).double.finite = true
+  ];
+  // 事件标识。
+  string event = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 连接状态。
+  string status = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 32
+  ];
+  // 会话代次。
+  int64 epoch = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 模拟设备输入，不参与判定。
+  bool simulated = 9 [(google.api.field_behavior) = OPTIONAL];
+  // 历史补发，不参与判定。
+  bool backfill = 10 [(google.api.field_behavior) = OPTIONAL];
+  // 事件参数。
+  map<string, string> event_parameters = 11 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).map = {
+      max_pairs: 16
+      keys: {
+        string: {
+          min_len: 1
+          max_len: 64
+        }
+      }
+      values: {
+        string: {max_bytes: 128}
+      }
+    }
+  ];
+  // 安全对象。
+  AlarmPlatform platform = 12 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// AlarmSimulation 只展示虚拟端口捕获的结果，不能作为正式派发依据。
+message AlarmSimulation {
+  // 按运行时顺序记录的拟信号。
+  repeated AlarmSignal signals = 1;
+  // 诊断原因。
+  repeated string diagnostics = 2;
+  // 与当前版本首次不同的位置，空表示未检测到差异。
+  string first_difference = 3;
+  // 是否达到资源上限。
+  bool truncated = 4;
+}
+
+// AlarmKind 控制托管运行时可以使用的证据来源。
+enum AlarmKind {
+  // 未指定，发布时拒绝。
+  ALARM_KIND_UNSPECIFIED = 0;
+  // 带迟滞的阈值。
+  ALARM_KIND_THRESHOLD = 1;
+  // 物模型事件。
+  ALARM_KIND_EVENT = 2;
+  // 防抖后的持续离线。
+  ALARM_KIND_OFFLINE_DURATION = 3;
+  // 单个测点超过上报间隔。
+  ALARM_KIND_MISSING_POINT = 4;
+  // 已完成的周期聚合窗口。
+  ALARM_KIND_AGGREGATE = 5;
+  // 场景直接下发信号，不创建托管判定。
+  ALARM_KIND_SCENE = 6;
+  // 租户内的安全样本。
+  ALARM_KIND_PLATFORM = 7;
+}
+
+// SignalKind 仅允许明确的异常与恢复。
+enum SignalKind {
+  // 未指定。
+  SIGNAL_KIND_UNSPECIFIED = 0;
+  // 触发或累计。
+  SIGNAL_KIND_RAISE = 1;
+  // 解除。
+  SIGNAL_KIND_CLEAR = 2;
+}
+
+// SignalOutcome 表示接管结果。只有 BUFFERED 需另查最终处置。
+enum SignalOutcome {
+  // 未指定。
+  SIGNAL_OUTCOME_UNSPECIFIED = 0;
+  // 已处置。
+  SIGNAL_OUTCOME_APPLIED = 1;
+  // 等待前序、交接或核权。
+  SIGNAL_OUTCOME_BUFFERED = 2;
+  // 有明确依据的跳过。
+  SIGNAL_OUTCOME_SKIPPED = 3;
+  // 退役或已处理。
+  SIGNAL_OUTCOME_STALE = 4;
+}
+
+// AlarmState 反映一次事故的处置状态。
+enum AlarmState {
+  // 未指定。
+  ALARM_STATE_UNSPECIFIED = 0;
+  // 仍在活动且未接手。
+  ALARM_STATE_FIRING = 1;
+  // 已接手，停止升级。
+  ALARM_STATE_ACKNOWLEDGED = 2;
+  // 正在处理。
+  ALARM_STATE_HANDLING = 3;
+  // 已清除，释放活动键。
+  ALARM_STATE_CLEARED = 4;
+  // 已结案。
+  ALARM_STATE_CLOSED = 5;
+}

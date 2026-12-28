@@ -3,29 +3,37 @@
 {{- $id := printf "%s-%s" (include "starling.instance" $) $name }}
 {{- $ctx := dict "root" $ "name" $name "id" $id "role" "serve" }}
 {{- $script := hasPrefix "script-" $name }}
+{{- $processor := eq $name "processor" }}
 ---
 apiVersion: apps/v1
-kind: Deployment
+kind: {{ ternary "StatefulSet" "Deployment" $processor }}
 metadata:
   name: {{ $id }}
   labels:
     {{- include "starling.labels" $ctx | nindent 4 }}
 spec:
   revisionHistoryLimit: 5
+  {{- if $processor }}
+  # 每个序号复用自己的验证槽和受限 NATS 账号。滚动时先停旧序号，禁止并发占槽。
+  serviceName: {{ $id }}-instances
+  podManagementPolicy: Parallel
+  updateStrategy: {type: RollingUpdate}
+  {{- else }}
   strategy:
-    {{- if has $name (list "connector" "processor" "command" "data-writer") }}
+    {{- if or (has $name (list "connector" "command" "data-writer" "data-api" "rule-eval" "alarm" "notify-api")) (hasPrefix "rule-sink-" $name) }}
     # 到达消费者的 MaxAckPending 预算上限时，升级不额外启动拉取副本。
     rollingUpdate: {maxUnavailable: 1, maxSurge: 0}
     {{- else }}
     rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
     {{- end }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "starling.selector" $ctx | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "starling.selector" $ctx | nindent 8 }}
+        {{- include "starling.podSelector" $ctx | nindent 8 }}
       annotations:
         starling.io/config-revision: {{ $.Values.configRevision | quote }}
     spec:
@@ -57,6 +65,21 @@ spec:
       appProtocol: kubernetes.io/h2c
       {{- end }}
     {{- end }}
+{{- if $processor }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $id }}-instances
+  labels:
+    {{- include "starling.labels" (dict "root" $ "name" $name "role" "identity") | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "starling.podSelector" $ctx | nindent 4 }}
+  ports:
+    - {name: grpc, port: 9000, targetPort: grpc, appProtocol: kubernetes.io/h2c}
+{{- end }}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -94,5 +117,11 @@ spec:
         - action: replace
           targetLabel: service
           replacement: {{ ternary "script" $name $script | quote }}
+        - action: replace
+          targetLabel: workload
+          replacement: {{ $name | quote }}
+        - action: replace
+          targetLabel: release
+          replacement: {{ $.Release.Name | quote }}
 {{- end }}
 {{- end }}

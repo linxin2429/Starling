@@ -69,6 +69,10 @@ func (p *Pipeline) confirm(ctx context.Context, w *work, res []Published) {
 			w.err = r.Err
 			return
 		}
+		if w.e.Delivery != nil && !w.progress.observe(r) {
+			w.err = ErrProcessing
+			return
+		}
 	}
 	w.err = w.out.err
 	if w.err != nil {
@@ -80,6 +84,9 @@ func (p *Pipeline) confirm(ctx context.Context, w *work, res []Published) {
 	w.out.latency = max(0, at.Sub(w.e.ReceiveTime))
 	for i := range w.out.events {
 		ev := &w.out.events[i]
+		for j := range ev.Points {
+			p.Metrics.Points("rule", ev.ruleResult(&ev.Points[j]), 1)
+		}
 		if len(ev.Points) > 0 || ev.State != nil {
 			p.Notify.Realtime(ctx, *ev, res[i].Bytes)
 		}

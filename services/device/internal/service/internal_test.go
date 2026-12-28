@@ -18,7 +18,7 @@ func TestInternalCountProductDevices(t *testing.T) {
 	t.Parallel()
 	counter := mock.NewMockProductDeviceCounter(gomock.NewController(t))
 	svc := NewInternalService(biz.NewInternalCountUsecase(biz.InternalCountDeps{Tx: directTx{}, Counter: counter}),
-		nil, nil, nil, nil)
+		nil, nil, nil, nil, RuleDeps{})
 	counter.EXPECT().CountProductDevices(gomock.Any(), convTenant, convID).Return(int64(5), nil)
 	resp, err := svc.CountProductDevices(context.Background(), &devicev1.CountProductDevicesRequest{
 		TenantId: convTenant.String(), ProductId: convID.String(),

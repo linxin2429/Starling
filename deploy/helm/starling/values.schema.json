@@ -22,6 +22,13 @@
     "writerBootstrap",
     "dataPlanePriorityClass",
     "ingress",
+    "ingest",
+    "rollout",
+    "sink",
+    "egress",
+    "subscriptions",
+    "archive",
+    "objectIdentities",
     "connector",
     "script",
     "workloadResources",
@@ -51,13 +58,16 @@
         },
         "canary": {
           "type": "object",
-          "propertyNames": { "pattern": "^(data-writer|script-[a-z0-9-]+)$" },
+          "propertyNames": { "pattern": "^(data-writer|script-[a-z0-9-]+|rule-eval|rule-sink-[a-z0-9-]+|alarm|notify-api|notify-egress)$" },
           "additionalProperties": { "$ref": "#/definitions/digest" }
         },
         "digests": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "rule": { "$ref": "#/definitions/digest" },
+            "alarm": { "$ref": "#/definitions/digest" },
+            "notify": { "$ref": "#/definitions/digest" },
             "iam": { "$ref": "#/definitions/digest" },
             "product": { "$ref": "#/definitions/digest" },
             "device": { "$ref": "#/definitions/digest" },
@@ -97,8 +107,16 @@
     "keyIDs": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["jwt", "refresh", "apigw", "product", "device", "pki", "data", "connector", "command", "processor", "script", "push"],
+      "required": ["jwt", "refresh", "apigw", "product", "device", "pki", "data", "connector", "command", "processor", "script", "push", "rule", "alarm", "notify", "notify-egress", "script-r0"],
+      "patternProperties": {
+        "^rule-sink-[a-z]([a-z0-9-]{0,29}[a-z0-9])?$": { "$ref": "#/definitions/kid" }
+      },
       "properties": {
+        "rule": { "$ref": "#/definitions/kid" },
+        "alarm": { "$ref": "#/definitions/kid" },
+        "notify": { "$ref": "#/definitions/kid" },
+        "notify-egress": { "$ref": "#/definitions/kid" },
+        "script-r0": { "$ref": "#/definitions/kid" },
         "jwt": { "$ref": "#/definitions/kid" },
         "refresh": { "$ref": "#/definitions/kid" },
         "apigw": { "$ref": "#/definitions/kid" },
@@ -118,7 +136,11 @@
       "additionalProperties": false,
       "properties": {
         "jwt": { "$ref": "#/definitions/kidList" },
-        "refresh": { "$ref": "#/definitions/kidList" }
+        "refresh": { "$ref": "#/definitions/kidList" },
+        "issuers": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/definitions/kidList" }
+        }
       }
     },
     "autoscaling": { "$ref": "#/definitions/hpa" },
@@ -165,10 +187,12 @@
     "ingress": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "realtime", "className", "host", "tlsSecretName", "idleTimeoutSeconds"],
+      "required": ["enabled", "realtime", "ruleSubscriptions", "trustedProxies", "className", "host", "tlsSecretName", "idleTimeoutSeconds"],
       "properties": {
         "enabled": { "type": "boolean" },
         "realtime": { "type": "boolean" },
+        "ruleSubscriptions": { "type": "boolean" },
+        "trustedProxies": { "$ref": "#/definitions/cidrs" },
         "className": { "$ref": "#/definitions/label" },
         "host": { "$ref": "#/definitions/host" },
         "tlsSecretName": { "$ref": "#/definitions/label" },
@@ -192,8 +216,9 @@
     "script": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["pools", "dedicated", "standbyPools", "drainingPools"],
+      "required": ["pools", "rulePools", "dedicated", "standbyPools", "drainingPools"],
       "properties": {
+        "rulePools": { "const": ["r0"] },
         "pools": {
           "type": "array",
           "minItems": 1,
@@ -220,11 +245,119 @@
         }
       }
     },
+    "ingest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blockSize"],
+      "properties": {
+        "blockSize": { "enum": [262144, 1048576] }
+      }
+    },
+    "objectIdentities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["device", "alarm", "data-api", "data-writer"],
+      "properties": {
+        "device": { "$ref": "#/definitions/accessID" },
+        "alarm": { "$ref": "#/definitions/accessID" },
+        "data-api": { "$ref": "#/definitions/accessID" },
+        "data-writer": { "$ref": "#/definitions/accessID" }
+      }
+    },
+    "rollout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["internal", "external"],
+      "properties": {
+        "internal": { "$ref": "#/definitions/tenantList" },
+        "external": { "$ref": "#/definitions/tenantList" }
+      }
+    },
+    "sink": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["groups", "slotsPerGroup"],
+      "properties": {
+        "slotsPerGroup": { "type": "integer", "minimum": 1, "maximum": 256 },
+        "groups": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$",
+            "not": { "enum": ["app", "confirmed"] }
+          },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["tenants"],
+            "properties": {
+              "tenants": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 256,
+                "uniqueItems": true,
+                "items": { "$ref": "#/definitions/tenantID" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "subscriptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["maxEntries", "bytesPerSecond", "tenants", "streamEpoch"],
+      "properties": {
+        "tenants": { "$ref": "#/definitions/tenantList" },
+        "streamEpoch": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" },
+        "maxEntries": { "type": "integer", "minimum": 1, "maximum": 40000000 },
+        "bytesPerSecond": { "type": "integer", "minimum": 1, "maximum": 327680 }
+      }
+    },
+    "archive": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rpcPerSecond", "reservedBytes"],
+      "properties": {
+        "rpcPerSecond": { "type": "integer", "minimum": 1, "maximum": 40 },
+        "reservedBytes": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+      }
+    },
+    "egress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["platformCIDRs", "destinations"],
+      "properties": {
+        "platformCIDRs": { "$ref": "#/definitions/cidrs" },
+        "destinations": {
+          "type": "object",
+          "propertyNames": { "pattern": "^(rule-sink-[a-z0-9-]+|notify-egress)$" },
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cidr", "port"],
+              "properties": {
+                "cidr": { "$ref": "#/definitions/cidr" },
+                "port": { "enum": [443, 465, 9093, 5671, 8883, 4222, 6380, 5432, 3306] }
+              }
+            }
+          }
+        }
+      }
+    },
     "workloadResources": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["scheduler", "processor", "command", "connector", "data-api", "data-writer", "push", "script"],
+      "required": ["scheduler", "processor", "command", "connector", "data-api", "data-writer", "push", "script", "rule-eval", "rule-sink", "alarm", "notify-api", "notify-egress"],
       "properties": {
+        "rule-eval": { "$ref": "#/definitions/resources" },
+        "rule-sink": { "$ref": "#/definitions/resources" },
+        "alarm": { "$ref": "#/definitions/resources" },
+        "notify-api": { "$ref": "#/definitions/resources" },
+        "notify-egress": { "$ref": "#/definitions/resources" },
         "scheduler": { "$ref": "#/definitions/resources" },
         "processor": { "$ref": "#/definitions/resources" },
         "command": { "$ref": "#/definitions/resources" },
@@ -238,8 +371,13 @@
     "goMemoryLimit": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["command", "processor", "data-api", "data-writer", "connector", "script", "push"],
+      "required": ["command", "processor", "data-api", "data-writer", "connector", "script", "push", "rule-eval", "rule-sink", "alarm", "notify-api", "notify-egress"],
       "properties": {
+        "rule-eval": { "$ref": "#/definitions/heap" },
+        "rule-sink": { "$ref": "#/definitions/heap" },
+        "alarm": { "$ref": "#/definitions/heap" },
+        "notify-api": { "$ref": "#/definitions/heap" },
+        "notify-egress": { "$ref": "#/definitions/heap" },
         "command": { "$ref": "#/definitions/heap" },
         "processor": { "$ref": "#/definitions/heap" },
         "data-api": { "$ref": "#/definitions/heap" },
@@ -252,8 +390,13 @@
     "workloadScaling": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["connector", "data-api", "script", "processor", "command", "data-writer"],
+      "required": ["connector", "data-api", "script", "processor", "command", "data-writer", "rule-eval", "rule-sink", "alarm", "notify-api", "notify-egress"],
       "properties": {
+        "rule-eval": { "$ref": "#/definitions/scaling16" },
+        "rule-sink": { "$ref": "#/definitions/scaling8" },
+        "alarm": { "$ref": "#/definitions/scaling8" },
+        "notify-api": { "$ref": "#/definitions/scaling8" },
+        "notify-egress": { "$ref": "#/definitions/scaling16" },
         "connector": { "$ref": "#/definitions/connectorScaling" },
         "data-api": { "$ref": "#/definitions/dataScaling" },
         "script": { "$ref": "#/definitions/hpa" },
@@ -281,8 +424,14 @@
         "lagThreshold": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["processor-uplink", "data-writer-tdengine", "data-writer-latest", "command-reply", "command-status", "command-timer"],
+          "required": ["processor-uplink", "data-writer-tdengine", "data-writer-latest", "command-reply", "command-status", "command-timer", "data-ingest-receipt", "data-rule-exec", "rule-eval", "rule-sub-index", "rule-sink", "notify-send"],
           "properties": {
+            "data-ingest-receipt": { "$ref": "#/definitions/lag" },
+            "data-rule-exec": { "$ref": "#/definitions/lag" },
+            "rule-eval": { "$ref": "#/definitions/lag" },
+            "rule-sub-index": { "$ref": "#/definitions/lag" },
+            "rule-sink": { "$ref": "#/definitions/lag" },
+            "notify-send": { "$ref": "#/definitions/lag" },
             "processor-uplink": { "$ref": "#/definitions/lag" },
             "data-writer-tdengine": { "$ref": "#/definitions/lag" },
             "data-writer-latest": { "$ref": "#/definitions/lag" },
@@ -295,6 +444,41 @@
     }
   },
   "definitions": {
+    "tenantList": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/definitions/tenantID" }
+    },
+    "tenantID": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "accessID": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$"
+    },
+    "cidr": {
+      "type": "string",
+      "pattern": "^[0-9a-f.:]+/[1-9][0-9]{0,2}$",
+      "maxLength": 43
+    },
+    "cidrs": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/definitions/cidr" }
+    },
+    "scaling8": {
+      "allOf": [
+        { "$ref": "#/definitions/hpa" },
+        { "properties": { "maxReplicas": { "maximum": 8 } } }
+      ]
+    },
+    "scaling16": {
+      "allOf": [
+        { "$ref": "#/definitions/hpa" },
+        { "properties": { "maxReplicas": { "maximum": 16 } } }
+      ]
+    },
     "label": {
       "type": "string",
       "pattern": "^[a-z]([-a-z0-9]*[a-z0-9])?$",

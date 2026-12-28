@@ -42,6 +42,21 @@ func (m *MockVersionRepo) EXPECT() *MockVersionRepoMockRecorder {
 	return m.recorder
 }
 
+// AdvanceEpochs mocks base method.
+func (m *MockVersionRepo) AdvanceEpochs(ctx context.Context, tenantID uuid.UUID, kind biz.EpochKind, id uuid.UUID) ([]biz.EpochStep, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AdvanceEpochs", ctx, tenantID, kind, id)
+	ret0, _ := ret[0].([]biz.EpochStep)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// AdvanceEpochs indicates an expected call of AdvanceEpochs.
+func (mr *MockVersionRepoMockRecorder) AdvanceEpochs(ctx, tenantID, kind, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AdvanceEpochs", reflect.TypeOf((*MockVersionRepo)(nil).AdvanceEpochs), ctx, tenantID, kind, id)
+}
+
 // BumpOrgTreeVersion mocks base method.
 func (m *MockVersionRepo) BumpOrgTreeVersion(ctx context.Context, tenantID uuid.UUID) (*biz.TenantSetting, error) {
 	m.ctrl.T.Helper()

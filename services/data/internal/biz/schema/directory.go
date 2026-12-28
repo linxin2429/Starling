@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -37,16 +38,45 @@ type Storage struct {
 
 // Field 保存字段原名与列名，标量属性的 Field 为空。
 type Field struct {
-	Name, Field string
-	Type        tsl.Type
-	Length      int
+	Name, Field, Unit string
+	Type              tsl.Type
+	Length            int
 }
 
 // Property 只包含物模型的原标识符和存储位置。Ext 非零时 Columns 为空。
 type Property struct {
-	ID      string
-	Ext     tsl.ExtEncoding
-	Columns []Field
+	ID              string
+	Ext             tsl.ExtEncoding
+	Columns         []Field
+	CompatibleSince int64
+	Frozen          bool
+}
+
+// SemanticPath 是单个物理列或扩展属性的语义，供模型登记与写入前后复核共用。
+type SemanticPath struct {
+	Path, Column, Kind, Unit string
+	Numeric                  bool
+}
+
+// Paths 枚举属性各字段的存储语义。扩展属性共用扩展表，但按原属性标识和编码分别登记。
+func (p Property) Paths(id string) iter.Seq[SemanticPath] {
+	return func(yield func(SemanticPath) bool) {
+		if p.Ext != 0 {
+			yield(SemanticPath{Path: id, Column: Extension, Kind: p.Ext.String()})
+			return
+		}
+		for _, f := range p.Columns {
+			path := id
+			if f.Field != "" {
+				path += "." + f.Field
+			}
+			if !yield(SemanticPath{
+				Path: path, Column: f.Name, Kind: f.Type.String(), Unit: f.Unit, Numeric: f.Numeric(),
+			}) {
+				return
+			}
+		}
+	}
 }
 
 // Directory 按保留大小写和模块前缀的属性标识符查找；发布后只读。
@@ -122,13 +152,13 @@ func (b *builder) properties(prefix string, props []tsl.Property) error {
 			continue
 		}
 		if p.DataType.Struct == nil {
-			if err := b.add(id, "", p.DataType.Type); err != nil {
+			if err := b.add(id, "", p.DataType); err != nil {
 				return err
 			}
 			continue
 		}
 		for _, f := range p.DataType.Struct.Fields {
-			if err := b.add(id, f.Identifier, f.DataType.Type); err != nil {
+			if err := b.add(id, f.Identifier, f.DataType); err != nil {
 				return err
 			}
 		}
@@ -136,7 +166,8 @@ func (b *builder) properties(prefix string, props []tsl.Property) error {
 	return nil
 }
 
-func (b *builder) add(id, field string, t tsl.Type) error {
+func (b *builder) add(id, field string, dt tsl.DataType) error {
+	t := dt.Type
 	name, err := tsl.ColumnName(id, field)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidSchema, err)
@@ -147,7 +178,7 @@ func (b *builder) add(id, field string, t tsl.Type) error {
 		}
 		p := b.dir[id]
 		p.ID = id
-		p.Columns = append(p.Columns, Field{Name: name, Field: field, Type: t, Length: col.Length})
+		p.Columns = append(p.Columns, Field{Name: name, Field: field, Type: t, Length: col.Length, Unit: unit(dt)})
 		b.dir[id] = p
 		delete(b.unmapped, name)
 	}
@@ -220,4 +251,51 @@ func validExt(p tsl.ExtProperty) bool {
 	}
 	_, err := tsl.ColumnName(p.Identifier, "")
 	return err == nil || errors.Is(err, tsl.ErrColumnNameTooLong)
+}
+
+// ResolvePath 在离线核定时直接读取当前存储版本及对应的不可变模型。
+// 旧版回退解析仅供历史展示，不能用于恢复已删除或废弃的路径。
+func ResolvePath(ctx context.Context, source Source, key Key, path string) (SemanticPath, int64, error) {
+	s, err := source.Resolve(ctx, key)
+	if err != nil {
+		return SemanticPath{}, 0, err
+	}
+	b, err := s.start()
+	if err != nil {
+		return SemanticPath{}, 0, err
+	}
+	model, err := source.Model(ctx, key, s.Version)
+	if err != nil {
+		return SemanticPath{}, 0, err
+	}
+	if err := b.merge(model); err != nil {
+		return SemanticPath{}, 0, err
+	}
+	id, _, _ := strings.Cut(path, ".")
+	if b.dir[id].Ext != 0 && !hasProperty(model, id) {
+		return SemanticPath{}, 0, ErrUnknownProperty
+	}
+	for f := range b.dir[id].Paths(id) {
+		if f.Path == path && !slices.ContainsFunc(s.Columns, func(col tsl.Column) bool {
+			return col.Name == f.Column && col.Deprecated
+		}) {
+			return f, s.Version, nil
+		}
+	}
+	return SemanticPath{}, 0, ErrUnknownProperty
+}
+
+func hasProperty(m *tsl.Model, id string) bool {
+	props := m.Properties
+	if mod, prop, ok := strings.Cut(id, ":"); ok {
+		props = nil
+		id = prop
+		for _, module := range m.Modules {
+			if module.Identifier == mod {
+				props = module.Properties
+				break
+			}
+		}
+	}
+	return slices.ContainsFunc(props, func(prop tsl.Property) bool { return prop.Identifier == id })
 }

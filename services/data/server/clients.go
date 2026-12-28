@@ -7,6 +7,7 @@ import (
 
 	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	schedulerv1 "github.com/linxin2429/Starling/api/gen/go/iot/scheduler/v1"
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/authn"
 	"github.com/linxin2429/Starling/pkg/authz"
@@ -46,6 +47,12 @@ func (w *wiring) openClients() error {
 		}
 		a.OnStop("device", func(context.Context) error { return conn.Close() })
 		w.device = devicev1.NewInternalServiceClient(conn)
+		sched, err := grpcx.Dial(cfg.Scheduler, tokens)
+		if err != nil {
+			return fmt.Errorf("data: 连接 scheduler: %w", err)
+		}
+		a.OnStop("scheduler", func(context.Context) error { return sched.Close() })
+		w.scheduler = schedulerv1.NewInternalServiceClient(sched)
 	}
 	return w.openProduct(tokens)
 }
@@ -67,15 +74,12 @@ func (w *wiring) openIAM(keys *authn.KeySet) error {
 		if err != nil {
 			return err
 		}
-		w.authorizer = authz.New(iamclient.New(conn), authz.WithStrictServiceScopes(), authz.WithMetrics(m),
+		w.iam = iamclient.New(conn)
+		w.authorizer = authz.New(w.iam, authz.WithStrictServiceScopes(), authz.WithMetrics(m),
 			authz.WithClock(a.Clock()))
 	}
-	catalog := make(route.Catalog)
-	for _, s := range tdx.DatabaseSpecs() {
-		if s.Tier != "" {
-			catalog[s.Tier] = route.Database{Name: s.Name, KeepDays: s.KeepDays}
-		}
-	}
+	catalog := databaseCatalog()
+	w.evidence = pg.Evidence{DB: w.db, Clock: a.Clock(), Catalog: catalog}
 	opts := route.Options{
 		Clock: a.Clock(), Catalog: catalog, Refresh: cfg.Route.RefreshInterval,
 		Reconcile: cfg.Route.ReconcileInterval, ActivationDelay: cfg.Route.ActivationDelay,
@@ -117,10 +121,24 @@ func (w *wiring) openProduct(tokens *authn.ServiceTokenSource) error {
 		Schemas: c,
 		Models:  productclient.NewCompiledCache(w.products, client.CompileModel, productclient.CompiledOptions{}),
 	}
+	w.source = source
 	sc := schema.Options{Clock: a.Clock()}
+	if w.write == nil || w.cfg.Writer.Ingest.SourceEpoch != "" {
+		sc.Semantics = &w.evidence
+	}
 	if w.write != nil {
 		sc.Breaker, sc.Refreshed = w.write.product, w.write.metrics.refreshed
 	}
 	w.schemas = schema.NewCache(source, sc)
 	return nil
+}
+
+func databaseCatalog() route.Catalog {
+	catalog := make(route.Catalog)
+	for _, s := range tdx.DatabaseSpecs() {
+		if s.Tier != "" {
+			catalog[s.Tier] = route.Database{Name: s.Name, KeepDays: s.KeepDays}
+		}
+	}
+	return catalog
 }

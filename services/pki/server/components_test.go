@@ -94,3 +94,34 @@ func TestSignerLoop(t *testing.T) {
 		require.NotContains(t, logs.String(), failure.Error())
 	})
 }
+
+func TestSecurityLoop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clk := clock.NewFake(time.Date(2026, 7, 11, 23, 50, 0, 0, time.UTC))
+		a, err := app.New(t.Context(), app.DefaultConfig("pki"), app.WithoutDefaultLogger(), app.WithClock(clk))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, a.Close(context.WithoutCancel(t.Context()))) }()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		n := 0
+		collect := func(context.Context) error {
+			n++
+			if n == 1 {
+				return errors.New("采样失败")
+			}
+			return nil
+		}
+		done := make(chan error, 1)
+		go func() { done <- securityLoop(ctx, a, collect) }()
+		synctest.Wait()
+		require.Equal(t, 1, n)
+		for i, d := range []time.Duration{5 * time.Minute, 5 * time.Minute, 24 * time.Hour} {
+			clk.Advance(d)
+			synctest.Wait()
+			require.Equal(t, i+2, n)
+		}
+		cancel()
+		require.NoError(t, <-done)
+		require.Zero(t, clk.Waiters())
+	})
+}

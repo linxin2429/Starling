@@ -1,0 +1,589 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Notify API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "NotificationService",
+      "description": "NotificationService 按原业务授权查询脱敏结果。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/notifications": {
+      "get": {
+        "summary": "ListNotifications 按创建时间倒序分页查看通知。可按 source、route、state、root_mid、create_time 过滤。",
+        "operationId": "NotificationService_ListNotifications",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ListNotificationsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "单页数量，默认 50，最多 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页的令牌，使用时不可改变过滤和排序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "startTime",
+            "description": "时间窗下限，包含。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "时间窗上限，不包含，单次至多 31 天。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "filter",
+            "description": "过滤表达式，可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序，默认 create_time desc, name desc。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "NotificationService"
+        ]
+      }
+    },
+    "/api/v1/notifications/{notification}": {
+      "get": {
+        "summary": "GetNotification 获取获准查看的通知。",
+        "operationId": "NotificationService_GetNotification",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Notification"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notification",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "NotificationService"
+        ]
+      }
+    },
+    "/api/v1/notifications/{notification}/deliveries": {
+      "get": {
+        "summary": "ListDeliveries 额外检查通知读取权限，按受权父通知查询目标，仅支持时间窗筛选。",
+        "operationId": "NotificationService_ListDeliveries",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ListDeliveriesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notification",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "单页数量，默认 50，最多 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页的令牌，使用时不可改变过滤和排序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "startTime",
+            "description": "时间窗下限，包含。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "时间窗上限，不包含，单次至多 31 天。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "filter",
+            "description": "过滤表达式，可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序，默认 create_time desc, name desc。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "NotificationService"
+        ]
+      }
+    },
+    "/api/v1/notifications/{notification}/deliveries/{deliverie}/attempts": {
+      "get": {
+        "summary": "ListAttempts 校验完整父路径和通知权限，查询目标的尝试，仅支持时间窗筛选。",
+        "operationId": "NotificationService_ListAttempts",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ListAttemptsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notification",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "deliverie",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "单页数量，默认 50，最多 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页的令牌，使用时不可改变过滤和排序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "startTime",
+            "description": "时间窗下限，包含。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "时间窗上限，不包含，单次至多 31 天。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "filter",
+            "description": "过滤表达式，可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序，默认 create_time desc, name desc。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "NotificationService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.notify.v1.Attempt": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 notifications/{notification}/deliveries/{delivery}/attempts/{attempt}。"
+        },
+        "number": {
+          "type": "integer",
+          "format": "int32",
+          "title": "尝试编号。",
+          "readOnly": true
+        },
+        "operation": {
+          "type": "string",
+          "title": "操作类别。",
+          "readOnly": true
+        },
+        "result": {
+          "type": "string",
+          "title": "观测结论。",
+          "readOnly": true
+        },
+        "evidenceKind": {
+          "type": "string",
+          "title": "依据类型。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时刻。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        }
+      },
+      "title": "Attempt 一次实际操作的脱敏证据。"
+    },
+    "iot.notify.v1.ChannelType": {
+      "type": "string",
+      "enum": [
+        "CHANNEL_TYPE_UNSPECIFIED",
+        "CHANNEL_TYPE_INBOX",
+        "CHANNEL_TYPE_SMTP",
+        "CHANNEL_TYPE_ALI_SMS",
+        "CHANNEL_TYPE_TENCENT_SMS",
+        "CHANNEL_TYPE_ALI_VOICE",
+        "CHANNEL_TYPE_DINGTALK",
+        "CHANNEL_TYPE_FEISHU",
+        "CHANNEL_TYPE_WECOM",
+        "CHANNEL_TYPE_WEBHOOK"
+      ],
+      "default": "CHANNEL_TYPE_UNSPECIFIED",
+      "description": "- CHANNEL_TYPE_UNSPECIFIED: 未指定。\n - CHANNEL_TYPE_INBOX: 站内信。\n - CHANNEL_TYPE_SMTP: SMTP over TLS 中继。\n - CHANNEL_TYPE_ALI_SMS: 阿里云短信。\n - CHANNEL_TYPE_TENCENT_SMS: 腾讯云短信。\n - CHANNEL_TYPE_ALI_VOICE: 阿里云语音。\n - CHANNEL_TYPE_DINGTALK: 钉钉机器人。\n - CHANNEL_TYPE_FEISHU: 飞书机器人。\n - CHANNEL_TYPE_WECOM: 企业微信机器人。\n - CHANNEL_TYPE_WEBHOOK: 受控 HTTPS Webhook。",
+      "title": "ChannelType 列出可选渠道，未开通的协议不能发布为生产渠道。"
+    },
+    "iot.notify.v1.Delivery": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 notifications/{notification}/deliveries/{delivery}。"
+        },
+        "channelType": {
+          "$ref": "#/definitions/iot.notify.v1.ChannelType",
+          "title": "发送协议。",
+          "readOnly": true
+        },
+        "targetHint": {
+          "type": "string",
+          "title": "匿名目标序号。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.notify.v1.NotificationState",
+          "title": "当前目标状态。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "结果依据。",
+          "readOnly": true
+        },
+        "retryable": {
+          "type": "boolean",
+          "title": "能否由来源显式补偿。",
+          "readOnly": true
+        },
+        "acceptTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "取得受理依据的时刻。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时刻。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        }
+      },
+      "title": "Delivery 一个逻辑目标的可见证据，不公开身份和地址。"
+    },
+    "iot.notify.v1.DeliveryCounts": {
+      "type": "object",
+      "properties": {
+        "total": {
+          "type": "integer",
+          "format": "int32",
+          "title": "总逻辑目标数。"
+        },
+        "pending": {
+          "type": "integer",
+          "format": "int32",
+          "title": "待发或正在发送。"
+        },
+        "accepted": {
+          "type": "integer",
+          "format": "int32",
+          "title": "仅取得受理证据。"
+        },
+        "delivered": {
+          "type": "integer",
+          "format": "int32",
+          "title": "已取得送达证据。"
+        },
+        "failed": {
+          "type": "integer",
+          "format": "int32",
+          "title": "失败。"
+        },
+        "suppressed": {
+          "type": "integer",
+          "format": "int32",
+          "title": "抑制。"
+        },
+        "unknown": {
+          "type": "integer",
+          "format": "int32",
+          "title": "结果未知。"
+        },
+        "retryable": {
+          "type": "integer",
+          "format": "int32",
+          "title": "失败中可人工申请补偿的子集。"
+        },
+        "everAccepted": {
+          "type": "integer",
+          "format": "int32",
+          "title": "历史上存在受理证据的目标数，不因后续失败归零。"
+        }
+      },
+      "title": "DeliveryCounts 统计互斥状态、子集和曾受理数，空组按失败占位计。"
+    },
+    "iot.notify.v1.ListAttemptsResponse": {
+      "type": "object",
+      "properties": {
+        "attempts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.Attempt"
+          },
+          "title": "当前页的尝试。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，末页为空。"
+        }
+      },
+      "title": "ListAttemptsResponse 尝试查询结果。"
+    },
+    "iot.notify.v1.ListDeliveriesResponse": {
+      "type": "object",
+      "properties": {
+        "deliveries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.Delivery"
+          },
+          "title": "当前页的目标。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，末页为空。"
+        }
+      },
+      "title": "ListDeliveriesResponse 目标查询结果。"
+    },
+    "iot.notify.v1.ListNotificationsResponse": {
+      "type": "object",
+      "properties": {
+        "notifications": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.Notification"
+          },
+          "title": "当前页的通知。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，末页为空。"
+        }
+      },
+      "title": "ListNotificationsResponse 通知查询结果。"
+    },
+    "iot.notify.v1.Notification": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 notifications/{notification}。"
+        },
+        "source": {
+          "type": "string",
+          "title": "原来源 RULE、ALARM，或本地 SEND_TEST。",
+          "readOnly": true
+        },
+        "route": {
+          "type": "string",
+          "title": "已授权路由资源名。",
+          "readOnly": true
+        },
+        "routeRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "原路由修订。",
+          "readOnly": true
+        },
+        "rootMid": {
+          "type": "string",
+          "title": "原始因果链根标识。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.notify.v1.NotificationState",
+          "title": "通知聚合状态。",
+          "readOnly": true
+        },
+        "counts": {
+          "$ref": "#/definitions/iot.notify.v1.DeliveryCounts",
+          "title": "目标互斥分类与可补偿数。",
+          "readOnly": true
+        },
+        "receiptPending": {
+          "type": "integer",
+          "format": "int32",
+          "title": "仍可查证的目标数。",
+          "readOnly": true
+        },
+        "reconcileEndTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后一次可能写出后的查证上界。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "来源可见的脱敏结论。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "单调递增的修订。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时刻。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        }
+      },
+      "title": "Notification 按来源授权过滤的通知管理视图。"
+    },
+    "iot.notify.v1.NotificationState": {
+      "type": "string",
+      "enum": [
+        "NOTIFICATION_STATE_UNSPECIFIED",
+        "NOTIFICATION_STATE_QUEUED",
+        "NOTIFICATION_STATE_PROCESSING",
+        "NOTIFICATION_STATE_ACCEPTED",
+        "NOTIFICATION_STATE_DELIVERED",
+        "NOTIFICATION_STATE_FAILED",
+        "NOTIFICATION_STATE_SUPPRESSED",
+        "NOTIFICATION_STATE_UNKNOWN",
+        "NOTIFICATION_STATE_PARTIAL"
+      ],
+      "default": "NOTIFICATION_STATE_UNSPECIFIED",
+      "description": "- NOTIFICATION_STATE_UNSPECIFIED: 未指定。\n - NOTIFICATION_STATE_QUEUED: 原意图已核实。\n - NOTIFICATION_STATE_PROCESSING: 仍有待发送目标。\n - NOTIFICATION_STATE_ACCEPTED: 已全部受理，尚未全部取得送达证据。\n - NOTIFICATION_STATE_DELIVERED: 每个目标均已证明送达。\n - NOTIFICATION_STATE_FAILED: 明确失败，仅可按可重试子集申请补偿。\n - NOTIFICATION_STATE_SUPPRESSED: 失权、退订或其他策略抑制。\n - NOTIFICATION_STATE_UNKNOWN: 结果未知，禁止盲目重发。\n - NOTIFICATION_STATE_PARTIAL: 部分成功或多种终态并存。",
+      "title": "NotificationState 为同一通知内所有逻辑目标的聚合结论。未知状态不构成重发许可。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

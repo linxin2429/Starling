@@ -27,7 +27,7 @@ func (a *app) natsCommand() *cobra.Command {
 		Use:   "nats",
 		Short: "NATS JetStream 部署初始化：标准业务流与选主租约 bucket",
 	}
-	cmd.AddCommand(n.initCommand(), n.statusCommand())
+	cmd.AddCommand(n.initCommand(), n.statusCommand(), n.guardCommand())
 	return cmd
 }
 
@@ -47,7 +47,13 @@ func (n *natsCmd) loadConfig(cmd *cobra.Command) (config.Config, error) {
 }
 
 func streamPlan(cfg config.Config) natsinit.Plan {
+	replicas := natsDevReplicas
+	if cfg.IsProd() || (cfg.P3.SourceEpoch != "" && cfg.StrictSecrets()) {
+		replicas = natsProdReplicas
+	}
 	return natsinit.Plan{
+		P3:                  cfg.P3,
+		Replicas:            replicas,
 		Partitions:          cfg.NATS.Partitions,
 		BudgetBytes:         cfg.StreamBudgetBytes,
 		DomainMaxBytes:      cfg.DomainMaxBytes,
@@ -101,21 +107,17 @@ func (n *natsCmd) initCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			r := replicas
-			if !cmd.Flags().Changed("replicas") {
-				r = natsDevReplicas
-				if cfg.IsProd() {
-					r = natsProdReplicas
-				}
-			}
-			if err := natsinit.ValidateReplicas(r); err != nil {
+			r, err := chosenReplicas(cmd, cfg, replicas)
+			if err != nil {
 				return err
 			}
 			if err := printf(cmd.OutOrStdout(), "NATS JetStream 初始化（副本数 %d）\n", r); err != nil {
 				return err
 			}
 			return n.exec(cmd, cfg, func(js jetstream.JetStream) ([]natsinit.Result, error) {
-				return natsinit.Init(cmd.Context(), js, r, streamPlan(cfg))
+				plan := streamPlan(cfg)
+				plan.Clock = n.a.deps.Clock
+				return natsinit.Init(cmd.Context(), js, r, plan)
 			})
 		},
 	}
@@ -125,7 +127,8 @@ func (n *natsCmd) initCommand() *cobra.Command {
 }
 
 func (n *natsCmd) statusCommand() *cobra.Command {
-	return &cobra.Command{
+	var replicas int
+	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "校验标准 stream 与选主租约 bucket 存在且关键参数一致（不修改），不一致时退出码非 0",
 		Args:  cobra.NoArgs,
@@ -138,8 +141,57 @@ func (n *natsCmd) statusCommand() *cobra.Command {
 				return err
 			}
 			return n.exec(cmd, cfg, func(js jetstream.JetStream) ([]natsinit.Result, error) {
-				return natsinit.Status(cmd.Context(), js, streamPlan(cfg))
+				plan := streamPlan(cfg)
+				r, err := chosenReplicas(cmd, cfg, replicas)
+				if err != nil {
+					return nil, err
+				}
+				plan.Replicas = r
+				return natsinit.Status(cmd.Context(), js, plan)
 			})
 		},
 	}
+	cmd.Flags().IntVar(&replicas, "replicas", 0, "期望的副本数，默认与 nats init 一致")
+	return cmd
+}
+
+func chosenReplicas(cmd *cobra.Command, cfg config.Config, r int) (int, error) {
+	if !cmd.Flags().Changed("replicas") {
+		r = streamPlan(cfg).Replicas
+	}
+	if cfg.P3.SourceEpoch != "" && cfg.StrictSecrets() && r != natsProdReplicas {
+		return 0, errors.New("P3 预发布和生产必须指定 3 副本")
+	}
+	return r, natsinit.ValidateReplicas(r)
+}
+
+func (n *natsCmd) guardCommand() *cobra.Command {
+	var path string
+	cmd := &cobra.Command{
+		Use:   "guard-evidence --out FILE",
+		Short: "在已审计的停写窗口读回全部分区的关闭边界，生成只读恢复证据",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := n.loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			if path == "" {
+				return errors.New("请用 --out 指定新的证据文件")
+			}
+			return n.exec(cmd, cfg, func(js jetstream.JetStream) ([]natsinit.Result, error) {
+				plan := streamPlan(cfg)
+				plan.Clock = n.a.deps.Clock
+				evidence, err := natsinit.ExportGuardEvidence(cmd.Context(), js, plan, path)
+				if err != nil {
+					return nil, err
+				}
+				return nil, printf(cmd.OutOrStdout(),
+					"边界证据 source_epoch=%s partitions=%d guard_last_seq=%d captured_at=%s\n",
+					plan.P3.SourceEpoch, len(evidence.Guards), evidence.GuardStream.LastSeq, evidence.CapturedAt)
+			})
+		},
+	}
+	cmd.Flags().StringVar(&path, "out", "", "新证据文件路径，已存在时拒绝覆盖")
+	return cmd
 }

@@ -86,6 +86,8 @@ func TestSyncTenantUpdatesBuiltinRoles(t *testing.T) {
 	e.roles.EXPECT().SetCatalogVersion(gomock.Any(), tenantA, 2).Return(nil)
 	e.repo.EXPECT().BumpPermVersion(gomock.Any(), tenantA).Return(&biz.TenantSetting{TenantID: tenantA, PermVersion: 5}, nil)
 
+	e.repo.EXPECT().AdvanceEpochs(gomock.Any(), tenantA, biz.EpochGrant, tenantA).
+		DoAndReturn(epochAdvanced)
 	updated, err := e.s.SyncTenant(ctx, tenantA)
 	require.NoError(t, err)
 	assert.True(t, updated)
@@ -98,6 +100,9 @@ func TestSyncTenantUpdatesBuiltinRoles(t *testing.T) {
 	assert.Equal(t, "catalog", e.audit.entries[0].Entity)
 	assert.Equal(t, "synced", e.audit.entries[0].Action)
 	assert.Equal(t, "iam", e.audit.entries[0].Actor.ID)
+	require.Len(t, e.audit.epochs, 1)
+	assert.Equal(t, biz.SystemActor("iam"), e.audit.epochs[0].Actor)
+	assert.Equal(t, []string{"grant_epoch"}, e.audit.epochs[0].ChangedFields)
 	assert.Equal(t, 1, e.metrics.synced["updated"])
 }
 

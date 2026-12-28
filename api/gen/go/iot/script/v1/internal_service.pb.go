@@ -44,7 +44,7 @@ const (
 	ScriptOutput_STATUS_OUTPUT_INVALID ScriptOutput_Status = 4
 	// 输出超过 256 KiB，或整批输出合计超过 16 MiB（error_message 注明）。设备码 6801。
 	ScriptOutput_STATUS_OUTPUT_TOO_LARGE ScriptOutput_Status = 5
-	// 草稿源码编译失败（语法错误、缺少被调用的入口函数、编译超时或超出内存上限），只用于 RunDraftScript。
+	// 草稿源码编译失败（语法错误、缺少被调用的入口函数、编译超时或超出内存上限），只用于 RunDraftScript 和 RunDraftRuleScript。
 	ScriptOutput_STATUS_COMPILE_ERROR ScriptOutput_Status = 6
 )
 
@@ -224,9 +224,9 @@ type ScriptInput struct {
 	// 调用方关联 ID，批内唯一，原样回填到 ScriptOutput.id。
 	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	// 报文的 Topic，不超过 256 字节；TransformPayload 与以 RunDraftScriptRequest.Function.FUNCTION_TRANSFORM_PAYLOAD 运行的
-	// RunDraftScript 必填，其他情况忽略。
+	// RunDraftScript 必填，规则池禁止携带，其余情况忽略。
 	Topic string `protobuf:"bytes,2,opt,name=topic,proto3" json:"topic,omitempty"`
-	// 输入数据，不超过 256 KiB：DecodeRaw 与 TransformPayload 为原始报文字节，EncodeRaw 为 UTF-8 标准 JSON 报文。
+	// 输入数据，不超过 256 KiB：DecodeRaw 与 TransformPayload 为原始报文字节，EncodeRaw 为 UTF-8 标准 JSON 报文，规则池为裁剪过的 JSON 对象。
 	Data          []byte `protobuf:"bytes,3,opt,name=data,proto3" json:"data,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -806,11 +806,340 @@ func (x *RunDraftScriptResponse) GetImplementedFunctions() []RunDraftScriptReque
 	return nil
 }
 
+// RuleScriptRef 指向已发布、不可变的规则版本内的单个节点，禁止回退到最新版本。
+type RuleScriptRef struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 租户 ID。
+	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	// 规则 ID。
+	RuleId string `protobuf:"bytes,2,opt,name=rule_id,json=ruleId,proto3" json:"rule_id,omitempty"`
+	// 发布版本 ID。
+	VersionId string `protobuf:"bytes,3,opt,name=version_id,json=versionId,proto3" json:"version_id,omitempty"`
+	// 节点标识。
+	NodeId string `protobuf:"bytes,4,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	// UTF-8 源码原文的 SHA-256 小写十六进制摘要。
+	SourceSha256  string `protobuf:"bytes,5,opt,name=source_sha256,json=sourceSha256,proto3" json:"source_sha256,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RuleScriptRef) Reset() {
+	*x = RuleScriptRef{}
+	mi := &file_iot_script_v1_internal_service_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RuleScriptRef) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RuleScriptRef) ProtoMessage() {}
+
+func (x *RuleScriptRef) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_script_v1_internal_service_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RuleScriptRef.ProtoReflect.Descriptor instead.
+func (*RuleScriptRef) Descriptor() ([]byte, []int) {
+	return file_iot_script_v1_internal_service_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *RuleScriptRef) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *RuleScriptRef) GetRuleId() string {
+	if x != nil {
+		return x.RuleId
+	}
+	return ""
+}
+
+func (x *RuleScriptRef) GetVersionId() string {
+	if x != nil {
+		return x.VersionId
+	}
+	return ""
+}
+
+func (x *RuleScriptRef) GetNodeId() string {
+	if x != nil {
+		return x.NodeId
+	}
+	return ""
+}
+
+func (x *RuleScriptRef) GetSourceSha256() string {
+	if x != nil {
+		return x.SourceSha256
+	}
+	return ""
+}
+
+// BatchTransformRuleRequest 执行同一规则节点的一批独立输入。
+type BatchTransformRuleRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 同批共用的版本与节点。
+	Script *RuleScriptRef `protobuf:"bytes,1,opt,name=script,proto3" json:"script,omitempty"`
+	// 1～16 条，批内 ID 唯一，禁止携带设备主题。
+	Inputs []*ScriptInput `protobuf:"bytes,2,rep,name=inputs,proto3" json:"inputs,omitempty"`
+	// 可选的请求 ID，关联本次纯计算。
+	RequestId     string `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BatchTransformRuleRequest) Reset() {
+	*x = BatchTransformRuleRequest{}
+	mi := &file_iot_script_v1_internal_service_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchTransformRuleRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchTransformRuleRequest) ProtoMessage() {}
+
+func (x *BatchTransformRuleRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_script_v1_internal_service_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchTransformRuleRequest.ProtoReflect.Descriptor instead.
+func (*BatchTransformRuleRequest) Descriptor() ([]byte, []int) {
+	return file_iot_script_v1_internal_service_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *BatchTransformRuleRequest) GetScript() *RuleScriptRef {
+	if x != nil {
+		return x.Script
+	}
+	return nil
+}
+
+func (x *BatchTransformRuleRequest) GetInputs() []*ScriptInput {
+	if x != nil {
+		return x.Inputs
+	}
+	return nil
+}
+
+func (x *BatchTransformRuleRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// BatchTransformRuleResponse 返回逐条结果。
+type BatchTransformRuleResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 与请求同序，错误结果不携带原文。
+	Outputs       []*ScriptOutput `protobuf:"bytes,1,rep,name=outputs,proto3" json:"outputs,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BatchTransformRuleResponse) Reset() {
+	*x = BatchTransformRuleResponse{}
+	mi := &file_iot_script_v1_internal_service_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchTransformRuleResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchTransformRuleResponse) ProtoMessage() {}
+
+func (x *BatchTransformRuleResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_script_v1_internal_service_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchTransformRuleResponse.ProtoReflect.Descriptor instead.
+func (*BatchTransformRuleResponse) Descriptor() ([]byte, []int) {
+	return file_iot_script_v1_internal_service_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *BatchTransformRuleResponse) GetOutputs() []*ScriptOutput {
+	if x != nil {
+		return x.Outputs
+	}
+	return nil
+}
+
+// RunDraftRuleScriptRequest 编译并执行单条规则脚本样例。
+type RunDraftRuleScriptRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 租户 ID。
+	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	// 草稿所属的规则 ID。
+	RuleId string `protobuf:"bytes,2,opt,name=rule_id,json=ruleId,proto3" json:"rule_id,omitempty"`
+	// 草稿中的节点标识。
+	NodeId string `protobuf:"bytes,3,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	// 草稿源码，至多 128 KiB。
+	Source string `protobuf:"bytes,4,opt,name=source,proto3" json:"source,omitempty"`
+	// 一份裁剪过的 JSON 对象，不得包含主题。
+	Input         *ScriptInput `protobuf:"bytes,5,opt,name=input,proto3" json:"input,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RunDraftRuleScriptRequest) Reset() {
+	*x = RunDraftRuleScriptRequest{}
+	mi := &file_iot_script_v1_internal_service_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RunDraftRuleScriptRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RunDraftRuleScriptRequest) ProtoMessage() {}
+
+func (x *RunDraftRuleScriptRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_script_v1_internal_service_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RunDraftRuleScriptRequest.ProtoReflect.Descriptor instead.
+func (*RunDraftRuleScriptRequest) Descriptor() ([]byte, []int) {
+	return file_iot_script_v1_internal_service_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *RunDraftRuleScriptRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *RunDraftRuleScriptRequest) GetRuleId() string {
+	if x != nil {
+		return x.RuleId
+	}
+	return ""
+}
+
+func (x *RunDraftRuleScriptRequest) GetNodeId() string {
+	if x != nil {
+		return x.NodeId
+	}
+	return ""
+}
+
+func (x *RunDraftRuleScriptRequest) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *RunDraftRuleScriptRequest) GetInput() *ScriptInput {
+	if x != nil {
+		return x.Input
+	}
+	return nil
+}
+
+// RunDraftRuleScriptResponse 返回单条执行结果。
+type RunDraftRuleScriptResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 关联样例的输出，编译错误在 status 中表示。
+	Output *ScriptOutput `protobuf:"bytes,1,opt,name=output,proto3" json:"output,omitempty"`
+	// 执行耗时。
+	Duration      *durationpb.Duration `protobuf:"bytes,2,opt,name=duration,proto3" json:"duration,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RunDraftRuleScriptResponse) Reset() {
+	*x = RunDraftRuleScriptResponse{}
+	mi := &file_iot_script_v1_internal_service_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RunDraftRuleScriptResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RunDraftRuleScriptResponse) ProtoMessage() {}
+
+func (x *RunDraftRuleScriptResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_script_v1_internal_service_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RunDraftRuleScriptResponse.ProtoReflect.Descriptor instead.
+func (*RunDraftRuleScriptResponse) Descriptor() ([]byte, []int) {
+	return file_iot_script_v1_internal_service_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *RunDraftRuleScriptResponse) GetOutput() *ScriptOutput {
+	if x != nil {
+		return x.Output
+	}
+	return nil
+}
+
+func (x *RunDraftRuleScriptResponse) GetDuration() *durationpb.Duration {
+	if x != nil {
+		return x.Duration
+	}
+	return nil
+}
+
 var File_iot_script_v1_internal_service_proto protoreflect.FileDescriptor
 
 const file_iot_script_v1_internal_service_proto_rawDesc = "" +
 	"\n" +
-	"$iot/script/v1/internal_service.proto\x12\riot.script.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fiot/common/v1/annotations.proto\"\x8a\x01\n" +
+	"$iot/script/v1/internal_service.proto\x12\riot.script.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fiot/common/v1/annotations.proto\"\x8a\x01\n" +
 	"\tScriptRef\x12)\n" +
 	"\ttenant_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12+\n" +
 	"\n" +
@@ -869,7 +1198,33 @@ const file_iot_script_v1_internal_service_proto_rawDesc = "" +
 	"\x16RunDraftScriptResponse\x123\n" +
 	"\x06output\x18\x01 \x01(\v2\x1b.iot.script.v1.ScriptOutputR\x06output\x125\n" +
 	"\bduration\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\bduration\x12b\n" +
-	"\x15implemented_functions\x18\x03 \x03(\x0e2-.iot.script.v1.RunDraftScriptRequest.FunctionR\x14implementedFunctions2\x83\x04\n" +
+	"\x15implemented_functions\x18\x03 \x03(\x0e2-.iot.script.v1.RunDraftScriptRequest.FunctionR\x14implementedFunctions\"\x8a\x02\n" +
+	"\rRuleScriptRef\x12)\n" +
+	"\ttenant_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12%\n" +
+	"\arule_id\x18\x02 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\x06ruleId\x12+\n" +
+	"\n" +
+	"version_id\x18\x03 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\tversionId\x12:\n" +
+	"\anode_id\x18\x04 \x01(\tB!\xe2A\x01\x02\xbaH\x1ar\x182\x16^[a-z][a-z0-9_]{0,31}$R\x06nodeId\x12>\n" +
+	"\rsource_sha256\x18\x05 \x01(\tB\x19\xe2A\x01\x02\xbaH\x12r\x102\x0e^[0-9a-f]{64}$R\fsourceSha256\"\xaa\x02\n" +
+	"\x19BatchTransformRuleRequest\x12@\n" +
+	"\x06script\x18\x01 \x01(\v2\x1c.iot.script.v1.RuleScriptRefB\n" +
+	"\xe2A\x01\x02\xbaH\x03\xc8\x01\x01R\x06script\x12\x92\x01\n" +
+	"\x06inputs\x18\x02 \x03(\v2\x1a.iot.script.v1.ScriptInputB^\xe2A\x01\x02\xbaHS\x92\x01P\b\x01\x10\x10\"J\xba\x01G\n" +
+	"\x13rule_input_no_topic\x12\x1e规则输入不能携带主题\x1a\x10this.topic == ''\xd8\xf3\x18\x01R\x06inputs\x126\n" +
+	"\n" +
+	"request_id\x18\x03 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"Y\n" +
+	"\x1aBatchTransformRuleResponse\x12;\n" +
+	"\aoutputs\x18\x01 \x03(\v2\x1b.iot.script.v1.ScriptOutputB\x04\xd8\xf3\x18\x01R\aoutputs\"\xe3\x02\n" +
+	"\x19RunDraftRuleScriptRequest\x12)\n" +
+	"\ttenant_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12%\n" +
+	"\arule_id\x18\x02 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\x06ruleId\x12:\n" +
+	"\anode_id\x18\x03 \x01(\tB!\xe2A\x01\x02\xbaH\x1ar\x182\x16^[a-z][a-z0-9_]{0,31}$R\x06nodeId\x12+\n" +
+	"\x06source\x18\x04 \x01(\tB\x13\xe2A\x01\x02\xbaH\br\x06\x10\x01(\x80\x80\b\xd8\xf3\x18\x01R\x06source\x12\x8a\x01\n" +
+	"\x05input\x18\x05 \x01(\v2\x1a.iot.script.v1.ScriptInputBX\xe2A\x01\x02\xbaHM\xba\x01G\n" +
+	"\x13rule_draft_no_topic\x12\x1e规则输入不能携带主题\x1a\x10this.topic == ''\xc8\x01\x01\xd8\xf3\x18\x01R\x05input\"\x8e\x01\n" +
+	"\x1aRunDraftRuleScriptResponse\x129\n" +
+	"\x06output\x18\x01 \x01(\v2\x1b.iot.script.v1.ScriptOutputB\x04\xd8\xf3\x18\x01R\x06output\x125\n" +
+	"\bduration\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\bduration2\xaf\x06\n" +
 	"\x0fInternalService\x12p\n" +
 	"\tDecodeRaw\x12\x1f.iot.script.v1.DecodeRawRequest\x1a .iot.script.v1.DecodeRawResponse\" \xc2\xf3\x18\x1c\n" +
 	"\x15script:rawData:decode\"\x01\x03(\x01\x12p\n" +
@@ -878,7 +1233,11 @@ const file_iot_script_v1_internal_service_proto_rawDesc = "" +
 	"\x10TransformPayload\x12&.iot.script.v1.TransformPayloadRequest\x1a'.iot.script.v1.TransformPayloadResponse\"#\xc2\xf3\x18\x1f\n" +
 	"\x18script:payload:transform\"\x01\x03(\x01\x12\x80\x01\n" +
 	"\x0eRunDraftScript\x12$.iot.script.v1.RunDraftScriptRequest\x1a%.iot.script.v1.RunDraftScriptResponse\"!\xc2\xf3\x18\x1d\n" +
-	"\x16script:draftScript:run\"\x01\x03(\x01B\xc1\x01\n" +
+	"\x16script:draftScript:run\"\x01\x03(\x01\x12\x96\x01\n" +
+	"\x12BatchTransformRule\x12(.iot.script.v1.BatchTransformRuleRequest\x1a).iot.script.v1.BatchTransformRuleResponse\"+\xc2\xf3\x18'\n" +
+	" script:ruleScript:batchTransform\"\x01\x03(\x01\x12\x90\x01\n" +
+	"\x12RunDraftRuleScript\x12(.iot.script.v1.RunDraftRuleScriptRequest\x1a).iot.script.v1.RunDraftRuleScriptResponse\"%\xc2\xf3\x18!\n" +
+	"\x1ascript:ruleScript:runDraft\"\x01\x03(\x01B\xc1\x01\n" +
 	"\x11com.iot.script.v1B\x14InternalServiceProtoP\x01Z@github.com/linxin2429/Starling/api/gen/go/iot/script/v1;scriptv1\xa2\x02\x03ISX\xaa\x02\rIot.Script.V1\xca\x02\rIot\\Script\\V1\xe2\x02\x19Iot\\Script\\V1\\GPBMetadata\xea\x02\x0fIot::Script::V1b\x06proto3"
 
 var (
@@ -894,7 +1253,7 @@ func file_iot_script_v1_internal_service_proto_rawDescGZIP() []byte {
 }
 
 var file_iot_script_v1_internal_service_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_iot_script_v1_internal_service_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_iot_script_v1_internal_service_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_iot_script_v1_internal_service_proto_goTypes = []any{
 	(ScriptOutput_Status)(0),            // 0: iot.script.v1.ScriptOutput.Status
 	(RunDraftScriptRequest_Function)(0), // 1: iot.script.v1.RunDraftScriptRequest.Function
@@ -909,7 +1268,12 @@ var file_iot_script_v1_internal_service_proto_goTypes = []any{
 	(*TransformPayloadResponse)(nil),    // 10: iot.script.v1.TransformPayloadResponse
 	(*RunDraftScriptRequest)(nil),       // 11: iot.script.v1.RunDraftScriptRequest
 	(*RunDraftScriptResponse)(nil),      // 12: iot.script.v1.RunDraftScriptResponse
-	(*durationpb.Duration)(nil),         // 13: google.protobuf.Duration
+	(*RuleScriptRef)(nil),               // 13: iot.script.v1.RuleScriptRef
+	(*BatchTransformRuleRequest)(nil),   // 14: iot.script.v1.BatchTransformRuleRequest
+	(*BatchTransformRuleResponse)(nil),  // 15: iot.script.v1.BatchTransformRuleResponse
+	(*RunDraftRuleScriptRequest)(nil),   // 16: iot.script.v1.RunDraftRuleScriptRequest
+	(*RunDraftRuleScriptResponse)(nil),  // 17: iot.script.v1.RunDraftRuleScriptResponse
+	(*durationpb.Duration)(nil),         // 18: google.protobuf.Duration
 }
 var file_iot_script_v1_internal_service_proto_depIdxs = []int32{
 	0,  // 0: iot.script.v1.ScriptOutput.status:type_name -> iot.script.v1.ScriptOutput.Status
@@ -925,21 +1289,31 @@ var file_iot_script_v1_internal_service_proto_depIdxs = []int32{
 	1,  // 10: iot.script.v1.RunDraftScriptRequest.script_function:type_name -> iot.script.v1.RunDraftScriptRequest.Function
 	3,  // 11: iot.script.v1.RunDraftScriptRequest.input:type_name -> iot.script.v1.ScriptInput
 	4,  // 12: iot.script.v1.RunDraftScriptResponse.output:type_name -> iot.script.v1.ScriptOutput
-	13, // 13: iot.script.v1.RunDraftScriptResponse.duration:type_name -> google.protobuf.Duration
+	18, // 13: iot.script.v1.RunDraftScriptResponse.duration:type_name -> google.protobuf.Duration
 	1,  // 14: iot.script.v1.RunDraftScriptResponse.implemented_functions:type_name -> iot.script.v1.RunDraftScriptRequest.Function
-	5,  // 15: iot.script.v1.InternalService.DecodeRaw:input_type -> iot.script.v1.DecodeRawRequest
-	7,  // 16: iot.script.v1.InternalService.EncodeRaw:input_type -> iot.script.v1.EncodeRawRequest
-	9,  // 17: iot.script.v1.InternalService.TransformPayload:input_type -> iot.script.v1.TransformPayloadRequest
-	11, // 18: iot.script.v1.InternalService.RunDraftScript:input_type -> iot.script.v1.RunDraftScriptRequest
-	6,  // 19: iot.script.v1.InternalService.DecodeRaw:output_type -> iot.script.v1.DecodeRawResponse
-	8,  // 20: iot.script.v1.InternalService.EncodeRaw:output_type -> iot.script.v1.EncodeRawResponse
-	10, // 21: iot.script.v1.InternalService.TransformPayload:output_type -> iot.script.v1.TransformPayloadResponse
-	12, // 22: iot.script.v1.InternalService.RunDraftScript:output_type -> iot.script.v1.RunDraftScriptResponse
-	19, // [19:23] is the sub-list for method output_type
-	15, // [15:19] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	13, // 15: iot.script.v1.BatchTransformRuleRequest.script:type_name -> iot.script.v1.RuleScriptRef
+	3,  // 16: iot.script.v1.BatchTransformRuleRequest.inputs:type_name -> iot.script.v1.ScriptInput
+	4,  // 17: iot.script.v1.BatchTransformRuleResponse.outputs:type_name -> iot.script.v1.ScriptOutput
+	3,  // 18: iot.script.v1.RunDraftRuleScriptRequest.input:type_name -> iot.script.v1.ScriptInput
+	4,  // 19: iot.script.v1.RunDraftRuleScriptResponse.output:type_name -> iot.script.v1.ScriptOutput
+	18, // 20: iot.script.v1.RunDraftRuleScriptResponse.duration:type_name -> google.protobuf.Duration
+	5,  // 21: iot.script.v1.InternalService.DecodeRaw:input_type -> iot.script.v1.DecodeRawRequest
+	7,  // 22: iot.script.v1.InternalService.EncodeRaw:input_type -> iot.script.v1.EncodeRawRequest
+	9,  // 23: iot.script.v1.InternalService.TransformPayload:input_type -> iot.script.v1.TransformPayloadRequest
+	11, // 24: iot.script.v1.InternalService.RunDraftScript:input_type -> iot.script.v1.RunDraftScriptRequest
+	14, // 25: iot.script.v1.InternalService.BatchTransformRule:input_type -> iot.script.v1.BatchTransformRuleRequest
+	16, // 26: iot.script.v1.InternalService.RunDraftRuleScript:input_type -> iot.script.v1.RunDraftRuleScriptRequest
+	6,  // 27: iot.script.v1.InternalService.DecodeRaw:output_type -> iot.script.v1.DecodeRawResponse
+	8,  // 28: iot.script.v1.InternalService.EncodeRaw:output_type -> iot.script.v1.EncodeRawResponse
+	10, // 29: iot.script.v1.InternalService.TransformPayload:output_type -> iot.script.v1.TransformPayloadResponse
+	12, // 30: iot.script.v1.InternalService.RunDraftScript:output_type -> iot.script.v1.RunDraftScriptResponse
+	15, // 31: iot.script.v1.InternalService.BatchTransformRule:output_type -> iot.script.v1.BatchTransformRuleResponse
+	17, // 32: iot.script.v1.InternalService.RunDraftRuleScript:output_type -> iot.script.v1.RunDraftRuleScriptResponse
+	27, // [27:33] is the sub-list for method output_type
+	21, // [21:27] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_iot_script_v1_internal_service_proto_init() }
@@ -953,7 +1327,7 @@ func file_iot_script_v1_internal_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_script_v1_internal_service_proto_rawDesc), len(file_iot_script_v1_internal_service_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   11,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

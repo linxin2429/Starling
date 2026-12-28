@@ -77,6 +77,8 @@ func newAppEnv(t *testing.T) *appEnv {
 		Events: e.events, Auditor: e.auditor, Sealer: e.sealer,
 		Credentials: e.creds, Clock: clock.NewFake(appNow), IDs: &seqIDs{n: 0x60},
 	})
+	e.vrepo.EXPECT().AdvanceEpochs(gomock.Any(), gomock.Any(), biz.EpochApp, gomock.Any()).
+		DoAndReturn(epochAdvanced).AnyTimes()
 	return e
 }
 

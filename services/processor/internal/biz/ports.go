@@ -105,7 +105,26 @@ type DedupWindow interface {
 type Published struct {
 	ConfirmedAt time.Time
 	Bytes       []byte
+	Partition   int
+	Sequence    int64
 	Err         error
+}
+
+// Ingest 在首次业务发布前选择不可变决定，在确认源消息前提交有实序号的完成凭证。
+// Open 按原上行位置恢复。已有决定时不允许再次读取产品、脚本或设备重发窗口。
+type Ingest interface {
+	Open(ctx context.Context, e Envelope) (PlanSession, *Decision, error)
+	Confirm(ctx context.Context, batch []Completion) []error
+}
+
+// PlanSession 限定一条原始上行的代次和第一次读取的关闭边界。所有操作都在本轮时限内。
+type PlanSession interface {
+	// Select 返回通过边界校验的完整赢家。reply 只在全部事件确认后置为真。
+	Select(ctx context.Context, candidate Decision, reply bool) (*Decision, error)
+	// Transfer 按选定的目标转存原信封，返回实际获得确认的脚本流序号。
+	Transfer(ctx context.Context) (int64, error)
+	// Release 归还本轮持有的计划缓冲。
+	Release()
 }
 
 // Publisher 逐条发布，在时间预算内等待各自的发布确认。

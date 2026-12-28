@@ -410,3 +410,27 @@ now() + interval '1 day', 'system:test', 'system:test')`, sessionID, tenant, use
 	_, err = runIAM(t, loader, "user")
 	require.ErrorContains(t, err, "缺少子命令")
 }
+
+func TestSeedDemoIsolatedCommand(t *testing.T) {
+	d := testutil.NewDB(t, pg, clock.Real())
+	cfg := testConfig(t, d.Database, map[string]signer{
+		"gw-1": newSigner(t, "apigw", []string{"user"}, authn.AudienceInternalIAM),
+	})
+	loader := staticLoader(*cfg)
+	ordinary := cmdITDemo(t, d, loader)
+	id := uuid.MustParse("019ba570-0000-7000-8000-000000000001")
+	args := []string{"seed", "demo", "--password-file", writeSecret(t, cmdITPassword), "--tenant-code", "p3fixture", "--tenant-id", id.String()}
+	_, err := runIAM(t, prodLoader(*cfg), args...)
+	require.ErrorContains(t, err, "生产环境禁止执行 seed")
+	_, err = runIAM(t, loader, args[:6]...)
+	require.Error(t, err)
+	for range 2 {
+		out, err := runIAM(t, loader, args...)
+		require.NoError(t, err)
+		assert.Contains(t, out, id.String())
+	}
+	assert.Equal(t, int64(2), cmdITTenants(t, d))
+	assert.Equal(t, "demo", cmdITScalar[string](t, d, ordinary, "SELECT code FROM tenant WHERE id = ?", ordinary))
+	assert.Equal(t, "p3fixture", cmdITScalar[string](t, d, id, "SELECT code FROM tenant WHERE id = ?", id))
+	assert.Equal(t, int64(2), cmdITScalar[int64](t, d, id, "SELECT count(*) FROM iam_user WHERE tenant_id = ?", id))
+}

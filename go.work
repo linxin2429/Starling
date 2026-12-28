@@ -7,16 +7,19 @@ use (
 	./pkg
 	./protocol
 	./sdk/device-go
+	./services/alarm
 	./services/apigw
 	./services/command
 	./services/connector
 	./services/data
 	./services/device
 	./services/iam
+	./services/notify
 	./services/pki
 	./services/processor
 	./services/product
 	./services/push
+	./services/rule
 	./services/scheduler
 	./services/script
 	./test

@@ -13,6 +13,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/leader"
 	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/mq/ingest"
 	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
@@ -117,10 +118,32 @@ func TestNATSStreamBudget(t *testing.T) {
 	defaultPlan := newHarness(t, server)
 	defaultPlan.mustRun("nats", "init")
 	const larger = "IOT_IOTCTL_DOMAIN_MAX_BYTES=3221225472"
-	assert.Contains(t, newHarness(t, server, larger).mustFail("nats", "init"), "stream_budget_bytes")
+	limited := newHarness(t, server, larger, "IOT_IOTCTL_STREAM_BUDGET_BYTES=10737418240")
+	assert.Contains(t, limited.mustFail("nats", "init"), "stream_budget_bytes")
 	expanded := newHarness(t, server, larger, "IOT_IOTCTL_STREAM_BUDGET_BYTES=11811160064")
 	assert.Contains(t, expanded.mustFail("nats", "status"), "DOMAIN MaxBytes 期望 3221225472，实际 2147483648")
 	expanded.mustRun("nats", "init")
 	assert.Contains(t, defaultPlan.mustFail("nats", "init"), "不能下调")
 	expanded.mustRun("nats", "status")
+}
+
+func TestP3GuardEvidence(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	origin, proof := filepath.Join(dir, "baseline.json"), filepath.Join(dir, "guards.json")
+	h := newHarness(t, "IOT_IOTCTL_NATS__SERVERS="+mqtest.RunServer(t),
+		"IOT_IOTCTL_P3__SOURCE_EPOCH=0190f3c2-7a4b-7c3d-8e5f-0123456789aa",
+		"IOT_IOTCTL_P3__BASELINE_PATH="+origin, "IOT_IOTCTL_STREAM_BUDGET_BYTES=21474836480")
+	h.mustFail("nats", "guard-evidence")
+	h.mustFail("nats", "guard-evidence", "--out", proof)
+	out := h.mustRun("nats", "init")
+	require.Contains(t, out, "PROC_PLAN_7")
+	require.Contains(t, h.mustRun("nats", "status"), "PROC_GUARD")
+	require.Contains(t, h.mustRun("nats", "guard-evidence", "--out", proof), "guard_last_seq=8")
+	h.mustFail("nats", "guard-evidence", "--out", proof)
+	b, err := ingest.ReadBaseline(origin)
+	require.NoError(t, err)
+	r, err := ingest.ReadGuardRecovery(proof, b)
+	require.NoError(t, err)
+	require.Equal(t, b.Guards, r.Guards)
 }

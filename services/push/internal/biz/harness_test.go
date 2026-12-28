@@ -69,6 +69,7 @@ func (i Identity) renewed() Identity {
 
 type counters struct {
 	subscriptions, tenants, evicted, deliveries, losses, drops atomic.Int64
+	hintDrops, lastAge                                         atomic.Int64
 }
 
 func (*counters) Connection(string, int)                                     {}
@@ -80,8 +81,12 @@ func (*counters) Queued(int64)                                               {}
 func (c *counters) Dropped(_ string, n uint64)                               { c.drops.Add(int64(n)) }
 func (c *counters) Notice(string)                                            { c.losses.Add(1) }
 func (c *counters) Delivery(string, time.Duration, trace.SpanContext)        { c.deliveries.Add(1) }
-func (*counters) Resolve(context.Context, string, time.Duration, error)      {}
-func (c *counters) Revocations(_, evicted int)                               { c.evicted.Add(int64(evicted)) }
+func (c *counters) UpdateAge(_ string, age time.Duration, _ trace.SpanContext) {
+	c.lastAge.Store(int64(age))
+}
+func (c *counters) UpdateDropped(string, string)                        { c.hintDrops.Add(1) }
+func (*counters) Resolve(context.Context, string, time.Duration, error) {}
+func (c *counters) Revocations(_, evicted int)                          { c.evicted.Add(int64(evicted)) }
 
 type stub struct {
 	mu sync.Mutex

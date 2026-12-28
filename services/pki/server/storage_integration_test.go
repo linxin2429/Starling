@@ -4,9 +4,12 @@ package server
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +55,13 @@ func (e *testEnv) delivery(t *testing.T, c *pkiv1.DeviceCertificate) {
 			"SELECT count(*) FROM mq_outbox WHERE subject = $1", subject).Scan(&n))
 		assert.Equal(t, want, n, subject)
 	}
+	cert := uuid.MustParse(strings.TrimPrefix(c.GetName(), "deviceCertificates/"))
+	latest := e.latest(t, cert, e.tenant)
+	require.True(t, latest.GetResolved())
+	var resolved int
+	require.NoError(t, e.admin.QueryRow(ctx,
+		"SELECT count(*) FROM security_sample WHERE subject_id=$1 AND resolved", cert).Scan(&resolved))
+	require.Equal(t, 1, resolved)
 	var leaked int
 	require.NoError(t, e.admin.QueryRow(ctx, `SELECT count(*) FROM mq_outbox
   WHERE position('PRIVATE KEY'::bytea IN payload)>0 OR position('CERTIFICATE'::bytea IN payload)>0`).Scan(&leaked))
@@ -78,11 +88,12 @@ func (e *testEnv) delivery(t *testing.T, c *pkiv1.DeviceCertificate) {
 	require.NotEmpty(t, e.adminGet(t, "/healthz"))
 	body := e.adminGet(t, "/metrics")
 	for _, metric := range []string{
-		"iot_pki_operations_total", "iot_pki_expiry_check_timestamp_seconds",
+		"iot_pki_operations_total", "iot_pki_expiry_check_timestamp_seconds", "iot_pki_security_samples_total",
 		"iot_pki_internal_calls_total", "iot_pki_issuer_expiration_timestamp_seconds",
 	} {
 		assert.Contains(t, body, metric)
 	}
+	e.rootExpiry(t, body)
 	assert.NotContains(t, body, c.GetFingerprintSha256())
 	assert.NotContains(t, body, e.tenant)
 }
@@ -119,7 +130,11 @@ func (e *testEnv) privileges(t *testing.T, c *pkiv1.DeviceCertificate) {
 		{e.app, "UPDATE device_certificate SET device_id=id"},
 		{e.importer, "UPDATE pki_ca SET crl_number=0"},
 		{e.importer, "SELECT id FROM device_certificate"},
-		{e.platform, "SELECT tenant_id FROM device_certificate"},
+		{e.platform, "SELECT device_id FROM device_certificate"},
+		{e.platform, "SELECT value FROM security_sample"},
+		{e.platform, "SELECT certificate_pem FROM device_certificate"},
+		{e.app, "UPDATE security_sample SET value=0"},
+		{e.importer, "SELECT tenant_id FROM security_sample"},
 		{e.platform, "UPDATE pki_ca SET active=false"},
 		{e.platform, "SELECT digest FROM pki_request"},
 	} {
@@ -311,4 +326,24 @@ SET crl_number = GREATEST(crl_number, extract(epoch FROM now())::bigint), update
 		previous = next
 	}
 	return active
+}
+
+func (e *testEnv) rootExpiry(t *testing.T, body string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(e.dir, "root-ca-g1.crt"))
+	require.NoError(t, err)
+	block, _ := pem.Decode(raw)
+	require.NotNil(t, block)
+	root, err := x509.ParseCertificate(block.Bytes)
+	require.NoError(t, err)
+	_, sample, found := strings.Cut(body, "\niot_pki_root_expiration_timestamp_seconds ")
+	require.True(t, found)
+	value, _, _ := strings.Cut(sample, "\n")
+	seconds, err := strconv.ParseFloat(value, 64)
+	require.NoError(t, err)
+	require.Equal(t, root.NotAfter.Unix(), int64(seconds))
+	var n int
+	require.NoError(t, e.admin.QueryRow(t.Context(),
+		`SELECT count(*) FROM security_sample s JOIN pki_ca ca ON ca.id = s.subject_id`).Scan(&n))
+	require.Zero(t, n)
 }

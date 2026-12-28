@@ -418,7 +418,8 @@ func TestTenantUpdate(t *testing.T) {
 		patch   *biz.TenantPatch
 		changed []string
 		// appChanged 为是否应发布租户级 app.changed。
-		appChanged bool
+		appChanged   bool
+		grantReduced bool
 	}{
 		{
 			name: "只改显示名", cur: cur, in: biz.TenantUpdate{DisplayName: tenantPtr("新名")},
@@ -426,13 +427,13 @@ func TestTenantUpdate(t *testing.T) {
 		},
 		{
 			name: "改套餐关闭 open_api", cur: cur, in: biz.TenantUpdate{PlanCode: tenantPtr("basic")},
-			patch: &biz.TenantPatch{PlanCode: tenantPtr("basic")}, changed: []string{"plan"}, appChanged: true,
+			patch: &biz.TenantPatch{PlanCode: tenantPtr("basic")}, changed: []string{"plan"}, appChanged: true, grantReduced: true,
 		},
 		{
 			name: "覆盖关闭 open_api", cur: cur,
 			in:      biz.TenantUpdate{FeatureOverrides: tenantPtr(map[string]bool{biz.FeatureOpenAPI: false})},
 			patch:   &biz.TenantPatch{FeatureOverrides: tenantPtr(map[string]bool{biz.FeatureOpenAPI: false})},
-			changed: []string{"feature_overrides"}, appChanged: true,
+			changed: []string{"feature_overrides"}, appChanged: true, grantReduced: true,
 		},
 		{
 			name: "换套餐但功能不变", cur: cur, in: biz.TenantUpdate{PlanCode: tenantPtr("enterprise")},
@@ -447,7 +448,12 @@ func TestTenantUpdate(t *testing.T) {
 				DisplayName: tenantPtr("新名"), PlanCode: tenantPtr("basic"),
 				FeatureOverrides: tenantPtr(map[string]bool{biz.FeatureOpenAPI: true}),
 			},
-			changed: []string{"display_name", "feature_overrides", "plan"},
+			changed: []string{"display_name", "feature_overrides", "plan"}, grantReduced: true,
+		},
+		{
+			name: "保留 open_api 的套餐降档", cur: tenantWith(cur, func(t *biz.Tenant) { t.PlanCode = "enterprise" }),
+			in:    biz.TenantUpdate{PlanCode: tenantPtr("standard")},
+			patch: &biz.TenantPatch{PlanCode: tenantPtr("standard")}, changed: []string{"plan"}, grantReduced: true,
 		},
 		{
 			name: "与原值相同时幂等", cur: cur, in: biz.TenantUpdate{
@@ -495,12 +501,21 @@ func TestTenantUpdate(t *testing.T) {
 				return
 			}
 			assert.Same(t, updated, v.Tenant)
-			wantEvents := []string{"tenant.updated"}
+			var wantEvents []string
+			if c.grantReduced {
+				wantEvents = append(wantEvents, "permission.changed")
+				require.NotEmpty(t, e.rec.events)
+				assert.Equal(t, biz.PermissionChanged{
+					PermVersion: 2, OrgTreeVersion: 1, Reason: biz.PermReasonGrantEpochChanged,
+				}, e.rec.events[0].Payload)
+			}
+			updateIndex := len(wantEvents)
+			wantEvents = append(wantEvents, "tenant.updated")
 			if c.appChanged {
 				wantEvents = append(wantEvents, "app.changed")
 			}
 			require.Equal(t, wantEvents, e.eventNames())
-			ev := e.rec.events[0]
+			ev := e.rec.events[updateIndex]
 			assert.Equal(t, c.cur.ID, ev.TenantID)
 			assert.Equal(t, c.cur.ID.String(), ev.AggregateID)
 			assert.Equal(t, updated.Revision, ev.AggregateVersion, "aggregate_version 为变更后的 revision")
@@ -510,7 +525,7 @@ func TestTenantUpdate(t *testing.T) {
 				assert.Equal(t, biz.Event{
 					TenantID: c.cur.ID, AggregateID: c.cur.ID.String(),
 					Payload: biz.AppChanged{AppID: uuid.Nil, Change: biz.AppTenantAppsDisabled},
-				}, e.rec.events[1])
+				}, e.rec.events[updateIndex+1])
 			}
 			require.Equal(t, []string{"tenant.updated"}, e.auditActions())
 			a := e.rec.audits[0]
@@ -631,7 +646,9 @@ func TestTenantUpdateErrors(t *testing.T) {
 func TestTenantDisableEnable(t *testing.T) {
 	t.Parallel()
 	active, disabledAt := tenantRow(), tenantNow.Add(-time.Minute)
+	active.TenantEpoch = 1
 	disabled := tenantWith(active, func(t *biz.Tenant) {
+		t.TenantEpoch = 2
 		t.State, t.DisabledAt, t.SessionsNotBefore = biz.TenantDisabled, &disabledAt, &disabledAt
 	})
 
@@ -640,6 +657,7 @@ func TestTenantDisableEnable(t *testing.T) {
 		e := newTenantEnv(t)
 		now := tenantNow.Add(-789 * time.Nanosecond)
 		updated := tenantWith(active, func(t *biz.Tenant) {
+			t.TenantEpoch = 2
 			t.State, t.DisabledAt, t.SessionsNotBefore, t.Revision = biz.TenantDisabled, &now, &now, 4
 		})
 		e.repo.EXPECT().LockTenantRow(gomock.Any(), tenantA).Return(active, nil)
@@ -649,9 +667,10 @@ func TestTenantDisableEnable(t *testing.T) {
 		assert.Same(t, updated, v.Tenant)
 		require.Equal(t, []biz.Event{{
 			TenantID: tenantA, AggregateID: tenantA.String(), AggregateVersion: 4,
-			Payload: biz.TenantStateChanged{Disabled: true, ChangeTime: now},
+			Payload: biz.TenantStateChanged{Disabled: true, ChangeTime: now, TenantEpoch: 2},
 		}}, e.rec.events, "ChangeTime 使用仓储实际返回的会话下限，aggregate_version 为新 revision")
-		require.Equal(t, []string{"tenant.disabled"}, e.auditActions())
+		require.Equal(t, []string{"tenant.disabled", "grant_epoch.advanced"}, e.auditActions())
+		assert.Equal(t, int64(2), e.rec.audits[1].New.(*biz.EpochAudit).Value)
 		a := e.rec.audits[0]
 		assert.Equal(t, []string{"state"}, a.ChangedFields)
 		assert.Same(t, active, a.Old.(*biz.TenantView).Tenant)
@@ -669,7 +688,7 @@ func TestTenantDisableEnable(t *testing.T) {
 		assert.Same(t, updated, v.Tenant)
 		require.Equal(t, []biz.Event{{
 			TenantID: tenantA, AggregateID: tenantA.String(), AggregateVersion: 4,
-			Payload: biz.TenantStateChanged{Disabled: false, ChangeTime: tenantNow},
+			Payload: biz.TenantStateChanged{Disabled: false, ChangeTime: tenantNow, TenantEpoch: 2},
 		}}, e.rec.events)
 		require.Equal(t, []string{"tenant.enabled"}, e.auditActions())
 		assert.Equal(t, []string{"state"}, e.rec.audits[0].ChangedFields)
@@ -739,6 +758,22 @@ func TestTenantDisableEnable(t *testing.T) {
 			assert.Empty(t, e.rec.events)
 		})
 	}
+
+	t.Run("授权代次错误则拒绝发布", func(t *testing.T) {
+		t.Parallel()
+		e := newTenantEnv(t)
+		invalid := tenantWith(disabled, func(row *biz.Tenant) { row.TenantEpoch = active.TenantEpoch })
+		e.repo.EXPECT().LockTenantRow(gomock.Any(), tenantA).Return(active, nil)
+		e.repo.EXPECT().MarkTenantDisabled(gomock.Any(), tenantA, tenantNow).Return(invalid, nil)
+		_, err := e.uc.Disable(tenantOperator(t), tenantA, 0)
+		require.Equal(t, errorx.ReasonInternal, errorx.ReasonOf(err))
+		e.repo.EXPECT().LockTenantRow(gomock.Any(), tenantA).Return(disabled, nil)
+		e.repo.EXPECT().MarkTenantEnabled(gomock.Any(), tenantA).Return(active, nil)
+		_, err = e.uc.Enable(tenantOperator(t), tenantA, 0)
+		require.Equal(t, errorx.ReasonInternal, errorx.ReasonOf(err))
+		assert.Empty(t, e.rec.events)
+		assert.Empty(t, e.rec.audits)
+	})
 
 	t.Run("停用后缺少会话下限则拒绝发出事件", func(t *testing.T) {
 		t.Parallel()

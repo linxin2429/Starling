@@ -1,0 +1,791 @@
+syntax = "proto3";
+
+package iot.alarm.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/alarm/v1/types.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Alarm API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// AlarmService 按设备范围读取和处置告警。平台对象另验安全权限。
+// (-- api-linter: core::0121::resource-must-support-get=disabled
+//     api-linter: core::0121::resource-must-support-list=disabled
+//     aip.dev/not-precedent: 分区流水只提供受限窗口内的游标查询；加密备注必须逐条授权和审计，禁止批量读取。 --)
+service AlarmService {
+  // GetAlarm 查询告警状态，不可见时返回未找到。
+  rpc GetAlarm(GetAlarmRequest) returns (Alarm) {
+    option (google.api.http) = {get: "/api/v1/{name=alarms/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarm:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListAlarms 查询当前实例。支持 state、level、product_id、policy_id、device_id、raise_time 过滤，按触发时间排序。
+  rpc ListAlarms(ListAlarmsRequest) returns (ListAlarmsResponse) {
+    option (google.api.http) = {get: "/api/v1/alarms"};
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarm:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListAlarmRecords 按创建时刻、记录 ID 倒序读取最多 31 天流水，至少指定实例、输入、根输入或动作中的一种。
+  rpc ListAlarmRecords(ListAlarmRecordsRequest) returns (ListAlarmRecordsResponse) {
+    option (google.api.http) = {get: "/api/v1/alarmRecords"};
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarm:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // GetAlarmNote 按流水时刻和记录 ID 获取经授权的备注正文，并记审计。
+  // (-- api-linter: core::0131::method-signature=disabled
+  //     aip.dev/not-precedent: 加密备注必须传入分区时刻，禁止扫描整个历史。 --)
+  rpc GetAlarmNote(GetAlarmNoteRequest) returns (AlarmNote) {
+    option (google.api.http) = {get: "/api/v1/{name=alarmNotes/*}"};
+    option (google.api.method_signature) = "name,create_time";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarm:readNote"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // GetAlarmStatistics 按首次触发区间和观察点查询统计、趋势与 Top N，最多 1000 组。
+  // (-- api-linter: core::0131::method-signature=disabled
+  //     api-linter: core::0131::http-uri-name=disabled
+  //     api-linter: core::0140::abbreviations=disabled
+  //     aip.dev/not-precedent: 告警统计是面向集合的只读查询，沿用已约定的完整方法名。 --)
+  rpc GetAlarmStatistics(GetAlarmStatisticsRequest) returns (AlarmStatistics) {
+    option (google.api.http) = {get: "/api/v1/alarms:statistics"};
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarm:statistics"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // AcknowledgeAlarm 确认一条仍未接手的活动告警。
+  rpc AcknowledgeAlarm(AcknowledgeAlarmRequest) returns (Alarm) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=alarms/*}:acknowledge"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarm:acknowledge"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // AddAlarmNote 为已确认、处理中或已清除的告警追加署名记录。
+  rpc AddAlarmNote(AddAlarmNoteRequest) returns (Alarm) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=alarms/*}:addNote"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarm:addNote"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ClearAlarm 手工清除，不能冒充条件恢复。
+  rpc ClearAlarm(ClearAlarmRequest) returns (Alarm) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=alarms/*}:clear"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarm:clear"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // CloseAlarm 关闭已清除的实例。
+  rpc CloseAlarm(CloseAlarmRequest) returns (Alarm) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=alarms/*}:close"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarm:close"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // RetryAlarmNotification 按原始动作、路由和结果修订重试已明确失败的接收项。
+  rpc RetryAlarmNotification(RetryAlarmNotificationRequest) returns (RetryAlarmNotificationResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=alarmNotifications/*}:retry"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmNotification:retry"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// Alarm 一轮异常的处置实例。
+message Alarm {
+  option (google.api.resource) = {
+    type: "alarm.iot/Alarm"
+    pattern: "alarms/{alarm}"
+    singular: "alarm"
+    plural: "alarms"
+  };
+  // 资源名，格式 alarms/{alarm}，ID 为 UUIDv7。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 所属策略 UUID。
+  string policy_id = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 首发策略修订。
+  int64 opening_revision = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近的有效信号策略修订。
+  int64 last_signal_revision = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 设备或安全对象。
+  AlarmObject object = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 去重分量。
+  repeated string dedup_values = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前处置状态。
+  AlarmState state = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 首次等级，1～5。
+  int32 level = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 有效触发次数。
+  int64 hit_count = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 首次触发时刻。
+  google.protobuf.Timestamp raise_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近一次有效触发时刻。
+  google.protobuf.Timestamp last_hit_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 首次接手时刻。
+  google.protobuf.Timestamp acknowledge_time = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 首次接手人。
+  string acknowledger = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 清除时间。
+  google.protobuf.Timestamp clear_time = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 清除方式 AUTO 或 MANUAL。
+  string clear_mode = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 清除原因码。
+  string clear_reason = 16 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 关单时间。
+  google.protobuf.Timestamp close_time = 17 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 关单结论码。
+  string conclusion = 18 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已到达的最高升级阶段。
+  int32 stage = 19 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 处置分类。
+  string disposition = 20 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否需要人工核实。
+  bool review_required = 21 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 首次判定证据。
+  AlarmEvidence first_evidence = 22 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后判定证据。
+  AlarmEvidence last_evidence = 23 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 含计数等展示变化的修订。
+  int64 revision = 24 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最后更新时间。
+  google.protobuf.Timestamp update_time = 25 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 控制版本，不因重复计数而改变。
+  string etag = 26 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前实例可查询的最早流水时间，取首次触发与保留期下界中的较晚者。
+  google.protobuf.Timestamp history_start_time = 27 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 首次触发早于流水保留期时为真，实例证据和累计次数仍完整。
+  bool history_truncated = 28 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// AlarmRecord 只追加的告警业务流水。
+message AlarmRecord {
+  option (google.api.resource) = {
+    type: "alarm.iot/AlarmRecord"
+    pattern: "alarmRecords/{alarm_record}"
+    singular: "alarmRecord"
+    plural: "alarmRecords"
+  };
+  // 资源名，格式 alarmRecords/{alarm_record}，ID 为 UUIDv7。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 实例 UUID，未形成实例时为空。
+  string alarm_id = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 策略 UUID。
+  string policy_id = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 信号策略修订。
+  int64 policy_revision = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 规则绑定。
+  string binding_id = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 规则版本。
+  string version_id = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 原动作 ID。
+  string action_id = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 输入 ID。
+  string mid = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 根输入。
+  string root_mid = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 直接上游 ID。
+  string causation_mid = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 因果跳数。
+  int32 hop = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 处置动作或业务结果。
+  string change = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 动作结果原因码。
+  string reason = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 操作者。
+  string actor = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 累计有效触发次数。
+  int64 hit_count = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 处置后的控制修订。
+  int64 revision = 16 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 记录时间。
+  google.protobuf.Timestamp create_time = 17 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 关联通知。
+  string notification_id = 18 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 备注资源名，无正文。
+  string note = 19 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 设备或安全对象。
+  AlarmObject object = 20 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 该记录对应的首次告警等级。
+  int32 level = 21 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 首次阶段为 0，升级阶段为 1 到 5，解除阶段为 -1。
+  int32 stage = 22 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 本次决策主因，独立于首次报警时的原因。
+  string disposition = 23 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 命中的静默和父策略。受限范围只展示原因，隐藏关联对象和时间。
+  repeated SuppressionMatch matches = 24 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 等待再次检查的时间，无待办时为空。
+  google.protobuf.Timestamp recheck_time = 25 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 超过单条公开流水预算时只展示前 100 个命中原因。
+  bool matches_truncated = 26 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// SuppressionMatch 表示决策时确实命中的一项控制依据。
+message SuppressionMatch {
+  // SILENCED、INHIBITED 或 SUPPRESSION_UNKNOWN。
+  string reason = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 静默规则或父策略 UUID，仅对具有完整数据范围的授权用户返回。
+  string reference_id = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 静默规则或父告警首次触发时采用的策略修订。
+  int64 revision = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 此次静默命中的结束时刻。
+  google.protobuf.Timestamp end_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// AlarmNote 只读加密备注，仅限受权查询。
+message AlarmNote {
+  option (google.api.resource) = {
+    type: "alarm.iot/AlarmNote"
+    pattern: "alarmNotes/{alarm_note}"
+    singular: "alarmNote"
+    plural: "alarmNotes"
+  };
+  // 资源名，格式 alarmNotes/{alarm_note}，ID 为 UUIDv7。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 所属实例 UUID。
+  string alarm_id = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 操作用户。
+  string author = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 添加时刻。
+  google.protobuf.Timestamp create_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 解密后的备注，仅用于本次显示。
+  string content = 5 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+}
+
+// AlarmStatistics 限定授权范围的告警统计。
+// (-- api-linter: core::0140::abbreviations=disabled
+//     aip.dev/not-precedent: 沿用公开统计方法名。 --)
+message AlarmStatistics {
+  // 汇总样本与分母。
+  AlarmStatisticGroup summary = 1;
+  // 分组值或 Top N 集合。
+  repeated AlarmStatisticGroup groups = 2;
+  // 起始时间，含。
+  google.protobuf.Timestamp start_time = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 结束时间，不含。
+  google.protobuf.Timestamp end_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 查询观察点。
+  google.protobuf.Timestamp snapshot_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 统计时区。
+  string time_zone = 6;
+}
+
+// AlarmStatisticGroup 一组可复算的统计值。
+message AlarmStatisticGroup {
+  // 分组标识或时间桶的 RFC3339 起点。
+  string key = 1;
+  // 触发实例数。
+  int64 instance_count = 2;
+  // 仍活动的实例数。
+  int64 active_count = 3;
+  // 有效命中总数。
+  int64 hit_count = 4;
+  // 已接手样本数。
+  int64 acknowledged_count = 5;
+  // 已清除样本数。
+  int64 cleared_count = 6;
+  // 自动清除数。
+  int64 automatic_count = 7;
+  // 手工清除数。
+  int64 manual_count = 8;
+  // 缺少确认时间的样本数。
+  int64 unacknowledged_count = 9;
+  // 接手耗时累计毫秒。
+  // (-- api-linter: core::0142::time-field-type=disabled
+  //     aip.dev/not-precedent: 这里是以毫秒为单位的统计值，不表示某个时刻。 --)
+  int64 acknowledge_sum_ms = 10;
+  // 清除耗时累计毫秒。
+  // (-- api-linter: core::0142::time-field-type=disabled
+  //     aip.dev/not-precedent: 这里是以毫秒为单位的统计值，不表示某个时刻。 --)
+  int64 clear_sum_ms = 11;
+  // 平均接手耗时毫秒，分母为零时缺省。
+  // (-- api-linter: core::0142::time-field-type=disabled
+  //     aip.dev/not-precedent: 这里是以毫秒为单位的统计值，不表示某个时刻。 --)
+  optional double mtta_ms = 12;
+  // 平均清除耗时毫秒，分母为零时缺省。
+  // (-- api-linter: core::0142::time-field-type=disabled
+  //     aip.dev/not-precedent: 这里是以毫秒为单位的统计值，不表示某个时刻。 --)
+  optional double mttr_ms = 13;
+}
+
+// GetAlarmRequest 获取指定实例。
+message GetAlarmRequest {
+  // 资源名，格式 alarms/{alarm}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarms/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/Alarm"
+  ];
+}
+
+// ListAlarmsRequest 查询实例，受限范围须给设备集合。
+// (-- api-linter: core::0132::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 受限主体必须显式指定有上界的设备范围，平台信息单独授权。 --)
+message ListAlarmsRequest {
+  // 每页条数，默认 20，上限 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 前页令牌，绑定租户、主体、范围和过滤条件。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 4096
+    }
+  ];
+  // 跳过条数，上限 10000。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤，支持文档所列字段的 AND 子集。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 排序字段与可选的 desc 后缀，默认按创建时间降序。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 128
+    }
+  ];
+  // 设备范围，受限调用者查询时必须显式指定。
+  repeated string device_ids = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      min_items: 0
+      max_items: 1000
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+  // 仅选择平台对象，需要额外安全权限和全部范围。
+  bool platform = 7 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// ListAlarmsResponse 告警实例列表。
+message ListAlarmsResponse {
+  // 本页告警实例。
+  repeated Alarm alarms = 1;
+  // 下一页令牌，空表示结束。
+  string next_page_token = 2;
+  // 过滤后的总数。
+  int32 total_size = 3;
+}
+
+// ListAlarmRecordsRequest 按时间范围与证据定位流水。
+// (-- api-linter: core::0132::request-unknown-fields=disabled
+//     api-linter: core::0132::request-required-fields=disabled
+//     aip.dev/not-precedent: 不可变流水必须指定查询窗口与证据键，受限主体另传有上界的设备范围。 --)
+message ListAlarmRecordsRequest {
+  // 每页条数，默认 20，上限 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 前页令牌，绑定租户、主体、范围和过滤条件。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 4096
+    }
+  ];
+  // 开始时刻，含。
+  google.protobuf.Timestamp start_time = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 结束时刻，不含，区间最长 31 天。
+  google.protobuf.Timestamp end_time = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 实例 UUID。
+  string alarm_id = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 输入 UUID。
+  string mid = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 根输入 UUID。
+  string root_mid = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 动作 UUID。
+  string action_id = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 设备范围，受限调用者查询时必须显式指定。
+  repeated string device_ids = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      min_items: 0
+      max_items: 1000
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+  // 仅选择平台对象，需要额外安全权限和全部范围。
+  bool platform = 10 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// ListAlarmRecordsResponse 告警流水。
+message ListAlarmRecordsResponse {
+  // 本页流水。
+  repeated AlarmRecord alarm_records = 1;
+  // 下一页令牌，空表示结束。
+  string next_page_token = 2;
+}
+
+// GetAlarmNoteRequest 定位备注。
+// (-- api-linter: core::0131::request-required-fields=disabled
+//     api-linter: core::0131::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 必须携带准确的流水时间，避免遍历所有历史分区。 --)
+message GetAlarmNoteRequest {
+  // 资源名，格式 alarmNotes/{alarm_note}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmNotes/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmNote"
+  ];
+  // 流水创建时刻，限制到目标分区。
+  google.protobuf.Timestamp create_time = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// GetAlarmStatisticsRequest 限定统计区间与观察点。
+// (-- api-linter: core::0131::request-name-required=disabled
+//     api-linter: core::0131::request-required-fields=disabled
+//     api-linter: core::0131::request-unknown-fields=disabled
+//     api-linter: core::0140::abbreviations=disabled
+//     aip.dev/not-precedent: 按时间范围和观察点计算集合，沿用公开查询方法名。 --)
+message GetAlarmStatisticsRequest {
+  // 开始时刻，含。
+  google.protobuf.Timestamp start_time = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 结束时刻，不含，区间最长 31 天。
+  google.protobuf.Timestamp end_time = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 观察点，默认当前时间。
+  google.protobuf.Timestamp snapshot_time = 3 [(google.api.field_behavior) = OPTIONAL];
+  // IANA 时区，缺省 UTC。
+  string time_zone = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 128
+    }
+  ];
+  // 分组维度，默认只给合计。
+  string group_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      in: [
+        "",
+        "LEVEL",
+        "PRODUCT",
+        "POLICY",
+        "DEVICE",
+        "HOUR",
+        "DAY"
+      ]
+    }
+  ];
+  // Top N，零表示不截取。
+  int32 top_n = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 100
+    }
+  ];
+  // 按命中数排序，默认按实例数。
+  bool rank_hits = 7 [(google.api.field_behavior) = OPTIONAL];
+  // 过滤，支持文档所列字段的 AND 子集。
+  string filter = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 设备范围，受限调用者查询时必须显式指定。
+  repeated string device_ids = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      min_items: 0
+      max_items: 1000
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+  // 仅选择平台对象，需要额外安全权限和全部范围。
+  bool platform = 10 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// AcknowledgeAlarmRequest 确认一条仍未接手的活动告警的请求。
+message AcknowledgeAlarmRequest {
+  // 资源名，格式 alarms/{alarm}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarms/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/Alarm"
+  ];
+  // 待修改资源的当前版本。
+  string etag = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// AddAlarmNoteRequest 为已确认、处理中或已清除的告警追加署名记录的请求。
+message AddAlarmNoteRequest {
+  // 资源名，格式 alarms/{alarm}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarms/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/Alarm"
+  ];
+  // 待修改资源的当前版本。
+  string etag = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 备注正文，仅存密文。
+  string content = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 1024
+    },
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+}
+
+// ClearAlarmRequest 手工清除，不能冒充条件恢复的请求。
+message ClearAlarmRequest {
+  // 资源名，格式 alarms/{alarm}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarms/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/Alarm"
+  ];
+  // 待修改资源的当前版本。
+  string etag = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 清除原因码。
+  string reason = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_.-]{1,64}$"
+  ];
+}
+
+// CloseAlarmRequest 关闭已清除的实例的请求。
+message CloseAlarmRequest {
+  // 资源名，格式 alarms/{alarm}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarms/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/Alarm"
+  ];
+  // 待修改资源的当前版本。
+  string etag = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 结论码。
+  string conclusion = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9_.-]{1,64}$"
+  ];
+}
+
+// RetryAlarmNotificationRequest 请求重试原通知。
+message RetryAlarmNotificationRequest {
+  // 资源名，格式 alarmNotifications/{alarm_notification}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmNotifications/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmNotification"
+  ];
+  // 已确认的交付结果修订。
+  int64 expected_revision = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// RetryAlarmNotificationResponse 通知重试后取得的权威状态。
+message RetryAlarmNotificationResponse {
+  // 最新聚合结果。
+  string status = 1;
+  // 结果修订。
+  int64 revision = 2;
+}

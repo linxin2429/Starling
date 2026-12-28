@@ -12,10 +12,9 @@ import (
 	"slices"
 	"strings"
 
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
+	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/apigw/internal/biz"
 )
 
@@ -85,7 +84,6 @@ func isSwaggerMethod(key string) bool {
 // docOperation 是登记服务中一个方法在文档中的期望：operationId 为 <服务名>_<方法名>（protoc-gen-openapiv2 的默认规则）。
 type docOperation struct {
 	route biz.Route
-	rule  *commonv1.AuthRule
 	input protoreflect.MessageDescriptor // 请求消息，用于把路由模板中的字段路径换算为文档中的参数名
 }
 
@@ -171,9 +169,8 @@ func docFiles(files DescriptorResolver, specs []BackendSpec, routes *biz.RouteTa
 				if !ok {
 					return nil, fmt.Errorf("%s 不在路由表中", rpc)
 				}
-				rule, _ := proto.GetExtension(md.Options(), commonv1.E_Auth).(*commonv1.AuthRule)
 				id := string(sd.Name()) + "_" + string(md.Name())
-				df.operations[id] = docOperation{route: r, rule: rule, input: md.Input()}
+				df.operations[id] = docOperation{route: r, input: md.Input()}
 			}
 		}
 	}
@@ -325,11 +322,7 @@ func rewriteOperation(op map[string]json.RawMessage, path string, o docOperation
 	} else {
 		op["parameters"] = params
 	}
-	security, err := operationSecurity(o)
-	if err != nil {
-		return err
-	}
-	if op["security"], err = json.Marshal(security); err != nil {
+	if op["security"], err = json.Marshal(operationSecurity(o)); err != nil {
 		return fmt.Errorf("编码 security: %w", err)
 	}
 	op["responses"], err = withDefaultResponse(op["responses"])
@@ -438,32 +431,18 @@ func jsonFieldPath(md protoreflect.MessageDescriptor, fieldPath string) (string,
 
 // operationSecurity 按 AuthRule 计算操作的安全要求：匿名为 []（不需要认证）；其余按允许的主体类型（未声明时按 API-121
 // 默认 USER 与 APP）列出 Bearer（USER）与 AK/SK（APP），任一满足即可。SERVICE 主体不经 apigw。
-func operationSecurity(o docOperation) ([]map[string][]string, error) {
+func operationSecurity(o docOperation) []map[string][]string {
 	if o.route.Anonymous {
-		return []map[string][]string{}, nil
-	}
-	types := o.rule.GetPrincipalTypes()
-	if len(types) == 0 {
-		types = []commonv1.PrincipalType{
-			commonv1.PrincipalType_PRINCIPAL_TYPE_USER, commonv1.PrincipalType_PRINCIPAL_TYPE_APP,
-		}
+		return []map[string][]string{}
 	}
 	var out []map[string][]string
-	for _, p := range []struct {
-		t      commonv1.PrincipalType
-		scheme string
-	}{
-		{commonv1.PrincipalType_PRINCIPAL_TYPE_USER, SecurityBearer},
-		{commonv1.PrincipalType_PRINCIPAL_TYPE_APP, SecurityAccessKey},
-	} {
-		if slices.Contains(types, p.t) {
-			out = append(out, map[string][]string{p.scheme: {}})
-		}
+	if o.route.RequiredType == principal.TypeUnspecified || o.route.RequiredType == principal.TypeUser {
+		out = append(out, map[string][]string{SecurityBearer: {}})
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("%s 不接受用户或应用主体，北向无可用的认证方式", o.route.RPC)
+	if o.route.RequiredType == principal.TypeUnspecified || o.route.RequiredType == principal.TypeApp {
+		out = append(out, map[string][]string{SecurityAccessKey: {}})
 	}
-	return out, nil
+	return out
 }
 
 // withDefaultResponse 在 responses 中加入引用统一错误体的 default 响应；生成文档已带 default 即失败

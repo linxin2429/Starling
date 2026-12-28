@@ -154,6 +154,10 @@ func (cs *circuits) check(k Key) error {
 
 func (cs *circuits) rejected(k Key, c *circuit) error {
 	ms := max(0, cs.clk.Until(c.until).Milliseconds())
+	if k.IsRule() {
+		return ErrCircuitOpen.WithMetadata("rule_id", k.RuleID.String(), "version", k.VersionID.String(),
+			"node_id", k.NodeID, "retry_after_ms", strconv.FormatInt(ms, 10))
+	}
 	return ErrCircuitOpen.WithMetadata("product_id", k.ProductID.String(), "version", strconv.FormatInt(k.Version, 10),
 		"retry_after_ms", strconv.FormatInt(ms, 10))
 }

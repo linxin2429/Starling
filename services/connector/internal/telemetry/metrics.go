@@ -17,6 +17,7 @@ import (
 type Metrics struct {
 	ConnectionLimit   prometheus.Gauge
 	Connections       prometheus.Gauge
+	SecurityReports   *prometheus.CounterVec
 	Connects          *prometheus.CounterVec
 	ConnectDuration   prometheus.Histogram
 	Disconnects       *prometheus.CounterVec
@@ -64,6 +65,7 @@ func New(reg prometheus.Registerer) *Metrics {
 		return f.NewHistogram(prometheus.HistogramOpts{Name: prefix + name + "_duration_seconds", Help: help})
 	}
 	m := &Metrics{
+		SecurityReports:   vector("security_reports", "安全计数窗口上报结果", "result"),
 		ConnectionLimit:   gauge("connection_limit", "配置允许的设备连接上限"),
 		Connections:       gauge("connections", "当前设备连接数"),
 		Connects:          vector("connects", "设备连接结果", "result"),
@@ -121,6 +123,9 @@ func New(reg prometheus.Registerer) *Metrics {
 			m.Uplink.WithLabelValues(qos, result)
 		}
 	}
+	for _, result := range []string{"sent", "retry", "dropped"} {
+		m.SecurityReports.WithLabelValues(result)
+	}
 	m.Downlink.WithLabelValues("ERROR")
 	return m
 }
@@ -151,3 +156,6 @@ func (l *Logger) Failure(ctx context.Context, reason string, err error) {
 	l.mu.Unlock()
 	l.WarnContext(ctx, "接入依赖故障", "reason", reason, "error", err)
 }
+
+// SecurityReport 统计不带租户或节点标签的上报结果。
+func (m *Metrics) SecurityReport(result string) { m.SecurityReports.WithLabelValues(result).Inc() }

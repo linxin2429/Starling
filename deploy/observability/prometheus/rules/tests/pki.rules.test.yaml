@@ -63,6 +63,8 @@ tests:
         values: '49000x180'
       - series: 'iot_pki_issuer_expiration_timestamp_seconds{instance="old"}'
         values: '6000x180'
+      - series: 'iot_pki_root_expiration_timestamp_seconds{instance="old"}'
+        values: '6000x180'
       - series: 'iot_pki_internal_calls_total{result="allowed"}'
         values: '0+100x180'
       - series: 'iot_pki_operations_total{method="GenerateDeviceCertificate",result="rejected"}'
@@ -118,7 +120,11 @@ tests:
         values: '0x48 1x48'
       - series: 'iot_pki_issuer_expiration_timestamp_seconds{instance="a"}'
         values: '8640000x28 6000000x68'
+      - series: 'iot_pki_root_expiration_timestamp_seconds{instance="a"}'
+        values: '8640000x28 6000000x68'
       - series: 'iot_pki_issuer_expiration_timestamp_seconds{instance="b"}'
+        values: '18000000x96'
+      - series: 'iot_pki_root_expiration_timestamp_seconds{instance="b"}'
         values: '18000000x96'
       - series: 'iot_pki_crl_max_entries{instance="a"}'
         values: '40000x96'
@@ -139,6 +145,8 @@ tests:
         exp_samples:
           - labels: '{alertname="IotPkiIssuerExpiring",service="pki",severity="warning",team="security"}'
             value: 1
+          - labels: '{alertname="IotPkiRootExpiring",service="pki",severity="warning",team="security"}'
+            value: 1
           - labels: '{alertname="IotPkiCrlCapacityHigh",service="pki",severity="warning"}'
             value: 1
           - labels: '{alertname="IotPkiOutboxLagHigh",service="pki",severity="warning"}'
@@ -150,7 +158,11 @@ tests:
         exp_samples:
           - labels: '{alertname="IotPkiIssuerExpiring",service="pki",severity="warning",team="security"}'
             value: 1
+          - labels: '{alertname="IotPkiRootExpiring",service="pki",severity="warning",team="security"}'
+            value: 1
           - labels: '{alertname="IotPkiIssuerExpiring",service="pki",severity="critical",team="security"}'
+            value: 1
+          - labels: '{alertname="IotPkiRootExpiring",service="pki",severity="critical",team="security"}'
             value: 1
           - labels: '{alertname="IotPkiCrlCapacityHigh",service="pki",severity="warning"}'
             value: 1

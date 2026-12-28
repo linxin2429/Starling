@@ -1,0 +1,276 @@
+# P3 业务告警。30 天 SLO 由同目录 rule.slo.rules.yaml 结算。
+groups:
+  - name: iot-rule-p3
+    interval: 15s
+    rules:
+      - alert: IotRuleOutboxStalled
+        expr: |
+          max(iot_mq_outbox_lag_seconds{svc=~"rule|rule-eval"}) > 60
+        labels:
+          severity: critical
+          service: rule
+        annotations:
+          summary: "规则事务消息超过一分钟未发布"
+          description: "规则最老未隔离 outbox 记录已等待 {{ $value | humanizeDuration }}，检查对应 relay 与 PubAck。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-outbox-stalled.md"
+
+      - alert: IotRulePartitionMissing
+        expr: |
+          min(iot_rule_future_partitions) < 2
+        labels:
+          severity: warning
+          service: rule
+        annotations:
+          summary: "规则库的完整未来月分区不足"
+          description: "规则库各分区表最少仅覆盖 {{ $value }} 个完整未来月。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-partition-missing.md"
+
+      - alert: IotRuleDeadLetter
+        expr: |
+          max(iot_mq_outbox_dead_records{svc=~"rule|rule-eval"}) > 0
+          or sum by (consumer,reason) (increase(iot_mq_dlq_messages_total{consumer=~"rule-.+"}[5m])) > 0
+        labels:
+          severity: critical
+          service: rule
+        annotations:
+          summary: "规则出现隔离事务消息或新死信"
+          description: "规则隔离行数或 5 分钟新增死信为 {{ $value | humanize }}，核对失败分类与原意图。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-dead-letter.md"
+
+      - alert: IotRuleScopeStale
+        expr: |
+          max by (instance) (iot_rule_scope_lag_seconds) >= 10
+        for: 30s
+        labels:
+          severity: critical
+          service: rule
+          condition: lag
+        annotations:
+          summary: "活动规则的数据范围长期未核验"
+          description: "{{ $labels.instance }} 最老未核对范围已达 {{ $value | humanizeDuration }}，连续 30 秒至少 10 秒。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-scope-stale.md"
+
+      - alert: IotRuleScopeStale
+        expr: |
+          sum by (reason) (increase(iot_rule_scope_gaps_total[5m])) > 0
+        labels:
+          severity: critical
+          service: rule
+          condition: gap
+        annotations:
+          summary: "规则范围目录出现缺口"
+          description: "目录有 {{ $labels.reason }} 缺口，近 5 分钟新增 {{ $value | humanize }} 次。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-scope-stale.md"
+
+      # 终态可能早于首次抓取。新进程前 5 分钟使用本进程正数，其他情况使用增量。
+      - alert: IotRuleAlarmHistoryGap
+        expr: |
+          sum by (reason) (
+            (iot_rule_catalog_blocked_total{reason="ALARM_HISTORY_GAP"} > 0
+              and on (job, instance) (
+                time() - process_start_time_seconds >= 0 and time() - process_start_time_seconds < 300
+              ))
+            or increase(iot_rule_catalog_blocked_total{reason="ALARM_HISTORY_GAP"}[5m])
+          ) > 0
+        labels:
+          severity: critical
+          service: rule
+        annotations:
+          summary: "规则服务无法取得连续的告警变更历史"
+          description: "近 5 分钟观测到约 {{ $value | humanize }} 次告警变更历史断档。检查连续水位与保留下界，禁止跳号。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-alarm-history-gap.md"
+
+      - alert: IotRuleDecisionSlow
+        expr: |
+          histogram_quantile(0.99, sum by (le,source) (rate(iot_rule_decision_seconds_bucket[5m]))) > 0.5
+        labels:
+          severity: warning
+          service: rule
+        annotations:
+          summary: "规则从接收到首个决定变慢"
+          description: "{{ $labels.source }} 的 5 分钟 P99 为 {{ $value | humanizeDuration }}，超过 0.5 秒。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-decision-slow.md"
+
+      - alert: IotRuleDispatchSlow
+        expr: |
+          histogram_quantile(0.99, sum by (le,kind) (rate(iot_rule_first_dispatch_seconds_bucket[5m]))) > 2
+        labels:
+          severity: warning
+          service: rule
+        annotations:
+          summary: "规则从就绪到首次派发变慢"
+          description: "{{ $labels.kind }} 的 5 分钟 P99 为 {{ $value | humanizeDuration }}，超过 2 秒。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-dispatch-slow.md"
+
+      - alert: IotRuleWaitOverdue
+        expr: |
+          max(iot_rule_pending_oldest_seconds{kind="wait"}) > 30
+        for: 1m
+        labels:
+          severity: warning
+          service: rule
+        annotations:
+          summary: "规则等待超过原截止仍未结论"
+          description: "已连续 1 分钟出现逾期超过 30 秒的等待。最老逾期 {{ $value | humanizeDuration }}。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-wait-overdue.md"
+
+      # 终态可能早于首次抓取。新进程前 5 分钟使用本进程正数，其他情况使用增量。
+      - alert: IotRuleTimerProofExpired
+        expr: |
+          sum by (reason) (
+            (iot_rule_catalog_blocked_total{reason="TIMER_PROOF_EXPIRED"} > 0
+              and on (job, instance) (
+                time() - process_start_time_seconds >= 0 and time() - process_start_time_seconds < 300
+              ))
+            or increase(iot_rule_catalog_blocked_total{reason="TIMER_PROOF_EXPIRED"}[5m])
+          ) > 0
+        labels:
+          severity: critical
+          service: rule
+        annotations:
+          summary: "规则等待缺少到期证据并已阻断"
+          description: "近 5 分钟约有 {{ $value | humanize }} 次等待在原计划时刻 24 小时后仍无权威记录。保留原键与代次。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-timer-proof-expired.md"
+
+      - alert: IotRuleDeliveryUncertain
+        expr: |
+          max by (kind) (iot_rule_pending{kind="risk"}) > 0
+          or max by (kind) (iot_rule_pending_oldest_seconds{kind="unknown"}) > 300
+        labels:
+          severity: critical
+          service: rule
+        annotations:
+          summary: "规则动作的外部效果无法确认"
+          description: "{{ $labels.kind }} 高风险未决数或普通未知的最老秒数为 {{ $value | humanize }}，暂停盲重试。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-delivery-uncertain.md"
+
+      - alert: IotRuleCleanupBehind
+        expr: |
+          delta(iot_rule_pending{kind="cleanup"}[5m]) > 0
+        for: 30m
+        labels:
+          severity: warning
+          service: rule
+        annotations:
+          summary: "规则过期可删工作持续增加"
+          description: "近 5 分钟可删队列净增 {{ $value | humanize }}，增量已持续 30 分钟为正。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-cleanup-behind.md"
+
+      - alert: IotRuleArchiveUnverified
+        expr: |
+          max(iot_rule_pending_oldest_seconds{kind="archive"}) > 600
+          or max(iot_rule_archive_pending_bytes / (iot_rule_archive_reserved_bytes > 0)) >= 0.70
+        labels:
+          severity: warning
+          service: rule
+        annotations:
+          summary: "规则执行摘要核销落后"
+          description: "最老未核销秒数或待核销字节预算占比为 {{ $value | humanize }}，限制新增准入。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-archive-unverified.md"
+
+      - alert: IotRuleArchiveConflict
+        expr: |
+          sum(increase(iot_rule_archive_checks_total{result="conflict"}[5m])) > 0
+          or max(iot_rule_archive_gaps) > 0
+        labels:
+          severity: critical
+          service: rule
+        annotations:
+          summary: "规则执行摘要冲突或存在未修复缺口"
+          description: "近期冲突或待修复的 GAP 数为 {{ $value | humanize }}。禁止覆盖和重跑业务。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-archive-conflict.md"
+
+      - alert: IotRuleSinkDispatchStalled
+        expr: |
+          sum by (stage) (increase(iot_rule_sink_dispatch_total{result="stream_full"}[5m])) > 0
+          or max by (stage) (iot_rule_sink_dispatch_oldest_seconds{stage="publish"}) >= 10
+          or max by (stage) (iot_rule_sink_dispatch_oldest_seconds{stage="takeover"}) > 60
+        labels:
+          severity: critical
+          service: rule
+        annotations:
+          summary: "转发流已满或交接超时"
+          description: "{{ $labels.stage }} 出现流满，或发布等待至少 10 秒、接管超过 60 秒，当前计数或秒数为 {{ $value | humanize }}。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-sink-dispatch-stalled.md"
+
+      - alert: IotRuleSinkTargetRejected
+        expr: |
+          sum by (stage) (increase(iot_rule_sink_dispatch_total{result="target_full"}[5m])) > 0
+        labels:
+          severity: warning
+          service: rule
+        annotations:
+          summary: "单个转发目标拒绝新增工作"
+          description: "{{ $labels.stage }} 阶段近 5 分钟因单目标已满而拒绝 {{ $value | humanize }} 次。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-sink-target-rejected.md"
+
+      - alert: IotRuleSinkBudgetHigh
+        expr: |
+          max by (scope,unit,instance) (iot_rule_sink_budget_ratio) >= 0.8
+        for: 5m
+        labels:
+          severity: warning
+          service: rule
+        annotations:
+          summary: "转发资源占用接近上限"
+          description: "{{ $labels.scope }} / {{ $labels.unit }} 最大使用率为 {{ $value | humanizePercentage }}，连续 5 分钟至少 80%。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-sink-budget-high.md"
+
+      - alert: IotRuleSinkNoSubscribers
+        expr: |
+          sum by (protocol) (increase(iot_rule_sink_attempts_total{protocol="mqtt",result="no_subscribers"}[5m])) > 0
+        labels:
+          severity: warning
+          service: rule
+        annotations:
+          summary: "MQTT 转发已接收但没有匹配的订阅者"
+          description: "{{ $labels.protocol }} 在过去 5 分钟新增 {{ $value | humanize }} 次 PUBACK 0x10。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-sink-no-subscribers.md"
+
+      - alert: IotRuleSinkUnknown
+        expr: |
+          sum by (protocol) (increase(iot_rule_sink_attempts_total{result="unknown"}[5m])) > 0
+        labels:
+          severity: warning
+          service: rule
+        annotations:
+          summary: "转发出现结果未知的真实尝试"
+          description: "{{ $labels.protocol }} 在过去 5 分钟新增 {{ $value | humanize }} 个未知结果。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-sink-unknown.md"
+
+      - alert: IotRuleSinkAuthorizationDenied
+        expr: |
+          sum(increase(iot_rule_sink_authorization_total{result="denied"}[5m])) > 0
+        labels:
+          severity: warning
+          service: rule
+          team: security
+        annotations:
+          summary: "转发即时授权被拒"
+          description: "5 分钟内有 {{ $value | humanize }} 个转发尝试不再满足授权。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-sink-authorization-denied.md"
+
+      - alert: IotRuleSubscriptionGap
+        expr: |
+          max(iot_rule_sub_index_oldest_seconds) > 60
+          or sum by (reason) (increase(iot_rule_sub_gaps_total[5m])) > 0
+        labels:
+          severity: critical
+          service: rule
+        annotations:
+          summary: "订阅位置未及时对齐或发现缺口"
+          description: "最老未对齐秒数或近 5 分钟新增 {{ $labels.reason }} 缺口数为 {{ $value | humanize }}。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-subscription-gap.md"
+
+      - alert: IotRuleSubscriptionAccessConflict
+        expr: |
+          sum by (operation,result) (increase(iot_rule_sub_requests_total{operation=~"ticket|connect",result=~"denied|conflict"}[5m])) > 0
+          or sum by (result) (increase(iot_rule_sub_receipts_total{result="denied"}[5m])) > 0
+        labels:
+          severity: warning
+          service: rule
+          team: security
+        annotations:
+          summary: "订阅票据或回执授权异常"
+          description: "过去 5 分钟订阅授权 {{ $labels.result }} 次数为 {{ $value | humanize }}，核实主体和票据复用。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-subscription-access-conflict.md"

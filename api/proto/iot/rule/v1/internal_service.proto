@@ -1,0 +1,629 @@
+syntax = "proto3";
+
+package iot.rule.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/alarm/v1/types.proto";
+import "iot/command/v1/internal_service.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/rule/v1/definition.proto";
+import "iot/rule/v1/sink.proto";
+
+// InternalService 由 rule-eval 提供。仅接受独立签发的服务身份、登记的方法和租户作用域。
+// 调用方按业务键核对事实，未取得明确结论时不可派生新的副作用。
+service InternalService {
+  // UpsertManagedRule 受理 alarm 提供的下一修订。同修订同摘要复用已有发布，不同摘要报冲突。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 仅服务间使用，按业务键核对同一租户内的已提交事实，不开放北向映射。 --)
+  rpc UpsertManagedRule(UpsertManagedRuleRequest) returns (ManagedRule) {
+    option (iot.common.v1.auth) = {
+      permission: "rule:managedRule:upsert"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+      audit: true
+    };
+  }
+
+  // DisableManagedRule 以更高修订封存旧信号前缀并阻断新动作。先到的停用也保留墓碑。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 仅服务间使用，按业务键核对同一租户内的已提交事实，不开放北向映射。 --)
+  rpc DisableManagedRule(DisableManagedRuleRequest) returns (ManagedRule) {
+    option (iot.common.v1.auth) = {
+      permission: "rule:managedRule:disable"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+      audit: true
+    };
+  }
+
+  // GetManagedRule 从主库核对指定修订或最新修订的受理和实际生效状态。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0131::method-signature=disabled
+  //     api-linter: core::0131::response-message-name=disabled
+  //     aip.dev/not-precedent: 仅服务间使用，按业务键核对同一租户内的已提交事实，不开放北向映射。 --)
+  rpc GetManagedRule(GetManagedRuleRequest) returns (ManagedRule) {
+    option (iot.common.v1.auth) = {
+      permission: "rule:managedRule:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // PreviewManagedRule 在内存中复演策略样本。不创建绑定、等待或真实动作。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 仅服务间使用，按业务键核对同一租户内的已提交事实，不开放北向映射。 --)
+  rpc PreviewManagedRule(PreviewManagedRuleRequest) returns (iot.alarm.v1.AlarmSimulation) {
+    option (iot.common.v1.auth) = {
+      permission: "rule:managedRule:preview"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+      audit: true
+    };
+  }
+
+  // ListManagedSignalFences 按固定的交接快照返回前一代各告警键最后已分配的信号序号。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0132::method-signature=disabled
+  //     aip.dev/not-precedent: 仅服务间使用，按业务键核对同一租户内的已提交事实，不开放北向映射。 --)
+  rpc ListManagedSignalFences(ListManagedSignalFencesRequest) returns (ListManagedSignalFencesResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "rule:managedRule:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // CheckManagedObjects 按请求顺序强读对象和原授权。缺项或依赖未知时整批失败。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 仅服务间使用，按业务键核对同一租户内的已提交事实，不开放北向映射。 --)
+  rpc CheckManagedObjects(CheckManagedObjectsRequest) returns (CheckManagedObjectsResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "rule:managedRule:checkObjects"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // GetAlarmSignal 核对原信号及其当前资格。仅已证明永久取消才返回跳过凭据。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0131::method-signature=disabled
+  //     api-linter: core::0131::response-message-name=disabled
+  //     aip.dev/not-precedent: 仅服务间使用，按业务键核对同一租户内的已提交事实，不开放北向映射。 --)
+  rpc GetAlarmSignal(GetAlarmSignalRequest) returns (GetAlarmSignalResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "rule:alarmSignal:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ResolveRuleScript 仅向独立规则脚本池提供与版本、节点、摘要匹配的不可变源码。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 仅服务间使用，按业务键核对同一租户内的已提交事实，不开放北向映射。 --)
+  rpc ResolveRuleScript(ResolveRuleScriptRequest) returns (ResolveRuleScriptResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "rule:ruleScript:resolve"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // AuthorizeCommandDispatch 由 command 每次实际写出前按原动作重新核对来源、目标成员段和授权代次。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 仅服务间使用，按业务键核对同一租户内的已提交事实，不开放北向映射。 --)
+  rpc AuthorizeCommandDispatch(AuthorizeCommandDispatchRequest) returns (AuthorizeCommandDispatchResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "rule:commandDispatch:authorize"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // CheckNotificationAuthorization 对 notify 的原始请求核对路由修订、规范摘要及授权，禁止重用旧许可。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 仅服务间使用，按业务键核对同一租户内的已提交事实，不开放北向映射。 --)
+  rpc CheckNotificationAuthorization(CheckNotificationAuthorizationRequest) returns (CheckNotificationAuthorizationResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "rule:notification:check"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // AuthorizeSinkAttempt 仅向所属出口组签发一次性尝试材料，按领取和尝试代次逐次审计。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 仅服务间使用，按业务键核对同一租户内的已提交事实，不开放北向映射。 --)
+  rpc AuthorizeSinkAttempt(AuthorizeSinkAttemptRequest) returns (AuthorizeSinkAttemptResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "rule:sink:authorizeAttempt"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+      audit: true
+    };
+  }
+}
+
+// ManagedRule 托管绑定及其发布结果。停用墓碑可能没有关联的规则、绑定或版本。
+message ManagedRule {
+  // 策略 UUID。
+  string policy_id = 1;
+  // 托管规则 UUID。
+  string rule_id = 2;
+  // 托管绑定 UUID。
+  string binding_id = 3;
+  // 不可变版本 UUID。
+  string version_id = 4;
+  // 本次发布 UUID。
+  string release_id = 5;
+  // 本次查询或写入的修订。
+  int64 revision = 6;
+  // 状态，取 PENDING、ACTIVE、DISABLED 或 FAILED。
+  string state = 7;
+  // 已受理的最新修订。
+  int64 expected_revision = 8;
+  // 当前生效的修订。
+  int64 active_revision = 9;
+  // 已提交的切换时刻。
+  google.protobuf.Timestamp effective_time = 10;
+}
+
+// UpsertManagedRuleRequest 提交托管策略。
+message UpsertManagedRuleRequest {
+  // 主体获准访问的租户 UUID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 所属告警策略 UUID。
+  string policy_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 策略修订，严格递增。
+  int64 revision = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 经 alarm 校验的受控策略模板及设备覆盖，大小上限 256 KiB。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 内部双向核验复用 alarm 的唯一权威类型，避免复制契约。 --)
+  iot.alarm.v1.AlarmPolicySpec spec = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 直接发布者、依赖权限和对应授权代次。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 内部双向核验复用 alarm 的唯一权威类型，避免复制契约。 --)
+  iot.alarm.v1.AlarmGrantRef grant_ref = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// DisableManagedRuleRequest 停用托管策略。
+message DisableManagedRuleRequest {
+  // 主体获准访问的租户 UUID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 所属告警策略 UUID。
+  string policy_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 策略修订，严格递增。
+  int64 revision = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 直接发布者、依赖权限和对应授权代次。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 内部双向核验复用 alarm 的唯一权威类型，避免复制契约。 --)
+  iot.alarm.v1.AlarmGrantRef grant_ref = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetManagedRuleRequest 按策略及修订核对发布进度。
+// (-- api-linter: core::0131::request-name-required=disabled
+//     api-linter: core::0131::request-unknown-fields=disabled
+//     api-linter: core::0131::request-required-fields=disabled
+//     aip.dev/not-precedent: 内部服务身份不携带租户，以原业务复合键核对托管事实。 --)
+message GetManagedRuleRequest {
+  // 主体获准访问的租户 UUID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 所属告警策略 UUID。
+  string policy_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 指定发布修订，0 查询最新。
+  int64 revision = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+}
+
+// PreviewManagedRuleRequest 模拟托管策略，不保存实际状态。
+message PreviewManagedRuleRequest {
+  // 主体获准访问的租户 UUID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 所属告警策略 UUID。
+  string policy_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 经 alarm 校验的受控策略模板及设备覆盖，大小上限 256 KiB。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 内部双向核验复用 alarm 的唯一权威类型，避免复制契约。 --)
+  iot.alarm.v1.AlarmPolicySpec spec = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 直接发布者、依赖权限和对应授权代次。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 内部双向核验复用 alarm 的唯一权威类型，避免复制契约。 --)
+  iot.alarm.v1.AlarmGrantRef grant_ref = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 有序观测，首末样本至多相隔 24 h。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 内部双向核验复用 alarm 的唯一权威类型，避免复制契约。 --)
+  repeated iot.alarm.v1.AlarmSample samples = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 256
+  ];
+  // 仅限试跑的依赖快照及模拟回执。
+  RuleSimulationInputs simulation_inputs = 6 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// ManagedSignalFence 已封存的前代信号序号上界，按告警对象与去重元组唯一。
+message ManagedSignalFence {
+  // 告警对象。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 内部双向核验复用 alarm 的唯一权威类型，避免复制契约。 --)
+  iot.alarm.v1.AlarmObject object = 1;
+  // 按策略声明顺序的规范化去重值。
+  repeated string dedup_values = 2;
+  // 能否沿用先前状态。
+  bool compatible = 3;
+  // 窗口状态代 UUID，无状态策略留空。
+  string state_epoch = 4;
+  // 前代最后已分配的序号，0 表示没有。
+  int64 final_signal_seq = 5;
+}
+
+// ListManagedSignalFencesRequest 按新修订读取固定清单。
+// (-- api-linter: core::0132::request-parent-required=disabled
+//     api-linter: core::0132::request-unknown-fields=disabled
+//     api-linter: core::0132::request-required-fields=disabled
+//     aip.dev/not-precedent: 按内部租户、策略及封存修订读取固定的切换清单。 --)
+message ListManagedSignalFencesRequest {
+  // 主体获准访问的租户 UUID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 所属告警策略 UUID。
+  string policy_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 策略修订，严格递增。
+  int64 revision = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 每页条目数，缺省 20，最多 500。
+  int32 page_size = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的令牌，首次请求留空。
+  string page_token = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+}
+
+// ListManagedSignalFencesResponse 当前页及前一代标识。
+// (-- api-linter: core::0132::response-unknown-fields=disabled
+//     aip.dev/not-precedent: 封存清单必须携带固定的前代修订供接收方验证。 --)
+message ListManagedSignalFencesResponse {
+  // 本页信号前缀。
+  repeated ManagedSignalFence items = 1;
+  // 下一页令牌。空值表示已读完。
+  string next_page_token = 2;
+  // 前代策略修订，首次发布为 0。
+  int64 previous_revision = 3;
+}
+
+// CheckManagedObjectsRequest 批量强核对当前范围。
+message CheckManagedObjectsRequest {
+  // 主体获准访问的租户 UUID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 所属告警策略 UUID。
+  string policy_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 策略修订，严格递增。
+  int64 revision = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 同一修订内待核查的设备 UUID。
+  repeated string device_ids = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 500
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+  // 核对实际处置或场景动作时必填，与设备位置一一对应。
+  repeated string action_ids = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 500
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+  // 调用方生成并在同一操作重试中保留的 UUIDv4。
+  string request_id = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ManagedObjectCheck 一台设备在当前范围及原处置链中的资格。
+message ManagedObjectCheck {
+  // 原请求设备 UUID。
+  string device_id = 1;
+  // 仍在该策略的生效范围内。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 与 P3 成员段核验契约保持一致。 --)
+  bool in_scope = 2;
+  // 本次核验覆盖的设备范围水位。
+  int64 scope_revision = 3;
+  // 当前连续成员段 UUID，已移除时为空。
+  string membership_segment_id = 4;
+  // 当前授权和原成员段均连续有效。
+  bool authorized = 5;
+}
+
+// CheckManagedObjectsResponse 所有项按请求顺序返回。
+message CheckManagedObjectsResponse {
+  // 逐设备结果。
+  repeated ManagedObjectCheck items = 1;
+}
+
+// GetAlarmSignalRequest 查询同一策略修订的一个信号。
+// (-- api-linter: core::0131::request-name-required=disabled
+//     api-linter: core::0131::request-unknown-fields=disabled
+//     api-linter: core::0131::request-required-fields=disabled
+//     aip.dev/not-precedent: 内部服务身份不携带租户，以原业务复合键核对托管事实。 --)
+message GetAlarmSignalRequest {
+  // 主体获准访问的租户 UUID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 所属告警策略 UUID。
+  string policy_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原策略修订。
+  int64 policy_revision = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 告警对象。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 内部双向核验复用 alarm 的唯一权威类型，避免复制契约。 --)
+  iot.alarm.v1.AlarmObject object = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 按策略声明顺序的规范化去重值。
+  repeated string dedup_values = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 64
+      items: {
+        string: {max_bytes: 128}
+      }
+    }
+  ];
+  // 原信号序号。
+  int64 signal_seq = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+}
+
+// GetAlarmSignalResponse 已核对的原始请求，或有终态证据的同序号占位。
+message GetAlarmSignalResponse {
+  // 原始信号，跳过时只用于身份核对。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 内部双向核验复用 alarm 的唯一权威类型，避免复制契约。 --)
+  iot.alarm.v1.AlarmSignal signal = 1;
+  // 原请求 ID。
+  string request_id = 2 [(google.api.field_info).format = UUID4];
+  // 已确认永久取消，不可以此发起动作。
+  bool skipped = 3;
+}
+
+// ResolveRuleScriptRequest 解析指定已发布版本的脚本。
+message ResolveRuleScriptRequest {
+  // 主体获准访问的租户 UUID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 规则 UUID。
+  string rule_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 发布版本 UUID。
+  string version_id = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 脚本节点标识。
+  string node_id = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 所需脚本的 SHA-256 小写十六进制摘要。
+  string source_sha256 = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-f0-9]{64}$"
+  ];
+}
+
+// ResolveRuleScriptResponse 只供脚本专池加载，禁止输出日志。
+message ResolveRuleScriptResponse {
+  // 所需节点的不可变源码。
+  string source = 1 [(iot.common.v1.sensitivity) = SENSITIVITY_SECRET];
+  // 匹配的 SHA-256 摘要。
+  string source_sha256 = 2;
+}
+
+// AuthorizeCommandDispatchRequest 核对已有下行命令意图，不创建新意图。
+message AuthorizeCommandDispatchRequest {
+  // 主体获准访问的租户 UUID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 已提交动作 UUID。
+  string action_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 命令目标设备 UUID。
+  string device_id = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 规则版本 UUID。
+  string version_id = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 下行请求规范摘要。
+  bytes request_hash = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32
+  ];
+}
+
+// AuthorizeCommandDispatchResponse 单次下行许可，调用方另行强查 IAM。
+message AuthorizeCommandDispatchResponse {
+  // 允许本次动作。
+  bool allowed = 1;
+  // 原授权、版本与成员段摘要。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 内部双向核验复用 command 的唯一权威类型，避免复制契约。 --)
+  iot.command.v1.RuleCommandGrant grant = 2;
+  // 与原授权一致的租户纪元。
+  int64 tenant_epoch = 3;
+  // 最晚可用时刻，不能延长原截止。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 与 P3 统一的短期许可截止字段保持一致。 --)
+  google.protobuf.Timestamp valid_until = 4;
+}
+
+// CheckNotificationAuthorizationRequest 按通知、来源动作、路由及摘要精确复核。
+message CheckNotificationAuthorizationRequest {
+  // 主体获准访问的租户 UUID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 通知 UUID。
+  string notification_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 已提交动作 UUID。
+  string action_id = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原通知路由 UUID。
+  string route_id = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原通知路由修订。
+  int64 route_revision = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 通知请求规范摘要。
+  bytes request_digest = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32
+  ];
+}
+
+// CheckNotificationAuthorizationResponse 与原通知请求绑定的短时资格。
+message CheckNotificationAuthorizationResponse {
+  // 当前已获准。
+  bool authorized = 1;
+  // 最晚有效时刻。外发另受一秒强复核期限约束。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 与 P3 统一的短期许可截止字段保持一致。 --)
+  google.protobuf.Timestamp valid_until = 2;
+  // 强核验后的低基数事件类型，规则动作固定为 RULE。
+  string event_type = 3;
+  // 原规则 ID。同一范围可按路由的合并规则聚合，禁止跨范围合并。
+  string merge_scope = 4;
+  // 是否已由来源服务判定为风暴，规则动作默认关闭。
+  bool storm = 5;
+  // 持久意图的原始 mid，规则通知沿用已核实的原动作 ID。
+  string original_mid = 6;
+}

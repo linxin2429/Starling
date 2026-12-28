@@ -33,6 +33,12 @@ var (
 	ErrDeviceImportFileInvalid   = errorx.InvalidArgument("DEVICE_IMPORT_FILE_INVALID", "导入文件不合法")
 	ErrDeviceExportLimitExceeded = errorx.FailedPrecondition("DEVICE_EXPORT_LIMIT_EXCEEDED", "导出的设备数超过上限")
 	ErrDeviceTaskFileUnavailable = errorx.FailedPrecondition("DEVICE_TASK_FILE_UNAVAILABLE", "任务的结果文件不可下载")
+	// ErrRuleScopeGap 表示增量水位回退、超过保留期或变更分量不连续。
+	ErrRuleScopeGap = errorx.FailedPrecondition("DEVICE_RULE_SCOPE_GAP", "设备目录版本或变更不连续")
+	// ErrOrgTreeChanged 表示当前部门树不再匹配授权快照。
+	ErrOrgTreeChanged = errorx.FailedPrecondition("DEVICE_ORG_TREE_CHANGED", "部门树版本已变化，请重新获取授权")
+	// ErrSecurityWindowClosed 表示汇总窗口已封口。
+	ErrSecurityWindowClosed = errorx.FailedPrecondition("DEVICE_SECURITY_WINDOW_CLOSED", "安全采样窗口已封口")
 )
 
 // 公共原因（errorx 预定义的 reason，不在 DeviceErrorReason 中重复，设计第 9.6 节）。

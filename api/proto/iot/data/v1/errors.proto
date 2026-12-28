@@ -46,4 +46,31 @@ enum DataErrorReason {
   DATA_ERROR_REASON_DLQ_REPLAY_TASK_NOT_FOUND = 30 [(iot.common.v1.error_code) = NOT_FOUND];
   // 任务已成功或已失败，不能取消。metadata：state。
   DATA_ERROR_REASON_DLQ_REPLAY_TASK_FINISHED = 31;
+
+  // 导出任务不存在或不可见。
+  DATA_ERROR_REASON_DATA_EXPORT_TASK_NOT_FOUND = 40 [(iot.common.v1.error_code) = NOT_FOUND];
+
+  // 导出任务已经结束。
+  DATA_ERROR_REASON_DATA_EXPORT_TASK_FINISHED = 41;
+
+  // 导出文件未就绪或已过期。
+  DATA_ERROR_REASON_DATA_EXPORT_FILE_UNAVAILABLE = 42;
+
+  // 导出超过行数、单元格、字节或检查点限制。
+  DATA_ERROR_REASON_DATA_EXPORT_LIMIT_EXCEEDED = 43 [(iot.common.v1.error_code) = RESOURCE_EXHAUSTED];
+
+  // 该时间段内缺少可信的完整数据。
+  DATA_ERROR_REASON_DATA_COVERAGE_INCOMPLETE = 44;
+
+  // 查询所需的汇总名册超过预算，请缩短时间范围。
+  DATA_ERROR_REASON_DATA_ROSTER_BUDGET_EXCEEDED = 45 [(iot.common.v1.error_code) = RESOURCE_EXHAUSTED];
+
+  // 数据尚未处理完毕，请在原读取轮次稍后重试。
+  DATA_ERROR_REASON_DATA_INGEST_PENDING = 46 [(iot.common.v1.error_code) = UNAVAILABLE];
+
+  // 汇总策略不存在或不可见。
+  DATA_ERROR_REASON_DATA_ROLLUP_POLICY_NOT_FOUND = 50 [(iot.common.v1.error_code) = NOT_FOUND];
+
+  // 该产品已有汇总策略。
+  DATA_ERROR_REASON_DATA_ROLLUP_POLICY_EXISTS = 51 [(iot.common.v1.error_code) = ALREADY_EXISTS];
 }

@@ -37,9 +37,9 @@ x-data: &data
   cpu_shares: 2048
   <<: *scaled
   cpus: 2
-  mem_limit: 1g
+  mem_limit: 2g
   environment:
-    GOMEMLIMIT: 800MiB
+    GOMEMLIMIT: 1600MiB
     GOGC: "300"
     IOT_DATA_NATS__SERVERS: *nats-servers
 
@@ -80,8 +80,34 @@ x-connector-env: &connector-env
   IOT_CONNECTOR_APP__TELEMETRY__ENDPOINT: 127.0.0.1:${IOT_OTLP_GRPC_PORT:-4317}
 
 services:
+  # M1 按 80% 业务连接水位预留迁移和故障恢复槽。
+  postgres:
+    command:
+      - postgres
+      - -c
+      - max_connections=800
+      - -c
+      - shared_buffers=256MB
+      # 高写入时检查点应由 checkpoint_timeout 触发。默认 1GB 会使检查点每十几秒一次，整页镜像占去大部分 WAL
+      - -c
+      - max_wal_size=8GB
+      - -c
+      - wal_compression=lz4
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - log_min_duration_statement=500ms
+      - -c
+      - log_lock_waits=on
+      - -c
+      - log_connections=off
+
   nats:
     <<: *cluster
+    volumes:
+      - ./data/secrets/p3/nats-load.conf:/etc/nats/nats-server.conf:ro
     ports: ["${IOT_LOAD_GATEWAY:-127.0.0.1}:${IOT_NATS_PORT:-4222}:4222"]
     environment:
       IOT_NATS_SERVER_NAME: nats
@@ -96,6 +122,7 @@ services:
       IOT_NATS_SERVER_NAME: nats-2
       GOMAXPROCS: "${IOT_LOAD_NATS_PROCS:-}"
     volumes:
+      - ./data/secrets/p3/nats-load.conf:/etc/nats/nats-server.conf:ro
       - nats-data-2:/data
 
   nats-3:
@@ -107,6 +134,7 @@ services:
       IOT_NATS_SERVER_NAME: nats-3
       GOMAXPROCS: "${IOT_LOAD_NATS_PROCS:-}"
     volumes:
+      - ./data/secrets/p3/nats-load.conf:/etc/nats/nats-server.conf:ro
       - nats-data-3:/data
 
   # 每台只导出本节点。流和消费者独立选主，单抓 nats 会漏掉其他节点上的 leader。
@@ -144,11 +172,18 @@ services:
     depends_on:
       nats-2: {condition: service_healthy}
       nats-3: {condition: service_healthy}
-    # 每副本 52.5 GiB，分区流填写单分区字节数（jetstream.md §5）。
+    # 每副本 130.515625 GiB，分区流填写单分区字节数（jetstream.md §5）。
     environment:
       IOT_IOTCTL_NATS__SERVERS: *nats-servers
-      IOT_IOTCTL_STREAM_BUDGET_BYTES: "56371445760"
-      IOT_IOTCTL_DOMAIN_MAX_BYTES: "2147483648"
+      IOT_IOTCTL_STREAM_BUDGET_BYTES: "171798691840"
+      IOT_IOTCTL_P3__BLOCK_SIZE: "262144"
+      IOT_IOTCTL_P3__PROC_PLAN_MAX_BYTES: "4294967296"
+      IOT_IOTCTL_P3__INGEST_RECEIPTS_MAX_BYTES: "8589934592"
+      IOT_IOTCTL_P3__RULE_EXEC_MAX_BYTES: "8589934592"
+      IOT_IOTCTL_P3__SINK_MAX_BYTES: "4294967296"
+      IOT_IOTCTL_P3__SUB_MAX_BYTES: "8589934592"
+      IOT_IOTCTL_P3__NOTIFY_MAX_BYTES: "4294967296"
+      IOT_IOTCTL_DOMAIN_MAX_BYTES: "17179869184"
       IOT_IOTCTL_AUDIT_MAX_BYTES: "2684354560"
       IOT_IOTCTL_DLQ_MAX_BYTES: "536870912"
       IOT_IOTCTL_TASKS_MAX_BYTES: "536870912"
@@ -190,15 +225,31 @@ services:
     networks:
       default: {aliases: [device]}
 
+  # 按实例分配固定的存储校验槽，避免滚动发布或同一身份并发覆盖。
   processor:
+    ports: !reset []
     cpu_shares: 4096
-    <<: *scaled
     cpus: 2
-    mem_limit: 2g
-    environment:
+    environment: &processor-env
       IOT_PROCESSOR_NATS__SERVERS: *nats-servers
-      GOMEMLIMIT: 1600MiB
+      IOT_PROCESSOR_INGEST__REPLICAS: "3"
+      IOT_PROCESSOR_INGEST__BLOCK_SIZE: "262144"
+      IOT_PROCESSOR_INGEST__VERIFY_SLOT: "0"
       GOGC: "300"
+  processor-2:
+    extends: {file: docker-compose.yaml, service: processor}
+    ports: !reset []
+    cpu_shares: 4096
+    cpus: 2
+    networks:
+      default: {aliases: [processor]}
+    environment:
+      <<: *processor-env
+      IOT_PROCESSOR_NATS__USER: processor-2
+      IOT_PROCESSOR_NATS__PASSWORD_FILE: /run/secrets/nats_processor_2_password
+      IOT_PROCESSOR_INGEST__VERIFY_SLOT: "1"
+    secrets: !override [dev-secret.sha256, ingest_source_epoch, nats_processor_2_password,
+      valkey_processor_password, principal_processordev1_key, principal_apigwdev1_pub]
   scheduler:
     <<: *scaled
     cpus: 1
@@ -217,8 +268,45 @@ services:
       GOGC: "300"
   data-writer:
     <<: *data
+    environment:
+      GOMEMLIMIT: 1600MiB
+      GOGC: "300"
+      IOT_DATA_NATS__SERVERS: *nats-servers
+      IOT_DATA_WRITER__INGEST__PLAN_MAINTAINER_NATS__SERVERS: *nats-servers
+      IOT_DATA_WRITER__INGEST__REPLICAS: "3"
+      IOT_DATA_WRITER__INGEST__BLOCK_SIZE: "262144"
   data-api:
     <<: *data
+    cpus: 4
+  rule-eval:
+    <<: *scaled
+    cpus: 4
+    environment:
+      IOT_RULE_NATS__SERVERS: *nats-servers
+      IOT_RULE_WORKFLOW__ARCHIVE_RPC_PER_SECOND: "4"
+      IOT_RULE_WORKFLOW__ARCHIVE_RESERVED_BYTES: "549755813888"
+      IOT_RULE_SUBSCRIPTION__MAX_ENTRIES: "4000000"
+      IOT_RULE_SUBSCRIPTION__BYTES_PER_SECOND: "24576"
+  rule-sink-default:
+    <<: *scaled
+    cpus: 2
+    environment:
+      IOT_RULE_NATS__SERVERS: *nats-servers
+  alarm:
+    <<: *scaled
+    cpus: 4
+    environment:
+      IOT_ALARM_NATS__SERVERS: *nats-servers
+  notify-api:
+    <<: *scaled
+    cpus: 4
+    environment:
+      IOT_NOTIFY_NATS__SERVERS: *nats-servers
+  notify-egress:
+    <<: *scaled
+    cpus: 2
+  script-r0:
+    <<: *script
   script-p0:
     <<: *script
   script-p1:
@@ -233,11 +321,14 @@ services:
       GOGC: "300"
 
   # 网关沿用日常启动依赖，仅把对应的接入节点切换为四个压测副本。
+  local-ingress:
+    ports: !override ["127.0.0.1:${IOT_LOCAL_HTTPS_PORT:-18443}:8443"]
   apigw:
     environment:
       IOT_APIGW_NATS__SERVERS: *nats-servers
       GOMAXPROCS: "4"
     depends_on:
+      processor-2: {condition: service_healthy}
       connector-1: !reset null
       connector-2: !reset null
       connector-load-1: {condition: service_healthy}
@@ -296,6 +387,10 @@ services:
       IOT_CONNECTOR_APP__ADMIN__ADDR: ${IOT_LOAD_GATEWAY:-127.0.0.1}:${IOT_LOAD_CONNECTOR4_ADMIN_PORT:-19124}
     healthcheck:
       test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://${IOT_LOAD_GATEWAY:-127.0.0.1}:${IOT_LOAD_CONNECTOR4_ADMIN_PORT:-19124}/readyz"]
+
+secrets:
+  nats_processor_2_password:
+    file: ./data/secrets/p3/nats_processor_2_password
 
 volumes:
   nats-data-2:

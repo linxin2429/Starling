@@ -38,18 +38,23 @@ const (
 	PermResolveDeviceAuthContext = "device:deviceAuthContext:resolve"
 	PermResolveDeviceTargets     = "device:deviceTarget:resolve"
 	PermResolveDeviceIdentity    = "device:deviceIdentity:resolve"
+	PermReadRuleScope            = "device:ruleScope:read"
+	PermReportSecurity           = "device:security:report"
 )
 
 // internalPermissions 是全部内部权限码。
 var internalPermissions = []string{
 	PermCountProductDevices, PermResolveDeviceAuthContext, PermResolveDeviceTargets, PermResolveDeviceIdentity,
+	PermReadRuleScope, PermReportSecurity,
 }
 
 // exclusiveCallers 是只能授予单个调用方的内部权限码（配置校验强制，第 9.4 节）：认证上下文含明文密钥，只给 connector；
-// 设备身份只给 pki。
+// 设备身份只给 pki，规则目录只给 rule，窗口上报只给 connector。
 var exclusiveCallers = map[string]string{
 	PermResolveDeviceAuthContext: "connector",
 	PermResolveDeviceIdentity:    "pki",
+	PermReadRuleScope:            "rule",
+	PermReportSecurity:           "connector",
 }
 
 // 每副本的消费者并发（设计第 10、12 节）：T3、T5 构造 ConsumerSpec 时引用这些常量，业务池的连接预算据此校验。
@@ -132,6 +137,8 @@ type Config struct {
 	ProductCache ProductCacheConfig `koanf:"product_cache"`
 	// Internal 为内部接口的调用方白名单。
 	Internal InternalConfig `koanf:"internal"`
+	// Scope 控制规则目录日志的保留期限。
+	Scope ScopeConfig `koanf:"scope"`
 	// Pagination 为 page_token 签名密钥。
 	Pagination PaginationConfig `koanf:"pagination"`
 	// Quota 为部署级配额（D16）。
@@ -217,6 +224,12 @@ type ProductCacheConfig struct {
 	NegativeTTL time.Duration `koanf:"negative_ttl"`
 	// RefreshRate 为重连后待复核条目每秒的回源次数上限（每副本），默认 50。
 	RefreshRate int `koanf:"refresh_rate"`
+}
+
+// ScopeConfig 指定设备目录的连续日志保留期限。
+type ScopeConfig struct {
+	// ChangeRetention 不得小于七天，清理按完整事务推进。
+	ChangeRetention time.Duration `koanf:"change_retention"`
 }
 
 // InternalConfig 是内部接口的调用方白名单。
@@ -322,9 +335,12 @@ func DefaultConfig() Config {
 		ProductCache: ProductCacheConfig{
 			TTL: cacheDefaults.TTL, NegativeTTL: cacheDefaults.NegativeTTL, RefreshRate: cacheDefaults.RefreshRate,
 		},
+		Scope: ScopeConfig{ChangeRetention: 7 * 24 * time.Hour},
 		Internal: InternalConfig{Callers: map[string][]string{
 			"product":   {PermCountProductDevices},
-			"connector": {PermResolveDeviceAuthContext, PermResolveDeviceTargets},
+			"connector": {PermResolveDeviceAuthContext, PermResolveDeviceTargets, PermReportSecurity},
+			"rule":      {PermResolveDeviceTargets, PermReadRuleScope},
+			"alarm":     {PermResolveDeviceTargets},
 			"command":   {PermResolveDeviceTargets},
 			"data":      {PermResolveDeviceTargets},
 			"push":      {PermResolveDeviceTargets},
@@ -490,7 +506,7 @@ func (c Config) validateTokens() error {
 	return errors.Join(errs...)
 }
 
-// validateInternal 校验调用方白名单：只能出现内部权限码；认证上下文只能授予 connector，设备身份只能授予 pki。
+// validateInternal 校验调用方白名单：只能出现内部权限码；认证与采样权限限 connector，身份解析限 pki，目录限 rule。
 func (c Config) validateInternal() error {
 	var errs []error
 	for svc, perms := range c.Internal.Callers {
@@ -535,6 +551,9 @@ func (c Config) validateLimits() error {
 		if r.value < r.min || r.value > r.max {
 			errs = append(errs, fmt.Errorf("%s 须在 %d～%d 之间，实际 %d", r.name, r.min, r.max, r.value))
 		}
+	}
+	if c.Scope.ChangeRetention < 7*24*time.Hour {
+		errs = append(errs, errors.New("scope.change_retention 至少为 168h"))
 	}
 	t := c.Task
 	if t.Retention <= 0 || t.StuckAfter <= 0 {

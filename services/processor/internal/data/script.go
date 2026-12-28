@@ -40,7 +40,9 @@ func scriptCall(ctx context.Context, call scriptRPC, ref biz.ScriptRef,
 	for i, item := range in {
 		inputs[i] = scriptclient.Input(item)
 	}
-	outputs, err := call(ctx, scriptclient.ScriptRef(ref), inputs)
+	outputs, err := call(ctx, scriptclient.ScriptRef{
+		TenantID: ref.TenantID, ProductID: ref.ProductID, Version: ref.Version,
+	}, inputs)
 	if err != nil {
 		switch {
 		case errors.Is(err, scriptclient.ErrTenantOverloaded):

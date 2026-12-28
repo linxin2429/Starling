@@ -126,6 +126,29 @@ func TestRecord(t *testing.T) {
 	assert.NotContains(t, rec.String(), "n3w")
 }
 
+func TestRecordID(t *testing.T) {
+	t.Parallel()
+	r, w := newRecorder(t)
+	e := audit.Entry{
+		TenantID: tenantA, Entity: "sample", Action: "closed",
+		ResourceType: "testing.iot/Sample", Actor: new(audit.SystemActor("iam")),
+	}
+	id, err := r.RecordID(t.Context(), nil, e)
+	require.NoError(t, err)
+	require.Len(t, w.events, 1)
+	require.Equal(t, w.events[0].ID.String(), id)
+	require.Equal(t, w.events[0].Payload.(*eventv1.AuditRecord).GetId(), id)
+
+	w.err = errors.New("事务失败")
+	id, err = r.RecordID(t.Context(), nil, e)
+	require.ErrorIs(t, err, w.err)
+	require.Empty(t, id)
+	id, err = r.RecordID(t.Context(), nil, audit.Entry{})
+	require.Error(t, err)
+	require.Empty(t, id)
+	require.Len(t, w.events, 1)
+}
+
 func TestRecordResult(t *testing.T) {
 	t.Parallel()
 	const (

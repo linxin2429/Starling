@@ -54,8 +54,10 @@ func NewTokenSource(keys *authn.KeySet, cfg authn.PrincipalTokenConfig, service 
 
 // Client 是 iam InternalService 客户端，可并发使用。
 type Client struct {
-	rpc  iamv1.InternalServiceClient
-	conn *grpc.ClientConn // Dial 创建时非 nil，由 Close 关闭
+	rpc    iamv1.InternalServiceClient
+	clk    clock.Clock
+	conn   *grpc.ClientConn // Dial 创建时非 nil，由 Close 关闭
+	grants grantBackoff
 }
 
 var _ authz.RoleProvider = (*Client)(nil)
@@ -69,12 +71,12 @@ func Dial(cfg grpcx.ClientConfig, tokens grpcx.TokenSource, opts ...grpc.DialOpt
 	if err != nil {
 		return nil, err
 	}
-	return &Client{rpc: iamv1.NewInternalServiceClient(conn), conn: conn}, nil
+	return &Client{rpc: iamv1.NewInternalServiceClient(conn), clk: clock.Real(), conn: conn}, nil
 }
 
 // New 用已有连接创建客户端（连接须经 grpcx.Dial 创建并配置服务身份令牌源）；Close 不关闭该连接。
 func New(conn grpc.ClientConnInterface) *Client {
-	return &Client{rpc: iamv1.NewInternalServiceClient(conn)}
+	return &Client{rpc: iamv1.NewInternalServiceClient(conn), clk: clock.Real()}
 }
 
 // Close 关闭 Dial 创建的连接；签名与 app.OnStop 的清理函数一致。

@@ -40,7 +40,7 @@ func writeFixture(n int) (*Writer, []Message) {
 	for i := range messages {
 		messages[i] = m
 		messages[i].Mid = idgen.New()
-		messages[i].Points = []Point{{"count", m.At.Add(time.Second * time.Duration(i)), int64(i)}}
+		messages[i].Points = []Point{{ID: "count", Time: m.At.Add(time.Second * time.Duration(i)), Value: int64(i)}}
 	}
 	return writer, messages
 }
@@ -153,8 +153,8 @@ func TestCompensation(t *testing.T) {
 func TestSameTableRepairOnce(t *testing.T) {
 	t.Parallel()
 	w, msg := writeFixture(3)
-	msg[1].Points[0] = Point{"Temp", msg[1].Points[0].Time, 7.5}
-	msg[2].Points[0] = Point{"flag", msg[2].Points[0].Time, true}
+	msg[1].Points[0] = Point{ID: "Temp", Time: msg[1].Points[0].Time, Value: 7.5}
+	msg[2].Points[0] = Point{ID: "flag", Time: msg[2].Points[0].Time, Value: true}
 	var mu sync.Mutex
 	var repairs atomic.Int32
 	perColumn := map[string]int{}
@@ -180,8 +180,8 @@ func TestSameTableRepairOnce(t *testing.T) {
 func TestBreakerGroupAndHold(t *testing.T) {
 	t.Parallel()
 	w, msg := writeFixture(2)
-	msg[0].Points = append(msg[0].Points, Point{"array", msg[0].At, JSON("[]")})
-	msg[1].Points[0] = Point{"Temp", msg[1].Points[0].Time, 2.5}
+	msg[0].Points = append(msg[0].Points, Point{ID: "array", Time: msg[0].At, Value: JSON("[]")})
+	msg[1].Points[0] = Point{ID: "Temp", Time: msg[1].Points[0].Time, Value: 2.5}
 	w.Sink = sinkFn(func(b Batch) (Rejected, error) {
 		if b.Target.Stable == schema.Extension {
 			return nil, nil

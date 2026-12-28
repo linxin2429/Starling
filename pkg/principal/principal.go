@@ -84,6 +84,10 @@ type Principal struct {
 	OrgIDs []string `json:"orgs,omitempty"`
 	// Scopes 为开放平台应用被授予的权限码子集（Type 为 App 时有效）。
 	Scopes []string `json:"scopes,omitempty"`
+	// AccessKeyRef 为通过签名验证的 APP 密钥内部 UUID，不能用于查找或还原密钥。
+	AccessKeyRef string `json:"ak_ref,omitempty"`
+	// AppRevision 为签名时的应用修订。与 AccessKeyRef 同时缺失时仅兼容旧接口。
+	AppRevision int64 `json:"app_rev,omitzero"`
 	// SessionID 为登录会话 ID（用于吊销）。
 	SessionID string `json:"sid,omitempty"`
 	// PermVersion 为签发时的权限版本，权限变更后旧令牌立即失效。

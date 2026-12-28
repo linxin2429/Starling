@@ -16,7 +16,7 @@ concurrency:
 jobs:
   full-stack:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,9 +26,9 @@ jobs:
           go-version-file: go.work
           # 给镜像、构建层和数据卷留空间，避免解压和回传全仓编译缓存。
           cache: false
-      - name: 冷启动、两轮种子、冒烟、观测与业务验收
+      - name: P1 至 P3 冷启动、分区维护、两轮种子、冒烟与全栈验收
         id: stack
-        timeout-minutes: 75
+        timeout-minutes: 105
         run: make ci-e2e
       - name: 回收本次全栈与临时凭据
         if: always() && steps.stack.outcome != 'skipped'

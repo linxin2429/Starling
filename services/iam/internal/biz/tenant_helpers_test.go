@@ -75,6 +75,7 @@ type tenantSteps struct {
 	steps   []string
 	events  []biz.Event
 	audits  []biz.AuditEntry
+	epochs  []biz.AuditEntry
 	pubErr  error
 	auditEr error
 }
@@ -93,6 +94,10 @@ func (s *tenantSteps) Publish(_ context.Context, events ...biz.Event) error {
 
 // Record 实现 biz.Auditor。
 func (s *tenantSteps) Record(_ context.Context, entries ...biz.AuditEntry) error {
+	if len(entries) == 1 && entries[0].Entity == "grant_epoch" {
+		s.epochs = append(s.epochs, entries[0])
+		return s.auditEr
+	}
 	s.add("Record")
 	if s.auditEr != nil {
 		return s.auditEr
@@ -143,8 +148,16 @@ func newTenantEnvBounds(t *testing.T, bounds biz.PolicyBounds) *tenantEnv {
 	e.sealer = &tenantSealer{tx: e.tx}
 	e.hasher = &tenantHasher{fakeHasher: &fakeHasher{}, tx: e.tx}
 	ids := &seqIDs{n: 0x40}
+	versionRepo := mock.NewMockVersionRepo(ctrl)
+	versionRepo.EXPECT().AdvanceEpochs(gomock.Any(), gomock.Any(), biz.EpochGrant, gomock.Any()).
+		DoAndReturn(epochAdvanced).AnyTimes()
+	versionRepo.EXPECT().BumpPermVersion(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, tid uuid.UUID) (*biz.TenantSetting, error) {
+			return &biz.TenantSetting{TenantID: tid, PermVersion: 2, OrgTreeVersion: 1}, nil
+		}).AnyTimes()
 	e.uc = biz.NewTenantUsecase(biz.TenantDeps{
-		Tx: e.tx, Tenants: e.reader, Repo: e.repo, Catalog: cat,
+		Versions: biz.NewVersions(versionRepo, nil, nil, e.rec, nil),
+		Tx:       e.tx, Tenants: e.reader, Repo: e.repo, Catalog: cat,
 		Features:  biz.NewFeatureGate(cat, e.reader, nil),
 		Templates: biz.NewCatalogSyncer(e.tx, cat, e.reader, e.builtin, nil, e.rec, ids, nil),
 		Roles:     e.roles, Users: e.users, Passwords: biz.NewPasswords(e.hasher, weakSet{"password123!": true}),

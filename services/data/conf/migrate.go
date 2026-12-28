@@ -20,15 +20,18 @@ type MigrateConfig struct {
 	db.Config    `koanf:",squash"`
 	AppRole      string `koanf:"app_role"`
 	PlatformRole string `koanf:"platform_role"`
+	WriterRole   string `koanf:"writer_role"`
 }
 
 // Validate 防止迁移语句引用未经校验的部署角色。
 func (m Migration) Validate() error {
-	if m.Migrate.AppRole == m.Migrate.PlatformRole {
-		return errors.New("应用与平台角色必须不同")
+	if m.Migrate.AppRole == m.Migrate.PlatformRole || m.Migrate.WriterRole == m.Migrate.PlatformRole ||
+		m.Migrate.WriterRole == m.Migrate.AppRole {
+		return errors.New("应用与平台角色必须不同，写入角色须独立")
 	}
 	return errors.Join(m.App.Validate(), m.Migrate.Validate(),
-		db.ValidateIdentifier(m.Migrate.AppRole), db.ValidateIdentifier(m.Migrate.PlatformRole))
+		db.ValidateIdentifier(m.Migrate.AppRole), db.ValidateIdentifier(m.Migrate.PlatformRole),
+		db.ValidateIdentifier(m.Migrate.WriterRole))
 }
 
 // IsProd 报告是否仅允许前滚迁移。

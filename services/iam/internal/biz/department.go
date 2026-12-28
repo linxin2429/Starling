@@ -337,7 +337,7 @@ func (uc *DepartmentUsecase) create(ctx context.Context, c *Caller, in Departmen
 	if err := uc.d.Departments.InsertDepartment(ctx, d); err != nil {
 		return nil, err
 	}
-	if _, err := uc.d.Versions.BumpOrgTree(ctx, tenantID); err != nil {
+	if err := uc.bumpTree(ctx, tenantID); err != nil {
 		return nil, err
 	}
 	return d, uc.audit(ctx, tenantID, id, "created", nil, d)
@@ -456,7 +456,7 @@ func (uc *DepartmentUsecase) move(ctx context.Context, c *Caller, id, newParentI
 	if err != nil {
 		return nil, err
 	}
-	if _, err := uc.d.Versions.BumpOrgTree(ctx, tenantID); err != nil {
+	if err := uc.bumpTree(ctx, tenantID); err != nil {
 		return nil, err
 	}
 	return moved, uc.audit(ctx, tenantID, id, "moved", cur, moved)
@@ -495,7 +495,7 @@ func (uc *DepartmentUsecase) delete(ctx context.Context, c *Caller, id uuid.UUID
 	if err := uc.d.Departments.DeleteDepartment(ctx, tenantID, id); err != nil {
 		return err
 	}
-	if _, err := uc.d.Versions.BumpOrgTree(ctx, tenantID); err != nil {
+	if err := uc.bumpTree(ctx, tenantID); err != nil {
 		return err
 	}
 	err = uc.d.Events.Publish(ctx, Event{
@@ -598,4 +598,12 @@ func (uc *DepartmentUsecase) ExpandDepartments(ctx context.Context, tenantID uui
 		return nil, 0, err
 	}
 	return out, version, nil
+}
+
+// bumpTree 组织变化可能让冻结范围内的设备进出可见集。即使删除同时清理了角色，也只在此处推进一次授权代次。
+func (uc *DepartmentUsecase) bumpTree(ctx context.Context, tenantID uuid.UUID) error {
+	if _, err := uc.d.Versions.BumpOrgTree(ctx, tenantID); err != nil {
+		return err
+	}
+	return uc.d.Versions.invalidateShared(ctx, uc.d.Auditor, tenantID, "department_tree_changed")
 }

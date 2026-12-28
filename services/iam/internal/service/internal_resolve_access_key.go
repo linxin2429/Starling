@@ -36,6 +36,7 @@ func resolvedAccessKeyToProto(r *biz.ResolvedAccessKey) *iamv1.ResolveAccessKeyR
 	}
 	out := &iamv1.ResolveAccessKeyResponse{
 		TenantId: r.TenantID.String(), AppId: a.ID.String(), AppDisplayName: a.DisplayName,
+		AccessKeyRef: r.AccessKeyRef, AppRevision: a.Revision,
 		SecretAccessKey: string(r.Secret), RoleCodes: r.RoleCodes, Scopes: r.Scopes,
 		DataScope: roleScopes[r.Scope.Scope], DepartmentIds: depts, IpAllowlist: allow,
 	}

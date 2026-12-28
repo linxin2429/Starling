@@ -549,6 +549,97 @@ func (x *TenantStorageAuditSummary) GetAggregateVersion() int64 {
 	return 0
 }
 
+// AnalyticsAuditSummary 是数据分析的授权、策略、导出和巡检审计摘要。禁止携带请求值、设备清单或外部访问凭据。
+type AnalyticsAuditSummary struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 策略、任务或检查批次 ID。
+	ResourceId string `protobuf:"bytes,1,opt,name=resource_id,json=resourceId,proto3" json:"resource_id,omitempty"`
+	// 策略修订或步骤号。
+	Revision int64 `protobuf:"varint,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	// 范围的单向摘要。
+	ScopeDigest string `protobuf:"bytes,3,opt,name=scope_digest,json=scopeDigest,proto3" json:"scope_digest,omitempty"`
+	// 操作后的状态。
+	State string `protobuf:"bytes,4,opt,name=state,proto3" json:"state,omitempty"`
+	// 涉及设备、记录或对象的数量。
+	ItemCount int64 `protobuf:"varint,5,opt,name=item_count,json=itemCount,proto3" json:"item_count,omitempty"`
+	// 脱敏的失败原因码。
+	Reason        string `protobuf:"bytes,6,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AnalyticsAuditSummary) Reset() {
+	*x = AnalyticsAuditSummary{}
+	mi := &file_iot_data_v1_audit_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AnalyticsAuditSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AnalyticsAuditSummary) ProtoMessage() {}
+
+func (x *AnalyticsAuditSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_data_v1_audit_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AnalyticsAuditSummary.ProtoReflect.Descriptor instead.
+func (*AnalyticsAuditSummary) Descriptor() ([]byte, []int) {
+	return file_iot_data_v1_audit_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *AnalyticsAuditSummary) GetResourceId() string {
+	if x != nil {
+		return x.ResourceId
+	}
+	return ""
+}
+
+func (x *AnalyticsAuditSummary) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *AnalyticsAuditSummary) GetScopeDigest() string {
+	if x != nil {
+		return x.ScopeDigest
+	}
+	return ""
+}
+
+func (x *AnalyticsAuditSummary) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *AnalyticsAuditSummary) GetItemCount() int64 {
+	if x != nil {
+		return x.ItemCount
+	}
+	return 0
+}
+
+func (x *AnalyticsAuditSummary) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
 var File_iot_data_v1_audit_proto protoreflect.FileDescriptor
 
 const file_iot_data_v1_audit_proto_rawDesc = "" +
@@ -592,7 +683,16 @@ const file_iot_data_v1_audit_proto_rawDesc = "" +
 	"\x19TenantStorageAuditSummary\x12\x1a\n" +
 	"\bdatabase\x18\x01 \x01(\tR\bdatabase\x12A\n" +
 	"\x0eeffective_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\reffectiveTime\x12+\n" +
-	"\x11aggregate_version\x18\x03 \x01(\x03R\x10aggregateVersionB\xa9\x01\n" +
+	"\x11aggregate_version\x18\x03 \x01(\x03R\x10aggregateVersion\"\xc4\x01\n" +
+	"\x15AnalyticsAuditSummary\x12\x1f\n" +
+	"\vresource_id\x18\x01 \x01(\tR\n" +
+	"resourceId\x12\x1a\n" +
+	"\brevision\x18\x02 \x01(\x03R\brevision\x12!\n" +
+	"\fscope_digest\x18\x03 \x01(\tR\vscopeDigest\x12\x14\n" +
+	"\x05state\x18\x04 \x01(\tR\x05state\x12\x1d\n" +
+	"\n" +
+	"item_count\x18\x05 \x01(\x03R\titemCount\x12\x16\n" +
+	"\x06reason\x18\x06 \x01(\tR\x06reasonB\xa9\x01\n" +
 	"\x0fcom.iot.data.v1B\n" +
 	"AuditProtoP\x01Z<github.com/linxin2429/Starling/api/gen/go/iot/data/v1;datav1\xa2\x02\x03IDX\xaa\x02\vIot.Data.V1\xca\x02\vIot\\Data\\V1\xe2\x02\x17Iot\\Data\\V1\\GPBMetadata\xea\x02\rIot::Data::V1b\x06proto3"
 
@@ -609,7 +709,7 @@ func file_iot_data_v1_audit_proto_rawDescGZIP() []byte {
 }
 
 var file_iot_data_v1_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_iot_data_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_iot_data_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_iot_data_v1_audit_proto_goTypes = []any{
 	(SchemaChangeAuditSummary_Trigger)(0), // 0: iot.data.v1.SchemaChangeAuditSummary.Trigger
 	(*SchemaChangeAuditSummary)(nil),      // 1: iot.data.v1.SchemaChangeAuditSummary
@@ -618,12 +718,13 @@ var file_iot_data_v1_audit_proto_goTypes = []any{
 	(*DlqReplayAuditItem)(nil),            // 4: iot.data.v1.DlqReplayAuditItem
 	(*TaskCleanupAuditSummary)(nil),       // 5: iot.data.v1.TaskCleanupAuditSummary
 	(*TenantStorageAuditSummary)(nil),     // 6: iot.data.v1.TenantStorageAuditSummary
-	(*timestamppb.Timestamp)(nil),         // 7: google.protobuf.Timestamp
+	(*AnalyticsAuditSummary)(nil),         // 7: iot.data.v1.AnalyticsAuditSummary
+	(*timestamppb.Timestamp)(nil),         // 8: google.protobuf.Timestamp
 }
 var file_iot_data_v1_audit_proto_depIdxs = []int32{
 	0, // 0: iot.data.v1.SchemaChangeAuditSummary.trigger:type_name -> iot.data.v1.SchemaChangeAuditSummary.Trigger
 	4, // 1: iot.data.v1.DlqReplayBatchAuditSummary.items:type_name -> iot.data.v1.DlqReplayAuditItem
-	7, // 2: iot.data.v1.TenantStorageAuditSummary.effective_time:type_name -> google.protobuf.Timestamp
+	8, // 2: iot.data.v1.TenantStorageAuditSummary.effective_time:type_name -> google.protobuf.Timestamp
 	3, // [3:3] is the sub-list for method output_type
 	3, // [3:3] is the sub-list for method input_type
 	3, // [3:3] is the sub-list for extension type_name
@@ -642,7 +743,7 @@ func file_iot_data_v1_audit_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_data_v1_audit_proto_rawDesc), len(file_iot_data_v1_audit_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   6,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

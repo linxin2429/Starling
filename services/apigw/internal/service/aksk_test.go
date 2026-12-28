@@ -83,6 +83,11 @@ type akEnv struct {
 
 func newAKEnv(t *testing.T) *akEnv {
 	t.Helper()
+	return newAKEnvWithWindow(t, authn.DefaultSignatureWindow)
+}
+
+func newAKEnvWithWindow(t *testing.T, window time.Duration) *akEnv {
+	t.Helper()
 	e := &akEnv{guard: &appGuard{}, clock: clock.NewFake(akNow), store: &akStore{grants: map[string]biz.AccessKeyGrant{
 		testAK: {
 			AccessKey: testAK, TenantID: akTenantID, AppID: "app-1", AppName: "demo", Secret: biz.SecretKey(akSecret),
@@ -95,7 +100,7 @@ func newAKEnv(t *testing.T) *akEnv {
 	require.NoError(t, err)
 	e.nonces, err = authn.NewMemoryNonceStore(e.clock, 100)
 	require.NoError(t, err)
-	e.auth, err = NewAccessKeyAuth(AccessKeyAuthConfig{Window: 5 * time.Minute, MaxBodyBytes: 1 << 10}, keys, e.nonces,
+	e.auth, err = NewAccessKeyAuth(AccessKeyAuthConfig{Window: window, MaxBodyBytes: 1 << 10}, keys, e.nonces,
 		e.guard, e.clock)
 	require.NoError(t, err)
 	return e
@@ -234,4 +239,85 @@ func TestAccessKeyAuthNoHolder(t *testing.T) {
 	_, err = NewAccessKeyAuth(AccessKeyAuthConfig{}, keys, e.nonces, e.guard, e.clock)
 	require.Error(t, err, "时间窗与请求体上限非法")
 	assert.NotContains(t, fmt.Sprint(e.store.grants[testAK]), akSecret)
+}
+
+func TestSignedAppWindow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		window, skew time.Duration
+		expired      bool
+	}{
+		{"兼容配置仍接受边界", 10 * time.Minute, -5 * time.Minute, false},
+		{"过时一秒", 10 * time.Minute, -5*time.Minute - time.Second, true},
+		{"未来一秒越界", 10 * time.Minute, 5*time.Minute + time.Second, true},
+		{"更严的网关配置优先", time.Minute, -2 * time.Minute, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAKEnvWithWindow(t, tc.window)
+			g := e.store.grants[testAK]
+			g.AccessKeyRef, g.AppRevision = "0190a6b2-6c1e-7cc0-8000-0000000000f2", 99
+			e.store.grants[testAK] = g
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://test/action", nil)
+			r.RemoteAddr = "10.1.1.1:1234"
+			s, err := authn.NewAKSKSigner(testAK, []byte(akSecret), clock.NewFake(akNow.Add(tc.skew)))
+			require.NoError(t, err)
+			require.NoError(t, s.Sign(r))
+			httpx.ClientIP(nil)(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+				_, _, err := e.auth.Authenticate(req, biz.Route{RequireAppIdentity: true})
+				if tc.expired {
+					require.Equal(t, "SIGNATURE_EXPIRED", errorx.ReasonOf(err))
+					assert.Zero(t, e.nonces.Len())
+				} else {
+					require.NoError(t, err)
+				}
+			})).ServeHTTP(httptest.NewRecorder(), r)
+		})
+	}
+}
+
+func TestSignedAppIdentity(t *testing.T) {
+	t.Parallel()
+	ref := "0190a6b2-6c1e-7cc0-8000-0000000000f2"
+	for _, tc := range []struct {
+		name string
+		edit func(*biz.AccessKeyGrant, *http.Request)
+	}{
+		{"完整主体", nil},
+		{"没有密钥引用", func(g *biz.AccessKeyGrant, _ *http.Request) { g.AccessKeyRef = "" }},
+		{"没有应用修订", func(g *biz.AccessKeyGrant, _ *http.Request) { g.AppRevision = 0 }},
+		{"密钥刚好过期", func(g *biz.AccessKeyGrant, _ *http.Request) { g.ExpireTime = akNow }},
+		{"空 Bearer 头", func(_ *biz.AccessKeyGrant, r *http.Request) { r.Header.Set("Authorization", "") }},
+		{"重复 Content-Type", func(_ *biz.AccessKeyGrant, r *http.Request) { r.Header.Add("Content-Type", "text/plain") }},
+		{"缺少 nonce", func(_ *biz.AccessKeyGrant, r *http.Request) { r.Header.Del(authn.HeaderNonce) }},
+		{"伪造来源 IP", func(_ *biz.AccessKeyGrant, r *http.Request) { r.Header.Set("X-Iot-Client-Ip", "10.1.1.1") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAKEnv(t)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://test/action", strings.NewReader("{}"))
+			r.RemoteAddr = "10.1.1.1:1234"
+			r.Header.Set("Content-Type", "application/json")
+			s, err := authn.NewAKSKSigner(testAK, []byte(akSecret), e.clock)
+			require.NoError(t, err)
+			require.NoError(t, s.Sign(r))
+			g := e.store.grants[testAK]
+			g.AccessKeyRef, g.AppRevision = ref, 99
+			if tc.edit != nil {
+				tc.edit(&g, r)
+			}
+			e.store.grants[testAK] = g
+			httpx.ClientIP(nil)(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+				r = req
+			})).ServeHTTP(httptest.NewRecorder(), r)
+			p, _, err := e.auth.Authenticate(r, biz.Route{RequireAppIdentity: true})
+			if tc.edit != nil {
+				require.ErrorIs(t, err, biz.ErrSignatureInvalid)
+				require.Nil(t, p)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, ref, p.AccessKeyRef)
+			assert.Equal(t, int64(99), p.AppRevision)
+		})
+	}
 }

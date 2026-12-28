@@ -32,6 +32,8 @@ import (
 )
 
 type stack struct {
+	ruleSigner *testutil.Signer
+	internal   commandv1.InternalServiceClient
 	inventory
 	signer     *testutil.Signer
 	scheduler  *schedulerStub
@@ -69,9 +71,20 @@ func TestStack(t *testing.T) {
 
 func startStack(t *testing.T) *stack {
 	t.Helper()
+	return startStackWithRollout(t, true, 100)
+}
+
+func startStackWithRollout(t *testing.T, external bool, capacity int) *stack {
+	t.Helper()
 	e := &stack{inventory: newInventory(), scheduler: &schedulerStub{}}
 	cfg := e.config(t)
+	cfg.Queue.MaxLength = capacity
+	if !external {
+		cfg.Rollout.External = ""
+	}
 	start := t.Context()
+	// 已部署的规则动作映射保持原迁移版本，补发游标通过后续独立迁移接入。
+	require.NoError(t, RunMigrate(start, cfg, []string{db.MigrateUpTo, "20261227132800"}, io.Discard))
 	for range 2 {
 		require.NoError(t, RunMigrate(start, cfg, []string{db.MigrateUp}, io.Discard))
 	}
@@ -107,6 +120,7 @@ func startStack(t *testing.T) *stack {
 	conn, err := grpcx.Dial(client, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, conn.Close()) })
+	e.internal = commandv1.NewInternalServiceClient(conn)
 	e.commands = commandv1.NewCommandServiceClient(conn)
 	e.broadcasts = commandv1.NewBroadcastServiceClient(conn)
 	e.circuits = commandv1.NewCommandScriptCircuitServiceClient(conn)
@@ -138,7 +152,13 @@ func (e *stack) config(t *testing.T) *conf.Config {
 	cfg.NATS.Partitions, cfg.NATS.User, cfg.NATS.Servers = 1, "", []string{mqtest.StartNATS(t)}
 	cfg.Pagination.Key = rand.Text() + rand.Text()
 	e.signer = testutil.NewSigner(t, "apigw", []string{"user", "app", "service"}, "iot-internal")
-	cfg.PrincipalToken.Keys = map[string]authn.VerifierKeyConfig{e.signer.Key.ID: e.signer.Verifier}
+	e.ruleSigner = testutil.NewSigner(t, "rule", []string{"service"}, "iot-internal")
+	cfg.PrincipalToken.Keys = map[string]authn.VerifierKeyConfig{
+		e.signer.Key.ID: e.signer.Verifier, e.ruleSigner.Key.ID: e.ruleSigner.Verifier,
+	}
+	cfg.Internal.Callers = map[string][]string{"rule": {"command:ruleCommand:issue", "command:ruleCommand:read"}}
+	cfg.RuleCommandTargets = e.approvedTargets()
+	cfg.Rollout.Internal, cfg.Rollout.External = e.tenant.String(), e.tenant.String()
 	sk, err := authn.GenerateSigningKey()
 	require.NoError(t, err)
 	priv, err := sk.MarshalPEM()
@@ -149,6 +169,7 @@ func (e *stack) config(t *testing.T) *conf.Config {
 		"commandit1": {PrivateKey: string(priv)},
 	}}
 	addr := startUpstreams(t, e.inventory, e.scheduler, &e.script, string(pub))
+	cfg.Rule.Target = addr
 	cfg.Product.Target, cfg.IAM.Target, cfg.Scheduler.Target, cfg.Device.Target = addr, addr, addr, addr
 	cfg.Script.Pools = map[string]grpcx.ClientConfig{"p0": {Target: addr, Timeout: 2 * time.Second, MaxAttempts: 1}}
 	require.NoError(t, cfg.Validate())

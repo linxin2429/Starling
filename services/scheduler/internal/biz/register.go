@@ -49,6 +49,9 @@ func (r *Registrar) Schedule(ctx context.Context, owner string, items []Spec) ([
 	limit := r.opts.Clock.Now().Add(MaxDelay)
 	ops := make([]operation, len(items))
 	for i := range items {
+		if err := validateTimer(owner, items[i].Key, &items[i].Version, "version", i); err != nil {
+			return nil, err
+		}
 		if items[i].FireAt.After(limit) {
 			return nil, errorx.InvalidField(fmt.Sprintf("timers[%d].fire_time", i), "到期时间超过七天零一小时")
 		}
@@ -61,6 +64,9 @@ func (r *Registrar) Schedule(ctx context.Context, owner string, items []Spec) ([
 func (r *Registrar) Cancel(ctx context.Context, owner string, items []Ref) ([]Result, error) {
 	ops := make([]operation, len(items))
 	for i := range items {
+		if err := validateTimer(owner, items[i].Key, items[i].MaxVersion, "max_version", i); err != nil {
+			return nil, err
+		}
 		ops[i] = operation{tenant: items[i].TenantID, key: items[i].Key, ref: &items[i]}
 	}
 	return r.run(ctx, owner, ops)
@@ -254,8 +260,12 @@ func (r *Registrar) apply(owner string, op operation, old *Timer, version int64,
 		t.FireAt, t.ScheduledAt = s.FireAt.UTC().Truncate(time.Microsecond), now
 		t.TraceParent, t.Payload = s.TraceParent, bytes.Clone(s.Payload)
 	} else {
-		if t.State == Pending {
+		// P3 等待只能用已确认发布的同一版本进行补偿，高代取消须抹掉旧代发布身份。
+		if t.State == Pending || owner == "rule" || owner == "alarm" {
 			t.State = Canceled
+		}
+		if owner == "rule" || owner == "alarm" {
+			t.FireID, t.FireAt, t.ScheduledAt, t.TraceParent = uuid.Nil, time.Time{}, time.Time{}, ""
 		}
 		t.EndedAt, t.Payload = now, nil
 	}

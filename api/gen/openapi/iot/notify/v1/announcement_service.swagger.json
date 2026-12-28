@@ -1,0 +1,725 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Notify API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "AnnouncementService",
+      "description": "AnnouncementService 仅供直接登录、具有全租户数据范围的用户管理租户公告。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/announcements": {
+      "get": {
+        "summary": "ListAnnouncements 列出受权租户公告。可按 display_name、state 过滤。",
+        "operationId": "AnnouncementService_ListAnnouncements",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ListAnnouncementsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "单页数量，默认 50，最多 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页的令牌，使用时不可改变过滤和排序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "额外跳过的数量。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤表达式，可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序，默认 create_time desc, name desc。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AnnouncementService"
+        ]
+      },
+      "post": {
+        "summary": "CreateAnnouncement 新建租户公告草稿。",
+        "operationId": "AnnouncementService_CreateAnnouncement",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Announcement"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "announcement",
+            "description": "待创建的租户公告。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Announcement"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "可选幂等键，重试时须保持同一个 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AnnouncementService"
+        ]
+      }
+    },
+    "/api/v1/announcements/{announcement}": {
+      "get": {
+        "summary": "GetAnnouncement 获取租户公告，未指定修订时返回当前版本。",
+        "operationId": "AnnouncementService_GetAnnouncement",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Announcement"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "announcement",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "description": "可选已发布修订。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "int64"
+          }
+        ],
+        "tags": [
+          "AnnouncementService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteAnnouncement 退役无引用的租户公告，返回墓碑。",
+        "operationId": "AnnouncementService_DeleteAnnouncement",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Announcement"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "announcement",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "并发控制标记，更新或审批时提交最近一次读取的值。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AnnouncementService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateAnnouncement 编辑租户公告，已生效配置另建草稿。",
+        "operationId": "AnnouncementService_UpdateAnnouncement",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Announcement"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "announcement",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "announcement",
+            "description": "含资源名和 etag 的变更。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "displayName": {
+                  "type": "string",
+                  "title": "租户内同类资源唯一的显示名。"
+                },
+                "localizations": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "$ref": "#/definitions/iot.notify.v1.AnnouncementText"
+                  },
+                  "title": "展示内容，每语言一份。"
+                },
+                "audience": {
+                  "$ref": "#/definitions/iot.notify.v1.Audience",
+                  "title": "全租户或定向受众。"
+                },
+                "startTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "展示开始时刻，默认审批通过时。"
+                },
+                "endTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "展示截止时刻，最长展示 90 天。"
+                },
+                "readCount": {
+                  "type": "integer",
+                  "format": "int32",
+                  "title": "已读人数。",
+                  "readOnly": true
+                },
+                "state": {
+                  "$ref": "#/definitions/iot.notify.v1.PublicationState",
+                  "title": "当前修订状态。",
+                  "readOnly": true
+                },
+                "candidateDigest": {
+                  "type": "string",
+                  "format": "byte",
+                  "title": "审核内容摘要。",
+                  "readOnly": true
+                },
+                "revision": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "单调递增的修订。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时刻。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后更新时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+                }
+              },
+              "title": "含资源名和 etag 的变更。",
+              "required": [
+                "displayName",
+                "localizations"
+              ]
+            }
+          },
+          {
+            "name": "updateMask",
+            "description": "可更新字段掩码，* 替换所有可编辑字段。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AnnouncementService"
+        ]
+      }
+    },
+    "/api/v1/announcements/{announcement}:publish": {
+      "post": {
+        "summary": "PublishAnnouncement 核对候选摘要与批准人，发布独立修订。",
+        "operationId": "AnnouncementService_PublishAnnouncement",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Announcement"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "announcement",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.AnnouncementService.PublishAnnouncementBody"
+            }
+          }
+        ],
+        "tags": [
+          "AnnouncementService"
+        ]
+      }
+    },
+    "/api/v1/announcements/{announcement}:reject": {
+      "post": {
+        "summary": "RejectAnnouncement 驳回待审租户公告并保留脱敏原因。",
+        "operationId": "AnnouncementService_RejectAnnouncement",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Announcement"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "announcement",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.AnnouncementService.RejectAnnouncementBody"
+            }
+          }
+        ],
+        "tags": [
+          "AnnouncementService"
+        ]
+      }
+    },
+    "/api/v1/announcements/{announcement}:submit": {
+      "post": {
+        "summary": "SubmitAnnouncement 校验并冻结租户公告的候选内容，返回候选摘要。",
+        "operationId": "AnnouncementService_SubmitAnnouncement",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Announcement"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "announcement",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.AnnouncementService.SubmitAnnouncementBody"
+            }
+          }
+        ],
+        "tags": [
+          "AnnouncementService"
+        ]
+      }
+    },
+    "/api/v1/announcements/{announcement}:withdraw": {
+      "post": {
+        "summary": "WithdrawAnnouncement 撤回展示中或已获批的计划公告。",
+        "operationId": "AnnouncementService_WithdrawAnnouncement",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Announcement"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "announcement",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.AnnouncementService.WithdrawAnnouncementBody"
+            }
+          }
+        ],
+        "tags": [
+          "AnnouncementService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.notify.v1.Announcement": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 announcements/{announcement}。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "租户内同类资源唯一的显示名。"
+        },
+        "localizations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.AnnouncementText"
+          },
+          "title": "展示内容，每语言一份。"
+        },
+        "audience": {
+          "$ref": "#/definitions/iot.notify.v1.Audience",
+          "title": "全租户或定向受众。"
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "展示开始时刻，默认审批通过时。"
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "展示截止时刻，最长展示 90 天。"
+        },
+        "readCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "已读人数。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.notify.v1.PublicationState",
+          "title": "当前修订状态。",
+          "readOnly": true
+        },
+        "candidateDigest": {
+          "type": "string",
+          "format": "byte",
+          "title": "审核内容摘要。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "单调递增的修订。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时刻。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        }
+      },
+      "title": "Announcement 租户公告的管理视图，发布后的内容按修订只读。",
+      "required": [
+        "displayName",
+        "localizations"
+      ]
+    },
+    "iot.notify.v1.AnnouncementService.PublishAnnouncementBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "candidateDigest": {
+          "type": "string",
+          "format": "byte",
+          "title": "提交审批时获得的候选内容摘要。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "PublishAnnouncementRequest 核对候选摘要与批准人，发布独立修订。",
+      "required": [
+        "candidateDigest"
+      ]
+    },
+    "iot.notify.v1.AnnouncementService.RejectAnnouncementBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "candidateDigest": {
+          "type": "string",
+          "format": "byte",
+          "title": "提交审批时获得的候选内容摘要。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "受控原因码，禁止输入敏感信息。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "RejectAnnouncementRequest 驳回待审租户公告并保留脱敏原因。",
+      "required": [
+        "candidateDigest",
+        "reason"
+      ]
+    },
+    "iot.notify.v1.AnnouncementService.SubmitAnnouncementBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "SubmitAnnouncementRequest 校验并冻结租户公告的候选内容，返回候选摘要。"
+    },
+    "iot.notify.v1.AnnouncementService.WithdrawAnnouncementBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "WithdrawAnnouncementRequest 撤回展示中或已获批的计划公告。"
+    },
+    "iot.notify.v1.AnnouncementText": {
+      "type": "object",
+      "properties": {
+        "locale": {
+          "type": "string",
+          "title": "BCP 47 语言标签。"
+        },
+        "title": {
+          "type": "string",
+          "title": "纯文本标题。"
+        },
+        "body": {
+          "type": "string",
+          "title": "纯文本正文。"
+        }
+      },
+      "title": "AnnouncementText 一份不可携带模板变量的公告内容。",
+      "required": [
+        "locale",
+        "title",
+        "body"
+      ]
+    },
+    "iot.notify.v1.Audience": {
+      "type": "object",
+      "properties": {
+        "allUsers": {
+          "type": "boolean",
+          "title": "所有有效租户用户，包括后来加入的用户。"
+        },
+        "selectors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.Selector"
+          },
+          "title": "指定用户、角色或部门。发布时最多 500 人。"
+        }
+      },
+      "title": "Audience 全租户或定向公告受众，两种方式互斥。"
+    },
+    "iot.notify.v1.ContactReference": {
+      "type": "object",
+      "properties": {
+        "contact": {
+          "type": "string",
+          "title": "联系人资源名。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "已验证的修订。"
+        }
+      },
+      "title": "ContactReference 固定一份获准使用的联系人修订。",
+      "required": [
+        "contact",
+        "revision"
+      ]
+    },
+    "iot.notify.v1.ListAnnouncementsResponse": {
+      "type": "object",
+      "properties": {
+        "announcements": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.Announcement"
+          },
+          "title": "当前页的租户公告。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，末页为空。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "符合过滤条件的总条数。"
+        }
+      },
+      "title": "ListAnnouncementsResponse 租户公告查询结果。"
+    },
+    "iot.notify.v1.PublicationState": {
+      "type": "string",
+      "enum": [
+        "PUBLICATION_STATE_UNSPECIFIED",
+        "PUBLICATION_STATE_DRAFT",
+        "PUBLICATION_STATE_REVIEW",
+        "PUBLICATION_STATE_VERIFYING",
+        "PUBLICATION_STATE_PUBLISHED",
+        "PUBLICATION_STATE_DISABLED",
+        "PUBLICATION_STATE_RETIRED"
+      ],
+      "default": "PUBLICATION_STATE_UNSPECIFIED",
+      "description": "- PUBLICATION_STATE_UNSPECIFIED: 未指定。\n - PUBLICATION_STATE_DRAFT: 草稿，可编辑。\n - PUBLICATION_STATE_REVIEW: 已冻结，待审批。\n - PUBLICATION_STATE_VERIFYING: 外部联系人待验证。\n - PUBLICATION_STATE_PUBLISHED: 已发布，公告还需符合展示时段与受众限制。\n - PUBLICATION_STATE_DISABLED: 已停用或撤回，旧版本不能恢复。\n - PUBLICATION_STATE_RETIRED: 已退役，仅保留墓碑。",
+      "title": "PublicationState 为配置或公告的修订状态。"
+    },
+    "iot.notify.v1.Selector": {
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "title": "IAM 用户。"
+        },
+        "roleId": {
+          "type": "string",
+          "title": "IAM 角色。"
+        },
+        "departmentId": {
+          "type": "string",
+          "title": "IAM 部门。"
+        },
+        "onCallGroupId": {
+          "type": "string",
+          "title": "告警值班组。"
+        },
+        "contact": {
+          "$ref": "#/definitions/iot.notify.v1.ContactReference",
+          "title": "固定修订的外部联系人。"
+        },
+        "endpoint": {
+          "type": "boolean",
+          "title": "机器人或 Webhook 使用已批准渠道的固定端点。"
+        },
+        "includeDescendants": {
+          "type": "boolean",
+          "title": "仅部门选择器有效，是否包括下属部门。"
+        }
+      },
+      "title": "Selector 仅接受本租户内的稳定 ID，禁止在请求中附带目标地址。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

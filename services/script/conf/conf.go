@@ -13,6 +13,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/authn"
 	"github.com/linxin2429/Starling/pkg/conf"
 	"github.com/linxin2429/Starling/pkg/grpcx"
+	"github.com/linxin2429/Starling/pkg/scriptclient"
 )
 
 const (
@@ -30,6 +31,7 @@ type Config struct {
 		Name string `koanf:"name"`
 	} `koanf:"pool"`
 	Product        grpcx.ClientConfig `koanf:"product"`
+	Rule           grpcx.ClientConfig `koanf:"rule"`
 	PrincipalToken struct {
 		authn.PrincipalTokenConfig `koanf:",squash"`
 		Keys                       map[string]authn.VerifierKeyConfig `koanf:"keys"`
@@ -87,9 +89,11 @@ func DefaultConfig() Config {
 		App:     app.DefaultConfig(Name),
 		GRPC:    grpcx.DefaultServerConfig(),
 		Product: grpcx.DefaultClientConfig("dns:///product:9000"),
+		Rule:    grpcx.DefaultClientConfig("dns:///rule-eval:9000"),
 	}
 	c.GRPC.MaxSendMsgSize = 17 << 20
 	c.Product.Timeout = time.Second
+	c.Rule.Timeout, c.Rule.MaxAttempts = time.Second, 1
 	c.PrincipalToken.PrincipalTokenConfig = authn.DefaultPrincipalTokenConfig()
 	c.ServiceToken.Active = "scriptdev1"
 	c.Internal.Callers = permissions()
@@ -124,9 +128,21 @@ func (c Config) SigningKeys() (*authn.KeySet, error) {
 	return authn.NewKeySetFromConfig(keys)
 }
 
+// IsRulePool 表示只接收规则转换、只允许回源 rule 的独立进程。
+func (c Config) IsRulePool() bool { return scriptclient.IsRulePool(c.Pool.Name) }
+
 func (c Config) validateIdentity() error {
 	pt := c.PrincipalToken
 	allowed := permissions()
+	if c.IsRulePool() {
+		allowed = map[string][]string{"rule": {"script:ruleScript:batchTransform", "script:ruleScript:runDraft"}}
+		if c.ServiceToken.Active == "scriptdev1" {
+			return errors.New("规则池必须配置独立服务签名密钥")
+		}
+	}
+	if err := c.validateCallers(allowed); err != nil {
+		return err
+	}
 	if pt.Issuer == "" || pt.TTL <= 0 || pt.TTL > time.Minute || pt.Leeway < 0 ||
 		pt.Audience != authn.DefaultPrincipalTokenConfig().Audience {
 		return errors.New("principal_token 的 issuer、ttl、leeway 或 audience 不符合内部令牌策略")
@@ -134,9 +150,16 @@ func (c Config) validateIdentity() error {
 	if _, _, err := authn.NewVerifierKeys(pt.Keys); err != nil {
 		return fmt.Errorf("principal_token.keys: %w", err)
 	}
-	for _, k := range pt.Keys {
+	if _, err := c.SigningKeys(); err != nil {
+		return fmt.Errorf("service_token: %w", err)
+	}
+	return nil
+}
+
+func (c Config) validateCallers(allowed map[string][]string) error {
+	for _, k := range c.PrincipalToken.Keys {
 		if allowed[k.Service] == nil || !slices.Equal(k.PrincipalTypes, []string{"service"}) {
-			return errors.New("principal_token.keys 仅允许 processor、command、product 的服务身份")
+			return errors.New("principal_token.keys 仅允许本池登记的服务身份")
 		}
 	}
 	for svc, perms := range c.Internal.Callers {
@@ -149,9 +172,6 @@ func (c Config) validateIdentity() error {
 			}
 		}
 	}
-	if _, err := c.SigningKeys(); err != nil {
-		return fmt.Errorf("service_token: %w", err)
-	}
 	return nil
 }
 
@@ -162,6 +182,10 @@ func (c Config) validateLimits() error {
 	switch {
 	case !inRange(ex.Slots, 2, 32), !inRange(ex.MaxPendingBatches, 1, 4096), ex.MaxPendingBytes < 16<<20:
 		return errors.New("exec 配置超出副本准入范围")
+	case c.IsRulePool() && (ex.Slots > 4 || ex.MaxPendingBatches > 256 || ex.MaxPendingBytes > 128<<20):
+		return errors.New("规则池副本不得超过 4 槽、256 批或 128 MiB")
+	case c.IsRulePool() && (tenant.MaxConcurrency > 2 || tenant.MaxQueued > 32 || tenant.MaxPendingBytes > 48<<20):
+		return errors.New("规则池租户不得超过 2 槽、32 批等待或 48 MiB")
 	case !inRange(c.Worker.MemoryLimitBytes, 256<<20, 1<<30):
 		return errors.New("worker.memory_limit_bytes 必须在 256 MiB～1 GiB 之间")
 	case !inRange(tenant.MaxConcurrency, 1, ex.Slots-1), !inRange(tenant.MaxQueued, 0, 1024),
@@ -194,7 +218,11 @@ func (c Config) Validate() error {
 	if !regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,31}$").MatchString(c.Pool.Name) {
 		errs = append(errs, errors.New("pool.name 不能为空且必须符合池命名规范"))
 	}
-	if c.Product.Target == "" || c.Product.Timeout <= 0 || c.Product.Timeout > time.Second {
+	if c.IsRulePool() {
+		if c.Rule.Target == "" || c.Rule.Timeout <= 0 || c.Rule.Timeout > time.Second || c.Rule.MaxAttempts != 1 {
+			errs = append(errs, errors.New("规则池需配置 rule.target、至多 1 秒的超时和单次尝试"))
+		}
+	} else if c.Product.Target == "" || c.Product.Timeout <= 0 || c.Product.Timeout > time.Second {
 		errs = append(errs, errors.New("product.target 不能为空，timeout 须在 (0,1s] 内"))
 	}
 	return errors.Join(errs...)
@@ -203,6 +231,8 @@ func (c Config) Validate() error {
 // LoadConfig 加载可选 YAML、环境变量与 *_FILE 密钥，并执行启动校验。
 func LoadConfig(path string, opts ...conf.Option) (Config, error) {
 	cfg := DefaultConfig()
+	// mapstructure 默认合并映射。部署文件必须独立声明调用者，禁止把产品默认白名单并入规则池。
+	cfg.Internal.Callers = nil
 	all := append([]conf.Option{conf.WithOptionalFile(path), conf.WithEnvPrefix(EnvPrefix)}, opts...)
 	if err := conf.Load(&cfg, all...); err != nil {
 		return Config{}, fmt.Errorf("script: 加载配置: %w", err)

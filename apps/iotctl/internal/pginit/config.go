@@ -9,6 +9,7 @@ import (
 
 	"github.com/linxin2429/Starling/apps/iotctl/internal/pgconn"
 	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/mq"
 )
 
 // Config 是单个服务的建库参数。连接串仅包含地址、管理账号和 TLS 选项。
@@ -21,6 +22,9 @@ type Config struct {
 	PlatformPassword string `koanf:"platform_password" secret:"optional"`
 	ReadOnlyPassword string `koanf:"ro_password" secret:"optional"`
 	ImporterPassword string `koanf:"importer_password" secret:"optional"`
+	SinkGroup        string `koanf:"sink_group"`
+	SinkPassword     string `koanf:"sink_password" secret:"optional"`
+	WriterPassword   string `koanf:"writer_password" secret:"optional"`
 }
 
 // ValidateFiles 检查凭据来源。只消费指定文件传入的值，不用驱动的 PGPASSWORD 兜底。
@@ -32,6 +36,8 @@ func (c Config) ValidateFiles(fileSet func(string) bool) error {
 		{"PLATFORM_PASSWORD", c.PlatformPassword},
 		{"RO_PASSWORD", c.ReadOnlyPassword},
 		{"IMPORTER_PASSWORD", c.ImporterPassword},
+		{"SINK_PASSWORD", c.SinkPassword},
+		{"WRITER_PASSWORD", c.WriterPassword},
 	} {
 		if k.value != "" && !fileSet(k.name+"_FILE") {
 			return fmt.Errorf("pg: %s 必须通过 %s_FILE 提供", k.name, k.name)
@@ -55,6 +61,13 @@ func (c Config) roles(service string) []role {
 	if service == "pki" {
 		roles = append(roles, role{"importer", c.ImporterPassword, "60s", "5s", "60s"})
 	}
+	if service == "rule" && c.SinkGroup != "" {
+		suffix := "sink_" + strings.ReplaceAll(c.SinkGroup, "-", "_")
+		roles = append(roles, role{suffix, c.SinkPassword, "5s", "2s", "30s"})
+	}
+	if service == "data" {
+		roles = append(roles, role{"writer_app", c.WriterPassword, "5s", "2s", "30s"})
+	}
 	return roles
 }
 
@@ -72,9 +85,28 @@ func (c Config) validate(service string, strict bool) (*url.URL, error) {
 	if c.Password == "" {
 		return nil, errors.New("pg: 缺少管理账号口令文件")
 	}
-	if service != "pki" && c.ImporterPassword != "" {
-		return nil, errors.New("pg: 只有 pki 使用 importer 角色")
+	if err := c.validateRoles(service, strict); err != nil {
+		return nil, err
 	}
+	return u, nil
+}
+
+func (c Config) validateRoles(service string, strict bool) error {
+	if service != "pki" && c.ImporterPassword != "" {
+		return errors.New("pg: 只有 pki 使用 importer 角色")
+	}
+	if service != "data" && c.WriterPassword != "" {
+		return errors.New("pg: 只有 data 使用独立 writer 角色")
+	}
+	if c.SinkGroup != "" || c.SinkPassword != "" {
+		if service != "rule" || !mq.ValidSinkGroup(c.SinkGroup) {
+			return errors.New("pg: 转发角色只用于 rule 且必须指定合法的 sink_group")
+		}
+	}
+	return c.checkPasswords(service, strict)
+}
+
+func (c Config) checkPasswords(service string, strict bool) error {
 	seen := map[string]bool{c.Password: true}
 	for _, r := range c.roles(service) {
 		if r.password == "" {
@@ -82,14 +114,14 @@ func (c Config) validate(service string, strict bool) (*url.URL, error) {
 		}
 		if strings.ContainsRune(r.password, 0) || strings.HasPrefix(r.password, "SCRAM-SHA-256$") ||
 			(strings.HasPrefix(r.password, "md5") && len(r.password) == 35) {
-			return nil, errors.New("pg: 角色口令不能包含零字节或使用预计算的口令摘要")
+			return errors.New("pg: 角色口令不能包含零字节或使用预计算的口令摘要")
 		}
 		if seen[r.password] && strict {
-			return nil, errors.New("pg: 预发布与生产要求各账号使用独立口令")
+			return errors.New("pg: 预发布与生产要求各账号使用独立口令")
 		}
 		seen[r.password] = true
 	}
-	return u, nil
+	return nil
 }
 
 func parseURL(dsn string, strict bool) (*url.URL, error) {

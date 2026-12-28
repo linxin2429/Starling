@@ -67,7 +67,7 @@ func asCommand(c *biz.Command) (*commandv1.Command, error) {
 		State: commandv1.Command_State(state), Method: c.Method, Topic: c.Topic, Qos: c.QoS,
 		Params: params, Output: output,
 		ReplyCode: c.ReplyCode, ReplyMessage: c.ReplyMessage, ErrorReason: c.ErrorReason,
-		DeliveryUnconfirmed: !c.UnconfirmedAt.IsZero(), Attempts: count(c.Attempts), Creator: c.Creator,
+		DeliveryUnconfirmed: c.DeliveryUnconfirmed(), Attempts: count(c.Attempts), Creator: c.Creator,
 		CreateTime: stamp(c.CreatedAt), SentTime: stamp(c.SentAt), DeliveredTime: stamp(c.DeliveredAt),
 		FinishTime: stamp(c.FinishedAt), ExpireTime: stamp(c.ExpireTime()), Revision: c.Revision,
 	}, nil

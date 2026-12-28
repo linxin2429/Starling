@@ -55,3 +55,13 @@ curl --fail --silent --show-error http://127.0.0.1:19112/readyz
 | [`IotProcessorAuditResultFailing`](iot-processor-audit-result-failing.md) | warning | 脚本人工干预结果审计写入失败 |
 
 [服务设计](../../../design/processor.md) · [SLO](../../../../deploy/observability/slo/processor.yaml) · [规则](../../../../deploy/observability/prometheus/rules/processor.rules.yaml)
+
+## P3 交接与告警
+
+发布、隔离、审批和恢复顺序见 [P3 升级与恢复](../../p3-upgrade.md)。规则源文件见 [processor.rules.yaml](../../../../deploy/observability/prometheus/rules/processor.rules.yaml)。
+
+| 告警 | 级别 | 路由 | 现象 |
+|---|---|---|---|
+| [IotProcessorRulePointMissing](iot-processor-rule-point-missing.md) | critical | 平台值班 | 切换后的规则样本缺少资格标记 |
+| [IotProcessorPlanPressure](iot-processor-plan-pressure.md) | critical / warning | 平台值班 | 上行计划分区需限制新输入或上行计划分区需停止新接入 |
+| [IotProcessorIngestProofFailure](iot-processor-ingest-proof-failure.md) | critical | 平台值班 | 上行决定的保护或校验失败 |

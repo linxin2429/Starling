@@ -182,7 +182,7 @@ func TestDeviceServiceFlow(t *testing.T) {
 	assert.NotEmpty(t, r.Cipher)
 	assert.NotContains(t, string(r.Cipher), secret, "库中只有密文")
 	steps := &outboxSteps{e: e, tenant: tenant}
-	steps.expect(t, "create", "dom.device.device.changed", "audit.device.device.created")
+	steps.expect(t, "create", "dom.device.device.changed", "audit.device.device.created", "dom.device.device.updated")
 
 	got, err := e.devices.GetDevice(ctx, &devicev1.GetDeviceRequest{Name: dev.GetName()})
 	require.NoError(t, err)
@@ -219,7 +219,7 @@ func TestDeviceServiceFlow(t *testing.T) {
 		Device: &devicev1.Device{Name: dev.GetName()}, UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"device_name"}},
 	})
 	assert.Equal(t, errorx.ReasonInvalidArgument, reasonOfErr(err), "掩码白名单")
-	steps.expect(t, "update（冲突、无变化与被拒的 PATCH 没有审计）", "audit.device.device.updated")
+	steps.expect(t, "update（冲突、无变化与被拒的 PATCH 没有审计）", "audit.device.device.updated", "dom.device.device.updated")
 
 	// 禁用、启用（已是目标状态时无写入）、重置与查看
 	disabled, err := e.devices.DisableDevice(ctx, &devicev1.DisableDeviceRequest{Name: dev.GetName()})
@@ -229,10 +229,10 @@ func TestDeviceServiceFlow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, disabled.GetEtag(), again.GetEtag(), "禁用已禁用的设备是无操作")
 	steps.expect(t, "disable", "dom.device.device.changed", "dom.device.device.access_revoked",
-		"audit.device.device.disabled")
+		"audit.device.device.disabled", "dom.device.device.updated")
 	_, err = e.devices.EnableDevice(ctx, &devicev1.EnableDeviceRequest{Name: dev.GetName()})
 	require.NoError(t, err)
-	steps.expect(t, "enable", "dom.device.device.changed", "audit.device.device.enabled")
+	steps.expect(t, "enable", "dom.device.device.changed", "audit.device.device.enabled", "dom.device.device.updated")
 	reset, err := e.devices.ResetDeviceSecret(ctx, &devicev1.ResetDeviceSecretRequest{Name: dev.GetName()})
 	require.NoError(t, err)
 	assert.NotEqual(t, secret, reset.GetDeviceSecret())
@@ -245,7 +245,7 @@ func TestDeviceServiceFlow(t *testing.T) {
 	steps.expect(t, "reveal", "audit.device.device.secret_revealed")
 
 	second := e.create(t, ctx, product, "dev-0002")
-	steps.expect(t, "create", "dom.device.device.changed", "audit.device.device.created")
+	steps.expect(t, "create", "dom.device.device.changed", "audit.device.device.created", "dom.device.device.updated")
 	batch, err := e.devices.BatchRevealDeviceSecrets(ctx, &devicev1.BatchRevealDeviceSecretsRequest{
 		Names: []string{second.GetDevice().GetName(), dev.GetName()},
 	})
@@ -261,13 +261,13 @@ func TestDeviceServiceFlow(t *testing.T) {
 		return err
 	}())
 	steps.expect(t, "delete", "dom.device.device.deleted", "dom.device.device.changed",
-		"dom.device.device.access_revoked", "audit.device.device.deleted")
+		"dom.device.device.access_revoked", "audit.device.device.deleted", "dom.device.device.updated")
 	_, err = e.devices.GetDevice(ctx, &devicev1.GetDeviceRequest{Name: dev.GetName()})
 	assert.Equal(t, "DEVICE_NOT_FOUND", reasonOfErr(err))
 	assert.Empty(t, e.row(t, dev.GetName()).Cipher, "删除后不再有密文")
 	recreated := e.create(t, ctx, product, "dev-0001")
 	assert.NotEqual(t, dev.GetName(), recreated.GetDevice().GetName(), "删除后同名可再创建且 deviceId 不同")
-	steps.expect(t, "recreate", "dom.device.device.changed", "audit.device.device.created")
+	steps.expect(t, "recreate", "dom.device.device.changed", "audit.device.device.created", "dom.device.device.updated")
 }
 
 // outboxSteps 逐步核对租户新增的 outbox 记录：同一事务内的记录不保证顺序，按多重集合比较。

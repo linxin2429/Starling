@@ -94,6 +94,8 @@ func newDsvcEnv(t *testing.T) *dsvcEnv {
 	e.ctx = principal.WithPrincipal(t.Context(), &principal.Principal{
 		Type: principal.TypeUser, ID: uuid.NewString(), TenantID: dsvcTenant.String(), PlatformAdmin: true,
 	})
+	e.vrepo.EXPECT().AdvanceEpochs(gomock.Any(), gomock.Any(), biz.EpochGrant, gomock.Any()).
+		DoAndReturn(epochAdvanced).AnyTimes()
 	return e
 }
 
@@ -427,5 +429,6 @@ func TestDepartmentServiceRPCs(t *testing.T) {
 	for i, a := range e.auditor.entries {
 		actions[i] = a.Action
 	}
-	assert.Equal(t, []string{"created", "updated", "moved", "deleted"}, actions, "每个成功的写方法恰好一条审计")
+	assert.Equal(t, []string{"advanced", "created", "updated", "advanced", "moved", "advanced", "deleted"}, actions,
+		"每个成功的写方法一条业务审计，组织树变化另附代次审计")
 }

@@ -1,0 +1,845 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Notify API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "ContactService",
+      "description": "ContactService 仅供直接登录、具有全租户数据范围的用户管理外部联系人。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/notificationContacts": {
+      "get": {
+        "summary": "ListContacts 列出受权外部联系人。可按 display_name、state 过滤。",
+        "operationId": "ContactService_ListContacts",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ListContactsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "单页数量，默认 50，最多 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页的令牌，使用时不可改变过滤和排序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "额外跳过的数量。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤表达式，可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序，默认 create_time desc, name desc。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ContactService"
+        ]
+      },
+      "post": {
+        "summary": "CreateContact 新建外部联系人草稿。",
+        "operationId": "ContactService_CreateContact",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Contact"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "contact",
+            "description": "待创建的外部联系人。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Contact"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "可选幂等键，重试时须保持同一个 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ContactService"
+        ]
+      }
+    },
+    "/api/v1/notificationContacts/{notificationContact}": {
+      "get": {
+        "summary": "GetContact 获取外部联系人，未指定修订时返回当前版本。",
+        "operationId": "ContactService_GetContact",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Contact"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationContact",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "description": "可选已发布修订。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "int64"
+          }
+        ],
+        "tags": [
+          "ContactService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteContact 退役无引用的外部联系人，返回墓碑。",
+        "operationId": "ContactService_DeleteContact",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Contact"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationContact",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "并发控制标记，更新或审批时提交最近一次读取的值。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ContactService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateContact 编辑外部联系人，已生效配置另建草稿。",
+        "operationId": "ContactService_UpdateContact",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Contact"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationContact",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "contact",
+            "description": "含资源名和 etag 的变更。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "displayName": {
+                  "type": "string",
+                  "title": "租户内同类资源唯一的显示名。"
+                },
+                "address": {
+                  "type": "string",
+                  "title": "单个邮箱或大陆 E.164 格式手机号，只写不读。"
+                },
+                "locale": {
+                  "type": "string",
+                  "title": "首选 BCP 47 语言标签。"
+                },
+                "availability": {
+                  "$ref": "#/definitions/iot.notify.v1.Availability",
+                  "title": "允许接收的时区和时段。"
+                },
+                "consent": {
+                  "$ref": "#/definitions/iot.notify.v1.Consent",
+                  "title": "按分类和渠道限定的接收许可。"
+                },
+                "addressHint": {
+                  "type": "string",
+                  "title": "脱敏地址概览。",
+                  "readOnly": true
+                },
+                "verificationChannel": {
+                  "type": "string",
+                  "title": "本次验证使用的渠道。",
+                  "readOnly": true
+                },
+                "channelRevision": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "验证渠道的确切修订。",
+                  "readOnly": true
+                },
+                "state": {
+                  "$ref": "#/definitions/iot.notify.v1.PublicationState",
+                  "title": "当前修订状态。",
+                  "readOnly": true
+                },
+                "candidateDigest": {
+                  "type": "string",
+                  "format": "byte",
+                  "title": "审核内容摘要。",
+                  "readOnly": true
+                },
+                "revision": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "单调递增的修订。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时刻。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最后更新时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+                }
+              },
+              "title": "含资源名和 etag 的变更。",
+              "required": [
+                "displayName",
+                "address"
+              ]
+            }
+          },
+          {
+            "name": "updateMask",
+            "description": "可更新字段掩码，* 替换所有可编辑字段。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ContactService"
+        ]
+      }
+    },
+    "/api/v1/notificationContacts/{notificationContact}:disable": {
+      "post": {
+        "summary": "DisableContact 停用外部联系人，已撤销的修订无法恢复。",
+        "operationId": "ContactService_DisableContact",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Contact"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationContact",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ContactService.DisableContactBody"
+            }
+          }
+        ],
+        "tags": [
+          "ContactService"
+        ]
+      }
+    },
+    "/api/v1/notificationContacts/{notificationContact}:reject": {
+      "post": {
+        "summary": "RejectContact 驳回待审外部联系人并保留脱敏原因。",
+        "operationId": "ContactService_RejectContact",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Contact"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationContact",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ContactService.RejectContactBody"
+            }
+          }
+        ],
+        "tags": [
+          "ContactService"
+        ]
+      }
+    },
+    "/api/v1/notificationContacts/{notificationContact}:requestVerification": {
+      "post": {
+        "summary": "RequestContactVerification 由独立审批人批准当前候选并登记挑战。",
+        "operationId": "ContactService_RequestContactVerification",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.AddressChallenge"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationContact",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ContactService.RequestContactVerificationBody"
+            }
+          }
+        ],
+        "tags": [
+          "ContactService"
+        ]
+      }
+    },
+    "/api/v1/notificationContacts/{notificationContact}:submit": {
+      "post": {
+        "summary": "SubmitContact 校验并冻结外部联系人的候选内容，返回候选摘要。",
+        "operationId": "ContactService_SubmitContact",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Contact"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationContact",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ContactService.SubmitContactBody"
+            }
+          }
+        ],
+        "tags": [
+          "ContactService"
+        ]
+      }
+    },
+    "/api/v1/notificationContacts/{notificationContact}:verify": {
+      "post": {
+        "summary": "VerifyContact 核验地址、挑战、同意依据与审核有效性后启用。",
+        "operationId": "ContactService_VerifyContact",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.Contact"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "notificationContact",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ContactService.VerifyContactBody"
+            }
+          }
+        ],
+        "tags": [
+          "ContactService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.notify.v1.AddressChallenge": {
+      "type": "object",
+      "properties": {
+        "challengeId": {
+          "type": "string",
+          "title": "挑战标识。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "挑战过期时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "完成登记后的最新并发控制标记。",
+          "readOnly": true
+        }
+      },
+      "title": "AddressChallenge 短期验证码挑战，响应不含地址和验证码。"
+    },
+    "iot.notify.v1.Availability": {
+      "type": "object",
+      "properties": {
+        "timeZone": {
+          "type": "string",
+          "title": "IANA 时区，默认 UTC。"
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.TimeWindow"
+          },
+          "title": "最多 14 段。"
+        }
+      },
+      "title": "Availability 按本地自然周生效的允许发送时段，空表表示整周。"
+    },
+    "iot.notify.v1.Category": {
+      "type": "string",
+      "enum": [
+        "CATEGORY_UNSPECIFIED",
+        "CATEGORY_ALARM",
+        "CATEGORY_SECURITY",
+        "CATEGORY_RULE"
+      ],
+      "default": "CATEGORY_UNSPECIFIED",
+      "description": "- CATEGORY_UNSPECIFIED: 未指定。\n - CATEGORY_ALARM: 设备告警。\n - CATEGORY_SECURITY: 平台安全告警。\n - CATEGORY_RULE: 规则提醒。",
+      "title": "Category 为通知业务分类，业务变量不得修改。"
+    },
+    "iot.notify.v1.ChannelType": {
+      "type": "string",
+      "enum": [
+        "CHANNEL_TYPE_UNSPECIFIED",
+        "CHANNEL_TYPE_INBOX",
+        "CHANNEL_TYPE_SMTP",
+        "CHANNEL_TYPE_ALI_SMS",
+        "CHANNEL_TYPE_TENCENT_SMS",
+        "CHANNEL_TYPE_ALI_VOICE",
+        "CHANNEL_TYPE_DINGTALK",
+        "CHANNEL_TYPE_FEISHU",
+        "CHANNEL_TYPE_WECOM",
+        "CHANNEL_TYPE_WEBHOOK"
+      ],
+      "default": "CHANNEL_TYPE_UNSPECIFIED",
+      "description": "- CHANNEL_TYPE_UNSPECIFIED: 未指定。\n - CHANNEL_TYPE_INBOX: 站内信。\n - CHANNEL_TYPE_SMTP: SMTP over TLS 中继。\n - CHANNEL_TYPE_ALI_SMS: 阿里云短信。\n - CHANNEL_TYPE_TENCENT_SMS: 腾讯云短信。\n - CHANNEL_TYPE_ALI_VOICE: 阿里云语音。\n - CHANNEL_TYPE_DINGTALK: 钉钉机器人。\n - CHANNEL_TYPE_FEISHU: 飞书机器人。\n - CHANNEL_TYPE_WECOM: 企业微信机器人。\n - CHANNEL_TYPE_WEBHOOK: 受控 HTTPS Webhook。",
+      "title": "ChannelType 列出可选渠道，未开通的协议不能发布为生产渠道。"
+    },
+    "iot.notify.v1.Consent": {
+      "type": "object",
+      "properties": {
+        "categories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/iot.notify.v1.Category"
+          },
+          "title": "同意的分类。"
+        },
+        "channels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/iot.notify.v1.ChannelType"
+          },
+          "title": "同意的短信、语音或邮件渠道。"
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "不得晚于此时间发送。"
+        }
+      },
+      "title": "Consent 外部收件人按业务分类和渠道授予的接收许可。",
+      "required": [
+        "categories",
+        "channels",
+        "expireTime"
+      ]
+    },
+    "iot.notify.v1.Contact": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 notificationContacts/{contact}。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "租户内同类资源唯一的显示名。"
+        },
+        "address": {
+          "type": "string",
+          "title": "单个邮箱或大陆 E.164 格式手机号，只写不读。"
+        },
+        "locale": {
+          "type": "string",
+          "title": "首选 BCP 47 语言标签。"
+        },
+        "availability": {
+          "$ref": "#/definitions/iot.notify.v1.Availability",
+          "title": "允许接收的时区和时段。"
+        },
+        "consent": {
+          "$ref": "#/definitions/iot.notify.v1.Consent",
+          "title": "按分类和渠道限定的接收许可。"
+        },
+        "addressHint": {
+          "type": "string",
+          "title": "脱敏地址概览。",
+          "readOnly": true
+        },
+        "verificationChannel": {
+          "type": "string",
+          "title": "本次验证使用的渠道。",
+          "readOnly": true
+        },
+        "channelRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "验证渠道的确切修订。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.notify.v1.PublicationState",
+          "title": "当前修订状态。",
+          "readOnly": true
+        },
+        "candidateDigest": {
+          "type": "string",
+          "format": "byte",
+          "title": "审核内容摘要。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "单调递增的修订。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时刻。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        }
+      },
+      "title": "Contact 外部联系人的管理视图，发布后的内容按修订只读。",
+      "required": [
+        "displayName",
+        "address"
+      ]
+    },
+    "iot.notify.v1.ContactService.DisableContactBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "指定修订，零表示停用全部。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "DisableContactRequest 停用外部联系人，已撤销的修订无法恢复。"
+    },
+    "iot.notify.v1.ContactService.RejectContactBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "candidateDigest": {
+          "type": "string",
+          "format": "byte",
+          "title": "提交审批时获得的候选内容摘要。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "受控原因码，禁止输入敏感信息。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "RejectContactRequest 驳回待审外部联系人并保留脱敏原因。",
+      "required": [
+        "candidateDigest",
+        "reason"
+      ]
+    },
+    "iot.notify.v1.ContactService.RequestContactVerificationBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "candidateDigest": {
+          "type": "string",
+          "format": "byte",
+          "title": "提交审批时获得的候选内容摘要。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "RequestContactVerificationRequest 由独立审批人批准当前候选并登记挑战。",
+      "required": [
+        "candidateDigest"
+      ]
+    },
+    "iot.notify.v1.ContactService.SubmitContactBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "verificationChannel": {
+          "type": "string",
+          "title": "用于发送持有证明的已批准验证渠道。"
+        },
+        "channelRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "验证渠道的已批准修订。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "SubmitContactRequest 校验并冻结外部联系人的候选内容，返回候选摘要。",
+      "required": [
+        "verificationChannel",
+        "channelRevision"
+      ]
+    },
+    "iot.notify.v1.ContactService.VerifyContactBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，更新或审批时提交最近一次读取的值。"
+        },
+        "challengeId": {
+          "type": "string",
+          "title": "审批或本人登记返回的挑战。"
+        },
+        "code": {
+          "type": "string",
+          "title": "地址持有人收到的 8 位验证码。"
+        },
+        "consentRef": {
+          "type": "string",
+          "title": "同意凭据编号，禁止个人资料。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "VerifyContactRequest 核验地址、挑战、同意依据与审核有效性后启用。",
+      "required": [
+        "challengeId",
+        "code",
+        "consentRef"
+      ]
+    },
+    "iot.notify.v1.ListContactsResponse": {
+      "type": "object",
+      "properties": {
+        "contacts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.Contact"
+          },
+          "title": "当前页的外部联系人。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，末页为空。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "符合过滤条件的总条数。"
+        }
+      },
+      "title": "ListContactsResponse 外部联系人查询结果。"
+    },
+    "iot.notify.v1.PublicationState": {
+      "type": "string",
+      "enum": [
+        "PUBLICATION_STATE_UNSPECIFIED",
+        "PUBLICATION_STATE_DRAFT",
+        "PUBLICATION_STATE_REVIEW",
+        "PUBLICATION_STATE_VERIFYING",
+        "PUBLICATION_STATE_PUBLISHED",
+        "PUBLICATION_STATE_DISABLED",
+        "PUBLICATION_STATE_RETIRED"
+      ],
+      "default": "PUBLICATION_STATE_UNSPECIFIED",
+      "description": "- PUBLICATION_STATE_UNSPECIFIED: 未指定。\n - PUBLICATION_STATE_DRAFT: 草稿，可编辑。\n - PUBLICATION_STATE_REVIEW: 已冻结，待审批。\n - PUBLICATION_STATE_VERIFYING: 外部联系人待验证。\n - PUBLICATION_STATE_PUBLISHED: 已发布，公告还需符合展示时段与受众限制。\n - PUBLICATION_STATE_DISABLED: 已停用或撤回，旧版本不能恢复。\n - PUBLICATION_STATE_RETIRED: 已退役，仅保留墓碑。",
+      "title": "PublicationState 为配置或公告的修订状态。"
+    },
+    "iot.notify.v1.TimeWindow": {
+      "type": "object",
+      "properties": {
+        "weekday": {
+          "type": "integer",
+          "format": "int32",
+          "title": "星期一为 1，星期日为 7。"
+        },
+        "startMinute": {
+          "type": "integer",
+          "format": "int32",
+          "title": "起始分钟，零点为 0。"
+        },
+        "endMinute": {
+          "type": "integer",
+          "format": "int32",
+          "title": "结束分钟，1440 为下一日零点。"
+        }
+      },
+      "title": "TimeWindow 按 IANA 本地时间定义的半开区间。起止相等无效，跨午夜延续至下一天。",
+      "required": [
+        "weekday"
+      ]
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

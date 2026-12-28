@@ -58,7 +58,7 @@ type Timer struct {
 	Key                                     Key
 	Shard                                   int
 	State                                   State
-	Version                                 int64
+	Version, CronRevision                   int64
 	FireID                                  uuid.UUID
 	FireAt, ScheduledAt, EndedAt, UpdatedAt time.Time
 	Payload                                 []byte
@@ -170,7 +170,10 @@ type ShardTerm struct {
 }
 
 // ShardStats 汇总一个任期内标记成功、投递失败和清理的条数。
-type ShardStats struct{ Fired, Failed, Purged int64 }
+type ShardStats struct {
+	Fired, Failed, Purged       int64
+	CronScanned, RequestsPurged int64
+}
 
 // ReleaseReason 记录结束任期的原因，写入平台审计。
 type ReleaseReason string

@@ -153,7 +153,7 @@ func dlqMessage(m dlq.Metadata) *datav1.DlqMessage {
 	return out
 }
 
-// GetDlqMessage 在查看审计提交后，按 ce-type 解码并脱敏。未知类型与损坏的正文限长返回。
+// GetDlqMessage 在查看审计提交后，按 ce-type 解码并脱敏。P3 与未登记来源只返回脱敏摘要。
 func (s *DLQService) GetDlqMessage(ctx context.Context, req *datav1.GetDlqMessageRequest) (*datav1.DlqMessage, error) {
 	seq, err := dlqSequence(req.GetName())
 	if err != nil {
@@ -164,10 +164,7 @@ func (s *DLQService) GetDlqMessage(ctx context.Context, req *datav1.GetDlqMessag
 		return nil, err
 	}
 	out := dlqMessage(m.Metadata)
-	out.PayloadJson = dlqPayload(m.EventType, m.Body)
-	if out.PayloadJson == "" {
-		out.Payload = m.Body[:min(len(m.Body), 64<<10)]
-	}
+	out.PayloadJson, out.Payload = dlqContent(m)
 	return out, nil
 }
 

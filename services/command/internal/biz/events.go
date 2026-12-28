@@ -36,14 +36,7 @@ func (u *UseCase) Receive(ctx context.Context, event Feedback, notify func(conte
 	ref := Ref{TenantID: event.Device.TenantID, DeviceID: event.Device.ID, ID: mid}
 	var queued, signal bool
 	current, err := u.Store.Change(ctx, ref, func(m *Change) error {
-		prev := m.State
-		if event.Reply == nil {
-			m.Receipt(event.At, u.Clock.Now())
-		} else {
-			m.Answer(*event.Reply, u.Clock.Now())
-			signal = m.Dirty && m.Mode == Sync && !prev.Final()
-		}
-		queued = m.Dirty && prev == Queued
+		queued, signal = m.feedback(event, u.Clock.Now())
 		return nil
 	})
 	if errors.Is(err, ErrCommandNotFound) {
@@ -67,6 +60,21 @@ func (u *UseCase) Receive(ctx context.Context, event Feedback, notify func(conte
 		}
 	}
 	return nil
+}
+
+func (m *Change) feedback(event Feedback, now time.Time) (queued, signal bool) {
+	// 尚无任何可能的写出，不能凭设备主动上报的命令 ID 伪造成功。
+	if m.Rule != nil && m.Rule.State == RuleReady {
+		return false, false
+	}
+	prev := m.State
+	if event.Reply == nil {
+		m.Receipt(event.At, now)
+	} else {
+		m.Answer(*event.Reply, now)
+		signal = m.Dirty && m.Mode == Sync && !prev.Final()
+	}
+	return m.Dirty && prev == Queued, signal
 }
 
 // TimerResult 统一登记、取消的幂等结果。

@@ -1,14 +1,17 @@
 package server
 
 import (
+	alarmv1 "github.com/linxin2429/Starling/api/gen/go/iot/alarm/v1"
 	commandv1 "github.com/linxin2429/Starling/api/gen/go/iot/command/v1"
 	connectorv1 "github.com/linxin2429/Starling/api/gen/go/iot/connector/v1"
 	datav1 "github.com/linxin2429/Starling/api/gen/go/iot/data/v1"
 	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	notifyv1 "github.com/linxin2429/Starling/api/gen/go/iot/notify/v1"
 	pkiv1 "github.com/linxin2429/Starling/api/gen/go/iot/pki/v1"
 	processorv1 "github.com/linxin2429/Starling/api/gen/go/iot/processor/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	rulev1 "github.com/linxin2429/Starling/api/gen/go/iot/rule/v1"
 	"github.com/linxin2429/Starling/pkg/authn"
 	"github.com/linxin2429/Starling/services/apigw/internal/service"
 )
@@ -81,6 +84,9 @@ func backends() []service.BackendSpec {
 			{FullName: "iot.data.v1.MessageTraceService", Register: datav1.RegisterMessageTraceServiceHandler},
 			{FullName: "iot.data.v1.DlqMessageService", Register: datav1.RegisterDlqMessageServiceHandler},
 			{FullName: "iot.data.v1.DlqReplayTaskService", Register: datav1.RegisterDlqReplayTaskServiceHandler},
+			service.NewServiceSpec("iot.data.v1.AnalysisService", datav1.RegisterAnalysisServiceHandler),
+			service.NewServiceSpec("iot.data.v1.RollupPolicyService", datav1.RegisterRollupPolicyServiceHandler),
+			service.NewServiceSpec("iot.data.v1.DataExportTaskService", datav1.RegisterDataExportTaskServiceHandler),
 		},
 	}, {
 		Name:     "command",
@@ -93,7 +99,7 @@ func backends() []service.BackendSpec {
 				Register: commandv1.RegisterCommandScriptCircuitServiceHandler,
 			},
 		},
-	}}
+	}, ruleBackend(), alarmBackend(), notifyBackend()}
 }
 
 // iamBackend 单独使用 iam 受众，其余服务统一使用 iot-internal。
@@ -113,6 +119,55 @@ func iamBackend() service.BackendSpec {
 			{FullName: "iot.iam.v1.MenuService", Register: iamv1.RegisterMenuServiceHandler},
 			{FullName: "iot.iam.v1.AppService", Register: iamv1.RegisterAppServiceHandler},
 			{FullName: "iot.iam.v1.AuditService", Register: iamv1.RegisterAuditServiceHandler},
+		},
+	}
+}
+
+func ruleBackend() service.BackendSpec {
+	return service.BackendSpec{
+		Name:     "rule",
+		Audience: audienceInternal,
+		Services: []service.ServiceSpec{
+			service.NewServiceSpec("iot.rule.v1.RuleService", rulev1.RegisterRuleServiceHandler),
+			service.NewServiceSpec("iot.rule.v1.SinkService", rulev1.RegisterSinkServiceHandler),
+			service.NewServiceSpec("iot.rule.v1.SubscriptionService", rulev1.RegisterSubscriptionServiceHandler),
+		},
+	}
+}
+
+func alarmBackend() service.BackendSpec {
+	return service.BackendSpec{
+		Name:     "alarm",
+		Audience: audienceInternal,
+		Services: []service.ServiceSpec{
+			service.NewServiceSpec("iot.alarm.v1.AlarmTemplateService", alarmv1.RegisterAlarmTemplateServiceHandler),
+			service.NewServiceSpec("iot.alarm.v1.AlarmPolicyService", alarmv1.RegisterAlarmPolicyServiceHandler),
+			service.NewServiceSpec("iot.alarm.v1.AlarmSilenceService", alarmv1.RegisterAlarmSilenceServiceHandler),
+			service.NewServiceSpec("iot.alarm.v1.OnCallGroupService", alarmv1.RegisterOnCallGroupServiceHandler),
+			service.NewServiceSpec("iot.alarm.v1.AlarmService", alarmv1.RegisterAlarmServiceHandler),
+			service.NewServiceSpec(
+				"iot.alarm.v1.AlarmExportTaskService", alarmv1.RegisterAlarmExportTaskServiceHandler,
+			),
+		},
+	}
+}
+
+func notifyBackend() service.BackendSpec {
+	return service.BackendSpec{
+		Name:     "notify",
+		Audience: audienceInternal,
+		Services: []service.ServiceSpec{
+			service.NewServiceSpec("iot.notify.v1.ChannelService", notifyv1.RegisterChannelServiceHandler),
+			service.NewServiceSpec("iot.notify.v1.ContactService", notifyv1.RegisterContactServiceHandler),
+			service.NewServiceSpec("iot.notify.v1.TemplateService", notifyv1.RegisterTemplateServiceHandler),
+			service.NewServiceSpec("iot.notify.v1.RouteService", notifyv1.RegisterRouteServiceHandler),
+			service.NewServiceSpec("iot.notify.v1.AnnouncementService", notifyv1.RegisterAnnouncementServiceHandler),
+			service.NewServiceSpec("iot.notify.v1.NotificationService", notifyv1.RegisterNotificationServiceHandler),
+			service.NewServiceSpec("iot.notify.v1.PreferenceService", notifyv1.RegisterPreferenceServiceHandler),
+			service.NewServiceSpec("iot.notify.v1.InboxService", notifyv1.RegisterInboxServiceHandler),
+			service.NewServiceSpec(
+				"iot.notify.v1.MyAnnouncementService", notifyv1.RegisterMyAnnouncementServiceHandler,
+			),
 		},
 	}
 }

@@ -1,0 +1,721 @@
+syntax = "proto3";
+
+package iot.alarm.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/alarm/v1/types.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Alarm API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// AlarmPolicyService 管理告警策略。仅直接租户用户且数据范围为全部时可用，跨租户资源不可见。
+service AlarmPolicyService {
+  // GetAlarmPolicy 查看告警策略。
+  rpc GetAlarmPolicy(GetAlarmPolicyRequest) returns (AlarmPolicy) {
+    option (google.api.http) = {get: "/api/v1/{name=alarmPolicies/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmPolicy:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListAlarmPolicies 分页查询告警策略。按 display_name 精确匹配或前缀筛选，支持 create_time、update_time 排序。
+  rpc ListAlarmPolicies(ListAlarmPoliciesRequest) returns (ListAlarmPoliciesResponse) {
+    option (google.api.http) = {get: "/api/v1/alarmPolicies"};
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmPolicy:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // CreateAlarmPolicy 创建告警策略，名称与完整定义必填。
+  rpc CreateAlarmPolicy(CreateAlarmPolicyRequest) returns (AlarmPolicy) {
+    option (google.api.http) = {
+      post: "/api/v1/alarmPolicies"
+      body: "alarm_policy"
+    };
+    option (google.api.method_signature) = "alarm_policy";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmPolicy:create"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateAlarmPolicy 修改告警策略，必须携带 etag 与 update_mask。全量替换使用星号。
+  rpc UpdateAlarmPolicy(UpdateAlarmPolicyRequest) returns (AlarmPolicy) {
+    option (google.api.http) = {
+      patch: "/api/v1/{alarm_policy.name=alarmPolicies/*}"
+      body: "alarm_policy"
+    };
+    option (google.api.method_signature) = "alarm_policy,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmPolicy:update"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DeleteAlarmPolicy 删除未被引用的告警策略，保留历史修订。
+  rpc DeleteAlarmPolicy(DeleteAlarmPolicyRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=alarmPolicies/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmPolicy:delete"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // PublishAlarmPolicy 发布告警策略的不可变修订，后续编辑不改变已发布版本。
+  rpc PublishAlarmPolicy(PublishAlarmPolicyRequest) returns (AlarmPolicy) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=alarmPolicies/*}:publish"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmPolicy:publish"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DisableAlarmPolicy 立即阻断当前处置并异步注销托管版本。
+  rpc DisableAlarmPolicy(DisableAlarmPolicyRequest) returns (AlarmPolicy) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=alarmPolicies/*}:disable"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmPolicy:disable"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // RollbackAlarmPolicy 将指定历史修订重新校验并按更高修订发布。
+  rpc RollbackAlarmPolicy(RollbackAlarmPolicyRequest) returns (AlarmPolicy) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=alarmPolicies/*}:rollback"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmPolicy:rollback"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // BatchUpdateAlarmOverrides 按设备原子替换草稿参数差异。单次最多 500 台，重复设备拒绝。
+  // (-- api-linter: core::0234::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 操作同一策略草稿的稀疏参数集合，无独立覆盖资源。 --)
+  rpc BatchUpdateAlarmOverrides(BatchUpdateAlarmOverridesRequest) returns (BatchUpdateAlarmOverridesResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=alarmPolicies/*}:batchUpdateOverrides"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmPolicy:updateOverrides"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // PreviewAlarmPolicy 预览模板和策略变更对已有对象、等待、授权、路由和活动实例的影响。
+  rpc PreviewAlarmPolicy(PreviewAlarmPolicyRequest) returns (PreviewAlarmPolicyResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=alarmPolicies/*}:preview"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmPolicy:read"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // TestAlarmPolicy 在无外部副作用的虚拟时钟内试跑，最多 100 条、两台设备、24 小时和 256 KiB。
+  rpc TestAlarmPolicy(TestAlarmPolicyRequest) returns (TestAlarmPolicyResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=alarmPolicies/*}:test"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmPolicy:test"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ReconcileAlarmSignal 重新核实缺口或冲突记录；不得构造新信号。
+  rpc ReconcileAlarmSignal(ReconcileAlarmSignalRequest) returns (ReconcileAlarmSignalResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=alarmPolicies/*}:reconcileSignal"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmPolicy:reconcileSignal"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListAlarmOverrides 按设备 ID 排序读取草稿或指定修订的覆盖。
+  rpc ListAlarmOverrides(ListAlarmOverridesRequest) returns (ListAlarmOverridesResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=alarmPolicies/*}/alarmOverrides"};
+    option (google.api.method_signature) = "parent";
+    option (iot.common.v1.auth) = {
+      permission: "alarm:alarmPolicy:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+}
+
+// AlarmPolicy 租户内的告警策略。
+message AlarmPolicy {
+  option (google.api.resource) = {
+    type: "alarm.iot/AlarmPolicy"
+    pattern: "alarmPolicies/{alarm_policy}"
+    singular: "alarmPolicy"
+    plural: "alarmPolicies"
+  };
+  // 资源名，格式 alarmPolicies/{alarm_policy}，ID 为 UUIDv7。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 名称，创建时必填，最长 128 字符。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 告警等级，1～5，5 最严重。
+  int32 level = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 5
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 判定定义及稀疏覆盖。
+  AlarmPolicySpec spec = 4 [(google.api.field_behavior) = OPTIONAL];
+  // 产品模板 ID，策略不会自动跟随新发布的模板。
+  string template_id = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 绑定的模板修订。
+  int64 template_revision = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 首次通知路由。不指定则不发送首次和恢复通知。
+  AlarmRoute route = 7 [(google.api.field_behavior) = OPTIONAL];
+  // 是否发送恢复通知，未发过触发通知时不单独发送。
+  bool notify_clear = 8 [(google.api.field_behavior) = OPTIONAL];
+  // 最多五级升级。
+  repeated AlarmEscalation escalations = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 5
+  ];
+  // 存在时按阶段封桶，缺省直接通知。
+  AlarmStorm storm = 10 [(google.api.field_behavior) = OPTIONAL];
+  // 单层显式父离线抑制。
+  AlarmInhibition inhibition = 11 [(google.api.field_behavior) = OPTIONAL];
+  // 最近提交的期望修订。
+  int64 desired_revision = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已确认生效的修订，未激活或停用时为 0。
+  int64 active_revision = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 发布进度 DRAFT、PREPARING、HANDING_OVER、ACTIVE、DISABLED 或 FAILED。
+  string sync_status = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 托管绑定 ID。
+  string binding_id = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前托管版本。
+  string version_id = 16 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 实际生效时刻。
+  google.protobuf.Timestamp effective_time = 17 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近一次对账诊断。
+  string diagnostic = 18 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时刻。
+  google.protobuf.Timestamp create_time = 19 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 变更时刻。
+  google.protobuf.Timestamp update_time = 20 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 乐观锁标记，修改时须匹配。
+  string etag = 21 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// GetAlarmPolicyRequest 查看告警策略的请求。
+message GetAlarmPolicyRequest {
+  // 资源名，格式 alarmPolicies/{alarm_policy}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmPolicies/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmPolicy"
+  ];
+}
+
+// ListAlarmPoliciesRequest 分页查询告警策略的请求。
+message ListAlarmPoliciesRequest {
+  // 每页条数，默认 20，上限 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 前页令牌，绑定租户、主体、范围和过滤条件。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 4096
+    }
+  ];
+  // 跳过条数，上限 10000。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤，支持文档所列字段的 AND 子集。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 排序字段与可选的 desc 后缀，默认按创建时间降序。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 128
+    }
+  ];
+}
+
+// ListAlarmPoliciesResponse 告警策略列表。
+message ListAlarmPoliciesResponse {
+  // 本页告警策略。
+  repeated AlarmPolicy alarm_policies = 1;
+  // 下一页令牌，空表示结束。
+  string next_page_token = 2;
+  // 过滤后的总数。
+  int32 total_size = 3;
+}
+
+// CreateAlarmPolicyRequest 创建告警策略，名称与完整定义必填的请求。
+message CreateAlarmPolicyRequest {
+  // 新建的告警策略。
+  AlarmPolicy alarm_policy = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// UpdateAlarmPolicyRequest 修改告警策略，必须携带 etag 与 update_mask的请求。
+message UpdateAlarmPolicyRequest {
+  // 更新的告警策略，name 和 etag 必填。
+  AlarmPolicy alarm_policy = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 受控字段路径，不能修改输出字段。
+  // (-- api-linter: core::0134::update-mask-optional-behavior=disabled
+  //     aip.dev/not-precedent: 告警配置包含实际设备动作和通知对象，按安全约定要求显式声明更新范围。 --)
+  google.protobuf.FieldMask update_mask = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// DeleteAlarmPolicyRequest 删除未被引用的告警策略，保留历史修订的请求。
+message DeleteAlarmPolicyRequest {
+  // 资源名，格式 alarmPolicies/{alarm_policy}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmPolicies/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmPolicy"
+  ];
+  // 乐观锁标记，修改时须匹配。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// PublishAlarmPolicyRequest 发布告警策略。
+message PublishAlarmPolicyRequest {
+  // 资源名，格式 alarmPolicies/{alarm_policy}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmPolicies/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmPolicy"
+  ];
+  // 待修改资源的当前版本。
+  string etag = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// DisableAlarmPolicyRequest 立即阻断当前处置并异步注销托管版本。
+message DisableAlarmPolicyRequest {
+  // 资源名，格式 alarmPolicies/{alarm_policy}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmPolicies/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmPolicy"
+  ];
+  // 待修改资源的当前版本。
+  string etag = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// RollbackAlarmPolicyRequest 将指定历史修订重新校验并按更高修订发布。
+// (-- api-linter: core::0162::rollback-request-revision-id-field=disabled
+//     aip.dev/not-precedent: 版本是单调递增的 int64，与托管发布协议的 revision 相同。 --)
+message RollbackAlarmPolicyRequest {
+  // 资源名，格式 alarmPolicies/{alarm_policy}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmPolicies/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmPolicy"
+  ];
+  // 待修改资源的当前版本。
+  string etag = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 策略修订。
+  int64 revision = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+}
+
+// BatchUpdateAlarmOverridesRequest 按设备原子替换草稿参数差异的请求。
+// (-- api-linter: core::0234::request-parent-field=disabled
+//     api-linter: core::0234::request-requests-field=disabled
+//     api-linter: core::0234::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 稀疏参数在同一策略草稿下按同一 etag 原子更新，不允许独立修改单个资源。 --)
+message BatchUpdateAlarmOverridesRequest {
+  // 资源名，格式 alarmPolicies/{alarm_policy}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmPolicies/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmPolicy"
+  ];
+  // 待修改资源的当前版本。
+  string etag = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 设备覆盖，parameters 为空时删除。
+  repeated AlarmOverride overrides = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 500
+    }
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// BatchUpdateAlarmOverridesResponse 按设备原子替换草稿参数差异的结果。
+// (-- api-linter: core::0234::response-resource-field=disabled
+//     aip.dev/not-precedent: 返回已更新的同一个草稿，含新 etag。 --)
+message BatchUpdateAlarmOverridesResponse {
+  // 更新后的策略。
+  AlarmPolicy alarm_policy = 1;
+}
+
+// PreviewAlarmPolicyRequest 预览模板和策略变更对已有对象、等待、授权、路由和活动实例的影响的请求。
+message PreviewAlarmPolicyRequest {
+  // 资源名，格式 alarmPolicies/{alarm_policy}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmPolicies/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmPolicy"
+  ];
+}
+
+// PreviewAlarmPolicyResponse 预览模板和策略变更对已有对象、等待、授权、路由和活动实例的影响的结果。
+message PreviewAlarmPolicyResponse {
+  // 可匹配的对象数。
+  int64 object_count = 1;
+  // 现有活动实例数。
+  int64 active_count = 2;
+  // 需重置等待的设备数。
+  int64 reset_count = 3;
+  // 最多 100 条受权诊断。
+  repeated string diagnostics = 4;
+  // 是否截断。
+  bool truncated = 5;
+  // 观察时刻。
+  google.protobuf.Timestamp snapshot_time = 6;
+}
+
+// TestAlarmPolicyRequest 在无外部副作用的虚拟时钟内试跑，最多 100 条、两台设备、24 小时和 256 KiB的请求。
+message TestAlarmPolicyRequest {
+  // 资源名，格式 alarmPolicies/{alarm_policy}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmPolicies/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmPolicy"
+  ];
+  // 按接收时间排列的输入。
+  repeated AlarmSample samples = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 100
+    }
+  ];
+  // 虚拟运行的结束时刻。
+  google.protobuf.Timestamp end_time = 3 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// TestAlarmPolicyResponse 在无外部副作用的虚拟时钟内试跑，最多 100 条、两台设备、24 小时和 256 KiB的结果。
+message TestAlarmPolicyResponse {
+  // 受限试跑结果。
+  AlarmSimulation simulation = 1;
+}
+
+// ReconcileAlarmSignalRequest 重新核实缺口或冲突记录；不得构造新信号的请求。
+message ReconcileAlarmSignalRequest {
+  // 资源名，格式 alarmPolicies/{alarm_policy}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmPolicies/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmPolicy"
+  ];
+  // 原信号记录 ID。
+  string record_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 幂等请求 ID，使用 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ReconcileAlarmSignalResponse 重新核实缺口或冲突记录；不得构造新信号的结果。
+message ReconcileAlarmSignalResponse {
+  // 是否已安排按原意图核实。
+  bool scheduled = 1;
+}
+
+// ListAlarmOverridesRequest 读取策略覆盖。
+// (-- api-linter: core::0132::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 允许显式选择已冻结的历史修订。 --)
+message ListAlarmOverridesRequest {
+  // 资源名，格式 alarmPolicies/{alarm_policy}。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^alarmPolicies/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "alarm.iot/AlarmPolicy"
+  ];
+  // 每页条数，默认 20，上限 500。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 前页令牌，绑定租户、主体、范围和过滤条件。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      min_len: 0
+      max_len: 4096
+    }
+  ];
+  // 为零表示草稿。
+  int64 revision = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+}
+
+// ListAlarmOverridesResponse 覆盖列表。
+message ListAlarmOverridesResponse {
+  // 本页覆盖。
+  repeated AlarmOverride alarm_overrides = 1;
+  // 下一页令牌，空表示结束。
+  string next_page_token = 2;
+  // 过滤后的总数。
+  int32 total_size = 3;
+}
+
+// AlarmRoute 绑定到已审批的固定通知路由修订。
+message AlarmRoute {
+  // 路由 ID。
+  string route_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 通知路由修订。
+  int64 route_revision = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+}
+
+// AlarmEscalation 相对首次触发的升级阶段。
+message AlarmEscalation {
+  // 从首次触发开始计算，严格递增。
+  google.protobuf.Duration offset = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).duration = {
+      gte: {seconds: 30}
+      lte: {seconds: 604800}
+    },
+    (buf.validate.field).required = true
+  ];
+  // 该阶段的路由。
+  AlarmRoute route = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// AlarmStorm 按策略和阶段分组的风暴合并配置。
+message AlarmStorm {
+  // 固定 UTC 窗口，默认 20 秒。
+  google.protobuf.Duration window = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 5}
+      lte: {seconds: 300}
+    }
+  ];
+  // 合并阈值，未指定时 20，范围 2～1000。
+  int32 threshold = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 2
+      lte: 1000
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// AlarmInhibition 单层显式父子关系。
+message AlarmInhibition {
+  // 父策略，必须为离线策略。
+  string parent_policy_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 父设备。
+  string parent_device_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 受该父设备抑制的子设备。
+  repeated string child_device_ids = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 1000
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+}

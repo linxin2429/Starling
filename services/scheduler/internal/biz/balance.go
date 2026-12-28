@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"sync"
@@ -99,6 +100,7 @@ func (b *balance) refresh(ctx, work context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
+	unsafeClock := errors.Is(err, ErrClockSkew)
 	available := err == nil
 	members, err := b.opts.Members.Refresh(ctx, available)
 	if ctx.Err() != nil {
@@ -115,7 +117,7 @@ func (b *balance) refresh(ctx, work context.Context) {
 		b.failures++
 		b.excess = 0
 		b.stopPending(DispatchUnavailable)
-		if b.failures >= 3 && b.peers(members) {
+		if unsafeClock || (b.failures >= 3 && b.peers(members)) {
 			b.stopAll(DispatchUnavailable)
 		}
 		return

@@ -23,6 +23,8 @@ type memoryStore struct {
 	Store
 	mu             sync.Mutex
 	row            Command
+	page           ResendCursor
+	ready          time.Time
 	created        Command
 	saved          SavedRequest
 	requestID      uuid.UUID
@@ -51,6 +53,12 @@ func (s *memoryStore) Create(_ context.Context, c Command, r Request) error {
 	s.requestID = r.ID
 	s.saved = SavedRequest{Resource: c.ID, Hash: r.Hash}
 	return nil
+}
+
+func (s *memoryStore) History(ctx context.Context, r Ref) (Command, error) {
+	c, err := s.Get(ctx, r)
+	c.Rule, c.Payload = nil, nil
+	return c, err
 }
 
 func (s *memoryStore) Get(_ context.Context, r Ref) (Command, error) {
@@ -186,11 +194,12 @@ func (m *stats) Degraded(context.Context, string, error) { m.degraded.Add(1) }
 func (m *stats) Begin(ctx context.Context, _ string, _ Command) (context.Context, func(Result, time.Duration)) {
 	return ctx, func(Result, time.Duration) {}
 }
-func (m *stats) Waiting(delta int)   { m.waiting.Add(int32(delta)) }
-func (m *stats) Unmatched()          { m.unmatched.Add(1) }
-func (m *stats) TimeoutWriteFailed() { m.degraded.Add(1) }
-func (m *stats) ResendDegraded()     { m.degraded.Add(1) }
-func (m *stats) Broadcast(r string)  { m.result = r }
+func (*stats) RuleDispatch(string, string) {}
+func (m *stats) Waiting(delta int)         { m.waiting.Add(int32(delta)) }
+func (m *stats) Unmatched()                { m.unmatched.Add(1) }
+func (m *stats) TimeoutWriteFailed()       { m.degraded.Add(1) }
+func (m *stats) ResendDegraded()           { m.degraded.Add(1) }
+func (m *stats) Broadcast(r string)        { m.result = r }
 
 type fixture struct {
 	*UseCase
@@ -306,4 +315,42 @@ func newFixture(t *testing.T) *fixture {
 		})
 	t.Cleanup(f.Wait)
 	return f
+}
+
+func (s *memoryStore) StageResend(_ context.Context, first Ref, epoch int64, now time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.row.Creator != RuleCreator {
+		return false, nil
+	}
+	s.page = ResendCursor{Ref: Ref{TenantID: first.TenantID, DeviceID: first.DeviceID, ID: idgen.New()}, Epoch: epoch, Start: first.ID}
+	s.ready = now
+	return true, nil
+}
+
+func (s *memoryStore) PendingResend(_ context.Context, ref Ref) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return ref.ID == s.page.Start, nil
+}
+
+func (s *memoryStore) TakeResend(_ context.Context, ref Ref, now, until time.Time) (ResendCursor, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.page.Start == uuid.Nil || s.page.ID != ref.ID || now.Before(s.ready) {
+		return ResendCursor{}, nil
+	}
+	s.page.Owner = idgen.New()
+	s.ready = until
+	return s.page, nil
+}
+
+func (s *memoryStore) AdvanceResend(_ context.Context, page ResendCursor, next uuid.UUID, _, ready time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if page.Owner != s.page.Owner {
+		return ErrConflict
+	}
+	s.page.Start, s.page.Owner, s.ready = next, uuid.Nil, ready
+	return nil
 }

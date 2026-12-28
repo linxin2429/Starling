@@ -71,10 +71,11 @@ func createStreams(t *testing.T, b bus, replicas int) {
 		_, err = b.js.CreateStream(ctx, mq.EventsStream(i, opts))
 		require.NoError(t, err)
 	}
-	for _, name := range append(append(mq.UplinkStreamNames(partitions), mq.EventsStreamNames(partitions)...), mq.StreamTimers) {
-		for durable, filters := range replaySubjects(name) {
+	for name, consumers := range replayPlan() {
+		for durable, spec := range consumers {
 			_, err := b.js.CreateConsumer(ctx, name, jetstream.ConsumerConfig{
-				Durable: durable, AckPolicy: jetstream.AckExplicitPolicy, FilterSubjects: filters,
+				Durable: durable, AckPolicy: jetstream.AckExplicitPolicy, FilterSubjects: spec.Filters,
+				AckWait: spec.AckWait, MaxDeliver: spec.MaxDeliver, MaxAckPending: spec.MaxAckPending,
 			})
 			require.NoError(t, err)
 		}
@@ -164,6 +165,11 @@ func replayAPI(t *testing.T, b bus) *gateway {
 				delete(h, k)
 			}
 		}
+		if p, ok := strings.CutPrefix(source, mq.StreamUplink+"_"); ok {
+			h.Set("Iot-Source-Epoch", idgen.NewString())
+			h.Set("Iot-Source-Partition", p)
+			h.Set("Iot-Source-Sequence", strconv.FormatUint(origin, 10))
+		}
 		h.Set(mq.HeaderReplay, "1")
 		h.Set(mq.HeaderMsgID, h.Get(mq.HeaderID)+"-r1")
 		ack, err := b.js.PublishMsg(r.Context(), &nats.Msg{Subject: msg.Header.Get(mq.HeaderDLQSubject), Header: h, Data: msg.Data})
@@ -238,7 +244,7 @@ func consumeReplay(t *testing.T, b bus, count, received *atomic.Int32) func() {
 	t.Helper()
 	var active []jetstream.ConsumeContext
 	for _, stream := range []string{"EVENTS_0", "UPLINK_0", mq.StreamTimers} {
-		for name := range replaySubjects(stream) {
+		for name := range replayPlan()[stream] {
 			c, err := b.js.Consumer(t.Context(), stream, name)
 			require.NoError(t, err)
 			work, err := c.Consume(func(m jetstream.Msg) {
@@ -283,7 +289,7 @@ func publishReplaySamples(t *testing.T, b bus) {
 	}
 	pub(mq.UplinkSubject(0), mq.CETypeUplinkReceived, 1)
 	pub(mq.TimerSubject("command", "resend"), mq.CETypeTimerFired, 1)
-	pub(mq.TimerSubject("processor", "offline"), mq.CETypeTimerFired, 1)
+	pub(mq.TimerSubject("processor", "debounce"), mq.CETypeTimerFired, 1)
 	pub(mq.EventSubject(0, mq.EventTypeProp, tenant, product), mq.CETypePropertyReported, 1)
 	pub(mq.EventSubject(0, mq.EventTypeEvent, tenant, product), mq.CETypeEventReported, 1)
 	pub(mq.EventSubject(0, mq.EventTypeCmd, tenant, product), mq.CETypeCommandStateChanged, 1)
@@ -291,6 +297,8 @@ func publishReplaySamples(t *testing.T, b bus) {
 	pub(mq.EventSubject(0, mq.EventTypeReply, tenant, product), mq.CETypeServiceReplied, 1)
 	// 抽样第 1、101 条，分别让 command-status、device-status 使用不同的重放身份。
 	pub(mq.EventSubject(0, mq.EventTypeStatus, tenant, product), mq.CETypeStatusChanged, 101)
+	pub(mq.EventSubject(0, mq.EventTypeRaw, tenant, product), mq.CETypeRawReported, 1)
+	pub(mq.TimerSubject("notify", "orphan_check"), mq.CETypeTimerFired, 1)
 	require.NoError(t, b.conn.FlushTimeout(5*time.Second))
 	barrier := make(chan struct{})
 	require.NoError(t, b.conn.Barrier(func() { close(barrier) }))
@@ -319,8 +327,8 @@ func replayObservation(t *testing.T, b bus) {
 	publishReplaySamples(t, b)
 	require.Eventually(t, func() bool { return clk.Waiters() == 2 }, 5*time.Second, 10*time.Millisecond)
 	clk.Advance(31 * time.Second)
-	// 十条副本，属性多一个订阅者，两条状态各多两个订阅者。
-	require.Eventually(t, func() bool { return clk.Waiters() == 1 && duplicates.Load() == 15 }, 10*time.Second, 10*time.Millisecond)
+	// 三条上行与定时器。八条事件中，属性、命令、送达、应答各三方，两个状态各四方，事件与 RAW 各两方。巡检零重投。
+	require.Eventually(t, func() bool { return clk.Waiters() == 1 && duplicates.Load() == 27 }, 10*time.Second, 10*time.Millisecond)
 	clk.Advance(time.Minute)
 	var result error
 	require.Eventually(t, func() bool {
@@ -333,11 +341,11 @@ func replayObservation(t *testing.T, b bus) {
 		}
 	}, 20*time.Second, 10*time.Millisecond)
 	require.NoError(t, result)
-	require.EqualValues(t, 15, replays.Load())
-	require.Equal(t, 10.0, r.Metrics["duplicates"])
+	require.EqualValues(t, 27, replays.Load())
+	require.Equal(t, 11.0, r.Metrics["duplicates"])
 	for _, name := range []string{
 		"processor-uplink", "processor-timer", "command-timer", "command-delivery", "command-reply",
-		"command-status", "device-status", "data-writer-latest", "data-writer-tdengine", "data-writer-cmdlog",
+		"command-status", "device-status", "rule-eval", "data-writer-latest", "data-writer-tdengine", "data-writer-cmdlog",
 	} {
 		require.Equal(t, 1.0, r.Metrics["dlq_replay."+name], name)
 	}

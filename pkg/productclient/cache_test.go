@@ -831,3 +831,87 @@ func TestCacheRequestMetrics(t *testing.T) {
 		}
 	}
 }
+
+func TestCacheRefreshChanges(t *testing.T) {
+	t.Parallel()
+	e := newCacheEnv(t, func(o *Options) { o.RefreshChanges = true; o.RefreshRate = 10 })
+	e.res.returns(idKeyA, cfgAt(1), cfgAt(3))
+	require.EqualValues(t, 1, e.revision(t, idKeyA))
+	require.True(t, e.observe(2, changeUpdated))
+	require.True(t, e.observe(3, changeUpdated))
+	require.Len(t, e.cache.pending, 1)
+	_, ok, err := e.cache.cached(idKeyA)
+	require.NoError(t, err)
+	require.False(t, ok, "已有更高版本时不能在刷新前读取旧值")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- e.cache.Run(ctx) }()
+	require.Eventually(t, func() bool { return e.clk.Waiters() == 1 }, time.Second, time.Millisecond)
+	e.clk.Advance(time.Second / 10)
+	require.Eventually(t, func() bool {
+		cfg, hit, _ := e.cache.cached(idKeyA)
+		return hit && cfg.GetRevision() == 3
+	}, time.Second, time.Millisecond)
+	cancel()
+	require.NoError(t, <-done)
+	assert.Equal(t, 2, e.res.count(idKeyA))
+	assert.Zero(t, e.res.count(keyA), "不能额外按全局 productKey 回源")
+}
+
+func TestCacheChangedQueueBound(t *testing.T) {
+	t.Parallel()
+	e := newCacheEnv(t, func(o *Options) { o.RefreshChanges = true; o.MaxEntries = 1 })
+	e.res.returns(idKeyA, cfgAt(1), cfgAt(2), cfgAt(3), cfgAt(4))
+	for revision := int64(1); revision <= 4; revision++ {
+		require.Equal(t, revision, e.revision(t, idKeyA))
+		require.True(t, e.observe(revision+1, changeUpdated))
+		require.LessOrEqual(t, len(e.cache.pending), 2)
+	}
+	key, ok := e.cache.nextPending()
+	require.True(t, ok)
+	assert.Equal(t, idKeyA, key)
+}
+
+// TestCacheRefreshChangesDuringRetry 验证规则读取不能拿到已知落后的版本，后续可重新强读最新版本。
+func TestCacheRefreshChangesDuringRetry(t *testing.T) {
+	t.Parallel()
+	e := newCacheEnv(t, func(o *Options) { o.RefreshChanges = true })
+	e.res.returns(idKeyA, cfgAt(3), cfgAt(4), cfgAt(5), cfgAt(6))
+	started, release := e.res.hold()
+	done := make(chan error, 1)
+	go func() {
+		cfg, err := e.cache.Config(t.Context(), idKeyA)
+		assert.Nil(t, cfg)
+		done <- err
+	}()
+	for _, rev := range []int64{4, 5, 6} {
+		<-started
+		assert.True(t, e.observe(rev, changeUpdated))
+		if rev < 6 {
+			next, nextRelease := e.res.hold()
+			release()
+			started, release = next, nextRelease
+		} else {
+			release()
+		}
+	}
+	require.Equal(t, errorx.CodeUnavailable, errorx.CodeOf(<-done))
+	assert.EqualValues(t, 6, e.observed(idKeyA))
+	assert.EqualValues(t, 6, e.revision(t, idKeyA))
+	assert.Equal(t, 4, e.res.count(idKeyA))
+}
+
+func TestCacheRefreshChangesRollback(t *testing.T) {
+	t.Parallel()
+	e := newCacheEnv(t, func(o *Options) { o.RefreshChanges = true })
+	require.True(t, e.observe(9, changeUpdated))
+	e.res.returns(idKeyA, cfgAt(3), cfgAt(4), cfgAt(4), cfgAt(9))
+	cfg, err := e.cache.Config(t.Context(), idKeyA)
+	require.Nil(t, cfg)
+	require.Equal(t, errorx.CodeUnavailable, errorx.CodeOf(err))
+	require.EqualValues(t, 9, e.observed(idKeyA))
+	require.InDelta(t, 1, e.regressions(t), 0)
+	require.EqualValues(t, 9, e.revision(t, idKeyA))
+	require.Equal(t, 4, e.res.count(idKeyA))
+}

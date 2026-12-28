@@ -73,7 +73,8 @@ func newTaskSvcEnv(t *testing.T) *taskSvcEnv {
 	}
 	rules := biz.NewDeviceUsecase(biz.DeviceDeps{Products: e.products, Scope: passScope{}, Metrics: nopMetrics{}})
 	e.uc = biz.NewTaskUsecase(biz.TaskDeps{
-		Tx: directTx{}, Tasks: e.tasks, Usage: e.usage, Objects: e.objects, FilterRefs: e.refs, Auditor: e.auditor,
+		Journal: &scopeRecorder{},
+		Tx:      directTx{}, Tasks: e.tasks, Usage: e.usage, Objects: e.objects, FilterRefs: e.refs, Auditor: e.auditor,
 		Scope: passScope{}, Clock: clock.NewFake(convNow), IDs: &seqIDs{}, BatchLimiter: noLimit{}, Metrics: nopMetrics{},
 		Rules: rules,
 		Limits: biz.TaskLimits{

@@ -1,0 +1,105 @@
+# P3 固定序列测试，按服务、等级、路由及实际告警条数断言。
+rule_files:
+  - ../processor.rules.yaml
+  - ../iam.rules.yaml
+  - ../command.rules.yaml
+  - ../device.rules.yaml
+  - ../push.rules.yaml
+evaluation_interval: 15s
+fuzzy_compare: true
+
+tests:
+  - name: 来源缺位、授权冲突与实时丢弃不混用，推送 5 秒边界可核实
+    interval: 15s
+    input_series:
+      - series: 'iot_processor_rule_points_total{result="missing"}'
+        values: '0x4 1x40'
+      - series: 'iot_processor_ingest_failures_total{stage="corrupt"}'
+        values: '0x4 1x40'
+      - series: 'iot_iam_notification_resolutions_total{result="denied"}'
+        values: '0x4 1x40'
+      - series: 'iot_command_rule_dispatch_total{trigger="request",result="hash_mismatch"}'
+        values: '0x4 1x40'
+      - series: 'iot_push_p3_dropped_total{kind="alarm",reason="queue_overflow"}'
+        values: '0x4 1x40'
+      - series: 'iot_push_p3_update_age_seconds_bucket{kind="inbox",le="5"}'
+        values: '0x4 0x40'
+      - series: 'iot_push_p3_update_age_seconds_bucket{kind="inbox",le="10"}'
+        values: '0x4 100x40'
+      - series: 'iot_push_p3_update_age_seconds_bucket{kind="inbox",le="+Inf"}'
+        values: '0x4 100x40'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotCommandRuleDispatchConflict|IotIamNotificationAccessDenied|IotProcessorIngestProofFailure|IotProcessorRulePointMissing|IotPushUpdateDelayed|IotPushUpdateDropped"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotCommandRuleDispatchConflict|IotIamNotificationAccessDenied|IotProcessorIngestProofFailure|IotProcessorRulePointMissing|IotPushUpdateDelayed|IotPushUpdateDropped"})'
+        eval_time: 1m15s
+        exp_samples:
+          - labels: '{alertname="IotProcessorRulePointMissing",service="processor",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotProcessorIngestProofFailure",service="processor",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotIamNotificationAccessDenied",service="iam",severity="critical",team="security"}'
+            value: 1
+          - labels: '{alertname="IotCommandRuleDispatchConflict",service="command",severity="critical",team="security"}'
+            value: 1
+          - labels: '{alertname="IotPushUpdateDropped",service="push",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotPushUpdateDelayed",service="push",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotCommandRuleDispatchConflict|IotIamNotificationAccessDenied|IotProcessorIngestProofFailure|IotProcessorRulePointMissing|IotPushUpdateDelayed|IotPushUpdateDropped"})'
+        eval_time: 7m
+        exp_samples: []
+
+  - name: 只对单调用方重算错误率，计划压力分级保护
+    interval: 15s
+    input_series:
+      - series: 'iot_iam_grant_checks_total{caller="rule",result="error"}'
+        values: '0x4 1x4 5x35'
+      - series: 'iot_iam_grant_checks_total{caller="rule",result="allowed"}'
+        values: '0x4 14x4 110x35'
+      - series: 'iot_iam_grant_checks_total{caller="notify",result="allowed"}'
+        values: '0+800x34'
+      - series: 'iot_processor_ingest_plan_usage_ratio{partition="1"}'
+        values: '0.69x4 0.7x3 0.8x4 0.5x32'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotIamGrantCheckErrors|IotProcessorPlanPressure"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotIamGrantCheckErrors|IotProcessorPlanPressure"})'
+        eval_time: 1m15s
+        exp_samples:
+          - labels: '{alertname="IotProcessorPlanPressure",service="processor",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotIamGrantCheckErrors|IotProcessorPlanPressure"})'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: '{alertname="IotProcessorPlanPressure",service="processor",severity="warning"}'
+            value: 1
+          - labels: '{alertname="IotProcessorPlanPressure",service="processor",severity="critical"}'
+            value: 1
+          - labels: '{alertname="IotIamGrantCheckErrors",service="iam",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotIamGrantCheckErrors|IotProcessorPlanPressure"})'
+        eval_time: 8m
+        exp_samples: []
+
+  - name: 两个完整分钟桶均不完整时触发，完整样本恢复后解除
+    interval: 15s
+    input_series:
+      - series: 'iot_device_security_windows_total{result="incomplete"}'
+        values: '0x3 1x3 2x3 3x3 3x4'
+      - series: 'iot_device_security_windows_total{result="complete"}'
+        values: '0x15 1x4'
+    promql_expr_test:
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDeviceSecurityCoverageLost"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDeviceSecurityCoverageLost"})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{alertname="IotDeviceSecurityCoverageLost",service="device",severity="warning"}'
+            value: 1
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotDeviceSecurityCoverageLost"})'
+        eval_time: 4m
+        exp_samples: []

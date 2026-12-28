@@ -21,6 +21,7 @@ import (
 
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	"github.com/linxin2429/Starling/pkg/cache"
+	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/testutil"
 )
@@ -52,7 +53,7 @@ func TestLatestCluster(t *testing.T) {
 	tenant, device, other := idgen.New(), idgen.New(), idgen.New()
 	key := Key(tenant, device)
 	probe := "iot:dp:probe:" + idgen.Compact(tenant) + ":{" + idgen.Compact(device) + "}"
-	for _, k := range []string{key, probe} {
+	for _, k := range []string{key, probe, ProofKey(tenant, device)} {
 		slot, err := admin.ClusterKeySlot(ctx, k).Result()
 		require.NoError(t, err)
 		require.Equal(t, int64(cache.Slot(key)), slot)
@@ -103,6 +104,7 @@ func TestLatestCluster(t *testing.T) {
 	require.Equal(t, "0", all[device].Values["b"].Value.GetStringValue())
 	require.Equal(t, int64(100), all[device].Values["b"].SampleTime.UnixMilli())
 	verifyMerge(t, c, 2000)
+	verifyClusterProof(t, c)
 }
 
 // 只更改本测试私有、无持久化数据的容器。OOM 与只读状态下 PING 仍应成功。
@@ -158,4 +160,104 @@ func TestLatestWriteAvailability(t *testing.T) {
 			require.ErrorIs(t, bad.Probe(t.Context(), tenant, device), ErrUnavailable)
 		})
 	}
+}
+
+func TestProofACL(t *testing.T) {
+	ctx := t.Context()
+	vk, err := testutil.StartValkey(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, vk.Terminate()) })
+	admin := vk.NewClient(t)
+	wp, rp := rand.Text(), rand.Text()
+	require.NoError(t, admin.Do(ctx, "ACL", "SETUSER", "data-writer", "on", ">"+wp, "~iot:dp:*", "~iot:dp-proof:*",
+		"+@connection", "+hmget", "+hvals", "+hset", "+hdel", "+del", "+time", "+expire", "+evalsha", "+eval").Err())
+	require.NoError(t, admin.Do(ctx, "ACL", "SETUSER", "rule-eval", "on", ">"+rp, "%R~iot:dp:*", "%R~iot:dp-proof:*",
+		"+@connection", "+hmget", "+hstrlen", "+time", "+evalsha_ro", "+eval_ro").Err())
+	epoch := idgen.New()
+	writer := testClient(t, vk.Addr, "data-writer", wp)
+	reader := testClient(t, vk.Addr, "rule-eval", rp)
+	w, err := NewProofWriter(writer, epoch)
+	require.NoError(t, err)
+	r, err := NewRuleReader(reader, epoch)
+	require.NoError(t, err)
+	u := report(time.Now().Add(30 * time.Second))
+	empty := u
+	empty.Points = nil
+	fill := w.Apply(ctx, []Update{empty})[0]
+	require.NoError(t, fill.Err)
+	require.NoError(t, w.MarkProofBackfilled(ctx, u.TenantID, u.DeviceID, nil, BackfillEvidence{
+		FillID: fill.FillID, HistoryComplete: true, CheckpointReady: true,
+	}))
+	require.NoError(t, w.Apply(ctx, []Update{u})[0].Err)
+	require.Error(t, reader.HSet(ctx, ProofKey(u.TenantID, u.DeviceID), "A", "bad").Err())
+	fields := map[uuid.UUID][]string{u.DeviceID: {"A", "missing"}, idgen.New(): {"A"}}
+	for range 2 {
+		all, err := r.GetManyFields(ctx, u.TenantID, fields)
+		require.NoError(t, err)
+		require.Equal(t, u.MID, all[u.DeviceID].Proofs["A"].MID)
+		require.Equal(t, "absent", all[u.DeviceID].Missing["missing"])
+		require.Len(t, all, 2)
+	}
+	badClock := clock.NewFake(time.Now().Add(-time.Minute))
+	skew, err := NewRuleReader(reader, epoch, badClock)
+	require.NoError(t, err)
+	stale, err := skew.GetManyFields(ctx, u.TenantID, fields)
+	require.Error(t, err)
+	require.Empty(t, stale)
+	badClock.Advance(time.Minute)
+	_, err = skew.GetManyFields(ctx, u.TenantID, fields)
+	require.Error(t, err)
+	cross, err := r.GetManyFields(ctx, idgen.New(), fields)
+	require.NoError(t, err)
+	require.Empty(t, cross[u.DeviceID].Values)
+	require.NoError(t, admin.ScriptFlush(ctx).Err())
+	require.NoError(t, admin.Del(ctx, ProofKey(u.TenantID, u.DeviceID)).Err())
+	absent, err := r.GetManyFields(ctx, u.TenantID, fields)
+	require.NoError(t, err)
+	require.Empty(t, absent[u.DeviceID].Values)
+}
+
+// 两台设备使用不同槽，单台设备的值和证明必须由同一条读写脚本处理。
+func verifyClusterProof(t *testing.T, c *cache.Client) {
+	t.Helper()
+	ctx := t.Context()
+	epoch, tenant := idgen.New(), idgen.New()
+	w, err := NewProofWriter(c, epoch)
+	require.NoError(t, err)
+	r, err := NewRuleReader(c, epoch)
+	require.NoError(t, err)
+	now := clock.Real().Now().Add(time.Minute)
+	updates := []Update{report(now), report(now)}
+	updates[0].TenantID, updates[1].TenantID = tenant, tenant
+	for cache.Slot(Key(tenant, updates[0].DeviceID)) == cache.Slot(Key(tenant, updates[1].DeviceID)) {
+		updates[1].DeviceID = idgen.New()
+	}
+	empty := []Update{{TenantID: tenant, DeviceID: updates[0].DeviceID}, {TenantID: tenant, DeviceID: updates[1].DeviceID}}
+	fields := make(map[uuid.UUID][]string)
+	for i, result := range w.Apply(ctx, empty) {
+		require.NoError(t, result.Err)
+		id := empty[i].DeviceID
+		fields[id] = []string{"A"}
+		require.NoError(t, w.MarkProofBackfilled(ctx, tenant, id, nil, BackfillEvidence{
+			FillID: result.FillID, HistoryComplete: true, CheckpointReady: true,
+		}))
+	}
+	for _, result := range w.Apply(ctx, updates) {
+		require.NoError(t, result.Err)
+		require.True(t, result.Complete)
+	}
+	out, err := r.GetManyFields(ctx, tenant, fields)
+	require.NoError(t, err)
+	for i := range updates {
+		v := out[updates[i].DeviceID]
+		require.Equal(t, updates[i].MID, v.Proofs["A"].MID)
+	}
+	// 宿主时钟失证后不能修改已经发布的证明，即便另一台宿主仍能读到它。
+	skew, err := NewProofWriter(c, epoch, clock.NewFake(now.Add(time.Minute)))
+	require.NoError(t, err)
+	updates[0].MID = idgen.New()
+	require.ErrorIs(t, skew.Apply(ctx, updates[:1])[0].Err, ErrUnavailable)
+	again, err := r.GetManyFields(ctx, tenant, fields)
+	require.NoError(t, err)
+	require.Equal(t, out, again)
 }

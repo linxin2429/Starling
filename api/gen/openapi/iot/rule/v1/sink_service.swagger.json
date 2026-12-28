@@ -1,0 +1,2104 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Rule API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "SinkService",
+      "description": "SinkService 管理受控转发目标及其独立投递记录。管理变更只允许直接租户用户在全部数据范围内执行。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/ruleSinks": {
+      "get": {
+        "summary": "ListRuleSinks 分页列出目标，允许按 state 和协议过滤。",
+        "operationId": "SinkService_ListRuleSinks",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.ListRuleSinksResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，管理列表默认 20、最多 500 条，流水默认 50、最多 100 条。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页返回的令牌。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "受限过滤表达式。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过的条数。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "orderBy",
+            "description": "按 create_time desc 排序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      },
+      "post": {
+        "summary": "CreateRuleSink 创建一个没有凭据和发布修订的草稿。",
+        "operationId": "SinkService_CreateRuleSink",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleSink"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "description": "转发目标。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleSink"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "客户端生成的 UUIDv4，相同请求键在 24 小时内去重。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      }
+    },
+    "/api/v1/ruleSinks/{ruleSink}": {
+      "get": {
+        "summary": "GetRuleSink 读取目标及草稿配置，响应中不含秘密。",
+        "operationId": "SinkService_GetRuleSink",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleSink"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteRuleSink 删除已停用或未发布且无在用引用、未结投递和试连的目标。",
+        "operationId": "SinkService_DeleteRuleSink",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "预期的并发控制标记，执行变更时需与当前修订一致。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateRuleSink 仅允许更新显示名和候选配置，配置变化产生新草稿。",
+        "operationId": "SinkService_UpdateRuleSink",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleSink"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "ruleSink",
+            "description": "转发目标。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "displayName": {
+                  "type": "string",
+                  "title": "租户内唯一的显示名。"
+                },
+                "destination": {
+                  "$ref": "#/definitions/iot.rule.v1.SinkDestination",
+                  "title": "候选配置。没有草稿时为已发布配置，不含凭据。"
+                },
+                "state": {
+                  "$ref": "#/definitions/iot.rule.v1.RuleSink.State",
+                  "title": "管理状态。",
+                  "readOnly": true
+                },
+                "revision": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "编辑修订。",
+                  "readOnly": true
+                },
+                "activeRevision": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "已发布修订，0 表示没有。",
+                  "readOnly": true
+                },
+                "draftRevision": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "草稿修订，0 表示没有。",
+                  "readOnly": true
+                },
+                "activeCredentialVersion": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "当前使用的凭据代次，0 表示没有。",
+                  "readOnly": true
+                },
+                "latestCredentialVersion": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "最近登记的凭据代次，0 表示没有。",
+                  "readOnly": true
+                },
+                "credentialRotationTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最近激活凭据的时刻。",
+                  "readOnly": true
+                },
+                "circuit": {
+                  "$ref": "#/definitions/iot.rule.v1.SinkCircuit",
+                  "title": "独立的断路器健康状态。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时间。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最近编辑时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "并发控制标记。"
+                }
+              },
+              "title": "转发目标。",
+              "required": [
+                "displayName",
+                "destination"
+              ]
+            }
+          },
+          {
+            "name": "updateMask",
+            "description": "更新范围，未指定时更新有值字段，星号替换可写配置。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      }
+    },
+    "/api/v1/ruleSinks/{ruleSink}/deliveries": {
+      "get": {
+        "summary": "ListRuleSinkDeliveries 分页列出投递记录，每次查询范围最多 24 小时。",
+        "operationId": "SinkService_ListRuleSinkDeliveries",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.ListRuleSinkDeliveriesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条数，管理列表默认 20、最多 500 条，流水默认 50、最多 100 条。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页返回的令牌。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "受限过滤表达式。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "startTime",
+            "description": "查询起点，包含，未指定时取结束前 24 小时。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "查询终点，不含，未指定时为当前时刻。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      }
+    },
+    "/api/v1/ruleSinks/{ruleSink}/deliveries/{deliverie}": {
+      "get": {
+        "summary": "GetRuleSinkDelivery 查看投递摘要、尝试和协议结论，不含业务原文。",
+        "operationId": "SinkService_GetRuleSinkDelivery",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleSinkDelivery"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "deliverie",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      }
+    },
+    "/api/v1/ruleSinks/{ruleSink}/deliveries/{deliverie}:reconcile": {
+      "post": {
+        "summary": "ReconcileRuleSinkDelivery 仅登记原键的只读核对，禁止提交核对结果或触发重发。",
+        "operationId": "SinkService_ReconcileRuleSinkDelivery",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleSinkDelivery"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "deliverie",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.SinkService.ReconcileRuleSinkDeliveryBody"
+            }
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      }
+    },
+    "/api/v1/ruleSinks/{ruleSink}/tests": {
+      "get": {
+        "summary": "ListRuleSinkTests 分页列出试连记录，按创建时间倒序。",
+        "operationId": "SinkService_ListRuleSinkTests",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.ListRuleSinkTestsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条数，管理列表默认 20、最多 500 条，流水默认 50、最多 100 条。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页返回的令牌。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "受限过滤表达式。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "startTime",
+            "description": "查询起点，包含，未指定时取结束前 24 小时。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "查询终点，不含，未指定时为当前时刻。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      }
+    },
+    "/api/v1/ruleSinks/{ruleSink}/tests/{test}": {
+      "get": {
+        "summary": "GetRuleSinkTest 查看只读测试分阶段结果，不返回对端原文。",
+        "operationId": "SinkService_GetRuleSinkTest",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleSinkTest"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "test",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      }
+    },
+    "/api/v1/ruleSinks/{ruleSink}:activateCredential": {
+      "post": {
+        "summary": "ActivateRuleSinkCredential 在同一修订最近试连成功后激活候选凭据。",
+        "operationId": "SinkService_ActivateRuleSinkCredential",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleSink"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.SinkService.ActivateRuleSinkCredentialBody"
+            }
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      }
+    },
+    "/api/v1/ruleSinks/{ruleSink}:disable": {
+      "post": {
+        "summary": "DisableRuleSink 停用目标并撤销旧的发送代次。",
+        "operationId": "SinkService_DisableRuleSink",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleSink"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.SinkService.DisableRuleSinkBody"
+            }
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      }
+    },
+    "/api/v1/ruleSinks/{ruleSink}:enable": {
+      "post": {
+        "summary": "EnableRuleSink 启用已发布且有有效凭据的目标。",
+        "operationId": "SinkService_EnableRuleSink",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleSink"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.SinkService.EnableRuleSinkBody"
+            }
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      }
+    },
+    "/api/v1/ruleSinks/{ruleSink}:preview": {
+      "get": {
+        "summary": "PreviewRuleSink 比较草稿与活动修订，返回本次影响及发布所需摘要。",
+        "operationId": "SinkService_PreviewRuleSink",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.PreviewRuleSinkResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "draftRevision",
+            "description": "预览对应的草稿修订。",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "int64"
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      }
+    },
+    "/api/v1/ruleSinks/{ruleSink}:publish": {
+      "post": {
+        "summary": "PublishRuleSink 核对差异摘要和最近成功的测试，将草稿发布为停用目标。",
+        "operationId": "SinkService_PublishRuleSink",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleSink"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.SinkService.PublishRuleSinkBody"
+            }
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      }
+    },
+    "/api/v1/ruleSinks/{ruleSink}:resetCircuit": {
+      "post": {
+        "summary": "ResetRuleSinkCircuit 允许唯一的半开探测，不能解除认证和策略阻断。",
+        "operationId": "SinkService_ResetRuleSinkCircuit",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleSink"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.SinkService.ResetRuleSinkCircuitBody"
+            }
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      }
+    },
+    "/api/v1/ruleSinks/{ruleSink}:revokeCredential": {
+      "post": {
+        "summary": "RevokeRuleSinkCredential 阻断已撤销代次的后续使用。",
+        "operationId": "SinkService_RevokeRuleSinkCredential",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleSink"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.SinkService.RevokeRuleSinkCredentialBody"
+            }
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      }
+    },
+    "/api/v1/ruleSinks/{ruleSink}:stageCredential": {
+      "post": {
+        "summary": "StageRuleSinkCredential 暂存新的目标专属凭据。",
+        "operationId": "SinkService_StageRuleSinkCredential",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleSink"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.SinkService.StageRuleSinkCredentialBody"
+            }
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      }
+    },
+    "/api/v1/ruleSinks/{ruleSink}:stats": {
+      "get": {
+        "summary": "GetRuleSinkStats 查看当前目标的未结预算、最老工作及结果计数。",
+        "operationId": "SinkService_GetRuleSinkStats",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleSinkStats"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      }
+    },
+    "/api/v1/ruleSinks/{ruleSink}:testConnection": {
+      "post": {
+        "summary": "TestRuleSinkConnection 登记一次对指定配置与凭据的只读连接测试，最迟 30 秒结束。",
+        "operationId": "SinkService_TestRuleSinkConnection",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleSinkTest"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleSink",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.SinkService.TestRuleSinkConnectionBody"
+            }
+          }
+        ],
+        "tags": [
+          "SinkService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.rule.v1.ListRuleSinkDeliveriesResponse": {
+      "type": "object",
+      "properties": {
+        "ruleSinkDeliveries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleSinkDelivery"
+          },
+          "title": "本页资源。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示无后续数据。"
+        }
+      },
+      "title": "ListRuleSinkDeliveriesResponse 是投递记录，每次查询范围最多 24 小时的分页结果。"
+    },
+    "iot.rule.v1.ListRuleSinkTestsResponse": {
+      "type": "object",
+      "properties": {
+        "ruleSinkTests": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleSinkTest"
+          },
+          "title": "本页资源。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示无后续数据。"
+        }
+      },
+      "title": "ListRuleSinkTestsResponse 是试连记录，按创建时间倒序的分页结果。"
+    },
+    "iot.rule.v1.ListRuleSinksResponse": {
+      "type": "object",
+      "properties": {
+        "ruleSinks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleSink"
+          },
+          "title": "本页资源。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，为空表示无后续数据。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "符合条件的目标总数。"
+        }
+      },
+      "title": "ListRuleSinksResponse 是目标，允许按 state 和协议过滤的分页结果。"
+    },
+    "iot.rule.v1.PreviewRuleSinkResponse": {
+      "type": "object",
+      "properties": {
+        "activeRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "当前发布修订。"
+        },
+        "draftRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "待发布修订。"
+        },
+        "changedFields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "协议、端点、投影等发生变化的字段路径。"
+        },
+        "bindingCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "当前引用数量。"
+        },
+        "pendingCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "未结投递数量。"
+        },
+        "diffDigest": {
+          "type": "string",
+          "format": "byte",
+          "title": "提交发布请求时须原样返回的摘要。"
+        }
+      },
+      "title": "PreviewRuleSinkResponse 将影响清单和本次差异摘要绑定在一起。"
+    },
+    "iot.rule.v1.RuleSink": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式为 ruleSinks/{rule_sink}。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "租户内唯一的显示名。"
+        },
+        "destination": {
+          "$ref": "#/definitions/iot.rule.v1.SinkDestination",
+          "title": "候选配置。没有草稿时为已发布配置，不含凭据。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.rule.v1.RuleSink.State",
+          "title": "管理状态。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "编辑修订。",
+          "readOnly": true
+        },
+        "activeRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "已发布修订，0 表示没有。",
+          "readOnly": true
+        },
+        "draftRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "草稿修订，0 表示没有。",
+          "readOnly": true
+        },
+        "activeCredentialVersion": {
+          "type": "string",
+          "format": "int64",
+          "title": "当前使用的凭据代次，0 表示没有。",
+          "readOnly": true
+        },
+        "latestCredentialVersion": {
+          "type": "string",
+          "format": "int64",
+          "title": "最近登记的凭据代次，0 表示没有。",
+          "readOnly": true
+        },
+        "credentialRotationTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近激活凭据的时刻。",
+          "readOnly": true
+        },
+        "circuit": {
+          "$ref": "#/definitions/iot.rule.v1.SinkCircuit",
+          "title": "独立的断路器健康状态。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近编辑时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记。"
+        }
+      },
+      "title": "RuleSink 是一个受控外部目标。修改只产生新草稿，旧投递始终沿用原修订。",
+      "required": [
+        "displayName",
+        "destination"
+      ]
+    },
+    "iot.rule.v1.RuleSink.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_DRAFT",
+        "STATE_DISABLED",
+        "STATE_ACTIVE"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_DRAFT: 尚未发布。\n - STATE_DISABLED: 已发布但停用。\n - STATE_ACTIVE: 已启用。",
+      "title": "State 表示管理生命周期，连接故障单独反映在 circuit 中。"
+    },
+    "iot.rule.v1.RuleSinkDelivery": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "投递资源名。"
+        },
+        "actionId": {
+          "type": "string",
+          "title": "冻结的动作标识。",
+          "readOnly": true
+        },
+        "targetRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "原始目标修订。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.rule.v1.RuleSinkDelivery.State",
+          "title": "投递状态。",
+          "readOnly": true
+        },
+        "resultRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "结果修订。",
+          "readOnly": true
+        },
+        "writeCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "实际写出次数。",
+          "readOnly": true
+        },
+        "unresolved": {
+          "type": "boolean",
+          "title": "仍有无法排除的写出。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "本次处置的稳定原因。",
+          "readOnly": true
+        },
+        "firstWriteTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "首次可能写出时间。",
+          "readOnly": true
+        },
+        "nextAttemptTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "下次尝试时间。",
+          "readOnly": true
+        },
+        "deadlineTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "原始发送截止时间。",
+          "readOnly": true
+        },
+        "attempts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.SinkAttempt"
+          },
+          "title": "单项查询返回最近 32 次尝试，不含对端文本和载荷。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "接管时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最新变更时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记。"
+        },
+        "closeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "移交仍无法核对的记录的时间，移交不代表成功。",
+          "readOnly": true
+        }
+      },
+      "title": "RuleSinkDelivery 对应唯一的业务动作。外部响应丢失不能作为未执行证据。"
+    },
+    "iot.rule.v1.RuleSinkDelivery.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_READY",
+        "STATE_CLAIMED",
+        "STATE_SENDING",
+        "STATE_RETRY_WAIT",
+        "STATE_VERIFYING",
+        "STATE_UNKNOWN",
+        "STATE_SUCCEEDED",
+        "STATE_FAILED",
+        "STATE_CANCELED",
+        "STATE_EXPIRED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_READY: 本地接管，等待传输确认或发送预算。\n - STATE_CLAIMED: 已领取但未进入写出。\n - STATE_SENDING: 可能已产生业务写入。\n - STATE_RETRY_WAIT: 等待下次获准的安全重试。\n - STATE_VERIFYING: 只读核对中。\n - STATE_UNKNOWN: 结果不明。\n - STATE_SUCCEEDED: 接收方已确认。\n - STATE_FAILED: 明确失败，且无早先未决写入。\n - STATE_CANCELED: 发送前取消。\n - STATE_EXPIRED: 明确没有写出，已超过时限。",
+      "title": "State 表示持久投递进度。"
+    },
+    "iot.rule.v1.RuleSinkStats": {
+      "type": "object",
+      "properties": {
+        "pendingCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "未结条数。"
+        },
+        "pendingBytes": {
+          "type": "string",
+          "format": "int64",
+          "title": "未结密文字节数。"
+        },
+        "oldestTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最早未结动作创建时间。"
+        },
+        "circuit": {
+          "$ref": "#/definitions/iot.rule.v1.SinkCircuit",
+          "title": "断路器状态。"
+        },
+        "probeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "下次允许半开探测的时间。"
+        },
+        "resultCounts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "int64"
+          },
+          "title": "按投递状态统计的当前条数。"
+        }
+      },
+      "title": "RuleSinkStats 汇总未结条数、字节和协议处置。"
+    },
+    "iot.rule.v1.RuleSinkTest": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "测试资源名。"
+        },
+        "targetRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "测试的目标修订。",
+          "readOnly": true
+        },
+        "credentialVersion": {
+          "type": "string",
+          "format": "int64",
+          "title": "测试的凭据代次。",
+          "readOnly": true
+        },
+        "policyRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "测试的策略修订。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.rule.v1.RuleSinkTest.State",
+          "title": "试连状态。",
+          "readOnly": true
+        },
+        "phases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.SinkTestPhase"
+          },
+          "title": "按实际先后排列的阶段结果。",
+          "readOnly": true
+        },
+        "writeVerified": {
+          "type": "boolean",
+          "title": "本次是否证实写入能力。只读探测默认无法证明。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "登记时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最新结果时间。",
+          "readOnly": true
+        }
+      },
+      "title": "RuleSinkTest 记录指定目标、凭据和策略组合的一次只读探测。"
+    },
+    "iot.rule.v1.RuleSinkTest.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_QUEUED",
+        "STATE_RUNNING",
+        "STATE_PASSED",
+        "STATE_FAILED",
+        "STATE_EXPIRED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_QUEUED: 等待领取。\n - STATE_RUNNING: 执行中。\n - STATE_PASSED: 通过。\n - STATE_FAILED: 失败。\n - STATE_EXPIRED: 超时。",
+      "title": "State 表示试连进度。"
+    },
+    "iot.rule.v1.SinkAccount": {
+      "type": "object",
+      "properties": {
+        "login": {
+          "type": "string",
+          "title": "用户名或访问密钥 ID。"
+        },
+        "secret": {
+          "type": "string",
+          "format": "byte",
+          "title": "口令或访问密钥秘密部分。"
+        }
+      },
+      "title": "SinkAccount 是固定账号或对象存储密钥对。",
+      "required": [
+        "login",
+        "secret"
+      ]
+    },
+    "iot.rule.v1.SinkArchive": {
+      "type": "object",
+      "properties": {
+        "region": {
+          "type": "string",
+          "title": "固定区域。"
+        },
+        "bucket": {
+          "type": "string",
+          "title": "存储桶。"
+        },
+        "prefix": {
+          "type": "string",
+          "title": "归档路径前缀。"
+        },
+        "probeKey": {
+          "type": "string",
+          "title": "只读试连对象键。"
+        }
+      },
+      "title": "SinkArchive 使用固定区域及路径风格的 S3 目标。",
+      "required": [
+        "region",
+        "bucket",
+        "prefix",
+        "probeKey"
+      ]
+    },
+    "iot.rule.v1.SinkAttempt": {
+      "type": "object",
+      "properties": {
+        "attemptId": {
+          "type": "string",
+          "title": "尝试 ID。",
+          "readOnly": true
+        },
+        "leaseGeneration": {
+          "type": "string",
+          "format": "int64",
+          "title": "租约代次。",
+          "readOnly": true
+        },
+        "purpose": {
+          "type": "string",
+          "title": "SEND 或 QUERY。",
+          "readOnly": true
+        },
+        "credentialVersion": {
+          "type": "string",
+          "format": "int64",
+          "title": "实际凭据代次。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "领取时间。",
+          "readOnly": true
+        },
+        "authorizeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "授权时间。",
+          "readOnly": true
+        },
+        "writeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "开始写出时间。",
+          "readOnly": true
+        },
+        "finishTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "结束时间。",
+          "readOnly": true
+        },
+        "outcome": {
+          "type": "string",
+          "title": "标准化结论。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "稳定原因。",
+          "readOnly": true
+        },
+        "evidenceDigest": {
+          "type": "string",
+          "format": "byte",
+          "title": "去敏证据摘要。",
+          "readOnly": true
+        }
+      },
+      "title": "SinkAttempt 保存一次租约下的脱敏证据。"
+    },
+    "iot.rule.v1.SinkCertificate": {
+      "type": "object",
+      "properties": {
+        "chain": {
+          "type": "string",
+          "format": "byte",
+          "title": "客户端 PEM 证书链。"
+        },
+        "privateKey": {
+          "type": "string",
+          "format": "byte",
+          "title": "客户端 PEM 私钥。"
+        }
+      },
+      "title": "SinkCertificate 是客户端证书与私钥，不接受自带服务端信任根。",
+      "required": [
+        "chain",
+        "privateKey"
+      ]
+    },
+    "iot.rule.v1.SinkCircuit": {
+      "type": "string",
+      "enum": [
+        "SINK_CIRCUIT_UNSPECIFIED",
+        "SINK_CIRCUIT_CLOSED",
+        "SINK_CIRCUIT_OPEN",
+        "SINK_CIRCUIT_HALF_OPEN",
+        "SINK_CIRCUIT_BLOCKED"
+      ],
+      "default": "SINK_CIRCUIT_UNSPECIFIED",
+      "description": "- SINK_CIRCUIT_UNSPECIFIED: 未指定。\n - SINK_CIRCUIT_CLOSED: 正常。\n - SINK_CIRCUIT_OPEN: 冷却中。\n - SINK_CIRCUIT_HALF_OPEN: 仅允许单次探测。\n - SINK_CIRCUIT_BLOCKED: 认证、证书或策略故障，需人工修复。",
+      "title": "SinkCircuit 表示目标健康状态。"
+    },
+    "iot.rule.v1.SinkCredential": {
+      "type": "object",
+      "properties": {
+        "signingKey": {
+          "type": "string",
+          "format": "byte",
+          "title": "独占的 HMAC-SHA256 签名密钥。"
+        },
+        "account": {
+          "$ref": "#/definitions/iot.rule.v1.SinkAccount",
+          "title": "固定用户与口令。"
+        },
+        "token": {
+          "type": "string",
+          "title": "Webhook、Elasticsearch 或 InfluxDB 令牌。"
+        },
+        "certificate": {
+          "$ref": "#/definitions/iot.rule.v1.SinkCertificate",
+          "title": "Kafka 客户端身份。"
+        },
+        "accessKey": {
+          "$ref": "#/definitions/iot.rule.v1.SinkAccount",
+          "title": "S3 静态身份。"
+        }
+      },
+      "title": "SinkCredential 是仅可写入的目标专属认证材料。缺少认证分支时只使用签名。",
+      "required": [
+        "signingKey"
+      ]
+    },
+    "iot.rule.v1.SinkDestination": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "title": "平台清单中的精确小写 ASCII 主机名。"
+        },
+        "port": {
+          "type": "integer",
+          "format": "int32",
+          "title": "协议登记的端口，禁止明文回退。"
+        },
+        "tlsProfile": {
+          "type": "string",
+          "title": "TLS 策略名，缺省为 system。"
+        },
+        "webhook": {
+          "$ref": "#/definitions/iot.rule.v1.SinkWebhook",
+          "title": "使用 HTTPS POST 的 Webhook。"
+        },
+        "kafka": {
+          "$ref": "#/definitions/iot.rule.v1.SinkKafka",
+          "title": "Kafka 主题。"
+        },
+        "rabbit": {
+          "$ref": "#/definitions/iot.rule.v1.SinkRabbit",
+          "title": "RabbitMQ 交换机。"
+        },
+        "mqtt": {
+          "$ref": "#/definitions/iot.rule.v1.SinkMqtt",
+          "title": "MQTT 5 主题。"
+        },
+        "nats": {
+          "$ref": "#/definitions/iot.rule.v1.SinkNats",
+          "title": "外部 JetStream 流。"
+        },
+        "redis": {
+          "$ref": "#/definitions/iot.rule.v1.SinkRedis",
+          "title": "Redis 键前缀。"
+        },
+        "postgresql": {
+          "$ref": "#/definitions/iot.rule.v1.SinkTable",
+          "title": "PostgreSQL 预建表。"
+        },
+        "mysql": {
+          "$ref": "#/definitions/iot.rule.v1.SinkTable",
+          "title": "MySQL 预建表。"
+        },
+        "tdengine": {
+          "$ref": "#/definitions/iot.rule.v1.SinkTable",
+          "title": "外部 TDengine 子表。"
+        },
+        "clickhouse": {
+          "$ref": "#/definitions/iot.rule.v1.SinkTable",
+          "title": "ClickHouse 表。"
+        },
+        "elasticsearch": {
+          "$ref": "#/definitions/iot.rule.v1.SinkSearch",
+          "title": "Elasticsearch 物理索引。"
+        },
+        "influx": {
+          "$ref": "#/definitions/iot.rule.v1.SinkInflux",
+          "title": "InfluxDB v2 测点。"
+        },
+        "archive": {
+          "$ref": "#/definitions/iot.rule.v1.SinkArchive",
+          "title": "S3 对象。"
+        },
+        "schemaRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "消息结构版本。"
+        },
+        "deliveryOrder": {
+          "$ref": "#/definitions/iot.rule.v1.SinkDestination.DeliveryOrder",
+          "title": "顺序约束，缺省允许并发。"
+        },
+        "batchSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "单批条数上限，缺省为 1，适配器可进一步收紧。"
+        },
+        "batchWait": {
+          "type": "string",
+          "title": "等待成批时长上限。"
+        },
+        "requestTimeout": {
+          "type": "string",
+          "title": "请求总时限，缺省为 5 秒。"
+        },
+        "rateLimit": {
+          "type": "integer",
+          "format": "int32",
+          "title": "每秒投递条数，缺省为 25。"
+        },
+        "maxInflight": {
+          "type": "integer",
+          "format": "int32",
+          "title": "在途批数上限，串行目标不得超过 1。"
+        },
+        "dedupMode": {
+          "$ref": "#/definitions/iot.rule.v1.SinkDestination.DedupMode",
+          "title": "去重能力，缺省不重试不明结果。"
+        },
+        "dedupRetention": {
+          "type": "string",
+          "title": "可验证的去重期限，重试不明结果时至少为 30 天。"
+        },
+        "verificationId": {
+          "type": "string",
+          "title": "平台核验记录标识，声明业务去重时必填。"
+        },
+        "projection": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.SinkProjection"
+          },
+          "title": "明确列出的获准字段。"
+        }
+      },
+      "title": "SinkDestination 描述已审批的端点和字段映射。不接受连接串、脚本、任意查询或驱动参数。",
+      "required": [
+        "host",
+        "port",
+        "schemaRevision",
+        "projection"
+      ]
+    },
+    "iot.rule.v1.SinkDestination.DedupMode": {
+      "type": "string",
+      "enum": [
+        "DEDUP_MODE_UNSPECIFIED",
+        "DEDUP_MODE_NONE",
+        "DEDUP_MODE_RECEIVER",
+        "DEDUP_MODE_CONDITIONAL"
+      ],
+      "default": "DEDUP_MODE_UNSPECIFIED",
+      "description": "- DEDUP_MODE_UNSPECIFIED: 未指定。\n - DEDUP_MODE_NONE: 不持久去重。\n - DEDUP_MODE_RECEIVER: 按业务标识与内容摘要持久去重。\n - DEDUP_MODE_CONDITIONAL: 按原键条件写，冲突核对内容。",
+      "title": "DedupMode 是接收者已验证的业务去重能力。"
+    },
+    "iot.rule.v1.SinkDestination.DeliveryOrder": {
+      "type": "string",
+      "enum": [
+        "DELIVERY_ORDER_UNSPECIFIED",
+        "DELIVERY_ORDER_CONCURRENT",
+        "DELIVERY_ORDER_SERIAL"
+      ],
+      "default": "DELIVERY_ORDER_UNSPECIFIED",
+      "description": "- DELIVERY_ORDER_UNSPECIFIED: 未指定。\n - DELIVERY_ORDER_CONCURRENT: 允许并发。\n - DELIVERY_ORDER_SERIAL: 所有前序动作确定终结后才允许写出。",
+      "title": "DeliveryOrder 限定目标顺序。"
+    },
+    "iot.rule.v1.SinkInflux": {
+      "type": "object",
+      "properties": {
+        "org": {
+          "type": "string",
+          "title": "组织。"
+        },
+        "bucket": {
+          "type": "string",
+          "title": "存储桶。"
+        },
+        "measurement": {
+          "type": "string",
+          "title": "测量名。"
+        }
+      },
+      "title": "SinkInflux 写入目标独占序列。",
+      "required": [
+        "org",
+        "bucket",
+        "measurement"
+      ]
+    },
+    "iot.rule.v1.SinkKafka": {
+      "type": "object",
+      "properties": {
+        "topic": {
+          "type": "string",
+          "title": "已登记的主题。"
+        },
+        "brokers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "除主端点外的核准代理主机。"
+        }
+      },
+      "title": "SinkKafka 固定主题，只允许双向 TLS。",
+      "required": [
+        "topic"
+      ]
+    },
+    "iot.rule.v1.SinkMqtt": {
+      "type": "object",
+      "properties": {
+        "topic": {
+          "type": "string",
+          "title": "不含系统前缀及通配符的主题。"
+        }
+      },
+      "title": "SinkMqtt 仅允许 QoS 1，禁止保留和自动重连。",
+      "required": [
+        "topic"
+      ]
+    },
+    "iot.rule.v1.SinkNats": {
+      "type": "object",
+      "properties": {
+        "stream": {
+          "type": "string",
+          "title": "预期确认的流名。"
+        },
+        "subject": {
+          "type": "string",
+          "title": "非系统主题。"
+        }
+      },
+      "title": "SinkNats 只允许外部专用 JetStream 账号。",
+      "required": [
+        "stream",
+        "subject"
+      ]
+    },
+    "iot.rule.v1.SinkProjection": {
+      "type": "object",
+      "properties": {
+        "sourcePath": {
+          "type": "string",
+          "title": "从源对象根开始的字段路径。"
+        },
+        "outputName": {
+          "type": "string",
+          "title": "输出字段名，不得覆盖标识和签名。"
+        },
+        "scalarType": {
+          "$ref": "#/definitions/iot.rule.v1.SinkProjection.ScalarType",
+          "title": "输出标量类型。"
+        },
+        "precision": {
+          "type": "integer",
+          "format": "int32",
+          "title": "允许的小数位数，未提供则不限。"
+        },
+        "unit": {
+          "type": "string",
+          "title": "单位标注。"
+        },
+        "missingPolicy": {
+          "$ref": "#/definitions/iot.rule.v1.SinkProjection.MissingPolicy",
+          "title": "缺值策略，缺省拒绝。"
+        },
+        "defaultJson": {
+          "type": "string",
+          "title": "仅供 DEFAULT 使用的 JSON 标量常量。"
+        }
+      },
+      "title": "SinkProjection 限定从已获准源字段到目标字段的映射。",
+      "required": [
+        "sourcePath",
+        "outputName",
+        "scalarType"
+      ]
+    },
+    "iot.rule.v1.SinkProjection.MissingPolicy": {
+      "type": "string",
+      "enum": [
+        "MISSING_POLICY_UNSPECIFIED",
+        "MISSING_POLICY_REJECT",
+        "MISSING_POLICY_OMIT",
+        "MISSING_POLICY_DEFAULT"
+      ],
+      "default": "MISSING_POLICY_UNSPECIFIED",
+      "description": "- MISSING_POLICY_UNSPECIFIED: 未指定。\n - MISSING_POLICY_REJECT: 拒绝本动作。\n - MISSING_POLICY_OMIT: 忽略该字段。\n - MISSING_POLICY_DEFAULT: 使用类型匹配的常量。",
+      "title": "MissingPolicy 规定缺少源字段时的处置。"
+    },
+    "iot.rule.v1.SinkProjection.ScalarType": {
+      "type": "string",
+      "enum": [
+        "SCALAR_TYPE_UNSPECIFIED",
+        "SCALAR_TYPE_BOOL",
+        "SCALAR_TYPE_INT64",
+        "SCALAR_TYPE_DOUBLE",
+        "SCALAR_TYPE_STRING",
+        "SCALAR_TYPE_BYTES"
+      ],
+      "default": "SCALAR_TYPE_UNSPECIFIED",
+      "description": "- SCALAR_TYPE_UNSPECIFIED: 未指定。\n - SCALAR_TYPE_BOOL: 布尔值。\n - SCALAR_TYPE_INT64: 有符号 64 位整数。\n - SCALAR_TYPE_DOUBLE: 有限双精度数。\n - SCALAR_TYPE_STRING: UTF-8 字符串。\n - SCALAR_TYPE_BYTES: 标准 Base64 编码字节。",
+      "title": "ScalarType 是冻结后的标量类型，不自动转换或截断。"
+    },
+    "iot.rule.v1.SinkRabbit": {
+      "type": "object",
+      "properties": {
+        "vhost": {
+          "type": "string",
+          "title": "虚拟主机。"
+        },
+        "exchange": {
+          "type": "string",
+          "title": "交换机。"
+        },
+        "routingKey": {
+          "type": "string",
+          "title": "路由键。"
+        }
+      },
+      "title": "SinkRabbit 使用 AMQP 0-9-1 的持久消息、强制路由和发布确认。",
+      "required": [
+        "vhost",
+        "exchange",
+        "routingKey"
+      ]
+    },
+    "iot.rule.v1.SinkRedis": {
+      "type": "object",
+      "properties": {
+        "prefix": {
+          "type": "string",
+          "title": "外部目标专属键前缀。"
+        }
+      },
+      "title": "SinkRedis 按业务键做条件写。",
+      "required": [
+        "prefix"
+      ]
+    },
+    "iot.rule.v1.SinkSearch": {
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "string",
+          "title": "索引名，禁止别名和通配符。"
+        }
+      },
+      "title": "SinkSearch 仅引用物理索引。",
+      "required": [
+        "index"
+      ]
+    },
+    "iot.rule.v1.SinkService.ActivateRuleSinkCredentialBody": {
+      "type": "object",
+      "properties": {
+        "targetRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "指定目标修订。"
+        },
+        "credentialVersion": {
+          "type": "string",
+          "format": "int64",
+          "title": "指定凭据代次。"
+        },
+        "etag": {
+          "type": "string",
+          "title": "预期的并发控制标记，执行变更时需与当前修订一致。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "本次操作的原因，用于审计。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "客户端生成的 UUIDv4，相同请求键在 24 小时内去重。"
+        }
+      },
+      "title": "ActivateRuleSinkCredentialRequest 是 ActivateRuleSinkCredential 的请求。",
+      "required": [
+        "targetRevision",
+        "credentialVersion",
+        "reason"
+      ]
+    },
+    "iot.rule.v1.SinkService.DisableRuleSinkBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "预期的并发控制标记，执行变更时需与当前修订一致。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "本次操作的原因，用于审计。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "客户端生成的 UUIDv4，相同请求键在 24 小时内去重。"
+        }
+      },
+      "title": "DisableRuleSinkRequest 是 DisableRuleSink 的请求。",
+      "required": [
+        "reason"
+      ]
+    },
+    "iot.rule.v1.SinkService.EnableRuleSinkBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "预期的并发控制标记，执行变更时需与当前修订一致。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "本次操作的原因，用于审计。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "客户端生成的 UUIDv4，相同请求键在 24 小时内去重。"
+        }
+      },
+      "title": "EnableRuleSinkRequest 是 EnableRuleSink 的请求。",
+      "required": [
+        "reason"
+      ]
+    },
+    "iot.rule.v1.SinkService.PublishRuleSinkBody": {
+      "type": "object",
+      "properties": {
+        "draftRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "预览对应的草稿修订。"
+        },
+        "diffDigest": {
+          "type": "string",
+          "format": "byte",
+          "title": "预览返回的 SHA-256 摘要。"
+        },
+        "etag": {
+          "type": "string",
+          "title": "预期的并发控制标记，执行变更时需与当前修订一致。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "本次操作的原因，用于审计。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "客户端生成的 UUIDv4，相同请求键在 24 小时内去重。"
+        }
+      },
+      "title": "PublishRuleSinkRequest 是 PublishRuleSink 的请求。",
+      "required": [
+        "draftRevision",
+        "diffDigest",
+        "reason"
+      ]
+    },
+    "iot.rule.v1.SinkService.ReconcileRuleSinkDeliveryBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "预期的并发控制标记，执行变更时需与当前修订一致。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "本次操作的原因，用于审计。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "客户端生成的 UUIDv4，相同请求键在 24 小时内去重。"
+        }
+      },
+      "title": "ReconcileRuleSinkDeliveryRequest 是 ReconcileRuleSinkDelivery 的请求。",
+      "required": [
+        "reason",
+        "requestId"
+      ]
+    },
+    "iot.rule.v1.SinkService.ResetRuleSinkCircuitBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "预期的并发控制标记，执行变更时需与当前修订一致。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "本次操作的原因，用于审计。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "客户端生成的 UUIDv4，相同请求键在 24 小时内去重。"
+        }
+      },
+      "title": "ResetRuleSinkCircuitRequest 是 ResetRuleSinkCircuit 的请求。",
+      "required": [
+        "reason"
+      ]
+    },
+    "iot.rule.v1.SinkService.RevokeRuleSinkCredentialBody": {
+      "type": "object",
+      "properties": {
+        "targetRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "指定目标修订。"
+        },
+        "credentialVersion": {
+          "type": "string",
+          "format": "int64",
+          "title": "指定凭据代次。"
+        },
+        "etag": {
+          "type": "string",
+          "title": "预期的并发控制标记，执行变更时需与当前修订一致。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "本次操作的原因，用于审计。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "客户端生成的 UUIDv4，相同请求键在 24 小时内去重。"
+        }
+      },
+      "title": "RevokeRuleSinkCredentialRequest 是 RevokeRuleSinkCredential 的请求。",
+      "required": [
+        "targetRevision",
+        "credentialVersion",
+        "reason"
+      ]
+    },
+    "iot.rule.v1.SinkService.StageRuleSinkCredentialBody": {
+      "type": "object",
+      "properties": {
+        "targetRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "指定目标修订。"
+        },
+        "credential": {
+          "$ref": "#/definitions/iot.rule.v1.SinkCredential",
+          "title": "仅可写入的独立认证材料。"
+        },
+        "etag": {
+          "type": "string",
+          "title": "预期的并发控制标记，执行变更时需与当前修订一致。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "本次操作的原因，用于审计。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "客户端生成的 UUIDv4，相同请求键在 24 小时内去重。"
+        }
+      },
+      "title": "StageRuleSinkCredentialRequest 是 StageRuleSinkCredential 的请求。",
+      "required": [
+        "targetRevision",
+        "credential",
+        "reason"
+      ]
+    },
+    "iot.rule.v1.SinkService.TestRuleSinkConnectionBody": {
+      "type": "object",
+      "properties": {
+        "targetRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "指定目标修订。"
+        },
+        "credentialVersion": {
+          "type": "string",
+          "format": "int64",
+          "title": "指定凭据代次。"
+        },
+        "etag": {
+          "type": "string",
+          "title": "预期的并发控制标记，执行变更时需与当前修订一致。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "客户端生成的 UUIDv4，相同请求键在 24 小时内去重。"
+        }
+      },
+      "title": "TestRuleSinkConnectionRequest 是 TestRuleSinkConnection 的请求。",
+      "required": [
+        "targetRevision",
+        "credentialVersion"
+      ]
+    },
+    "iot.rule.v1.SinkTable": {
+      "type": "object",
+      "properties": {
+        "database": {
+          "type": "string",
+          "title": "数据库名。"
+        },
+        "table": {
+          "type": "string",
+          "title": "表名。"
+        }
+      },
+      "title": "SinkTable 仅引用接收者预建且符合协议列和主键要求的固定表。",
+      "required": [
+        "database",
+        "table"
+      ]
+    },
+    "iot.rule.v1.SinkTestPhase": {
+      "type": "object",
+      "properties": {
+        "phase": {
+          "type": "string",
+          "title": "阶段名，依次为 POLICY、DNS、TCP、TLS、AUTH、RESOURCE。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.rule.v1.SinkTestPhase.State",
+          "title": "阶段结论。",
+          "readOnly": true
+        },
+        "duration": {
+          "type": "string",
+          "title": "该阶段用时。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "稳定原因。",
+          "readOnly": true
+        }
+      },
+      "title": "SinkTestPhase 只提供受控的阶段和结果，不含解析地址、证书或远端响应。"
+    },
+    "iot.rule.v1.SinkTestPhase.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_NOT_RUN",
+        "STATE_PASSED",
+        "STATE_FAILED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_NOT_RUN: 未执行。\n - STATE_PASSED: 通过。\n - STATE_FAILED: 失败。",
+      "title": "State 表示阶段结论。"
+    },
+    "iot.rule.v1.SinkWebhook": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "title": "以斜线开头的路径。"
+        }
+      },
+      "title": "SinkWebhook 固定请求路径，禁止查询参数、重定向与模板路径。",
+      "required": [
+        "path"
+      ]
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

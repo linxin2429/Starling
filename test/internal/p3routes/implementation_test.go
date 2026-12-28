@@ -1,0 +1,159 @@
+package p3routes_test
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/linxin2429/Starling/test/internal/p3routes"
+)
+
+// 生成的 Unimplemented 服务可以通过编译和描述符枚举。逐个核对服务接收者及其组合成员
+// 实际声明的方法和注册调用，避免遗漏一个 RPC 时权限拒绝用例仍全部通过。
+func TestP3Handlers(t *testing.T) {
+	byDomain := map[string]*handlers{}
+	for _, route := range p3routes.All() {
+		h := byDomain[route.Domain]
+		if h == nil {
+			h = handlersFor(t, route.Domain)
+			byDomain[route.Domain] = h
+		}
+		service := string(route.Method.Parent().Name())
+		t.Run(route.RPC, func(t *testing.T) {
+			require.True(t, h.registered[service], "服务未注册")
+			owner := h.implementations[service]
+			require.NotEmpty(t, owner, "缺少服务实现")
+			require.True(t, h.concrete(owner, string(route.Method.Name())), "%s 仅继承缺省方法", owner)
+		})
+	}
+}
+
+type handlers struct {
+	registered      map[string]bool
+	implementations map[string]string
+	methods         map[string]bool
+	embedded        map[string][]string
+}
+
+func handlersFor(t *testing.T, domain string) *handlers {
+	t.Helper()
+	h := &handlers{
+		registered: map[string]bool{}, implementations: map[string]string{},
+		methods: map[string]bool{}, embedded: map[string][]string{},
+	}
+	root := filepath.Join("..", "..", "..", "services", domain)
+	for _, dir := range []string{"internal/service", "server"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+			if err != nil {
+				return err
+			}
+			h.inspect(domain, filepath.Dir(path), f)
+			return nil
+		})
+		require.NoError(t, err)
+	}
+	return h
+}
+
+func (h *handlers) inspect(domain, dir string, file *ast.File) {
+	alias := ""
+	for _, imp := range file.Imports {
+		if imp.Name != nil && imp.Path.Value == strconv.Quote("github.com/linxin2429/Starling/api/gen/go/iot/"+domain+"/v1") {
+			alias = imp.Name.Name
+		}
+	}
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.CallExpr:
+			if service := serviceName(n.Fun, alias, "Register"); service != "" {
+				h.registered[service] = true
+			}
+		case *ast.TypeSpec:
+			h.structType(dir, alias, n)
+		case *ast.FuncDecl:
+			if n.Recv != nil && n.Body != nil {
+				recv := n.Recv.List[0].Type
+				if ptr, ok := recv.(*ast.StarExpr); ok {
+					recv = ptr.X
+				}
+				if id, ok := recv.(*ast.Ident); ok {
+					h.methods[filepath.Join(dir, id.Name)+"."+n.Name.Name] = true
+				}
+			}
+		}
+		return true
+	})
+}
+
+func (h *handlers) structType(dir, alias string, n *ast.TypeSpec) {
+	typ, ok := n.Type.(*ast.StructType)
+	if !ok {
+		return
+	}
+	owner := filepath.Join(dir, n.Name.Name)
+	for _, field := range typ.Fields.List {
+		if len(field.Names) != 0 {
+			continue
+		}
+		expr := field.Type
+		if ptr, ok := expr.(*ast.StarExpr); ok {
+			expr = ptr.X
+		}
+		if service := serviceName(expr, alias, "Unimplemented"); service != "" {
+			h.implementations[service] = owner
+			continue
+		}
+		switch x := expr.(type) {
+		case *ast.Ident:
+			h.embedded[owner] = append(h.embedded[owner], filepath.Join(dir, x.Name))
+		case *ast.SelectorExpr:
+			if pkg, ok := x.X.(*ast.Ident); ok {
+				h.embedded[owner] = append(h.embedded[owner], filepath.Join(dir, pkg.Name, x.Sel.Name))
+			}
+		}
+	}
+}
+
+// 默认实现下沉一层时，外层可以直接提供处理方法，也可以组合专门的处理器。
+func (h *handlers) concrete(owner, method string) bool {
+	if h.methods[owner+"."+method] {
+		return true
+	}
+	for outer, fields := range h.embedded {
+		if !slices.Contains(fields, owner) {
+			continue
+		}
+		if h.methods[outer+"."+method] || slices.ContainsFunc(fields, func(id string) bool { return h.methods[id+"."+method] }) {
+			return true
+		}
+	}
+	return false
+}
+
+func serviceName(expr ast.Expr, alias, prefix string) string {
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok || pkg.Name != alias {
+		return ""
+	}
+	value, ok := strings.CutPrefix(sel.Sel.Name, prefix)
+	if !ok || !strings.HasSuffix(value, "ServiceServer") {
+		return ""
+	}
+	return strings.TrimSuffix(value, "Server")
+}

@@ -242,3 +242,35 @@ func TestConsumerPausedDeletion(t *testing.T) {
 		t.Fatal("暂停时也需要感知 durable 已删除")
 	}
 }
+
+// 同名 durable 的一个实例可以只负责一部分流。暂停不得掩盖其他流上的真实积压。
+func TestConsumerPauseScopedToStreams(t *testing.T) {
+	t.Parallel()
+	env := newEnv(t)
+	spec := baseSpec(func(context.Context, *Delivery) error { return nil })
+	spec.Streams = []string{"EVENTS_0", "EVENTS_1"}
+	first, err := NewConsumer(env.conn, spec)
+	require.NoError(t, err)
+	spec.Streams = []string{"EVENTS_2"}
+	second, err := NewConsumer(env.conn, spec)
+	require.NoError(t, err)
+	v := env.conn.metrics.streamPaused
+	require.Equal(t, 3, testutil.CollectAndCount(v))
+	paused := func(name string) float64 {
+		return testutil.ToFloat64(v.WithLabelValues(name, spec.Durable))
+	}
+	for _, tc := range []struct {
+		change func()
+		a, b   float64
+	}{
+		{first.Pause, 1, 0},
+		{second.Pause, 1, 1},
+		{first.Resume, 0, 1},
+		{second.Resume, 0, 0},
+	} {
+		tc.change()
+		assert.Equal(t, tc.a, paused("EVENTS_0"))
+		assert.Equal(t, tc.a, paused("EVENTS_1"))
+		assert.Equal(t, tc.b, paused("EVENTS_2"))
+	}
+}

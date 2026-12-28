@@ -1,0 +1,405 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Data API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "RollupPolicyService",
+      "description": "RollupPolicyService 配置每个产品唯一的小时与日汇总策略，仅限本租户拥有全部数据范围的用户。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/rollupPolicies": {
+      "get": {
+        "summary": "ListRollupPolicies 按创建时间列出策略，可按 product、enabled 过滤。",
+        "operationId": "RollupPolicyService_ListRollupPolicies",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.ListRollupPoliciesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "默认 20，最大 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页响应的签名令牌。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "最多跳过 10000 个结果。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "AIP-160 的 AND 子集。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "create_time 升序或降序，默认降序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RollupPolicyService"
+        ]
+      },
+      "post": {
+        "summary": "CreateRollupPolicy 创建策略。需要属性和设备读权，重复产品返回 DATA_ROLLUP_POLICY_EXISTS。",
+        "operationId": "RollupPolicyService_CreateRollupPolicy",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.RollupPolicy"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rollupPolicy",
+            "description": "需要给出产品和路径。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.RollupPolicy"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "客户端生成的幂等 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RollupPolicyService"
+        ]
+      }
+    },
+    "/api/v1/rollupPolicies/{rollupPolicie}": {
+      "get": {
+        "summary": "GetRollupPolicy 查询策略当前修订及覆盖，不存在时返回 DATA_ROLLUP_POLICY_NOT_FOUND。",
+        "operationId": "RollupPolicyService_GetRollupPolicy",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.RollupPolicy"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rollupPolicie",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RollupPolicyService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateRollupPolicy 只允许更新 enabled 和 property_paths。启用或变更路径须重新授权。\n提供 etag 时须匹配原修订，否则返回 CONFLICT。停用后仍可读取历史已发布结果。",
+        "operationId": "RollupPolicyService_UpdateRollupPolicy",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.data.v1.RollupPolicy"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rollupPolicie",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "rollupPolicy",
+            "description": "提供资源名、变更值及可选 etag。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "product": {
+                  "type": "string",
+                  "title": "绑定的产品，创建时必填，后续不可变。"
+                },
+                "propertyPaths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "1～10 个互异的数值属性路径，支持模块与结构字段。创建及替换时必填。"
+                },
+                "enabled": {
+                  "type": "boolean",
+                  "title": "创建时默认停用。更新时可显式传 false。"
+                },
+                "state": {
+                  "$ref": "#/definitions/iot.data.v1.RollupPolicy.State",
+                  "title": "执行状态。",
+                  "readOnly": true
+                },
+                "revision": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "原始策略修订。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "乐观并发令牌。"
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时间。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "变更时间。",
+                  "readOnly": true
+                },
+                "hourStartTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "本次授权最早的小时窗口起点。",
+                  "readOnly": true
+                },
+                "dayStartTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "本次授权最早的日窗口起点。",
+                  "readOnly": true
+                },
+                "gapCount": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "已确认的未修复窗口数。",
+                  "readOnly": true
+                },
+                "lastPublishTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最近一次成功发布时刻。",
+                  "readOnly": true
+                },
+                "errorReason": {
+                  "type": "string",
+                  "title": "最近一次执行失败的脱敏原因。",
+                  "readOnly": true
+                },
+                "seriesCount": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "已预留的设备与属性组合数量。",
+                  "readOnly": true
+                }
+              },
+              "title": "提供资源名、变更值及可选 etag。"
+            }
+          },
+          {
+            "name": "updateMask",
+            "description": "省略时只更新显式设置的字段。星号替换所有可修改字段。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "requestId",
+            "description": "客户端生成的幂等 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RollupPolicyService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.data.v1.ListRollupPoliciesResponse": {
+      "type": "object",
+      "properties": {
+        "rollupPolicies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.data.v1.RollupPolicy"
+          },
+          "title": "当前页。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "为空表示最后一页。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "满足条件的可见总数。"
+        }
+      },
+      "title": "ListRollupPoliciesResponse 返回当前授权范围内的策略。"
+    },
+    "iot.data.v1.RollupPolicy": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名 rollupPolicies/{rollup_policy}。"
+        },
+        "product": {
+          "type": "string",
+          "title": "绑定的产品，创建时必填，后续不可变。"
+        },
+        "propertyPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "1～10 个互异的数值属性路径，支持模块与结构字段。创建及替换时必填。"
+        },
+        "enabled": {
+          "type": "boolean",
+          "title": "创建时默认停用。更新时可显式传 false。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.data.v1.RollupPolicy.State",
+          "title": "执行状态。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "原始策略修订。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观并发令牌。"
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "变更时间。",
+          "readOnly": true
+        },
+        "hourStartTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "本次授权最早的小时窗口起点。",
+          "readOnly": true
+        },
+        "dayStartTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "本次授权最早的日窗口起点。",
+          "readOnly": true
+        },
+        "gapCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "已确认的未修复窗口数。",
+          "readOnly": true
+        },
+        "lastPublishTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近一次成功发布时刻。",
+          "readOnly": true
+        },
+        "errorReason": {
+          "type": "string",
+          "title": "最近一次执行失败的脱敏原因。",
+          "readOnly": true
+        },
+        "seriesCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "已预留的设备与属性组合数量。",
+          "readOnly": true
+        }
+      },
+      "title": "RollupPolicy 按 UTC 计算原始采样的整小时和整日统计，未启用的时段不回补。"
+    },
+    "iot.data.v1.RollupPolicy.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_DISABLED",
+        "STATE_ENABLING",
+        "STATE_ACTIVE",
+        "STATE_SUSPENDED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_DISABLED: 停用。\n - STATE_ENABLING: 等待范围与计划核实。\n - STATE_ACTIVE: 可计算。\n - STATE_SUSPENDED: 因授权或配额暂停，须显式启用。",
+      "title": "State 是实际执行状态，enabled 表示期望状态。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

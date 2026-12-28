@@ -1043,8 +1043,18 @@ func TestIntegrationLRO(t *testing.T) {
 
 		lister := &countingLister{inner: lro.NewPlatformLister(e.platform)}
 		var audits [][2]int
+		var removed []uuid.UUID
 		c, err := lro.NewCleaner(e.store, lister, e.tx, lro.CleanerOptions{
 			StuckAfter: time.Hour, BatchSize: 1, Elector: elector{}, Logger: quiet(),
+			OnDeleteExpired: func(ctx context.Context, tx *gorm.DB, tenant uuid.UUID, tasks []lro.ExpiredTask) error {
+				require.Len(t, tasks, 1)
+				assert.Equal(t, "import", tasks[0].Kind)
+				var count int
+				require.NoError(t, tx.WithContext(ctx).Raw(`SELECT count(*) FROM `+table+` WHERE tenant_id=? AND id=?`, tenant, tasks[0].ID).Scan(&count).Error)
+				assert.Zero(t, count)
+				removed = append(removed, tasks[0].ID)
+				return nil
+			},
 			Audit: func(_ context.Context, deleted, failed int) error {
 				audits = append(audits, [2]int{deleted, failed})
 				return nil
@@ -1054,6 +1064,7 @@ func TestIntegrationLRO(t *testing.T) {
 		st, err := c.RunOnce(t.Context())
 		require.NoError(t, err)
 		assert.Equal(t, lro.CleanupStats{Deleted: 2, Failed: 2}, st)
+		assert.ElementsMatch(t, []uuid.UUID{expiredA.ID, expiredB.ID}, removed)
 		assert.Equal(t, [][2]int{{2, 2}}, audits)
 		assert.Positive(t, lister.calls.Load(), "跨租户读取只经平台账号")
 

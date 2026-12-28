@@ -48,6 +48,8 @@ var (
 
 	// ErrTenantMismatch 表示非平台管理员用户（含应用主体）携带 X-Tenant-Id。
 	ErrTenantMismatch = errorx.PermissionDenied(errorx.ReasonTenantMismatch, "无权访问其他租户")
+	// ErrPrincipalType 表示已认证的用户或应用无权使用该接口。
+	ErrPrincipalType = errorx.PermissionDenied(errorx.ReasonPermissionDenied, "该接口不允许此主体类型")
 	// ErrTenantDisabled 表示主体所属租户已停用，或代租户的目标租户已停用且请求不是 GET。
 	ErrTenantDisabled = errorx.FailedPrecondition("TENANT_DISABLED", "租户已停用")
 	// ErrTenantNotFound 表示代租户的目标租户在回源对账后仍不存在（metadata tenant_id）。

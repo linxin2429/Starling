@@ -370,3 +370,37 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	defer l.mu.Unlock()
 	return l.w.Write(p)
 }
+
+func TestPartmanBeforeDetach(t *testing.T) {
+	t.Parallel()
+	unavailable := errors.New("依赖不可核验")
+	var checked []time.Month
+	pm, fake := newTestPartman(t, catalog(
+		[]driver.Value{"records_p202601", false, false},
+		[]driver.Value{"records_p202602", true, true},
+		[]driver.Value{"records_p202603", true, false},
+		[]driver.Value{"records_p202604", true, false},
+		[]driver.Value{"records_p202605", true, false},
+		[]driver.Value{"records_p202611", true, false},
+	), PartitionSpec{
+		Table:     "records",
+		Retention: 120 * 24 * time.Hour,
+		BeforeDetach: func(_ context.Context, start, end time.Time) (bool, error) {
+			require.Equal(t, time.UTC, start.Location())
+			require.Equal(t, 1, start.Day())
+			require.Equal(t, start.AddDate(0, 1, 0), end)
+			checked = append(checked, start.Month())
+			if start.Month() == time.April {
+				return true, unavailable
+			}
+			return start.Month() == time.May, nil
+		},
+	})
+	reports, err := pm.Maintain(t.Context())
+	require.ErrorIs(t, err, unavailable)
+	assert.Equal(t, []time.Month{time.March, time.April, time.May}, checked)
+	assert.Equal(t, []string{"records_p202601", "records_p202602", "records_p202605"}, reports[0].Dropped)
+	sql := strings.Join(statements(fake), "\n")
+	assert.NotContains(t, sql, "records_p202603")
+	assert.NotContains(t, sql, "records_p202604")
+}

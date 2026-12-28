@@ -21,8 +21,9 @@ const localFile = "../../../configs/scheduler.yaml"
 
 func localConfig(t *testing.T) Config {
 	t.Helper()
-	inputs := make([]string, 0, 2)
-	for _, key := range []string{"PROCESSORDEV1", "COMMANDDEV1"} {
+	inputs := make([]string, 1, 6)
+	inputs[0] = EnvPrefix + "PAGINATION__KEY=" + strings.Repeat("x", 32)
+	for _, key := range []string{"PROCESSORDEV1", "COMMANDDEV1", "RULEDEV1", "ALARMDEV1", "DATADEV1"} {
 		signing, err := authn.GenerateSigningKey()
 		require.NoError(t, err)
 		pub, err := authn.MarshalPublicKeyPEM(signing.Public().Key)
@@ -48,8 +49,14 @@ func TestConfiguration(t *testing.T) {
 	assert.Equal(t, 8, d.Register.TenantParallelism)
 	assert.Equal(t, DispatchConfig{BatchSize: 500, Concurrency: 8, PublishTimeout: 5 * time.Second}, d.Dispatch)
 	assert.Equal(t, int64(1_000_000), d.Quota.PendingPerTenant)
+	assert.Equal(t, int64(1000), d.Quota.CronPerTenant)
+	assert.False(t, d.Cron.Enabled)
+	assert.False(t, d.Cron.SystemChecksEnabled)
 	c := localConfig(t)
 	assert.False(t, c.IsProd())
+	assert.True(t, c.Cron.Enabled)
+	assert.True(t, c.Cron.SystemChecksEnabled)
+	assert.Equal(t, []string{PermUpsertCron, PermDisableCron, PermReadCron}, c.Internal.Callers["data"])
 	assert.Equal(t, "command", c.PrincipalToken.Keys["commanddev1"].Service)
 	assert.Equal(t, "processor", c.PrincipalToken.Keys["processordev1"].Service)
 	assert.Equal(t, []string{"valkey:6379"}, c.Cache.Addrs)
@@ -70,6 +77,7 @@ func TestValidation(t *testing.T) {
 		name   string
 		change func(c *Config)
 	}{
+		{"invalid_system_revision", func(c *Config) { c.Cron.SystemChecksRevision = 0 }},
 		{"listen", func(c *Config) { c.GRPC.Addr = "" }},
 		{"instance", func(c *Config) { c.App.InstanceID = "" }},
 		{"platform", func(c *Config) { c.DBPlatform.AllowPlatform = false }},
@@ -96,6 +104,19 @@ func TestValidation(t *testing.T) {
 		{"audience", func(c *Config) { c.PrincipalToken.Audience = "invalid" }},
 		{"ttl", func(c *Config) { c.PrincipalToken.TTL = time.Minute + 1 }},
 		{"leeway", func(c *Config) { c.PrincipalToken.Leeway = -1 }},
+		{"invalid_cron", func(c *Config) { c.Quota.CronPerTenant = 0 }},
+		{"cron_quota_large", func(c *Config) { c.Quota.CronPerTenant = 1_000_001 }},
+		{"cron_to_alarm", func(c *Config) { c.Internal.Callers["alarm"] = []string{PermReadCron} }},
+		{"timer_to_data", func(c *Config) { c.Internal.Callers["data"] = []string{PermSchedule} }},
+		{"unknown_key", func(c *Config) {
+			key := c.PrincipalToken.Keys["ruledev1"]
+			key.Service = "notify"
+			c.PrincipalToken.Keys["ruledev1"] = key
+		}},
+		{"no_pagination", func(c *Config) { c.Cron.Enabled = false; c.Pagination.Key = "" }},
+		{"weak_pagination", func(c *Config) { c.Pagination.Key = "short" }},
+		{"weak_previous", func(c *Config) { c.Pagination.PreviousKey = "short" }},
+		{"reserved", func(c *Config) { c.NATS.AsyncMaxPending = 4063 }},
 		{"quota_zero", func(c *Config) { c.Quota.PendingPerTenant = 0 }},
 		{"quota_large", func(c *Config) { c.Quota.PendingPerTenant = 3_000_001 }},
 		{"register_zero", func(c *Config) { c.Register.TenantParallelism = 0 }},

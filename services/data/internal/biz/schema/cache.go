@@ -18,11 +18,17 @@ import (
 	"github.com/linxin2429/Starling/services/data/internal/biz/circuit"
 )
 
+// Semantics 只在一次不可变模型目录构建完成时登记路径语义及其连续版本范围。
+type Semantics interface {
+	RegisterModel(ctx context.Context, key Key, version int64, dir Directory) error
+}
+
 // Options 连接 product 回源与写入端熔断；查询单元不设置 Breaker。
 type Options struct {
 	Clock     clock.Clock
 	Breaker   *circuit.Breaker
 	Refreshed func(trigger string)
+	Semantics Semantics
 }
 
 type entry struct {
@@ -168,6 +174,11 @@ func (c *Cache) directory(ctx context.Context, key Key, s *Storage, count bool) 
 		}
 		if err != nil {
 			return nil, err
+		}
+		if c.opts.Semantics != nil {
+			if err := c.opts.Semantics.RegisterModel(ctx, key, s.Version, dir); err != nil {
+				return nil, err
+			}
 		}
 		c.mu.Lock()
 		defer c.mu.Unlock()

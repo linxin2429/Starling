@@ -26,12 +26,21 @@ func TestUserDisable(t *testing.T) {
 	e.users.EXPECT().SetUserState(gomock.Any(), tenantA, userTargetID, biz.UserDisabled).Return(disabled, nil)
 	e.sessions.EXPECT().RevokeUserSessions(gomock.Any(), tenantA, userTargetID, "user_disabled", uuid.Nil).
 		Return([]uuid.UUID{uuid.New()}, nil)
+	e.vrepo.EXPECT().AdvanceEpochs(gomock.Any(), tenantA, biz.EpochOwner, userTargetID).
+		Return([]biz.EpochStep{
+			{Kind: biz.EpochUser, ID: userTargetID, After: 14},
+			{Kind: biz.EpochApp, ID: appID, After: 25},
+		}, nil)
 	e.apps.EXPECT().DisableAppsByOwner(gomock.Any(), tenantA, userTargetID).
 		Return([]biz.OwnedApp{{AppID: appID, Disabled: true}}, nil)
 	v, err := e.uc.Disable(ctx, userTargetID, 3)
 	require.NoError(t, err)
 	assert.Equal(t, biz.UserDisabled, v.User.State)
 	assert.Equal(t, []string{"user.disabled", "app.disabled"}, e.auditActions())
+	require.Len(t, e.auditor.epochs, 2)
+	assert.Equal(t, &biz.EpochAudit{Kind: biz.EpochUser, Value: 13}, e.auditor.epochs[0].Old)
+	assert.Equal(t, "apps/"+appID.String(), e.auditor.epochs[1].ResourceName)
+	assert.Equal(t, &biz.EpochAudit{Kind: biz.EpochApp, Value: 25, Reason: "user_disabled"}, e.auditor.epochs[1].New)
 	assert.Len(t, e.events.events, 2)
 
 	// 已禁用时幂等：不写入、不审计。
@@ -43,6 +52,7 @@ func TestUserDisable(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(4), v.User.Revision)
 	assert.Empty(t, e2.auditor.entries)
+	assert.Empty(t, e2.auditor.epochs)
 }
 
 func TestUserDisableErrors(t *testing.T) {
@@ -107,6 +117,9 @@ func TestUserDisableErrors(t *testing.T) {
 				e.expectLocked(u)
 				e.users.EXPECT().SetUserState(gomock.Any(), tenantA, u.ID, biz.UserDisabled).Return(u, nil)
 				e.sessions.EXPECT().RevokeUserSessions(gomock.Any(), tenantA, u.ID, gomock.Any(), uuid.Nil).Return(nil, nil)
+				e.vrepo.EXPECT().AdvanceEpochs(gomock.Any(), tenantA, biz.EpochOwner, u.ID).
+					DoAndReturn(epochAdvanced)
+				e.expectGrantBroadcast()
 				e.apps.EXPECT().DisableAppsByOwner(gomock.Any(), tenantA, u.ID).Return(nil, errUserBoom)
 			},
 		},
@@ -483,7 +496,7 @@ func TestUserAssignRoles(t *testing.T) {
 	e := newUserEnv(t)
 	ctx := e.admin()
 	u := userTarget()
-	ops := userRole(userRoleOps, biz.DataScopeSelf, "device:thing:read")
+	ops := userRole(userRoleOps, biz.DataScopeSelf, "device:device:read")
 	view := userRole(userRoleView, biz.DataScopeSelf, "iam:user:read")
 	e.expectLockTenant()
 	e.roles.EXPECT().GetRoles(gomock.Any(), tenantA, []uuid.UUID{userRoleOps, userRoleView}, biz.LockKeyShare).

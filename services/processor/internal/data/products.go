@@ -178,7 +178,12 @@ func configuration(key productclient.Key, cfg *productv1.ProductConfig) (biz.Pro
 		return biz.ProductConfig{}, biz.ErrProductCorrupted
 	}
 	r := cfg.GetRuntime()
+	if d := r.GetLateThreshold(); d != nil &&
+		(d.CheckValid() != nil || d.AsDuration() < time.Minute || d.AsDuration() > 7*24*time.Hour) {
+		return biz.ProductConfig{}, biz.ErrProductCorrupted
+	}
 	c := biz.ProductConfig{
+		Revision: cfg.GetRevision(),
 		TenantID: tid, ProductID: id, ModelVersion: cfg.GetThingModelVersion(), ScriptVersion: cfg.GetScriptVersion(),
 		Debounce: r.GetOfflineDebounce().AsDuration(), LateThreshold: r.GetLateThreshold().AsDuration(),
 		Lenient: r.GetValidationMode() == productv1.RuntimeConfig_VALIDATION_MODE_LENIENT,

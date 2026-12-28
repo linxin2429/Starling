@@ -227,3 +227,30 @@ func mapKeys[K interface{ ~string | uuid.UUID }, V any](m map[K]V) []K {
 	}
 	return out
 }
+
+func TestConnectedTargets(t *testing.T) {
+	e := newTargetsEnv(t)
+	f := e.f
+	online, disabled, never := f.byName["sensor-01"], f.byName["sensorX4"], f.byName["sensor_3"]
+	outsider := e.insert(t, newDevice(idgen.New(), f.p1, "KEY1aaaa", "sensor-11"))[0]
+	ids := []uuid.UUID{online.ID, disabled.ID, never.ID, outsider.ID}
+	e.in(t, func(ctx context.Context) error {
+		all := authz.ScopeFilter{TenantID: f.tenant.String(), Unrestricted: true}
+		targets, err := e.repo.ConnectedTargets(ctx, f.tenant, ids, all)
+		require.NoError(t, err)
+		require.Len(t, targets, 3)
+		require.True(t, targets[disabled.ID].Disabled)
+		require.False(t, targets[online.ID].Disabled)
+		c := targets[online.ID].Connectivity
+		require.NotNil(t, c)
+		require.True(t, c.ChangeTime.Equal(testNow))
+		require.Positive(t, c.Epoch)
+		require.Equal(t, biz.ConnOnline, c.State)
+		require.Equal(t, &biz.Connectivity{}, targets[never.ID].Connectivity)
+		org := authz.ScopeFilter{TenantID: f.tenant.String(), OrgIDs: []string{f.orgA.String()}}
+		scoped, err := e.repo.ConnectedTargets(ctx, f.tenant, ids, org)
+		require.NoError(t, err)
+		require.Equal(t, map[uuid.UUID]biz.DeviceTarget{online.ID: targets[online.ID]}, scoped)
+		return nil
+	})
+}

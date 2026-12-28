@@ -3,10 +3,15 @@
 {{- $migrating := eq .role "migrate" -}}
 {{- $v := .root.Values -}}
 {{- $svc := include "starling.service" .name -}}
+{{- $ingest := and (not $migrating) (has .name (list "rule-eval" "data-writer" "processor")) -}}
+{{- $grace := 60 -}}
+{{- if not $migrating -}}
+  {{- $grace = get (dict "alarm" 150 "data-api" 150 "notify-api" 45 "notify-egress" 45) .name | default 60 -}}
+{{- end -}}
 {{- $resources := get $v.workloadResources (include "starling.resourceKey" .name) | default $v.resources -}}
 automountServiceAccountToken: false
 enableServiceLinks: false
-terminationGracePeriodSeconds: {{ ternary $v.connector.terminationGracePeriodSeconds 60 (eq .name "connector") }}
+terminationGracePeriodSeconds: {{ ternary $v.connector.terminationGracePeriodSeconds $grace (eq .name "connector") }}
 securityContext:
   runAsNonRoot: true
   runAsUser: 65532
@@ -27,7 +32,7 @@ topologySpreadConstraints:
     labelSelector:
       matchLabels:
         {{- include "starling.selector" . | nindent 8 }}
-{{- if eq .name "connector" }}
+{{- if or (has .name (list "connector" "rule-eval" "alarm" "notify-api" "notify-egress" "script-r0")) (hasPrefix "rule-sink-" .name) }}
 affinity:
   podAntiAffinity:
     requiredDuringSchedulingIgnoredDuringExecution:
@@ -55,6 +60,21 @@ containers:
       - name: credentials
         mountPath: /var/run/secrets/iot
         readOnly: true
+      {{- if $ingest }}
+      - name: ingest
+        mountPath: /var/lib/starling/ingest
+        readOnly: true
+      {{- if eq .name "processor" }}
+      - name: nats-slot
+        mountPath: /var/run/secrets/processor-slot/nats
+        subPathExpr: slot-$(IOT_PROCESSOR_INGEST__VERIFY_SLOT)
+        readOnly: true
+      {{- else if eq .name "data-writer" }}
+      - name: maintenance
+        mountPath: /var/run/secrets/maintenance
+        readOnly: true
+      {{- end }}
+      {{- end }}
       {{- if eq .name "connector" }}
       - name: mqtt-tls
         mountPath: /var/run/secrets/mqtt
@@ -64,7 +84,7 @@ containers:
         readOnly: true
       {{- end }}
     {{- if $migrating }}
-    args: ["migrate", "up"]
+    args: ["migrate", {{ default "up" .migrationCommand | quote }}]
     resources:
       {{- toYaml $v.migrationResources | nindent 6 }}
     {{- else }}
@@ -105,6 +125,36 @@ volumes:
         {{- range include "starling.fields" . | fromJsonArray }}
         - {key: {{ . }}, path: {{ . }}}
         {{- end }}
+  {{- if $ingest }}
+  - name: ingest
+    configMap:
+      name: {{ include "starling.instance" .root }}-ingest
+      items:
+        {{- if ne .name "rule-eval" }}
+        - {key: source_epoch, path: source_epoch}
+        - {key: baseline.json, path: baseline.json}
+        {{- end }}
+        {{- if ne .name "processor" }}
+        - {key: proof_epoch, path: proof_epoch}
+        {{- end }}
+  {{- if eq .name "processor" }}
+  - name: nats-slot
+    secret:
+      secretName: {{ .id }}-slots
+      defaultMode: 0400
+      items:
+        {{- range $i := until (int $v.workloadScaling.processor.maxReplicas) }}
+        - {key: slot-{{ $i }}, path: slot-{{ $i }}}
+        {{- end }}
+  {{- else if eq .name "data-writer" }}
+  - name: maintenance
+    secret:
+      secretName: {{ include "starling.instance" .root }}-ingest-plan-maintainer
+      defaultMode: 0400
+      items:
+        - {key: NATS__PASSWORD, path: NATS__PASSWORD}
+  {{- end }}
+  {{- end }}
   {{- if eq .name "connector" }}
   - name: mqtt-tls
     secret:

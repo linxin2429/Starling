@@ -43,17 +43,19 @@ type Connect struct {
 
 // Group 描述共用产品和负载规则的一组设备。
 type Group struct {
-	ColumnSets *int   `yaml:"column_sets"`
-	Name       string `yaml:"name"`
-	Profile    string `yaml:"profile"`
-	Count      int    `yaml:"count"`
-	MQTT       string `yaml:"mqtt"`
-	Tenant     string `yaml:"tenant"`
-	Product    string `yaml:"product"`
-	Auth       string `yaml:"auth"`
-	Lost       Lost   `yaml:"on_connection_lost"`
-	Weight     *int   `yaml:"weight"`
-	Mix        *Mix   `yaml:"mix"`
+	TenantCounts map[string]int `yaml:"tenant_counts"`
+	Temperature  *float64       `yaml:"temperature"`
+	ColumnSets   *int           `yaml:"column_sets"`
+	Name         string         `yaml:"name"`
+	Profile      string         `yaml:"profile"`
+	Count        int            `yaml:"count"`
+	MQTT         string         `yaml:"mqtt"`
+	Tenant       string         `yaml:"tenant"`
+	Product      string         `yaml:"product"`
+	Auth         string         `yaml:"auth"`
+	Lost         Lost           `yaml:"on_connection_lost"`
+	Weight       *int           `yaml:"weight"`
+	Mix          *Mix           `yaml:"mix"`
 }
 
 // Lost 是非主动断开时不再重连的比例。
@@ -63,11 +65,12 @@ type Lost struct {
 
 // Load 定义总上行负载。
 type Load struct {
-	Rate     int     `yaml:"rate"`
-	Mix      Mix     `yaml:"mix"`
-	Batch    Batch   `yaml:"batch"`
-	Offline  string  `yaml:"offline"`
-	ExtRatio float64 `yaml:"ext_ratio"`
+	SampleInterval time.Duration `yaml:"sample_interval"`
+	Rate           int           `yaml:"rate"`
+	Mix            Mix           `yaml:"mix"`
+	Batch          Batch         `yaml:"batch"`
+	Offline        string        `yaml:"offline"`
+	ExtRatio       float64       `yaml:"ext_ratio"`
 }
 
 // Mix 按整数百分比表示各类上行的占比。

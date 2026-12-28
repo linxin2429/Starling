@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -24,6 +26,7 @@ import (
 	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
+	rulev1 "github.com/linxin2429/Starling/api/gen/go/iot/rule/v1"
 	schedulerv1 "github.com/linxin2429/Starling/api/gen/go/iot/scheduler/v1"
 	scriptv1 "github.com/linxin2429/Starling/api/gen/go/iot/script/v1"
 	"github.com/linxin2429/Starling/pkg/authn"
@@ -38,6 +41,7 @@ const testProductKey = "p123456789"
 
 type (
 	inventory struct {
+		rules                                          *ruleStub
 		tenant, product, device, rawDevice, rawProduct uuid.UUID
 		rawVersion                                     *atomic.Int64
 	}
@@ -59,12 +63,13 @@ func (s *devicesStub) ResolveDeviceTargets(_ context.Context, req *devicev1.Reso
 		if ids[0] == s.rawDevice.String() {
 			product = s.rawProduct
 		}
-		resp.Targets = []*devicev1.DeviceTarget{{DeviceId: ids[0], ProductId: product.String(), DeviceName: "lamp"}}
+		resp.Targets = []*devicev1.DeviceTarget{{DeviceId: ids[0], ProductId: product.String(), DeviceName: "lamp", Disabled: new(s.rules.disabled.Load()), CreateTime: timestamppb.Now()}}
 	}
 	return resp, nil
 }
 
 type iamStub struct {
+	rules *ruleStub
 	iamv1.UnimplementedInternalServiceServer
 }
 
@@ -236,7 +241,8 @@ func startUpstreams(t *testing.T, ids inventory, scheduler *schedulerStub, scrip
 	}))
 	devicev1.RegisterInternalServiceServer(server, &devicesStub{inventory: ids})
 	productv1.RegisterInternalServiceServer(server, &productStub{inventory: ids})
-	iamv1.RegisterInternalServiceServer(server, &iamStub{})
+	iamv1.RegisterInternalServiceServer(server, &iamStub{rules: ids.rules})
+	rulev1.RegisterInternalServiceServer(server, ids.rules)
 	schedulerv1.RegisterInternalServiceServer(server, scheduler)
 	scriptv1.RegisterInternalServiceServer(server, script)
 	var lc net.ListenConfig
@@ -251,5 +257,5 @@ func startUpstreams(t *testing.T, ids inventory, scheduler *schedulerStub, scrip
 func newInventory() inventory {
 	version := new(atomic.Int64)
 	version.Store(3)
-	return inventory{rawVersion: version, tenant: idgen.New(), product: idgen.New(), device: idgen.New(), rawDevice: idgen.New(), rawProduct: idgen.New()}
+	return inventory{rules: new(ruleStub), rawVersion: version, tenant: idgen.New(), product: idgen.New(), device: idgen.New(), rawDevice: idgen.New(), rawProduct: idgen.New()}
 }

@@ -29,6 +29,11 @@ type updates struct {
 
 func watchUpdates(t *testing.T, svc, kind, collection string) *updates {
 	t.Helper()
+	return watchFiltered(t, svc, kind, collection, nil)
+}
+
+func watchFiltered(t *testing.T, svc, kind, collection string, filter func(*Task) bool) *updates {
+	t.Helper()
 	cfg := mq.DefaultConfig()
 	cfg.Servers = []string{mqtest.RunServer(t)}
 	conn, err := mq.Connect(t.Context(), cfg, mq.WithLogger(quiet()))
@@ -43,11 +48,35 @@ func watchUpdates(t *testing.T, svc, kind, collection string) *updates {
 	u.store, err = newStore("device_task", memEvents{db: u.db}, memRepo{db: u.db}, StoreOptions{
 		Service: svc, OnTerminal: u.hooks.onTerminal, AfterTerminal: u.hooks.afterTerminal, Clock: u.clock,
 		Publisher: mq.NewPublisher(conn, mq.PublisherOptions{Service: svc}), Collections: collections,
-		Metrics: u.metrics, Logger: quiet(),
+		NotifyTask: filter,
+		Metrics:    u.metrics, Logger: quiet(),
 	})
 	require.NoError(t, err)
 	clear(collections) // 装配必须保留独立快照。
 	return u
+}
+
+func TestNotifyTaskFilter(t *testing.T) {
+	t.Parallel()
+	u := watchFiltered(t, "rule", "publish", "rulePublishTasks", func(task *Task) bool {
+		return task.CreatedBy == creator
+	})
+	internal := &Task{TenantID: tenantA, Kind: "publish", CreatedBy: "system:alarm"}
+	require.NoError(t, u.tx.InTx(t.Context(), tenantA, func(ctx context.Context, tx *gorm.DB) error {
+		return u.store.Create(ctx, tx, internal)
+	}))
+	visible := u.createTask(t, "publish")
+	step := &funcStep{apply: func(_ context.Context, _ *Task, _ any, sc StepContext) error {
+		return sc.Succeed(nil)
+	}}
+	runner, _, err := newRunner(u.store, u.tx, RunnerOptions{Kind: "publish", Steps: stepsOf(step)})
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, deliver(t, u.env, runner, 1))
+	}
+	got := u.collect(t)
+	require.Len(t, got, 1)
+	assert.Equal(t, "rulePublishTasks/"+visible.ID.String(), got[0].GetName())
 }
 
 // collect 等待同一连接上之前的发布处理完成，再断言未产生多余推送。

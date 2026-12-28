@@ -159,14 +159,14 @@ func TestPGRepoWrites(t *testing.T) {
 	// 列出与删除的参数。
 	f := dbtest.New()
 	f.On(`ORDER BY end_time`).Return([]string{"tenant_id", "id"}, []driver.Value{tenantA.String(), task.ID.String()})
-	f.On(`^DELETE`).Affect(1)
+	f.On(`^DELETE`).Return([]string{"id", "kind"}, []driver.Value{task.ID.String(), "import"})
 	g = fakePool(t, f, false).Gorm()
 	refs, err := r.listExpired(t.Context(), g, t0, 10)
 	require.NoError(t, err)
 	assert.Equal(t, []taskRef{{tenantID: tenantA, id: task.ID}}, refs)
-	n, err := r.deleteExpired(t.Context(), g, tenantA, []uuid.UUID{task.ID}, t0)
+	deleted, err := r.deleteExpired(t.Context(), g, tenantA, []uuid.UUID{task.ID}, t0)
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), n)
+	assert.Equal(t, []ExpiredTask{{ID: task.ID, Kind: "import"}}, deleted)
 	assert.Contains(t, f.Calls()[1].SQL, "state IN ('succeeded', 'failed', 'canceled') AND end_time < $3")
 }
 

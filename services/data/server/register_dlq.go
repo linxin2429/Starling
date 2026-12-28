@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"buf.build/go/protovalidate"
 	"go.opentelemetry.io/otel"
 
 	datav1 "github.com/linxin2429/Starling/api/gen/go/iot/data/v1"
@@ -14,7 +15,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/services/data/internal/biz/dlq"
 	dlqdata "github.com/linxin2429/Starling/services/data/internal/data/dlq"
-	"github.com/linxin2429/Starling/services/data/internal/data/migrations"
+	"github.com/linxin2429/Starling/services/data/internal/data/pg"
 	"github.com/linxin2429/Starling/services/data/internal/service"
 )
 
@@ -25,17 +26,26 @@ func registerDLQ(ctx context.Context, w *wiring) error {
 		return err
 	}
 	quota := &dlqdata.Quota{Max: w.cfg.DLQ.MaxActiveTasks, Clock: w.app.Clock(), IDs: idgen.V7{}}
-	store, err := lro.NewStore(migrations.TaskTable, w.writer, lro.StoreOptions{
-		Service: "data", OnTerminal: quota.OnTerminal, Clock: w.app.Clock(), IDs: idgen.V7{},
-		Metrics: lro.NewMetrics(w.app.Metrics()), Logger: w.app.Logger(), Publisher: w.publisher,
-		Collections: map[string]string{dlq.TaskKind: dlq.TaskCollection},
-	})
+	ex := w.exports()
+	store, err := w.taskStore(quota.OnTerminal, ex)
 	if err != nil {
-		return fmt.Errorf("data: 创建重放任务存储: %w", err)
+		return fmt.Errorf("data: 创建共享任务存储: %w", err)
 	}
 	tx := lro.NewTransactor(w.db)
 	repo := dlqdata.NewRepository(tx, store, quota, w.audit, service.DLQTaskResource)
-	stream := dlqdata.NewStream(w.mq, w.publisher)
+	validator, err := protovalidate.New()
+	if err != nil {
+		return fmt.Errorf("data: 创建死信校验器: %w", err)
+	}
+	decoder := service.Decoder{Partitions: w.cfg.NATS.Partitions, Validator: validator}
+	stream := dlqdata.NewStream(w.mq, w.publisher, dlqdata.ReplayOptions{
+		Partitions:     w.cfg.NATS.Partitions,
+		ScriptPools:    w.cfg.Writer.Ingest.ScriptPools,
+		Activation:     pg.Evidence{DB: w.db}.Activation,
+		Fence:          dlqdata.ReplayGuard{Conn: w.mq, Evidence: pg.Evidence{DB: w.db, Clock: w.app.Clock()}},
+		ValidateDevice: decoder.ValidateDLQEvent,
+		AllowLegacy:    !w.cfg.IsProd() && w.cfg.Writer.Ingest.SourceEpoch == "" && w.cfg.Latest.ProofEpoch == "",
+	})
 	uc := dlq.New(audit.PlatformTenantID, stream, repo, counters, repo, w.cfg.DLQ.ReplayStepSize)
 	svc, err := service.NewDLQService(uc, w.cfg.Pagination.Key, w.cfg.Pagination.PreviousKey)
 	if err != nil {
@@ -56,11 +66,18 @@ func registerDLQ(ctx context.Context, w *wiring) error {
 	if err != nil {
 		return err
 	}
+	cleanup := repo.AuditCleanup
+	if ex != nil {
+		if err := w.registerExports(ex, store, tx); err != nil {
+			return err
+		}
+		cleanup = ex.AuditCleanup
+	}
 	cleaner, err := lro.NewCleaner(store, lro.NewPlatformLister(w.platform), tx, lro.CleanerOptions{
-		Elector: elector, Audit: repo.AuditCleanup, Logger: w.app.Logger(),
+		Elector: elector, Audit: cleanup, OnDeleteExpired: pg.DeleteExportSpecs, Logger: w.app.Logger(),
 	})
 	if err != nil {
-		return fmt.Errorf("data: 创建重放任务清理者: %w", err)
+		return fmt.Errorf("data: 创建共享任务清理者: %w", err)
 	}
 	datav1.RegisterDlqMessageServiceServer(w.grpc.GRPC(), svc)
 	datav1.RegisterDlqReplayTaskServiceServer(w.grpc.GRPC(), svc)

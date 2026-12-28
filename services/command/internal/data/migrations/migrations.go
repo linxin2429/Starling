@@ -54,9 +54,41 @@ func GoMigrations(r Roles) ([]*goose.Migration, error) {
 			db.SettingBypassRLS+"', true) = 'on')")
 		down = append(down, "DROP POLICY IF EXISTS "+policy)
 	}
+	ruleUp := []string{
+		"REVOKE ALL ON command_rule_action FROM " + r.Platform,
+		"GRANT SELECT (tenant_id, command_id, created_at, review_at, finished_at, write_state) " +
+			"ON command_rule_action TO " + r.Platform,
+		"CREATE POLICY rls_command_rule_action_platform ON command_rule_action TO " + r.Platform +
+			" USING (current_setting('" + db.SettingBypassRLS + "', true) = 'on')",
+		"REVOKE TRUNCATE, UPDATE ON command_rule_action FROM " + r.App,
+		"GRANT UPDATE (write_state, write_generation, payload_digest, first_attempt_at, review_at, review_trigger, " +
+			"finished_at, updated_at, updated_by) ON command_rule_action TO " + r.App,
+	}
+	ruleDown := []string{
+		"DROP POLICY IF EXISTS rls_command_rule_action_platform ON command_rule_action",
+		"GRANT UPDATE ON command_rule_action TO " + r.App,
+		"REVOKE ALL ON command_rule_action FROM " + r.Platform,
+	}
+	cursorUp := []string{
+		"REVOKE ALL ON command_resend_cursor FROM " + r.Platform,
+		"GRANT SELECT (tenant_id, id, next_at) ON command_resend_cursor TO " + r.Platform,
+		"CREATE POLICY rls_command_resend_cursor_platform ON command_resend_cursor TO " + r.Platform +
+			" USING (current_setting('" + db.SettingBypassRLS + "', true) = 'on')",
+		"REVOKE TRUNCATE, UPDATE ON command_resend_cursor FROM " + r.App,
+		"GRANT UPDATE (session_epoch, start_id, owner, next_at, updated_at, updated_by) " +
+			"ON command_resend_cursor TO " + r.App,
+	}
+	cursorDown := []string{
+		"DROP POLICY IF EXISTS rls_command_resend_cursor_platform ON command_resend_cursor",
+		"GRANT UPDATE ON command_resend_cursor TO " + r.App,
+		"REVOKE ALL ON command_resend_cursor FROM " + r.Platform,
+	}
 	return []*goose.Migration{
 		goose.NewGoMigration(20261224160000, exec(outbox.SchemaUp), exec(outbox.SchemaDown)),
 		goose.NewGoMigration(20261224160600, exec(strings.Join(up, ";\n")), exec(strings.Join(down, ";\n"))),
+		goose.NewGoMigration(20261227132800, exec(strings.Join(ruleUp, ";\n")), exec(strings.Join(ruleDown, ";\n"))),
+		goose.NewGoMigration(20261227145800,
+			exec(strings.Join(cursorUp, ";\n")), exec(strings.Join(cursorDown, ";\n"))),
 	}, nil
 }
 

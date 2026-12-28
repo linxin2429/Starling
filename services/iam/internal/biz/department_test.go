@@ -84,6 +84,8 @@ func (e *ducEnv) expectLock() *gomock.Call {
 }
 
 func (e *ducEnv) expectOrgBump() *gomock.Call {
+	e.vrepo.EXPECT().AdvanceEpochs(gomock.Any(), tenantA, biz.EpochGrant, tenantA).
+		DoAndReturn(epochAdvanced)
 	return e.vrepo.EXPECT().BumpOrgTreeVersion(gomock.Any(), tenantA).
 		Return(&biz.TenantSetting{TenantID: tenantA, PermVersion: 2, OrgTreeVersion: 5}, nil)
 }
@@ -790,15 +792,16 @@ func TestDepartmentDelete(t *testing.T) {
 			Return([]*biz.Role{{ID: uuid.New(), Code: "ops", Revision: 2}}, nil)
 		e.repo.EXPECT().DeleteDepartment(gomock.Any(), tenantA, target.ID).Return(nil)
 		e.expectOrgBump()
-		failing := &ducFailAfterAuditor{ok: 1}
+		failing := &ducFailAfterAuditor{ok: 2}
 		e.uc = biz.NewDepartmentUsecase(biz.DepartmentDeps{
 			Tx: e.tx, Callers: biz.NewCallerResolver(e.tx, e.roles, e.repo), Departments: e.repo, Roles: e.roles,
 			Users: e.users, VersionRepo: e.vrepo, Versions: biz.NewVersions(e.vrepo, nil, nil, e.events, nil),
 			Events: e.events, Auditor: failing, Clock: ducClock{}, IDs: e.ids,
 		})
 		require.ErrorIs(t, e.uc.DeleteDepartment(ducCtx(t, principal.ScopeAll), target.ID, 0), errDucBoom)
-		require.Len(t, failing.entries, 1)
-		assert.Equal(t, "department", failing.entries[0].Entity)
+		require.Len(t, failing.entries, 2)
+		assert.Equal(t, "grant_epoch", failing.entries[0].Entity)
+		assert.Equal(t, "department", failing.entries[1].Entity)
 	})
 	t.Run("部门审计失败", func(t *testing.T) {
 		t.Parallel()

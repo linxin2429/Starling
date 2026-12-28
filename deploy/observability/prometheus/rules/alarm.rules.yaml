@@ -1,0 +1,150 @@
+# P3 业务告警。30 天 SLO 由同目录 alarm.slo.rules.yaml 结算。
+groups:
+  - name: iot-alarm-p3
+    interval: 15s
+    rules:
+      - alert: IotAlarmOutboxStalled
+        expr: |
+          max(iot_mq_outbox_lag_seconds{svc=~"alarm"}) > 60
+        labels:
+          severity: critical
+          service: alarm
+        annotations:
+          summary: "告警事务消息超过一分钟未发布"
+          description: "告警最老未隔离 outbox 记录已等待 {{ $value | humanizeDuration }}，检查对应 relay 与 PubAck。"
+          runbook_url: "docs/ops/runbooks/alarm/iot-alarm-outbox-stalled.md"
+
+      - alert: IotAlarmPartitionMissing
+        expr: |
+          min(iot_alarm_future_partitions) < 2
+        labels:
+          severity: warning
+          service: alarm
+        annotations:
+          summary: "告警库的完整未来月分区不足"
+          description: "告警库各分区表最少仅覆盖 {{ $value }} 个完整未来月。"
+          runbook_url: "docs/ops/runbooks/alarm/iot-alarm-partition-missing.md"
+
+      - alert: IotAlarmDeadLetter
+        expr: |
+          max(iot_mq_outbox_dead_records{svc=~"alarm"}) > 0
+          or sum by (consumer,reason) (increase(iot_mq_dlq_messages_total{consumer=~"alarm-.+"}[5m])) > 0
+        labels:
+          severity: critical
+          service: alarm
+        annotations:
+          summary: "告警出现隔离事务消息或新死信"
+          description: "告警隔离行数或 5 分钟新增死信为 {{ $value | humanize }}，核对失败分类与原意图。"
+          runbook_url: "docs/ops/runbooks/alarm/iot-alarm-dead-letter.md"
+
+      - alert: IotAlarmSignalGap
+        expr: |
+          max by (kind) (iot_alarm_pending_age_seconds{kind=~"gap"}) > 60
+        for: 1m
+        labels:
+          severity: critical
+          service: alarm
+        annotations:
+          summary: "告警信号出现持续缺号"
+          description: "{{ $labels.kind }} 最老工作已等待 {{ $value | humanizeDuration }}，连续 1m 超过 60 秒。"
+          runbook_url: "docs/ops/runbooks/alarm/iot-alarm-signal-gap.md"
+
+      - alert: IotAlarmReleaseStalled
+        expr: |
+          max by (kind) (iot_alarm_pending_age_seconds{kind=~"release"}) > 60
+        for: 1m
+        labels:
+          severity: warning
+          service: alarm
+        annotations:
+          summary: "告警托管发布长时间处于准备态"
+          description: "{{ $labels.kind }} 最老工作已等待 {{ $value | humanizeDuration }}，连续 1m 超过 60 秒。"
+          runbook_url: "docs/ops/runbooks/alarm/iot-alarm-release-stalled.md"
+
+      - alert: IotAlarmDispatchStalled
+        expr: |
+          max by (kind) (iot_alarm_pending_age_seconds{kind=~"timer|bucket"}) > 10
+        for: 1m
+        labels:
+          severity: critical
+          service: alarm
+        annotations:
+          summary: "告警计时或封桶没有按时推进"
+          description: "{{ $labels.kind }} 最老工作已等待 {{ $value | humanizeDuration }}，连续 1m 超过 10 秒。"
+          runbook_url: "docs/ops/runbooks/alarm/iot-alarm-dispatch-stalled.md"
+
+      # 终态可能早于首次抓取。新进程前 5 分钟使用本进程正数，其他情况使用增量。
+      - alert: IotAlarmTimerReview
+        expr: |
+          sum by (kind) (
+            (iot_alarm_timer_total{kind=~"escalate|bucket",result="error"} > 0
+              and on (job, instance) (
+                time() - process_start_time_seconds >= 0 and time() - process_start_time_seconds < 300
+              ))
+            or increase(iot_alarm_timer_total{kind=~"escalate|bucket",result="error"}[5m])
+          ) > 0
+        labels:
+          severity: critical
+          service: alarm
+        annotations:
+          summary: "告警计时意图进入人工复核"
+          description: "近 5 分钟约有 {{ $value | humanize }} 个 {{ $labels.kind }} 计时意图转入 REVIEW。核对原始到期证据。"
+          runbook_url: "docs/ops/runbooks/alarm/iot-alarm-timer-review.md"
+
+      - alert: IotAlarmDeliveryUnconfirmed
+        expr: |
+          max by (kind) (iot_alarm_pending_age_seconds{kind=~"receipt"}) > 900
+        for: 5m
+        labels:
+          severity: warning
+          service: alarm
+        annotations:
+          summary: "告警通知长时间缺少可核实结论"
+          description: "{{ $labels.kind }} 最老工作已等待 {{ $value | humanizeDuration }}，连续 5m 超过 900 秒。"
+          runbook_url: "docs/ops/runbooks/alarm/iot-alarm-delivery-unconfirmed.md"
+
+      - alert: IotAlarmNoOnCall
+        expr: |
+          sum(increase(iot_alarm_notification_total{reason="no_on_call"}[5m])) > 0
+        labels:
+          severity: warning
+          service: alarm
+        annotations:
+          summary: "告警路由未找到当班人员"
+          description: "过去 5 分钟有 {{ $value | humanize }} 次通知未找到当班人员。"
+          runbook_url: "docs/ops/runbooks/alarm/iot-alarm-no-on-call.md"
+
+      - alert: IotAlarmIntegrityViolation
+        expr: |
+          sum by (kind) (increase(iot_alarm_integrity_errors_total[5m])) > 0
+        labels:
+          severity: critical
+          service: alarm
+        annotations:
+          summary: "告警序号、修订或证据校验异常"
+          description: "过去 5 分钟 {{ $labels.kind }} 新增 {{ $value | humanize }} 次，暂停相关键的推进。"
+          runbook_url: "docs/ops/runbooks/alarm/iot-alarm-integrity-violation.md"
+
+      - alert: IotAlarmInternalCallsDenied
+        expr: |
+          sum by (caller,method) (increase(iot_alarm_internal_calls_total{result="denied"}[5m])) > 0
+        labels:
+          severity: warning
+          service: alarm
+          team: security
+        annotations:
+          summary: "告警内部接口拒绝了调用"
+          description: "{{ $labels.caller }} 调用 {{ $labels.method }} 近 5 分钟被拒 {{ $value | humanize }} 次。"
+          runbook_url: "docs/ops/runbooks/alarm/iot-alarm-internal-calls-denied.md"
+
+      - alert: IotAlarmInternalCallsBurst
+        expr: |
+          sum by (method) (rate(iot_alarm_internal_calls_total[5m])) > 300
+        for: 5m
+        labels:
+          severity: warning
+          service: alarm
+        annotations:
+          summary: "告警内部接口调用超过起始预算"
+          description: "{{ $labels.method }} 近 5 分钟均值为 {{ $value | humanize }} 次每秒，已连续 5 分钟超过 300。"
+          runbook_url: "docs/ops/runbooks/alarm/iot-alarm-internal-calls-burst.md"

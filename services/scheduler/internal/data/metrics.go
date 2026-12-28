@@ -18,6 +18,7 @@ import (
 // Metrics 记录当前副本持有的分片。标签只有调用方、方法、动作及结果，不含租户或业务键。
 type Metrics struct {
 	clock                                 clock.Clock
+	cron                                  cronMetrics
 	operations, calls, fires, indexErrors *prometheus.CounterVec
 	fireDelay                             prometheus.Histogram
 	degraded                              prometheus.Gauge
@@ -28,6 +29,9 @@ type Metrics struct {
 
 type shardSample struct {
 	pending            int64
+	cron               biz.CronSample
+	orphans            int64
+	inspectionFailed   bool
 	watermark, expired time.Time
 }
 
@@ -58,6 +62,9 @@ func NewMetrics(reg prometheus.Registerer, c clock.Clock) (*Metrics, error) {
 	}
 	for _, r := range []biz.FiredResult{biz.FirePublished, biz.FireDuplicate, biz.FireFailed, biz.FireStale} {
 		m.fires.WithLabelValues(string(r))
+	}
+	if err := m.registerCron(reg); err != nil {
+		return nil, err
 	}
 	if reg == nil {
 		return m, nil

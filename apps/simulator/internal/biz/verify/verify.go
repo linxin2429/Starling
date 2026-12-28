@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/linxin2429/Starling/apps/simulator/internal/biz/ledger"
+	"github.com/linxin2429/Starling/apps/simulator/internal/biz/scenario"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/protocol/identity"
@@ -111,6 +112,7 @@ type RowCounts struct {
 
 // Result 是可机读的核对结论。退出码 4 表示该运行无效。
 type Result struct {
+	Sampling         []SampleTotals       `json:"sampling,omitempty"`
 	RowsByKind       map[string]RowCounts `json:"rows_by_kind,omitempty"`
 	Kind             string               `json:"kind"`
 	ExitCode         int                  `json:"exit_code"`
@@ -175,6 +177,8 @@ func (r *Result) finish() {
 
 // Engine 保存一个运行的不可变索引。所有核对均按登记过的租户及设备进行。
 type Engine struct {
+	plan                                  *scenario.Sampling
+	phases                                []scenario.Period
 	Records                               Source
 	API                                   Platform
 	TD                                    Store
@@ -195,6 +199,7 @@ func New(runs []ledger.Run, db map[string]string, clk clock.Clock) (*Engine, err
 		return nil, errors.New("运行清单为空")
 	}
 	e := &Engine{
+		plan: runs[0].Sampling, phases: runs[0].Phases,
 		DB: db, Clock: clk, span: Span{runs[0].StartMS, runs[0].EndMS},
 		baseline:   slices.Contains([]string{"p2-baseline", "p2-baseline-single", "p2-baseline-10k"}, runs[0].Scenario),
 		outage:     runs[0].Scenario == "p2-tdengine-outage",
@@ -224,6 +229,9 @@ func New(runs []ledger.Run, db map[string]string, clk clock.Clock) (*Engine, err
 			return nil, errors.New("分片清单中的设备数不一致")
 		}
 	}
+	if err := e.validatePlan(runs); err != nil {
+		return nil, err
+	}
 	return e, nil
 }
 
@@ -241,6 +249,7 @@ func (e *Engine) index(p *ledger.Product) error {
 	if stored == nil {
 		unique := *p
 		unique.Devices = nil
+		unique.Slots = nil
 		stored = &unique
 		e.products[p.ProductID] = stored
 		e.tenants[p.TenantID] = append(e.tenants[p.TenantID], p.ProductKey)
@@ -249,6 +258,10 @@ func (e *Engine) index(p *ledger.Product) error {
 		p.NeedsExt != stored.NeedsExt {
 		return errors.New("不同分片中的产品归属不一致")
 	}
+	if !e.validSlots(p) {
+		return errors.New("设备清单与双属性采样位置不一致")
+	}
+	stored.Slots = append(stored.Slots, p.Slots...)
 	for _, id := range p.Devices {
 		if !validID(id) || e.devices[id] != nil {
 			return errors.New("运行清单中有非法或重复设备")
@@ -314,7 +327,7 @@ func (e *Engine) repeat(ctx context.Context, check checker, o Options) (*Result,
 		r.finish()
 		left := e.Clock.Until(end)
 		if !r.retry || left <= 0 || r.ExitCode == 4 {
-			if o.Kind == "uplink" && r.Missing > 0 {
+			if o.Kind == "uplink" && r.Missing > 0 && e.plan == nil {
 				if err := e.diagnose(ctx, r); err != nil {
 					return nil, err
 				}
@@ -347,4 +360,11 @@ func (e *Engine) prepare(ctx context.Context, o Options) (checker, error) {
 	default:
 		return nil, ErrConfiguration
 	}
+}
+
+func (e *Engine) validSlots(p *ledger.Product) bool {
+	if e.plan == nil {
+		return len(p.Slots) == 0
+	}
+	return len(p.Devices) > 0 && len(p.Devices) == len(p.Slots) && !p.NeedsExt
 }

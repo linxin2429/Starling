@@ -40,7 +40,7 @@ func (p *Pipeline) resolve(ctx context.Context, jobs []work) {
 	lookup := make(map[string][]*work)
 	for i := range jobs {
 		w := &jobs[i]
-		if !w.needsProduct() {
+		if !w.active() || w.selected != nil || !w.needsProduct() {
 			continue
 		}
 		key := w.e.ProductKey
@@ -70,7 +70,7 @@ func (p *Pipeline) resolve(ctx context.Context, jobs []work) {
 	p.refresh(ctx, recheck, false)
 	for i := range jobs {
 		w := &jobs[i]
-		if !w.missing {
+		if !w.missing && w.selected == nil {
 			w.r = w.r.permitted(w.p, w.e.Simulated)
 		}
 	}

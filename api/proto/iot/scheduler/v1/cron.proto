@@ -1,0 +1,429 @@
+syntax = "proto3";
+
+package iot.scheduler.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+
+// GetTimerRequest 查询一次性等待的复合身份。
+// (-- api-linter: core::0131::request-required-fields=disabled
+//     api-linter: core::0131::request-name-required=disabled
+//     api-linter: core::0131::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 本服务内部对账使用复合键，租户和业务身份均必填，不能以不含租户的资源名代替。 --)
+message GetTimerRequest {
+  // 所属租户的规范 UUID，须与登记意图一致。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 业务种类，调用方仅能读取自己的种类。
+  string kind = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.in = "wait",
+    (buf.validate.field).string.in = "delay",
+    (buf.validate.field).string.in = "escalation",
+    (buf.validate.field).string.in = "storm"
+  ];
+  // 原登记业务键，使用小写 UUIDv7，不能访问固定系统巡检。
+  string key = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+  ];
+}
+
+// GetTimerResponse 同一行快照的证据。缺少证明时返回 PRECONDITION_FAILED。
+message GetTimerResponse {
+  // 原登记租户。
+  string tenant_id = 1;
+  // 由签发服务身份决定的登记方。
+  string owner = 2;
+  // 原登记键。
+  string key = 3;
+  // 原登记种类。
+  string kind = 4;
+  // 当前最高版本。
+  int64 current_version = 5;
+  // 当前定时器状态。
+  TimerState state = 6;
+  // 发布 ID，取消时不返回。
+  string fire_id = 7;
+  // 原计划时间，取消时不返回。
+  google.protobuf.Timestamp fire_time = 8;
+  // 登记时间，取消时不返回。
+  google.protobuf.Timestamp schedule_time = 9;
+  // 取消或已发记账时间，待发时不返回。
+  google.protobuf.Timestamp ended_time = 10;
+  // 原登记字节的 32 字节 SHA-256，空载荷也计算。取消时不返回。
+  bytes payload_digest = 11;
+}
+
+// UpsertCronRequest 为启用或完整替换周期定义所需的原始修订内容。
+message UpsertCronRequest {
+  // 所属租户的规范 UUID，须与登记意图一致。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原登记业务键，使用小写 UUIDv7，不能访问固定系统巡检。
+  string key = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+  ];
+  // 登记方持久递增的正修订号。
+  int64 revision = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 五段 ASCII 分钟级表达式，日与周至少一个为字面星号。
+  string expression = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_bytes: 9
+      max_bytes: 128
+      pattern: "^[0-9*,/ -]+$"
+    }
+  ];
+  // UTC 或固定时区表中的 IANA 地区名。
+  string time_zone = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_bytes: 1
+      max_bytes: 64
+    }
+  ];
+  // 预览固定的时区库版本。UTC 可留空，其他时区必填。
+  string tzdb_version = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 32
+  ];
+  // 漏点策略。
+  MisfirePolicy misfire_policy = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: 0
+    }
+  ];
+  // 生效时刻，微秒精度，首个匹配含起点。
+  google.protobuf.Timestamp start_time = 8 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 不含密钥或命令参数的不透明引用，按原字节比较。
+  bytes payload = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).bytes.max_len = 4096,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 调用方的 UUIDv4 幂等键，重试保持不变。按租户和方法记录 24 小时，校验签发方和完整请求摘要。
+  string request_id = 10 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// UpsertCronResponse 为当次登记事务的结果，使用原请求 ID 重试会回放首次结果。
+message UpsertCronResponse {
+  // 本次请求的处理结果。
+  CronOutcome outcome = 1;
+  // 本次处理后最高修订，包含停用水位。
+  int64 current_revision = 2;
+  // 当前是否处于可调度状态。
+  bool active = 3;
+  // 下一未决定的计划点，停用或阻塞时不返回。
+  google.protobuf.Timestamp next_fire_time = 4;
+}
+
+// DisableCronRequest 按最高修订条件停用日历。
+message DisableCronRequest {
+  // 所属租户的规范 UUID，须与登记意图一致。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原登记业务键，使用小写 UUIDv7，不能访问固定系统巡检。
+  string key = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+  ];
+  // 需要阻止的最高修订，包含本修订。
+  int64 max_revision = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 调用方的 UUIDv4 幂等键，重试保持不变。按租户和方法记录 24 小时，校验签发方和完整请求摘要。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// DisableCronResponse 为当次停用事务的结果。
+message DisableCronResponse {
+  // 本次请求的处理结果。
+  CronOutcome outcome = 1;
+  // 本次处理后最高修订，包含停用水位。
+  int64 current_revision = 2;
+  // 当前是否处于可调度状态。
+  bool active = 3;
+}
+
+// GetCronRequest 查询业务周期计划的复合身份。
+// (-- api-linter: core::0131::request-required-fields=disabled
+//     api-linter: core::0131::request-name-required=disabled
+//     api-linter: core::0131::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 本服务内部对账使用复合键，租户和业务身份均必填，不能以不含租户的资源名代替。 --)
+message GetCronRequest {
+  // 所属租户的规范 UUID，须与登记意图一致。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原登记业务键，使用小写 UUIDv7，不能访问固定系统巡检。
+  string key = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+  ];
+}
+
+// GetCronResponse 返回同一快照的最新修订与连续前缀。停用后的旧待发仍可见。
+message GetCronResponse {
+  // 原登记租户。
+  string tenant_id = 1;
+  // 由签发服务身份决定的登记方。
+  string owner = 2;
+  // 原登记键。
+  string key = 3;
+  // 最高修订或停用水位。
+  int64 current_revision = 4;
+  // 是否可调度，阻塞时也为假。
+  bool active = 5;
+  // 当前修订状态。
+  CronState state = 6;
+  // 原五段表达式。
+  string expression = 7;
+  // 原地区名或 UTC。
+  string time_zone = 8;
+  // 原时区数据版本，UTC 统一返回 UTC。
+  string tzdb_version = 9;
+  // 原漏点策略。
+  MisfirePolicy misfire_policy = 10;
+  // 最后一次启用的起点，未曾启用时为空。
+  google.protobuf.Timestamp start_time = 11;
+  // 下一未决定的计划点。
+  google.protobuf.Timestamp next_fire_time = 12;
+  // 最大已分配流水号。
+  int64 last_seq = 13;
+  // 最大连续可查流水号。
+  int64 settled_seq = 14;
+  // 待发 ID，无待发时为空。
+  string pending_id = 15;
+  // 待发快照的原始修订，无待发时为零。
+  int64 pending_revision = 16;
+  // 待发快照的计划时刻。
+  google.protobuf.Timestamp pending_fire_time = 17;
+  // 阻塞故障码，正常时为空。
+  string fault = 18;
+}
+
+// CronOccurrence 表示一条终态流水，按键跨修订严格递增。
+message CronOccurrence {
+  // Kind 表示发布或缺口。
+  enum Kind {
+    // 未指定，禁止使用。
+    KIND_UNSPECIFIED = 0;
+    // 发布已获确认。
+    KIND_PUBLISHED = 1;
+    // 压缩的缺口，未发布消息。
+    KIND_GAP = 2;
+  }
+
+  // 键内流水号，缺口也占用一号。
+  int64 seq = 1;
+  // 做出决定时原计划的修订号。
+  int64 cron_revision = 2;
+  // 流水种类，与详情一致。
+  Kind kind = 3;
+  // 原时区数据版本。
+  string tzdb_version = 4;
+  // 决策时间。
+  google.protobuf.Timestamp decided_time = 5;
+
+  // 发布与缺口详情互斥。
+  oneof detail {
+    // 收到 PubAck 的发生记录。
+    CronPublished published = 6;
+    // 未安排发布的计划区间。
+    CronGap gap = 7;
+  }
+}
+
+// CronPublished 为已确认发布的计划发生记录。
+message CronPublished {
+  // 到期消息 ID，等于 fire_id。
+  string occurrence_id = 1;
+  // 原 UTC 计划时刻。
+  google.protobuf.Timestamp fire_time = 2;
+  // 该修订登记时间。
+  google.protobuf.Timestamp schedule_time = 3;
+  // 取得发布确认的时间。
+  google.protobuf.Timestamp published_time = 4;
+  // 计划时刻的当地 UTC 偏移，单位为秒。
+  // (-- api-linter: core::0142::time-field-type=disabled
+  //     aip.dev/not-precedent: UTC 偏移是可以为负的秒数，不能用绝对时刻表示。 --)
+  int32 utc_offset_seconds = 5;
+}
+
+// CronGap 合并同一修订没有投递的计划点，只描述区间内实际匹配的分钟。
+message CronGap {
+  // Reason 说明未派发的原因。
+  enum Reason {
+    // 未指定，禁止使用。
+    REASON_UNSPECIFIED = 0;
+    // 普通计划跳过逾期点。
+    REASON_SKIPPED = 1;
+    // 合并旧点，仅投递最近一次。
+    REASON_COALESCED = 2;
+    // 最近一次也已超过补跑期限。
+    REASON_EXPIRED = 3;
+    // 计划被替换。
+    REASON_REPLACED = 4;
+    // 计划被停用。
+    REASON_DISABLED = 5;
+  }
+
+  // 包含的区间左边界。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 共享调度契约以 from、to 和 after 指明半开区间和排他水位。 --)
+  google.protobuf.Timestamp from_time = 1;
+  // 不包含的区间右边界。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 共享调度契约以 from、to 和 after 指明半开区间和排他水位。 --)
+  google.protobuf.Timestamp to_time = 2;
+  // 缺口原因。
+  Reason reason = 3;
+}
+
+// MissingRange 为缺失记录的闭区间，与计划明确跳过的 CronGap 区分。
+message MissingRange {
+  // 第一条缺失流水号。
+  int64 start_seq = 1;
+  // 最后一条缺失流水号。
+  int64 end_seq = 2;
+}
+
+// ListCronOccurrencesRequest 按已落地的连续水位读取最近 30 天的终态记录。
+// (-- api-linter: core::0132::request-required-fields=disabled
+//     api-linter: core::0132::request-parent-required=disabled
+//     api-linter: core::0132::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 内部审查按服务、租户和固定业务键配对，需携带持久连续前缀，未定义北向父资源。 --)
+message ListCronOccurrencesRequest {
+  // 所属租户的规范 UUID，须与登记意图一致。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 原登记业务键，使用小写 UUIDv7，不能访问固定系统巡检。
+  string key = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+  ];
+  // 严格晚于该流水号，初次可传 0。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 共享调度契约以 from、to 和 after 指明半开区间和排他水位。 --)
+  int64 after_seq = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 每页条数，默认 20，最多返回 500 条。
+  int32 page_size = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页的签名令牌，有效期 15 分钟。续页保持租户、键和 after_seq 不变。
+  string page_token = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+}
+
+// ListCronOccurrencesResponse 固定本轮对账的连续上界，不能用最大已见序号覆盖丢失的区间。
+// (-- api-linter: core::0132::response-unknown-fields=disabled
+//     aip.dev/not-precedent: 内部响应必须回传完整身份、已定案前缀和所有缺失区间，防止误报可恢复进度。 --)
+message ListCronOccurrencesResponse {
+  // 按流水号升序的终态记录。
+  repeated CronOccurrence occurrences = 1;
+  // 续页令牌，仅空串表示结束。
+  string next_page_token = 2;
+  // 原登记租户。
+  string tenant_id = 3;
+  // 签发服务名。
+  string owner = 4;
+  // 原登记键。
+  string key = 5;
+  // 本轮已定案的连续上界。
+  int64 through_seq = 6;
+  // 本页范围中存在不可查的流水号，空页也可能截断。
+  bool truncated = 7;
+  // 本页缺失的所有流水号区间。
+  repeated MissingRange missing_ranges = 8;
+}
+
+// TimerState 为一次性定时器的最新状态。
+enum TimerState {
+  // 未指定，禁止使用。
+  TIMER_STATE_UNSPECIFIED = 0;
+  // 未确认发布，可能已在投递途中。
+  TIMER_STATE_PENDING = 1;
+  // 发布后已收到消息总线的确认并记账。
+  TIMER_STATE_FIRED = 2;
+  // 已撤销或登记前先收到取消。
+  TIMER_STATE_CANCELED = 3;
+}
+
+// MisfirePolicy 决定同一修订下堆积计划点的合并方式。
+enum MisfirePolicy {
+  // 未指定，禁止使用。
+  MISFIRE_POLICY_UNSPECIFIED = 0;
+  // 最近一次迟到不足一分钟时才投递。
+  MISFIRE_POLICY_SKIP = 1;
+  // 最近一次迟到不超过 24 小时时才投递，data 仅允许此值。
+  MISFIRE_POLICY_LATEST = 2;
+}
+
+// CronState 为周期计划状态，独立于既有待发记录。
+enum CronState {
+  // 未指定，禁止使用。
+  CRON_STATE_UNSPECIFIED = 0;
+  // 活动。
+  CRON_STATE_ACTIVE = 1;
+  // 已停用，保留最高水位。
+  CRON_STATE_DISABLED = 2;
+  // 日历或序号已无法继续，需更高修订修复或停用。
+  CRON_STATE_BLOCKED = 3;
+}
+
+// CronOutcome 为一次周期计划变更的结果。
+enum CronOutcome {
+  // 未指定，禁止使用。
+  CRON_OUTCOME_UNSPECIFIED = 0;
+  // 首次启用。
+  CRON_OUTCOME_CREATED = 1;
+  // 以更高修订替换。
+  CRON_OUTCOME_REPLACED = 2;
+  // 当前修订已按同一内容登记或已停用。
+  CRON_OUTCOME_UNCHANGED = 3;
+  // 登记修订被更高修订或停用水位覆盖。
+  CRON_OUTCOME_SUPERSEDED = 4;
+  // 停用未生效，保留更高修订。
+  CRON_OUTCOME_KEPT_NEWER = 5;
+  // 已写入停用水位。
+  CRON_OUTCOME_DISABLED = 6;
+}

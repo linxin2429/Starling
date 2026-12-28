@@ -10,7 +10,7 @@ import "google/api/field_behavior.proto";
 import "iot/command/v1/command_script_circuit_service.proto";
 import "iot/command/v1/command_service.proto";
 
-// CommandAuditSummary 是 command 实体 created、canceled 审计的内容。
+// CommandAuditSummary 是 command 实体的创建、取消、规则结算及迟到确认审计摘要。
 message CommandAuditSummary {
   // 指令资源名。
   string command = 1;
@@ -30,6 +30,28 @@ message CommandAuditSummary {
   int32 payload_size = 8;
   // 写审计时的指令状态。
   Command.State state = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 仅规则来源填写的原规则标识。
+  string rule_id = 10;
+  // 不可变的规则版本标识。
+  string version_id = 11;
+  // 产生指令的业务动作标识。
+  string action_id = 12;
+  // 为规则控制授予权限的直接用户，不代替本次 RPC 的服务身份。
+  string authorizer_id = 13;
+  // 原始租户代次。
+  int64 tenant_epoch = 14;
+  // 原始主体代次。
+  int64 principal_epoch = 15;
+  // 原始共享授权代次。
+  int64 grant_epoch = 16;
+  // 规则命令的写出尝试代次。
+  int64 write_generation = 17;
+  // 当前是否仍有无法确认写出的尝试。
+  bool delivery_unconfirmed = 18;
+  // 已持久化的业务失败原因，不包含回复内容。
+  string error_reason = 19;
+  // 审计时的指令修订。
+  int64 revision = 20;
 }
 
 // BroadcastAuditSummary 是 broadcast 实体 created 审计的内容，在汇总完成后写入。

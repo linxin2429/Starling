@@ -1,0 +1,135 @@
+syntax = "proto3";
+
+package iot.notify.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "iot/event/v1/notification.proto";
+
+// Variable 指定一项来源变量约束。相同路由内各模板的变量约束须一致。
+message Variable {
+  // 固定的模板变量名。
+  string key = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 类型须与 NotificationVariable 的对应分支相符。
+  VariableType type = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 是否必填，默认值只用于可省略的变量。
+  bool required = 3 [(google.api.field_behavior) = OPTIONAL];
+  // 整数闭区间下限。
+  int64 minimum = 4 [(google.api.field_behavior) = OPTIONAL];
+  // 整数闭区间上限。
+  int64 maximum = 5 [(google.api.field_behavior) = OPTIONAL];
+  // 可用枚举，不允许自由文本。
+  repeated string choices = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      unique: true
+      max_items: 32
+      items: {
+        string: {pattern: "^[A-Z][A-Z0-9_]{0,31}$"}
+      }
+    }
+  ];
+  // 业务编号最大字节数。
+  int32 max_bytes = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 128
+    }
+  ];
+  // 可选参数的默认值，键必须与本声明相同。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 变量类型与生产者提交的受限值完全相同，防止默认值绕过校验。 --)
+  iot.event.v1.NotificationVariable default_value = 8 [(google.api.field_behavior) = OPTIONAL];
+  // 允许的来源，不指定时沿用路由来源。
+  repeated iot.event.v1.NotificationSource sources = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      unique: true
+      max_items: 2
+      items: {
+        enum: {
+          defined_only: true
+          not_in: [0]
+        }
+      }
+    }
+  ];
+}
+
+// ChannelType 列出可选渠道，未开通的协议不能发布为生产渠道。
+enum ChannelType {
+  // 未指定。
+  CHANNEL_TYPE_UNSPECIFIED = 0;
+  // 站内信。
+  CHANNEL_TYPE_INBOX = 1;
+  // SMTP over TLS 中继。
+  CHANNEL_TYPE_SMTP = 2;
+  // 阿里云短信。
+  CHANNEL_TYPE_ALI_SMS = 3;
+  // 腾讯云短信。
+  CHANNEL_TYPE_TENCENT_SMS = 4;
+  // 阿里云语音。
+  CHANNEL_TYPE_ALI_VOICE = 5;
+  // 钉钉机器人。
+  CHANNEL_TYPE_DINGTALK = 6;
+  // 飞书机器人。
+  CHANNEL_TYPE_FEISHU = 7;
+  // 企业微信机器人。
+  CHANNEL_TYPE_WECOM = 8;
+  // 受控 HTTPS Webhook。
+  CHANNEL_TYPE_WEBHOOK = 9;
+}
+
+// Category 为通知业务分类，业务变量不得修改。
+enum Category {
+  // 未指定。
+  CATEGORY_UNSPECIFIED = 0;
+  // 设备告警。
+  CATEGORY_ALARM = 1;
+  // 平台安全告警。
+  CATEGORY_SECURITY = 2;
+  // 规则提醒。
+  CATEGORY_RULE = 3;
+}
+
+// PublicationState 为配置或公告的修订状态。
+enum PublicationState {
+  // 未指定。
+  PUBLICATION_STATE_UNSPECIFIED = 0;
+  // 草稿，可编辑。
+  PUBLICATION_STATE_DRAFT = 1;
+  // 已冻结，待审批。
+  PUBLICATION_STATE_REVIEW = 2;
+  // 外部联系人待验证。
+  PUBLICATION_STATE_VERIFYING = 3;
+  // 已发布，公告还需符合展示时段与受众限制。
+  PUBLICATION_STATE_PUBLISHED = 4;
+  // 已停用或撤回，旧版本不能恢复。
+  PUBLICATION_STATE_DISABLED = 5;
+  // 已退役，仅保留墓碑。
+  PUBLICATION_STATE_RETIRED = 6;
+}
+
+// VariableType 与通知请求的受限类型一一对应。
+enum VariableType {
+  // 未指定。
+  VARIABLE_TYPE_UNSPECIFIED = 0;
+  // 预先批准的枚举。
+  VARIABLE_TYPE_ENUM = 1;
+  // 有范围限制的十进制整数。
+  VARIABLE_TYPE_INTEGER = 2;
+  // 业务编号。
+  VARIABLE_TYPE_ID = 3;
+  // 按收件人时区显示的时间。
+  VARIABLE_TYPE_TIME = 4;
+}

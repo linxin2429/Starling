@@ -21,6 +21,7 @@ import (
 	_ "embed" // 嵌入 DDL
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -68,6 +69,12 @@ func NewWriter(opts WriterOptions) *Writer {
 // Add 在 tx（业务事务，通常为 (*db.DB).Tx 的返回值）中写入一条事件：校验事件、构造完整消息头（含 traceparent），
 // 与业务数据一起提交或回滚（MQ-38）。ev.ID 为空时生成 UUIDv7，作为记录 ID 与 mid。
 func (w *Writer) Add(ctx context.Context, tx *gorm.DB, ev mq.Event) error {
+	return w.AddAt(ctx, tx, ev, time.Time{})
+}
+
+// AddAt 在业务事务中登记事件。at 是最早尝试发布的时刻，零值表示立即可发。
+// 消息的业务时间和发件箱创建时间都不受延迟影响。
+func (w *Writer) AddAt(ctx context.Context, tx *gorm.DB, ev mq.Event, at time.Time) error {
 	msg, err := w.builder.Build(ctx, &ev)
 	if err != nil {
 		return fmt.Errorf("outbox: %w", err)
@@ -80,10 +87,15 @@ func (w *Writer) Add(ctx context.Context, tx *gorm.DB, ev mq.Event) error {
 	if ev.Tenant != uuid.Nil {
 		tenant = ev.Tenant
 	}
-	err = tx.WithContext(ctx).Exec(
-		`INSERT INTO mq_outbox (id, tenant_id, subject, ce_type, headers, payload, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		ev.ID, tenant, msg.Subject, ev.Type, string(headers), msg.Data, w.clock.Now()).Error
+	columns := "id, tenant_id, subject, ce_type, headers, payload, created_at"
+	values := "?, ?, ?, ?, ?, ?, ?"
+	args := []any{ev.ID, tenant, msg.Subject, ev.Type, string(headers), msg.Data, w.clock.Now()}
+	if !at.IsZero() {
+		columns += ", next_attempt_at"
+		values += ", ?"
+		args = append(args, at)
+	}
+	err = tx.WithContext(ctx).Exec("INSERT INTO mq_outbox ("+columns+") VALUES ("+values+")", args...).Error
 	if err != nil {
 		return fmt.Errorf("outbox: 写入事件 %s: %w", ev.ID, err)
 	}

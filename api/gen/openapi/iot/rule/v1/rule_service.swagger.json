@@ -1,0 +1,5759 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Rule API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "RuleService",
+      "description": "RuleService 管理规则、绑定、发布任务和运行证据。配置权限不自动授予对象访问权。\n签名应用只能进入已绑定的 Webhook，托管告警须通过 alarm 修改。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/ruleComponents": {
+      "get": {
+        "summary": "ListRuleComponents 分页列出可用组件。",
+        "operationId": "RuleService_ListRuleComponents",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.ListRuleComponentsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条目数，缺省 20，最多 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上页返回的令牌，首次请求留空。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过条目数，上限 10000。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/ruleExecutions": {
+      "get": {
+        "summary": "ListRuleExecutions 分页列出执行。",
+        "operationId": "RuleService_ListRuleExecutions",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.ListRuleExecutionsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 50，最多 100。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上页返回的令牌，首次请求留空。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "可按 rule、binding、version、input_mid、root_mid、status、object_id 和 create_time 筛选。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/ruleExecutions/{ruleExecution}": {
+      "get": {
+        "summary": "GetRuleExecution 读取执行。不可见与不存在返回同一错误。",
+        "operationId": "RuleService_GetRuleExecution",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleExecution"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleExecution",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/ruleExecutions/{ruleExecution}/actions": {
+      "get": {
+        "summary": "ListRuleActions 分页列出动作。",
+        "operationId": "RuleService_ListRuleActions",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.ListRuleActionsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleExecution",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 50，最多 100。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上页返回的令牌，首次请求留空。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "可按 status 筛选。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/ruleExecutions/{ruleExecution}/actions/{action}": {
+      "get": {
+        "summary": "GetRuleAction 读取动作。不可见与不存在返回同一错误。",
+        "operationId": "RuleService_GetRuleAction",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleAction"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleExecution",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "action",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/ruleExecutions/{ruleExecution}/actions/{action}:retry": {
+      "post": {
+        "summary": "RetryRuleAction 在强复核后仅重试原动作，目标可能执行时拒绝。",
+        "operationId": "RuleService_RetryRuleAction",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleAction"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleExecution",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "action",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleService.RetryRuleActionBody"
+            }
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rulePublishTasks": {
+      "get": {
+        "summary": "ListRulePublishTasks 分页列出发布任务。",
+        "operationId": "RuleService_ListRulePublishTasks",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.ListRulePublishTasksResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条目数，缺省 20，最多 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上页返回的令牌，首次请求留空。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过条目数，上限 10000。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "仅限直接发起人，可按 state 筛选。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "仅支持 create_time 及其倒序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rulePublishTasks/{rulePublishTask}": {
+      "get": {
+        "summary": "GetRulePublishTask 读取发布任务。不可见与不存在返回同一错误。",
+        "operationId": "RuleService_GetRulePublishTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RulePublishTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rulePublishTask",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rulePublishTasks/{rulePublishTask}:cancel": {
+      "post": {
+        "summary": "CancelRulePublishTask 请求取消尚未切换的本人发布任务。",
+        "operationId": "RuleService_CancelRulePublishTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RulePublishTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rulePublishTask",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleService.CancelRulePublishTaskBody"
+            }
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/ruleRecomputeTasks": {
+      "get": {
+        "summary": "ListRuleRecomputeTasks 分页列出聚合更正任务。",
+        "operationId": "RuleService_ListRuleRecomputeTasks",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.ListRuleRecomputeTasksResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条目数，缺省 20，最多 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上页返回的令牌，首次请求留空。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过条目数，上限 10000。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "仅限直接发起人，可按 state 筛选。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "仅支持 create_time 及其倒序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/ruleRecomputeTasks/{ruleRecomputeTask}": {
+      "get": {
+        "summary": "GetRuleRecomputeTask 读取聚合更正任务。不可见与不存在返回同一错误。",
+        "operationId": "RuleService_GetRuleRecomputeTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleRecomputeTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleRecomputeTask",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/ruleRecomputeTasks/{ruleRecomputeTask}/differences": {
+      "get": {
+        "summary": "ListRuleRecomputeDifferences 分页列出更正差异。",
+        "operationId": "RuleService_ListRuleRecomputeDifferences",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.ListRuleRecomputeDifferencesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleRecomputeTask",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 50，最多 100。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上页返回的令牌，首次请求留空。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/ruleRecomputeTasks/{ruleRecomputeTask}:cancel": {
+      "post": {
+        "summary": "CancelRuleRecomputeTask 请求取消本人的未完成更正任务。",
+        "operationId": "RuleService_CancelRuleRecomputeTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleRecomputeTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ruleRecomputeTask",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleService.CancelRuleRecomputeTaskBody"
+            }
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules": {
+      "get": {
+        "summary": "ListRules 分页列出规则定义。",
+        "operationId": "RuleService_ListRules",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.ListRulesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条目数，缺省 20，最多 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上页返回的令牌，首次请求留空。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过条目数，上限 10000。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "可按 display_name、kind 和 create_time 筛选。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "仅支持 create_time 及其倒序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      },
+      "post": {
+        "summary": "CreateRule 创建规则定义。",
+        "operationId": "RuleService_CreateRule",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.Rule"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "description": "新规则定义，标识由服务生成。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.Rule"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "调用方生成并在同一操作重试中保留的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}": {
+      "get": {
+        "summary": "GetRule 读取规则定义。不可见与不存在返回同一错误。",
+        "operationId": "RuleService_GetRule",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.Rule"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteRule 删除规则定义。未停用或仍有有效引用时拒绝删除。",
+        "operationId": "RuleService_DeleteRule",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "并发控制标记，写入时与当前版本匹配。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "requestId",
+            "description": "调用方生成并在同一操作重试中保留的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateRule 按字段掩码更新规则定义。定义、脚本和覆盖集合整体替换。",
+        "operationId": "RuleService_UpdateRule",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.Rule"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "rule",
+            "description": "须带资源名和当前 etag。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "displayName": {
+                  "type": "string",
+                  "title": "显示名，创建和更新此字段时至少一个字符。"
+                },
+                "description": {
+                  "type": "string",
+                  "title": "用途说明。"
+                },
+                "kind": {
+                  "$ref": "#/definitions/iot.rule.v1.Rule.Kind",
+                  "title": "创建后不可变。"
+                },
+                "definition": {
+                  "$ref": "#/definitions/iot.rule.v1.RuleDefinition",
+                  "title": "草稿逻辑，部分更新时整图替换。"
+                },
+                "scripts": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "$ref": "#/definitions/iot.rule.v1.RuleScriptSource"
+                  },
+                  "title": "输入时提供脚本节点源码，输出仅含摘要。"
+                },
+                "revision": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "编辑修订。",
+                  "readOnly": true
+                },
+                "activeRelease": {
+                  "type": "string",
+                  "title": "最近生效的发布。",
+                  "readOnly": true
+                },
+                "policyId": {
+                  "type": "string",
+                  "title": "托管规则对应的策略 UUID。",
+                  "readOnly": true
+                },
+                "diagnostics": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "$ref": "#/definitions/iot.rule.v1.RuleNodeDiagnostic"
+                  },
+                  "title": "草稿诊断，不超过 50 项。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时间。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最近更新时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "并发控制标记，写入时与当前版本匹配。"
+                }
+              },
+              "title": "须带资源名和当前 etag。",
+              "required": [
+                "displayName",
+                "kind"
+              ]
+            }
+          },
+          {
+            "name": "updateMask",
+            "description": "要更新的字段。缺省使用非空字段，星号替换全部可编辑字段。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}/bindings": {
+      "get": {
+        "summary": "ListRuleBindings 分页列出规则绑定。",
+        "operationId": "RuleService_ListRuleBindings",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.ListRuleBindingsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条目数，缺省 20，最多 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上页返回的令牌，首次请求留空。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过条目数，上限 10000。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "可按 display_name 与 enabled 筛选。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "仅支持 create_time 及其倒序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      },
+      "post": {
+        "summary": "CreateRuleBinding 创建规则绑定。",
+        "operationId": "RuleService_CreateRuleBinding",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleBinding"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "ruleBinding",
+            "description": "新规则绑定，标识由服务生成。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleBinding"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "调用方生成并在同一操作重试中保留的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}/bindings/{binding}": {
+      "get": {
+        "summary": "GetRuleBinding 读取规则绑定。不可见与不存在返回同一错误。",
+        "operationId": "RuleService_GetRuleBinding",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleBinding"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "binding",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteRuleBinding 删除规则绑定。未停用或仍有有效引用时拒绝删除。",
+        "operationId": "RuleService_DeleteRuleBinding",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "binding",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "并发控制标记，写入时与当前版本匹配。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "requestId",
+            "description": "调用方生成并在同一操作重试中保留的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      },
+      "patch": {
+        "summary": "UpdateRuleBinding 按字段掩码更新规则绑定。定义、脚本和覆盖集合整体替换。",
+        "operationId": "RuleService_UpdateRuleBinding",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleBinding"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "binding",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "ruleBinding",
+            "description": "须带资源名和当前 etag。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "displayName": {
+                  "type": "string",
+                  "title": "显示名，创建和更新此字段时至少一个字符。"
+                },
+                "product": {
+                  "type": "string",
+                  "title": "限定产品。"
+                },
+                "devices": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "显式设备。"
+                },
+                "groups": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "静态或稳定元数据动态组，取并集后与其他选择器相交。"
+                },
+                "parameters": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "$ref": "#/definitions/iot.rule.v1.RuleParameterValue"
+                  },
+                  "title": "产品或绑定层的参数。"
+                },
+                "overrides": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "$ref": "#/definitions/iot.rule.v1.RuleOverride"
+                  },
+                  "title": "稀疏设备覆盖。"
+                },
+                "appIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "签名入口可使用的应用 UUID，其他入口禁止提供。"
+                },
+                "allDevices": {
+                  "type": "boolean",
+                  "title": "全部设备，仅适用于有全部设备权限的发布者。"
+                },
+                "revision": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "编辑修订。",
+                  "readOnly": true
+                },
+                "activeRevision": {
+                  "type": "string",
+                  "format": "int64",
+                  "title": "生效修订，未生效为 0。",
+                  "readOnly": true
+                },
+                "enabled": {
+                  "type": "boolean",
+                  "title": "当前允许触发。",
+                  "readOnly": true
+                },
+                "createTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "创建时间。",
+                  "readOnly": true
+                },
+                "updateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "最近更新时间。",
+                  "readOnly": true
+                },
+                "etag": {
+                  "type": "string",
+                  "title": "并发控制标记，写入时与当前版本匹配。"
+                }
+              },
+              "title": "须带资源名和当前 etag。",
+              "required": [
+                "displayName"
+              ]
+            }
+          },
+          {
+            "name": "updateMask",
+            "description": "要更新的字段。缺省使用非空字段，星号替换全部可编辑字段。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}/bindings/{binding}/waits": {
+      "get": {
+        "summary": "ListRuleWaits 分页列出等待。",
+        "operationId": "RuleService_ListRuleWaits",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.ListRuleWaitsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "binding",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 50，最多 100。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上页返回的令牌，首次请求留空。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "可按 object_id 和 status 筛选。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}/diagnostics": {
+      "get": {
+        "summary": "ListRuleDiagnostics 分页列出短时诊断会话。",
+        "operationId": "RuleService_ListRuleDiagnostics",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.ListRuleDiagnosticsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条目数，缺省 20，最多 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上页返回的令牌，首次请求留空。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过条目数，上限 10000。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "orderBy",
+            "description": "仅支持 create_time 及其倒序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      },
+      "post": {
+        "summary": "CreateRuleDiagnostic 创建短时诊断会话。",
+        "operationId": "RuleService_CreateRuleDiagnostic",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleDiagnostic"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "ruleDiagnostic",
+            "description": "新短时诊断会话，标识由服务生成。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleDiagnostic"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "调用方生成并在同一操作重试中保留的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}/diagnostics/{diagnostic}": {
+      "get": {
+        "summary": "GetRuleDiagnostic 读取短时诊断会话。不可见与不存在返回同一错误。",
+        "operationId": "RuleService_GetRuleDiagnostic",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleDiagnostic"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "diagnostic",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteRuleDiagnostic 删除短时诊断会话。未停用或仍有有效引用时拒绝删除。",
+        "operationId": "RuleService_DeleteRuleDiagnostic",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "diagnostic",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "requestId",
+            "description": "调用方生成并在同一操作重试中保留的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}/executionRecords": {
+      "get": {
+        "summary": "ListRuleExecutionRecords 分页列出执行归档。",
+        "operationId": "RuleService_ListRuleExecutionRecords",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.ListRuleExecutionRecordsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 50，最多 100。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上页返回的令牌，首次请求留空。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "可按 version、input_mid、root_mid、execution 筛选。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "startTime",
+            "description": "查询开始时间，必须提供。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "查询结束时间，必须提供且与开始时间相隔不超过 31 天。",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}/releases": {
+      "get": {
+        "summary": "ListRuleReleases 分页列出发布批次。",
+        "operationId": "RuleService_ListRuleReleases",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.ListRuleReleasesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条目数，缺省 20，最多 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上页返回的令牌，首次请求留空。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过条目数，上限 10000。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "可按 state 筛选。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "仅支持 create_time 及其倒序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}/releases/{release}": {
+      "get": {
+        "summary": "GetRuleRelease 读取发布批次。不可见与不存在返回同一错误。",
+        "operationId": "RuleService_GetRuleRelease",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleRelease"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "release",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}/versions": {
+      "get": {
+        "summary": "ListRuleVersions 分页列出不可变版本。",
+        "operationId": "RuleService_ListRuleVersions",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.ListRuleVersionsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条目数，缺省 20，最多 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上页返回的令牌，首次请求留空。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过条目数，上限 10000。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "orderBy",
+            "description": "仅支持 create_time 及其倒序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}/versions/{version}": {
+      "get": {
+        "summary": "GetRuleVersion 读取不可变版本。不可见与不存在返回同一错误。",
+        "operationId": "RuleService_GetRuleVersion",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleVersion"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}:compareVersions": {
+      "post": {
+        "summary": "CompareRuleVersions 使用相同输入对比两个版本。",
+        "operationId": "RuleService_CompareRuleVersions",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.CompareRuleVersionsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleService.CompareRuleVersionsBody"
+            }
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}:disable": {
+      "post": {
+        "summary": "DisableRule 关闭指定绑定并阻断未授权的新动作。返回仅对发起人可见的异步任务。",
+        "operationId": "RuleService_DisableRule",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RulePublishTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleService.DisableRuleBody"
+            }
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}:enable": {
+      "post": {
+        "summary": "EnableRule 启用已发布的绑定。返回仅对发起人可见的异步任务。",
+        "operationId": "RuleService_EnableRule",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RulePublishTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleService.EnableRuleBody"
+            }
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}:preview": {
+      "post": {
+        "summary": "PreviewRule 预览发布影响，不改变任何业务状态。",
+        "operationId": "RuleService_PreviewRule",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.PreviewRuleResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleService.PreviewRuleBody"
+            }
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}:publish": {
+      "post": {
+        "summary": "PublishRule 发布当前规则草稿。返回仅对发起人可见的异步任务。",
+        "operationId": "RuleService_PublishRule",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RulePublishTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleService.PublishRuleBody"
+            }
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}:recomputeAggregate": {
+      "post": {
+        "summary": "RecomputeRuleAggregate 针对原始计划点重算统计结果，禁止重新执行关联动作。",
+        "operationId": "RuleService_RecomputeRuleAggregate",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleRecomputeTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleService.RecomputeRuleAggregateBody"
+            }
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}:rollback": {
+      "post": {
+        "summary": "RollbackRule 复制历史版本为新的候选发布。返回仅对发起人可见的异步任务。",
+        "operationId": "RuleService_RollbackRule",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RulePublishTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleService.RollbackRuleBody"
+            }
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}:run": {
+      "post": {
+        "summary": "RunRule 人工触发单个已授权入口，不接受目标或身份覆盖。",
+        "operationId": "RuleService_RunRule",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleExecution"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleService.RunRuleBody"
+            }
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}:test": {
+      "post": {
+        "summary": "TestRule 用虚拟时钟和固定依赖试跑一个版本，禁止实际派发。",
+        "operationId": "RuleService_TestRule",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.TestRuleResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleService.TestRuleBody"
+            }
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}:testScript": {
+      "post": {
+        "summary": "TestRuleScript 在独立规则脚本池中，以一个裁剪后的样本验证草稿源码。",
+        "operationId": "RuleService_TestRuleScript",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.TestRuleScriptResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleService.TestRuleScriptBody"
+            }
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}:triggerWebhook": {
+      "post": {
+        "summary": "TriggerRuleWebhook 仅接受指定 APP 的签名触发。按应用、规则和来源事件 ID 去重七天。",
+        "operationId": "RuleService_TriggerRuleWebhook",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.TriggerRuleWebhookResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleService.TriggerRuleWebhookBody"
+            }
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ],
+        "security": [
+          {
+            "AccessKeyAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/rules/{rule}:validate": {
+      "post": {
+        "summary": "ValidateRule 按指定版本预检图、类型、权限、依赖和资源预算。",
+        "operationId": "RuleService_ValidateRule",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.ValidateRuleResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.rule.v1.RuleService.ValidateRuleBody"
+            }
+          }
+        ],
+        "tags": [
+          "RuleService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "google.protobuf.Any": {
+      "type": "object",
+      "properties": {
+        "@type": {
+          "type": "string",
+          "description": "Identifies the type of the serialized Protobuf message with a URI reference\nconsisting of a prefix ending in a slash and the fully-qualified type name.\n\nExample: type.googleapis.com/google.protobuf.StringValue\n\nThis string must contain at least one `/` character, and the content after\nthe last `/` must be the fully-qualified name of the type in canonical\nform, without a leading dot. Do not write a scheme on these URI references\nso that clients do not attempt to contact them.\n\nThe prefix is arbitrary and Protobuf implementations are expected to\nsimply strip off everything up to and including the last `/` to identify\nthe type. `type.googleapis.com/` is a common default prefix that some\nlegacy implementations require. This prefix does not indicate the origin of\nthe type, and URIs containing it are not expected to respond to any\nrequests.\n\nAll type URL strings must be legal URI references with the additional\nrestriction (for the text format) that the content of the reference\nmust consist only of alphanumeric characters, percent-encoded escapes, and\ncharacters in the following set (not including the outer backticks):\n`/-.~_!$\u0026()*+,;=`. Despite our allowing percent encodings, implementations\nshould not unescape them to prevent confusion with existing parsers. For\nexample, `type.googleapis.com%2FFoo` should be rejected.\n\nIn the original design of `Any`, the possibility of launching a type\nresolution service at these type URLs was considered but Protobuf never\nimplemented one and considers contacting these URLs to be problematic and\na potential security issue. Do not attempt to contact type URLs."
+        }
+      },
+      "additionalProperties": true,
+      "description": "`Any` contains an arbitrary serialized protocol buffer message along with a\nURL that describes the type of the serialized message.\n\nIn its binary encoding, an `Any` is an ordinary message; but in other wire\nforms like JSON, it has a special encoding. The format of the type URL is\ndescribed on the `type_url` field.\n\nProtobuf APIs provide utilities to interact with `Any` values:\n\n- A 'pack' operation accepts a message and constructs a generic `Any` wrapper\n  around it.\n- An 'unpack' operation reads the content of an `Any` message, either into an\n  existing message or a new one. Unpack operations must check the type of the\n  value they unpack against the declared `type_url`.\n- An 'is' operation decides whether an `Any` contains a message of the given\n  type, i.e. whether it can 'unpack' that type.\n\nThe JSON format representation of an `Any` follows one of these cases:\n\n- For types without special-cased JSON encodings, the JSON format\n  representation of the `Any` is the same as that of the message, with an\n  additional `@type` field which contains the type URL.\n- For types with special-cased JSON encodings (typically called 'well-known'\n  types, listed in https://protobuf.dev/programming-guides/json/#any), the\n  JSON format representation has a key `@type` which contains the type URL\n  and a key `value` which contains the JSON-serialized value.\n\nThe text format representation of an `Any` is like a message with one field\nwhose name is the type URL in brackets. For example, an `Any` containing a\n`foo.Bar` message may be written `[type.googleapis.com/foo.Bar] { a: 2 }`."
+    },
+    "google.rpc.Status": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32",
+          "description": "The status code, which should be an enum value of\n[google.rpc.Code][google.rpc.Code]."
+        },
+        "message": {
+          "type": "string",
+          "description": "A developer-facing error message, which should be in English. Any\nuser-facing error message should be localized and sent in the\n[google.rpc.Status.details][google.rpc.Status.details] field, or localized\nby the client."
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/google.protobuf.Any"
+          },
+          "description": "A list of messages that carry the error details.  There is a common set of\nmessage types for APIs to use."
+        }
+      },
+      "description": "The `Status` type defines a logical error model that is suitable for\ndifferent programming environments, including REST APIs and RPC APIs. It is\nused by [gRPC](https://github.com/grpc). Each `Status` message contains\nthree pieces of data: error code, error message, and error details.\n\nYou can find out more about this error model and how to work with it in the\n[API Design Guide](https://cloud.google.com/apis/design/errors)."
+    },
+    "iot.rule.v1.CompareRuleVersionsResponse": {
+      "type": "object",
+      "properties": {
+        "baseline": {
+          "$ref": "#/definitions/iot.rule.v1.RuleSimulationResult",
+          "title": "基准试跑结果。"
+        },
+        "candidate": {
+          "$ref": "#/definitions/iot.rule.v1.RuleSimulationResult",
+          "title": "对比试跑结果。"
+        },
+        "firstDifference": {
+          "type": "string",
+          "title": "首次分歧。"
+        }
+      },
+      "title": "CompareRuleVersionsResponse 使用相同输入对比两个版本。"
+    },
+    "iot.rule.v1.ListRuleActionsResponse": {
+      "type": "object",
+      "properties": {
+        "ruleActions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleAction"
+          },
+          "title": "本页动作。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌。空值表示已读完。"
+        }
+      },
+      "title": "ListRuleActionsResponse 分页查询动作的响应。"
+    },
+    "iot.rule.v1.ListRuleBindingsResponse": {
+      "type": "object",
+      "properties": {
+        "ruleBindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleBinding"
+          },
+          "title": "本页规则绑定。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌。空值表示已读完。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "当前主体可见条目总数。"
+        }
+      },
+      "title": "ListRuleBindingsResponse 分页查询规则绑定的响应。"
+    },
+    "iot.rule.v1.ListRuleComponentsResponse": {
+      "type": "object",
+      "properties": {
+        "ruleComponents": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleComponent"
+          },
+          "title": "本页可用组件。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌。空值表示已读完。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "当前主体可见条目总数。"
+        }
+      },
+      "title": "ListRuleComponentsResponse 分页查询可用组件的响应。"
+    },
+    "iot.rule.v1.ListRuleDiagnosticsResponse": {
+      "type": "object",
+      "properties": {
+        "ruleDiagnostics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleDiagnostic"
+          },
+          "title": "本页短时诊断会话。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌。空值表示已读完。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "当前主体可见条目总数。"
+        }
+      },
+      "title": "ListRuleDiagnosticsResponse 分页查询短时诊断会话的响应。"
+    },
+    "iot.rule.v1.ListRuleExecutionRecordsResponse": {
+      "type": "object",
+      "properties": {
+        "ruleExecutionRecords": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleExecutionRecord"
+          },
+          "title": "本页执行归档。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌。空值表示已读完。"
+        }
+      },
+      "title": "ListRuleExecutionRecordsResponse 分页查询执行归档的响应。"
+    },
+    "iot.rule.v1.ListRuleExecutionsResponse": {
+      "type": "object",
+      "properties": {
+        "ruleExecutions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleExecution"
+          },
+          "title": "本页执行。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌。空值表示已读完。"
+        }
+      },
+      "title": "ListRuleExecutionsResponse 分页查询执行的响应。"
+    },
+    "iot.rule.v1.ListRulePublishTasksResponse": {
+      "type": "object",
+      "properties": {
+        "rulePublishTasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RulePublishTask"
+          },
+          "title": "本页发布任务。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌。空值表示已读完。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "当前主体可见条目总数。"
+        }
+      },
+      "title": "ListRulePublishTasksResponse 分页查询发布任务的响应。"
+    },
+    "iot.rule.v1.ListRuleRecomputeDifferencesResponse": {
+      "type": "object",
+      "properties": {
+        "ruleRecomputeDifferences": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleRecomputeDifference"
+          },
+          "title": "本页更正差异。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌。空值表示已读完。"
+        }
+      },
+      "title": "ListRuleRecomputeDifferencesResponse 分页查询更正差异的响应。"
+    },
+    "iot.rule.v1.ListRuleRecomputeTasksResponse": {
+      "type": "object",
+      "properties": {
+        "ruleRecomputeTasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleRecomputeTask"
+          },
+          "title": "本页聚合更正任务。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌。空值表示已读完。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "当前主体可见条目总数。"
+        }
+      },
+      "title": "ListRuleRecomputeTasksResponse 分页查询聚合更正任务的响应。"
+    },
+    "iot.rule.v1.ListRuleReleasesResponse": {
+      "type": "object",
+      "properties": {
+        "ruleReleases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleRelease"
+          },
+          "title": "本页发布批次。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌。空值表示已读完。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "当前主体可见条目总数。"
+        }
+      },
+      "title": "ListRuleReleasesResponse 分页查询发布批次的响应。"
+    },
+    "iot.rule.v1.ListRuleVersionsResponse": {
+      "type": "object",
+      "properties": {
+        "ruleVersions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleVersion"
+          },
+          "title": "本页不可变版本。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌。空值表示已读完。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "当前主体可见条目总数。"
+        }
+      },
+      "title": "ListRuleVersionsResponse 分页查询不可变版本的响应。"
+    },
+    "iot.rule.v1.ListRuleWaitsResponse": {
+      "type": "object",
+      "properties": {
+        "ruleWaits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleWait"
+          },
+          "title": "本页等待。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌。空值表示已读完。"
+        }
+      },
+      "title": "ListRuleWaitsResponse 分页查询等待的响应。"
+    },
+    "iot.rule.v1.ListRulesResponse": {
+      "type": "object",
+      "properties": {
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.Rule"
+          },
+          "title": "本页规则定义。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌。空值表示已读完。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "当前主体可见条目总数。"
+        }
+      },
+      "title": "ListRulesResponse 分页查询规则定义的响应。"
+    },
+    "iot.rule.v1.PreviewRuleResponse": {
+      "type": "object",
+      "properties": {
+        "valid": {
+          "type": "boolean",
+          "title": "当前版本、授权和依赖均可发布。"
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleNodeDiagnostic"
+          },
+          "title": "有界、脱敏的问题清单。"
+        },
+        "truncated": {
+          "type": "boolean",
+          "title": "诊断或示例已截断。"
+        },
+        "previewDigest": {
+          "type": "string",
+          "title": "绑定本次预览内容及依赖修订的摘要。"
+        },
+        "impacts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleImpact"
+          },
+          "title": "逐绑定影响统计。"
+        }
+      },
+      "title": "PreviewRuleResponse 预览发布影响，不改变任何业务状态。"
+    },
+    "iot.rule.v1.Rule": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 rules/{rule}。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名，创建和更新此字段时至少一个字符。"
+        },
+        "description": {
+          "type": "string",
+          "title": "用途说明。"
+        },
+        "kind": {
+          "$ref": "#/definitions/iot.rule.v1.Rule.Kind",
+          "title": "创建后不可变。"
+        },
+        "definition": {
+          "$ref": "#/definitions/iot.rule.v1.RuleDefinition",
+          "title": "草稿逻辑，部分更新时整图替换。"
+        },
+        "scripts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleScriptSource"
+          },
+          "title": "输入时提供脚本节点源码，输出仅含摘要。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "编辑修订。",
+          "readOnly": true
+        },
+        "activeRelease": {
+          "type": "string",
+          "title": "最近生效的发布。",
+          "readOnly": true
+        },
+        "policyId": {
+          "type": "string",
+          "title": "托管规则对应的策略 UUID。",
+          "readOnly": true
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleNodeDiagnostic"
+          },
+          "title": "草稿诊断，不超过 50 项。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，写入时与当前版本匹配。"
+        }
+      },
+      "title": "Rule 租户内稳定的规则身份及可修改草稿。保存不改变活动版本。",
+      "required": [
+        "displayName",
+        "kind"
+      ]
+    },
+    "iot.rule.v1.Rule.Kind": {
+      "type": "string",
+      "enum": [
+        "KIND_UNSPECIFIED",
+        "KIND_SCENE",
+        "KIND_FORWARD",
+        "KIND_AGGREGATE",
+        "KIND_MANAGED"
+      ],
+      "default": "KIND_UNSPECIFIED",
+      "description": "- KIND_UNSPECIFIED: 未指定。\n - KIND_SCENE: 场景联动。\n - KIND_FORWARD: 受控转发。\n - KIND_AGGREGATE: 周期聚合。\n - KIND_MANAGED: 托管告警。",
+      "title": "Kind 规则类别，托管类别不能由北向创建。"
+    },
+    "iot.rule.v1.RuleAction": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 ruleExecutions/{rule_execution}/actions/{rule_action}。"
+        },
+        "nodeId": {
+          "type": "string",
+          "title": "对应节点。",
+          "readOnly": true
+        },
+        "kind": {
+          "type": "string",
+          "title": "动作类型。",
+          "readOnly": true
+        },
+        "stepPath": {
+          "type": "string",
+          "title": "固定路径。",
+          "readOnly": true
+        },
+        "status": {
+          "type": "string",
+          "title": "可观测的业务状态。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "当前原因。",
+          "readOnly": true
+        },
+        "downstreamId": {
+          "type": "string",
+          "title": "已经核实的下游身份。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "动作修订。",
+          "readOnly": true
+        },
+        "downstreamRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "已接收的下游修订。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近更新时间。",
+          "readOnly": true
+        },
+        "deadlineTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "业务截止。",
+          "readOnly": true
+        },
+        "completeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "结算时间。",
+          "readOnly": true
+        },
+        "acceptTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "下游受理时刻。",
+          "readOnly": true
+        },
+        "gateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "达到业务完成条件的时刻。",
+          "readOnly": true
+        },
+        "attemptCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "尝试次数。",
+          "readOnly": true
+        },
+        "retryable": {
+          "type": "boolean",
+          "title": "按当前证据允许人工重试。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，写入时与当前版本匹配。"
+        }
+      },
+      "title": "RuleAction 执行下的独立动作。重试保持目标与业务身份不变。"
+    },
+    "iot.rule.v1.RuleActionNode": {
+      "type": "object",
+      "properties": {
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleAssignment"
+          },
+          "title": "固定字段名和标量映射。"
+        },
+        "completion": {
+          "$ref": "#/definitions/iot.rule.v1.RuleActionNode.Completion",
+          "title": "完成条件，缺省取受理，延迟和脚本只认已完成。"
+        },
+        "timeout": {
+          "type": "string",
+          "title": "最长等待时长。"
+        },
+        "next": {
+          "type": "string",
+          "title": "成功后继，可空。"
+        },
+        "onFailure": {
+          "type": "string",
+          "title": "仅在确定失败时执行的后继。"
+        },
+        "setProperty": {
+          "$ref": "#/definitions/iot.rule.v1.RuleDeviceAction",
+          "title": "设置设备属性。"
+        },
+        "invokeService": {
+          "$ref": "#/definitions/iot.rule.v1.RuleDeviceAction",
+          "title": "调用设备服务。"
+        },
+        "publishTopic": {
+          "$ref": "#/definitions/iot.rule.v1.RuleDeviceAction",
+          "title": "发布自定义 Topic。"
+        },
+        "m2m": {
+          "$ref": "#/definitions/iot.rule.v1.RuleDeviceAction",
+          "title": "设备间转发。"
+        },
+        "notify": {
+          "$ref": "#/definitions/iot.rule.v1.RuleTarget",
+          "title": "通知路由。"
+        },
+        "alarm": {
+          "$ref": "#/definitions/iot.rule.v1.RuleAlarmAction",
+          "title": "场景型告警。"
+        },
+        "managedSignal": {
+          "$ref": "#/definitions/iot.rule.v1.RuleManagedSignal",
+          "title": "仅供服务端托管编译入口生成的信号。"
+        },
+        "delay": {
+          "type": "string",
+          "title": "延迟后恢复原游标。"
+        },
+        "callScene": {
+          "$ref": "#/definitions/iot.rule.v1.RuleSceneAction",
+          "title": "调用固定子场景。"
+        },
+        "enableScene": {
+          "$ref": "#/definitions/iot.rule.v1.RuleSceneAction",
+          "title": "启用固定场景。"
+        },
+        "disableScene": {
+          "$ref": "#/definitions/iot.rule.v1.RuleSceneAction",
+          "title": "停用固定场景。"
+        },
+        "sink": {
+          "$ref": "#/definitions/iot.rule.v1.RuleTarget",
+          "title": "目标转发，含 HTTPS Webhook。"
+        },
+        "subscription": {
+          "$ref": "#/definitions/iot.rule.v1.RuleTarget",
+          "title": "托管订阅投递。"
+        }
+      },
+      "title": "RuleActionNode 冻结单一效果及其继续条件。地址、密钥和租户均不由映射决定。"
+    },
+    "iot.rule.v1.RuleActionNode.Completion": {
+      "type": "string",
+      "enum": [
+        "COMPLETION_UNSPECIFIED",
+        "COMPLETION_ACCEPTED",
+        "COMPLETION_SUCCEEDED"
+      ],
+      "default": "COMPLETION_UNSPECIFIED",
+      "description": "- COMPLETION_UNSPECIFIED: 未指定。\n - COMPLETION_ACCEPTED: 已受理。\n - COMPLETION_SUCCEEDED: 已证实业务成功。",
+      "title": "Completion 区分受理和可证明的业务完成。"
+    },
+    "iot.rule.v1.RuleAggregateTrigger": {
+      "type": "object",
+      "properties": {
+        "cron": {
+          "$ref": "#/definitions/iot.rule.v1.RuleCron",
+          "title": "统计计划。"
+        },
+        "propertyId": {
+          "type": "string",
+          "title": "单一数值属性路径。"
+        },
+        "operation": {
+          "$ref": "#/definitions/iot.rule.v1.RuleAggregateTrigger.Function",
+          "title": "统计方法。"
+        },
+        "width": {
+          "type": "string",
+          "title": "以计划时刻为右边界的回看长度，1 秒至 31 天，整秒。"
+        },
+        "minSamples": {
+          "type": "string",
+          "format": "int64",
+          "title": "最少有效样本数，空窗不能触发或解除。"
+        }
+      },
+      "title": "RuleAggregateTrigger 仅读已证完整的合格镜像，不接受任意查询。",
+      "required": [
+        "cron",
+        "propertyId",
+        "operation",
+        "width",
+        "minSamples"
+      ]
+    },
+    "iot.rule.v1.RuleAggregateTrigger.Function": {
+      "type": "string",
+      "enum": [
+        "FUNCTION_UNSPECIFIED",
+        "FUNCTION_COUNT",
+        "FUNCTION_SUM",
+        "FUNCTION_AVG",
+        "FUNCTION_MIN",
+        "FUNCTION_MAX",
+        "FUNCTION_FIRST",
+        "FUNCTION_LAST"
+      ],
+      "default": "FUNCTION_UNSPECIFIED",
+      "description": "- FUNCTION_UNSPECIFIED: 未指定。\n - FUNCTION_COUNT: 有效点数。\n - FUNCTION_SUM: 总和。\n - FUNCTION_AVG: 平均值。\n - FUNCTION_MIN: 最小值。\n - FUNCTION_MAX: 最大值。\n - FUNCTION_FIRST: 首个值。\n - FUNCTION_LAST: 末个值。",
+      "title": "Function 是单个合格数值列允许的算子。"
+    },
+    "iot.rule.v1.RuleAlarmAction": {
+      "type": "object",
+      "properties": {
+        "policy": {
+          "type": "string",
+          "title": "策略资源名。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "策略修订。"
+        },
+        "signal": {
+          "$ref": "#/definitions/iot.rule.v1.RuleManagedSignal.Signal",
+          "title": "信号方向。"
+        }
+      },
+      "title": "RuleAlarmAction 引用已授权的场景型策略。",
+      "required": [
+        "policy",
+        "revision",
+        "signal"
+      ]
+    },
+    "iot.rule.v1.RuleAlarmTrigger": {
+      "type": "object",
+      "properties": {
+        "policy": {
+          "type": "string",
+          "title": "策略资源名。"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "可触发的变化种类。"
+        }
+      },
+      "title": "RuleAlarmTrigger 按告警策略和变化类型匹配。",
+      "required": [
+        "policy",
+        "changes"
+      ]
+    },
+    "iot.rule.v1.RuleAssignment": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "title": "输出字段。"
+        },
+        "type": {
+          "$ref": "#/definitions/iot.rule.v1.RuleValue.Type",
+          "title": "输出类型。"
+        },
+        "unit": {
+          "type": "string",
+          "title": "预期单位。"
+        },
+        "expression": {
+          "type": "string",
+          "title": "有界标量表达式。"
+        },
+        "literal": {
+          "$ref": "#/definitions/iot.rule.v1.RuleValue",
+          "title": "强类型常量。"
+        }
+      },
+      "title": "RuleAssignment 将命名字段绑定到预编译表达式或常量。",
+      "required": [
+        "key",
+        "type"
+      ]
+    },
+    "iot.rule.v1.RuleBinding": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 rules/{rule}/bindings/{binding}。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "显示名，创建和更新此字段时至少一个字符。"
+        },
+        "product": {
+          "type": "string",
+          "title": "限定产品。"
+        },
+        "devices": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "显式设备。"
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "静态或稳定元数据动态组，取并集后与其他选择器相交。"
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleParameterValue"
+          },
+          "title": "产品或绑定层的参数。"
+        },
+        "overrides": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleOverride"
+          },
+          "title": "稀疏设备覆盖。"
+        },
+        "appIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "签名入口可使用的应用 UUID，其他入口禁止提供。"
+        },
+        "allDevices": {
+          "type": "boolean",
+          "title": "全部设备，仅适用于有全部设备权限的发布者。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "编辑修订。",
+          "readOnly": true
+        },
+        "activeRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "生效修订，未生效为 0。",
+          "readOnly": true
+        },
+        "enabled": {
+          "type": "boolean",
+          "title": "当前允许触发。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近更新时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，写入时与当前版本匹配。"
+        }
+      },
+      "title": "RuleBinding 绑定一个逻辑版本到指定对象范围。多个选择器共同收窄作用域。",
+      "required": [
+        "displayName"
+      ]
+    },
+    "iot.rule.v1.RuleBindingRevision": {
+      "type": "object",
+      "properties": {
+        "binding": {
+          "type": "string",
+          "title": "规则下的一个绑定。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "编辑修订。"
+        }
+      },
+      "title": "RuleBindingRevision 纳入同一发布的绑定及其预期修订。",
+      "required": [
+        "binding",
+        "revision"
+      ]
+    },
+    "iot.rule.v1.RuleBranch": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/definitions/iot.rule.v1.RuleBranch.Mode",
+          "title": "选择方式。"
+        },
+        "cases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleCase"
+          },
+          "title": "声明顺序不可重排。"
+        },
+        "otherwise": {
+          "type": "string",
+          "title": "全部为假时的缺省出口。"
+        },
+        "joinId": {
+          "type": "string",
+          "title": "全命中分支的配对汇合点。"
+        }
+      },
+      "title": "RuleBranch 按声明顺序选择分支，未知和错误不能进入缺省出口。",
+      "required": [
+        "mode",
+        "cases",
+        "otherwise"
+      ]
+    },
+    "iot.rule.v1.RuleBranch.Mode": {
+      "type": "string",
+      "enum": [
+        "MODE_UNSPECIFIED",
+        "MODE_FIRST",
+        "MODE_ALL"
+      ],
+      "default": "MODE_UNSPECIFIED",
+      "description": "- MODE_UNSPECIFIED: 未指定。\n - MODE_FIRST: 首个真条件；此前未知或错误则停止。\n - MODE_ALL: 所有真条件可分别执行。",
+      "title": "Mode 指定选中方式。"
+    },
+    "iot.rule.v1.RuleCalendar": {
+      "type": "object",
+      "properties": {
+        "timeZone": {
+          "type": "string",
+          "title": "IANA 时区。"
+        },
+        "tzdbVersion": {
+          "type": "string",
+          "title": "固定时区数据库版本，UTC 可省略。"
+        },
+        "intervals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleInterval"
+          },
+          "title": "每周反复适用的时段。"
+        }
+      },
+      "title": "RuleCalendar 按固定 IANA 时区解释的每周日历。",
+      "required": [
+        "timeZone",
+        "intervals"
+      ]
+    },
+    "iot.rule.v1.RuleCase": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "title": "分支 ID。"
+        },
+        "when": {
+          "type": "string",
+          "title": "有界布尔表达式。"
+        },
+        "next": {
+          "type": "string",
+          "title": "选中后的首个节点。"
+        }
+      },
+      "title": "RuleCase 是单条带条件的具名出口。",
+      "required": [
+        "id",
+        "when",
+        "next"
+      ]
+    },
+    "iot.rule.v1.RuleChange": {
+      "type": "object",
+      "properties": {
+        "alias": {
+          "type": "string",
+          "title": "观察别名。"
+        },
+        "direction": {
+          "$ref": "#/definitions/iot.rule.v1.RuleChange.Direction",
+          "title": "触发方向。"
+        },
+        "epsilon": {
+          "type": "number",
+          "format": "double",
+          "title": "双精度绝对差阈值，零时比较是否不等。"
+        },
+        "maxGap": {
+          "type": "string",
+          "title": "基线允许的最大样本间隔。"
+        }
+      },
+      "title": "RuleChange 首次有效观测只建立基线。",
+      "required": [
+        "alias",
+        "direction",
+        "maxGap"
+      ]
+    },
+    "iot.rule.v1.RuleChange.Direction": {
+      "type": "string",
+      "enum": [
+        "DIRECTION_UNSPECIFIED",
+        "DIRECTION_BOTH",
+        "DIRECTION_UP",
+        "DIRECTION_DOWN"
+      ],
+      "default": "DIRECTION_UNSPECIFIED",
+      "description": "- DIRECTION_UNSPECIFIED: 未指定。\n - DIRECTION_BOTH: 双向。\n - DIRECTION_UP: 仅上升。\n - DIRECTION_DOWN: 仅下降。",
+      "title": "Direction 表示变化方向。"
+    },
+    "iot.rule.v1.RuleCommandTrigger": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "title": "固定方法。"
+        },
+        "states": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "终态名单，补记、未知写出和查询结果不能触发。"
+        }
+      },
+      "title": "RuleCommandTrigger 匹配已核实首次终结的指令。",
+      "required": [
+        "method",
+        "states"
+      ]
+    },
+    "iot.rule.v1.RuleComponent": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 ruleComponents/{rule_component}。"
+        },
+        "kind": {
+          "type": "string",
+          "title": "组件类型。",
+          "readOnly": true
+        },
+        "version": {
+          "type": "integer",
+          "format": "int32",
+          "title": "语义版本。",
+          "readOnly": true
+        },
+        "description": {
+          "type": "string",
+          "title": "配置与投影约束。",
+          "readOnly": true
+        },
+        "exits": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "可用出口。",
+          "readOnly": true
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "必需权限，实际引用在发布时重新核验。",
+          "readOnly": true
+        },
+        "stateful": {
+          "type": "boolean",
+          "title": "是否保存状态。",
+          "readOnly": true
+        },
+        "effect": {
+          "type": "boolean",
+          "title": "是否产生外部意图。",
+          "readOnly": true
+        },
+        "fixture": {
+          "type": "boolean",
+          "title": "需要回执夹具的试跑行为。",
+          "readOnly": true
+        },
+        "available": {
+          "type": "boolean",
+          "title": "当前服务是否支持发布。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "不可用原因。",
+          "readOnly": true
+        },
+        "platforms": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "允许的部署位置。",
+          "readOnly": true
+        },
+        "cost": {
+          "type": "integer",
+          "format": "int32",
+          "title": "单次最少计入的节点预算。",
+          "readOnly": true
+        }
+      },
+      "title": "RuleComponent 描述当前编译器可识别的固定版本组件。"
+    },
+    "iot.rule.v1.RuleConsecutive": {
+      "type": "object",
+      "properties": {
+        "when": {
+          "type": "string",
+          "title": "命中条件。"
+        },
+        "count": {
+          "type": "integer",
+          "format": "int32",
+          "title": "饱和阈值。"
+        },
+        "maxGap": {
+          "type": "string",
+          "title": "最大有效间隔。"
+        }
+      },
+      "title": "RuleConsecutive 要求不超过指定间隔的连续真值。",
+      "required": [
+        "when",
+        "count",
+        "maxGap"
+      ]
+    },
+    "iot.rule.v1.RuleCountIn": {
+      "type": "object",
+      "properties": {
+        "when": {
+          "type": "string",
+          "title": "命中条件。"
+        },
+        "count": {
+          "type": "integer",
+          "format": "int32",
+          "title": "触发阈值。"
+        },
+        "width": {
+          "type": "string",
+          "title": "统计窗口长度。"
+        }
+      },
+      "title": "RuleCountIn 使用左开右闭的滚动时间窗。",
+      "required": [
+        "when",
+        "count",
+        "width"
+      ]
+    },
+    "iot.rule.v1.RuleCron": {
+      "type": "object",
+      "properties": {
+        "expression": {
+          "type": "string",
+          "title": "受限 cron 表达式。"
+        },
+        "timeZone": {
+          "type": "string",
+          "title": "固定 IANA 时区。"
+        },
+        "tzdbVersion": {
+          "type": "string",
+          "title": "固定时区数据库版本，UTC 可省略。"
+        },
+        "misfirePolicy": {
+          "type": "string",
+          "title": "错过计划时刻的处理策略。"
+        }
+      },
+      "title": "RuleCron 以计划时刻选版，版本和发生序号由宿主管理。",
+      "required": [
+        "expression",
+        "timeZone"
+      ]
+    },
+    "iot.rule.v1.RuleDebounce": {
+      "type": "object",
+      "properties": {
+        "when": {
+          "type": "string",
+          "title": "命中条件。"
+        },
+        "cancel": {
+          "type": "string",
+          "title": "显式取消条件。"
+        },
+        "width": {
+          "type": "string",
+          "title": "安静期或合并周期长度。"
+        }
+      },
+      "title": "RuleDebounce 保留末个有效命中，先判取消再判命中。",
+      "required": [
+        "when",
+        "width"
+      ]
+    },
+    "iot.rule.v1.RuleDefinition": {
+      "type": "object",
+      "properties": {
+        "formatVersion": {
+          "type": "integer",
+          "format": "int32",
+          "title": "格式版本，当前只支持 1。"
+        },
+        "trigger": {
+          "$ref": "#/definitions/iot.rule.v1.RuleTrigger",
+          "title": "唯一入口类型。"
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleParameter"
+          },
+          "title": "参数定义，键不重复。"
+        },
+        "reads": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleRead"
+          },
+          "title": "静态依赖，别名不重复。"
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleNode"
+          },
+          "title": "有向无环图，所有节点均须可达。"
+        },
+        "entryId": {
+          "type": "string",
+          "title": "入口节点。"
+        },
+        "guard": {
+          "$ref": "#/definitions/iot.rule.v1.RuleGuard",
+          "title": "日历、频率和冷却约束。"
+        }
+      },
+      "title": "RuleDefinition 是一个版本的规则图，二进制总长至多 64 KiB。",
+      "required": [
+        "formatVersion",
+        "trigger",
+        "nodes",
+        "entryId"
+      ]
+    },
+    "iot.rule.v1.RuleDependency": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "title": "引用种类。"
+        },
+        "resourceId": {
+          "type": "string",
+          "title": "目标标识。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "引用的不可变修订。"
+        }
+      },
+      "title": "RuleDependency 发布固定的引用，不提供目标配置或凭据。"
+    },
+    "iot.rule.v1.RuleDeviceAction": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string",
+          "title": "固定设备资源名。"
+        },
+        "current": {
+          "type": "object",
+          "properties": {},
+          "title": "授权的当前对象。"
+        },
+        "method": {
+          "type": "string",
+          "title": "固定属性、服务方法或 Topic 路径。"
+        }
+      },
+      "title": "RuleDeviceAction 固定设备目标，禁止脚本或入站请求改变目标身份。",
+      "required": [
+        "method"
+      ]
+    },
+    "iot.rule.v1.RuleDiagnostic": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 rules/{rule}/diagnostics/{diagnostic}。"
+        },
+        "device": {
+          "type": "string",
+          "title": "设备资源名。"
+        },
+        "binding": {
+          "type": "string",
+          "title": "对应的绑定。"
+        },
+        "version": {
+          "type": "string",
+          "title": "要核验的版本。"
+        },
+        "duration": {
+          "type": "string",
+          "title": "有效时长，最多十分钟。"
+        },
+        "limit": {
+          "type": "integer",
+          "format": "int32",
+          "title": "最大记录条数，默认 100，最多 1000。"
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "失效时刻。",
+          "readOnly": true
+        },
+        "traces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleTrace"
+          },
+          "title": "脱敏轨迹。列表响应不附正文。",
+          "readOnly": true
+        }
+      },
+      "title": "RuleDiagnostic 单个设备的短时诊断会话。达到时限、条数或字节上限即停止。",
+      "required": [
+        "device",
+        "binding",
+        "version"
+      ]
+    },
+    "iot.rule.v1.RuleExecution": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 ruleExecutions/{rule_execution}。"
+        },
+        "rule": {
+          "type": "string",
+          "title": "所属规则。",
+          "readOnly": true
+        },
+        "binding": {
+          "type": "string",
+          "title": "选中的绑定。",
+          "readOnly": true
+        },
+        "version": {
+          "type": "string",
+          "title": "选中的版本。",
+          "readOnly": true
+        },
+        "release": {
+          "type": "string",
+          "title": "选中的发布。",
+          "readOnly": true
+        },
+        "bindingRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "当时绑定修订。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "执行修订。",
+          "readOnly": true
+        },
+        "inputMid": {
+          "type": "string",
+          "title": "原始输入 ID。",
+          "readOnly": true
+        },
+        "rootMid": {
+          "type": "string",
+          "title": "根事实 ID。",
+          "readOnly": true
+        },
+        "causationMid": {
+          "type": "string",
+          "title": "直接前因 ID，可为空。",
+          "readOnly": true
+        },
+        "hop": {
+          "type": "integer",
+          "format": "int32",
+          "title": "跨业务联动次数。",
+          "readOnly": true
+        },
+        "sourceKind": {
+          "type": "string",
+          "title": "输入类别。",
+          "readOnly": true
+        },
+        "objectType": {
+          "type": "string",
+          "title": "设备、平台或绑定本身。",
+          "readOnly": true
+        },
+        "objectId": {
+          "type": "string",
+          "title": "业务对象 UUID。",
+          "readOnly": true
+        },
+        "status": {
+          "type": "string",
+          "title": "可观测的业务状态。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "当前原因。",
+          "readOnly": true
+        },
+        "archiveStatus": {
+          "type": "string",
+          "title": "执行归档核对状态。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近更新时间。",
+          "readOnly": true
+        },
+        "deadlineTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "业务截止。",
+          "readOnly": true
+        },
+        "completeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "结算时间。",
+          "readOnly": true
+        },
+        "actionCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "动作总数。",
+          "readOnly": true
+        },
+        "failedCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "已确认失败的动作数量。",
+          "readOnly": true
+        },
+        "restricted": {
+          "type": "boolean",
+          "title": "仅允许有完整范围的用户读取。",
+          "readOnly": true
+        },
+        "traces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleTrace"
+          },
+          "title": "允许查看的路径。",
+          "readOnly": true
+        }
+      },
+      "title": "RuleExecution 按输入和绑定唯一的一个已提交决定。"
+    },
+    "iot.rule.v1.RuleExecutionRecord": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 rules/{rule}/executionRecords/{execution_record}。"
+        },
+        "execution": {
+          "type": "string",
+          "title": "原执行。",
+          "readOnly": true
+        },
+        "rule": {
+          "type": "string",
+          "title": "所属规则。",
+          "readOnly": true
+        },
+        "binding": {
+          "type": "string",
+          "title": "选中的绑定。",
+          "readOnly": true
+        },
+        "version": {
+          "type": "string",
+          "title": "选中的版本。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "执行修订。",
+          "readOnly": true
+        },
+        "inputMid": {
+          "type": "string",
+          "title": "原始输入 ID。",
+          "readOnly": true
+        },
+        "rootMid": {
+          "type": "string",
+          "title": "根事实 ID。",
+          "readOnly": true
+        },
+        "causationMid": {
+          "type": "string",
+          "title": "直接前因 ID，可为空。",
+          "readOnly": true
+        },
+        "hop": {
+          "type": "integer",
+          "format": "int32",
+          "title": "跨业务联动次数。",
+          "readOnly": true
+        },
+        "sourceKind": {
+          "type": "string",
+          "title": "输入类别。",
+          "readOnly": true
+        },
+        "status": {
+          "type": "string",
+          "title": "可观测的业务状态。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "当前原因。",
+          "readOnly": true
+        },
+        "actionCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "动作总数。",
+          "readOnly": true
+        },
+        "failedCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "已确认失败的动作数量。",
+          "readOnly": true
+        },
+        "restricted": {
+          "type": "boolean",
+          "title": "仅经完整范围授权可见。",
+          "readOnly": true
+        },
+        "recordTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "记录时刻。",
+          "readOnly": true
+        }
+      },
+      "title": "RuleExecutionRecord 不可变的独立执行修订，来自数据服务的归档查询。"
+    },
+    "iot.rule.v1.RuleFork": {
+      "type": "object",
+      "properties": {
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RulePath"
+          },
+          "title": "分支入口。"
+        },
+        "joinId": {
+          "type": "string",
+          "title": "配对汇合点。"
+        }
+      },
+      "title": "RuleFork 冻结分支集合后分别执行。",
+      "required": [
+        "paths",
+        "joinId"
+      ]
+    },
+    "iot.rule.v1.RuleGuard": {
+      "type": "object",
+      "properties": {
+        "calendar": {
+          "$ref": "#/definitions/iot.rule.v1.RuleCalendar",
+          "title": "允许触发的日历，缺省全天生效。"
+        },
+        "cooldown": {
+          "type": "string",
+          "title": "按绑定和对象跨版本延续的冷却时长。"
+        },
+        "ruleRatePerSecond": {
+          "type": "integer",
+          "format": "int32",
+          "title": "每秒执行次数，缺省 100。"
+        }
+      },
+      "title": "RuleGuard 限制新业务触发，必要恢复和取消仍须处理。"
+    },
+    "iot.rule.v1.RuleHold": {
+      "type": "object",
+      "properties": {
+        "enter": {
+          "type": "string",
+          "title": "进入条件。"
+        },
+        "exit": {
+          "type": "string",
+          "title": "退出条件。"
+        },
+        "enterFor": {
+          "type": "string",
+          "title": "进入持续时间，零为即时。"
+        },
+        "exitFor": {
+          "type": "string",
+          "title": "退出持续时间，零为即时。"
+        },
+        "maxGap": {
+          "type": "string",
+          "title": "正持续时长要求最大有效间隔。"
+        },
+        "repeatInterval": {
+          "type": "string",
+          "title": "托管持续异常重复信号间隔，只允许有新增证据的触发。"
+        }
+      },
+      "title": "RuleHold 以事件时间计算持续性，最大间隔恰好相等仍有效。",
+      "required": [
+        "enter",
+        "exit"
+      ]
+    },
+    "iot.rule.v1.RuleImpact": {
+      "type": "object",
+      "properties": {
+        "binding": {
+          "type": "string",
+          "title": "预览的绑定。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "预览对应的编辑修订。",
+          "readOnly": true
+        },
+        "objectCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "候选对象数。",
+          "readOnly": true
+        },
+        "reusedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "状态可沿用的对象数。",
+          "readOnly": true
+        },
+        "resetCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "需建立状态段的对象数。",
+          "readOnly": true
+        },
+        "removedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "移出的对象数。",
+          "readOnly": true
+        },
+        "actionCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "最坏情况下的动作数。",
+          "readOnly": true
+        },
+        "examples": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "发生变化的设备示例。",
+          "readOnly": true
+        }
+      },
+      "title": "RuleImpact 绑定变更的有界预览。"
+    },
+    "iot.rule.v1.RuleInterval": {
+      "type": "object",
+      "properties": {
+        "day": {
+          "type": "integer",
+          "format": "int32",
+          "title": "星期，0 表示星期日。"
+        },
+        "startMinutes": {
+          "type": "integer",
+          "format": "int32",
+          "title": "起始分钟，午夜为零。"
+        },
+        "endMinutes": {
+          "type": "integer",
+          "format": "int32",
+          "title": "结束分钟，可取全天末尾 1440。"
+        }
+      },
+      "title": "RuleInterval 表示左闭右开的本地时间段，小于起点的结束分钟表示跨日。",
+      "required": [
+        "day",
+        "startMinutes",
+        "endMinutes"
+      ]
+    },
+    "iot.rule.v1.RuleJoin": {
+      "type": "object",
+      "properties": {
+        "sourceId": {
+          "type": "string",
+          "title": "配对来源节点。"
+        },
+        "mode": {
+          "$ref": "#/definitions/iot.rule.v1.RuleJoin.Mode",
+          "title": "等待方式。"
+        },
+        "timeout": {
+          "type": "string",
+          "title": "最长等待时长，计入整图 24 小时预算。"
+        },
+        "next": {
+          "type": "string",
+          "title": "成功后继。"
+        },
+        "onFailure": {
+          "type": "string",
+          "title": "确定失败时的后继。"
+        }
+      },
+      "title": "RuleJoin 按分支 ID 汇合，回执先后不改变结果。",
+      "required": [
+        "sourceId",
+        "mode",
+        "timeout",
+        "next"
+      ]
+    },
+    "iot.rule.v1.RuleJoin.Mode": {
+      "type": "string",
+      "enum": [
+        "MODE_UNSPECIFIED",
+        "MODE_ALL_SUCCESS",
+        "MODE_EACH"
+      ],
+      "default": "MODE_UNSPECIFIED",
+      "description": "- MODE_UNSPECIFIED: 未指定。\n - MODE_ALL_SUCCESS: 所有选中分支成功。\n - MODE_EACH: 保留逐项结果，全部结束后推进一次。",
+      "title": "Mode 定义完成条件。"
+    },
+    "iot.rule.v1.RuleLatest": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string",
+          "title": "固定设备资源名。"
+        },
+        "propertyId": {
+          "type": "string",
+          "title": "固定属性路径。"
+        },
+        "maxAge": {
+          "type": "string",
+          "title": "允许的最大样本年龄，1 秒至 24 小时。"
+        }
+      },
+      "title": "RuleLatest 只允许读取求值时可见、有资格证明且未过期的最新投影。",
+      "required": [
+        "device",
+        "propertyId",
+        "maxAge"
+      ]
+    },
+    "iot.rule.v1.RuleManagedSignal": {
+      "type": "object",
+      "properties": {
+        "signal": {
+          "$ref": "#/definitions/iot.rule.v1.RuleManagedSignal.Signal",
+          "title": "信号方向。"
+        }
+      },
+      "title": "RuleManagedSignal 仅表达由宿主托管策略决定的信号方向。",
+      "required": [
+        "signal"
+      ]
+    },
+    "iot.rule.v1.RuleManagedSignal.Signal": {
+      "type": "string",
+      "enum": [
+        "SIGNAL_UNSPECIFIED",
+        "SIGNAL_RAISE",
+        "SIGNAL_CLEAR"
+      ],
+      "default": "SIGNAL_UNSPECIFIED",
+      "description": "- SIGNAL_UNSPECIFIED: 未指定。\n - SIGNAL_RAISE: 触发或重复。\n - SIGNAL_CLEAR: 恢复。",
+      "title": "Signal 是有序告警信号的类型。"
+    },
+    "iot.rule.v1.RuleMapping": {
+      "type": "object",
+      "properties": {
+        "outputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleAssignment"
+          },
+          "title": "输出列表，字段名不重复。"
+        },
+        "next": {
+          "type": "string",
+          "title": "后继节点。"
+        }
+      },
+      "title": "RuleMapping 生成当前分支的有名输出。",
+      "required": [
+        "outputs",
+        "next"
+      ]
+    },
+    "iot.rule.v1.RuleMissing": {
+      "type": "object",
+      "properties": {
+        "firstGrace": {
+          "type": "string",
+          "title": "首次上报宽限。"
+        },
+        "missingInterval": {
+          "type": "string",
+          "title": "相邻合格读数间隔上限。"
+        }
+      },
+      "title": "RuleMissing 按平台接收时间续期，采样时刻仍须在状态段内。",
+      "required": [
+        "firstGrace",
+        "missingInterval"
+      ]
+    },
+    "iot.rule.v1.RuleNode": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "title": "节点 ID。"
+        },
+        "version": {
+          "type": "integer",
+          "format": "int32",
+          "title": "组件版本。"
+        },
+        "branch": {
+          "$ref": "#/definitions/iot.rule.v1.RuleBranch",
+          "title": "有序判断。"
+        },
+        "fork": {
+          "$ref": "#/definitions/iot.rule.v1.RuleFork",
+          "title": "并行分支。"
+        },
+        "join": {
+          "$ref": "#/definitions/iot.rule.v1.RuleJoin",
+          "title": "配对汇合。"
+        },
+        "map": {
+          "$ref": "#/definitions/iot.rule.v1.RuleMapping",
+          "title": "纯标量映射。"
+        },
+        "window": {
+          "$ref": "#/definitions/iot.rule.v1.RuleWindow",
+          "title": "有序窗口。"
+        },
+        "transform": {
+          "$ref": "#/definitions/iot.rule.v1.RuleTransform",
+          "title": "隔离脚本转换。"
+        },
+        "action": {
+          "$ref": "#/definitions/iot.rule.v1.RuleActionNode",
+          "title": "持久动作。"
+        },
+        "stop": {
+          "$ref": "#/definitions/iot.rule.v1.RuleStop",
+          "title": "显式终点。"
+        }
+      },
+      "title": "RuleNode 是固定版本的组件实例。",
+      "required": [
+        "id",
+        "version"
+      ]
+    },
+    "iot.rule.v1.RuleNodeDiagnostic": {
+      "type": "object",
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "title": "关联节点。",
+          "readOnly": true
+        },
+        "path": {
+          "type": "string",
+          "title": "字段路径。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "稳定原因。",
+          "readOnly": true
+        },
+        "offset": {
+          "type": "integer",
+          "format": "int32",
+          "title": "表达式位置。",
+          "readOnly": true
+        },
+        "truncated": {
+          "type": "boolean",
+          "title": "诊断是否达到上限。",
+          "readOnly": true
+        }
+      },
+      "title": "RuleNodeDiagnostic 给出可定位的规则问题，不返回原文或凭据。"
+    },
+    "iot.rule.v1.RuleOffline": {
+      "type": "object",
+      "properties": {
+        "offlineDuration": {
+          "type": "string",
+          "title": "从断开时刻起的等待时长。"
+        }
+      },
+      "title": "RuleOffline 按受信连接代次裁决。",
+      "required": [
+        "offlineDuration"
+      ]
+    },
+    "iot.rule.v1.RuleOutput": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "title": "字段名。"
+        },
+        "type": {
+          "$ref": "#/definitions/iot.rule.v1.RuleValue.Type",
+          "title": "字段类型。"
+        },
+        "unit": {
+          "type": "string",
+          "title": "字段单位。"
+        }
+      },
+      "title": "RuleOutput 是允许返回的脚本输出字段。",
+      "required": [
+        "key",
+        "type"
+      ]
+    },
+    "iot.rule.v1.RuleOverride": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string",
+          "title": "设备资源名。"
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleParameterValue"
+          },
+          "title": "覆盖值，包括显式的 0 和 false。"
+        }
+      },
+      "title": "RuleOverride 对一台设备差量覆盖的参数槽。",
+      "required": [
+        "device",
+        "parameters"
+      ]
+    },
+    "iot.rule.v1.RuleParameter": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "title": "参数键。"
+        },
+        "type": {
+          "$ref": "#/definitions/iot.rule.v1.RuleValue.Type",
+          "title": "类型。"
+        },
+        "required": {
+          "type": "boolean",
+          "title": "未提供值且无默认值时是否拒绝绑定。"
+        },
+        "defaultValue": {
+          "$ref": "#/definitions/iot.rule.v1.RuleValue",
+          "title": "默认值，空串、false 和零都是显式默认值。"
+        },
+        "unit": {
+          "type": "string",
+          "title": "单位，按 UTF-8 字节相等判断。"
+        },
+        "minimum": {
+          "$ref": "#/definitions/iot.rule.v1.RuleValue",
+          "title": "下界，含端点。"
+        },
+        "maximum": {
+          "$ref": "#/definitions/iot.rule.v1.RuleValue",
+          "title": "上界，含端点。"
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleValue"
+          },
+          "title": "允许取值集合。"
+        }
+      },
+      "title": "RuleParameter 声明编译时确定类型、绑定时选择取值的槽。",
+      "required": [
+        "key",
+        "type"
+      ]
+    },
+    "iot.rule.v1.RuleParameterValue": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "title": "参数键。"
+        },
+        "value": {
+          "$ref": "#/definitions/iot.rule.v1.RuleValue",
+          "title": "显式绑定值。"
+        }
+      },
+      "title": "RuleParameterValue 按设备、产品、模板默认值的顺序解析；同一层的键必须唯一。",
+      "required": [
+        "key",
+        "value"
+      ]
+    },
+    "iot.rule.v1.RulePath": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "title": "分支 ID。"
+        },
+        "next": {
+          "type": "string",
+          "title": "分支首个节点。"
+        }
+      },
+      "title": "RulePath 是并行分支入口。",
+      "required": [
+        "id",
+        "next"
+      ]
+    },
+    "iot.rule.v1.RulePoint": {
+      "type": "object",
+      "properties": {
+        "propertyId": {
+          "type": "string",
+          "title": "属性路径或事件输出路径。"
+        },
+        "tolerance": {
+          "type": "string",
+          "title": "相对主测点采样时间的允许偏差，零表示要求同刻。"
+        }
+      },
+      "title": "RulePoint 声明本条消息上的静态投影。",
+      "required": [
+        "propertyId"
+      ]
+    },
+    "iot.rule.v1.RulePropertyTrigger": {
+      "type": "object",
+      "properties": {
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "属性标识符集合。"
+        },
+        "primary": {
+          "type": "string",
+          "title": "有序窗口要求的唯一主测点。"
+        },
+        "historical": {
+          "type": "boolean",
+          "title": "仅经授权的无状态历史转发可开启。"
+        }
+      },
+      "title": "RulePropertyTrigger 只索引声明的触发点，其他只读字段不触发。",
+      "required": [
+        "fields"
+      ]
+    },
+    "iot.rule.v1.RulePublishTask": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 rulePublishTasks/{rule_publish_task}。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.rule.v1.RulePublishTask.State",
+          "title": "任务状态。",
+          "readOnly": true
+        },
+        "progressPercent": {
+          "type": "integer",
+          "format": "int32",
+          "title": "进度，范围 0 至 100。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "开始处理时刻。",
+          "readOnly": true
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "终结时刻。",
+          "readOnly": true
+        },
+        "cancelRequested": {
+          "type": "boolean",
+          "title": "已请求取消。",
+          "readOnly": true
+        },
+        "error": {
+          "$ref": "#/definitions/google.rpc.Status",
+          "title": "失败时的脱敏说明。",
+          "readOnly": true
+        },
+        "creator": {
+          "type": "string",
+          "title": "直接发起人。",
+          "readOnly": true
+        },
+        "release": {
+          "type": "string",
+          "title": "关联的发布批次。",
+          "readOnly": true
+        },
+        "version": {
+          "type": "string",
+          "title": "候选规则版本。",
+          "readOnly": true
+        },
+        "effectiveTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "已确定的切换时刻。",
+          "readOnly": true
+        },
+        "catalogGeneration": {
+          "type": "string",
+          "format": "int64",
+          "title": "目录代。",
+          "readOnly": true
+        }
+      },
+      "title": "RulePublishTask 由发起人跟踪的发布任务。"
+    },
+    "iot.rule.v1.RulePublishTask.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_QUEUED",
+        "STATE_RUNNING",
+        "STATE_SUCCEEDED",
+        "STATE_FAILED",
+        "STATE_CANCELED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_QUEUED: 排队中。\n - STATE_RUNNING: 执行中。\n - STATE_SUCCEEDED: 成功。\n - STATE_FAILED: 失败。\n - STATE_CANCELED: 已取消。",
+      "title": "State 任务生命周期。"
+    },
+    "iot.rule.v1.RuleRead": {
+      "type": "object",
+      "properties": {
+        "alias": {
+          "type": "string",
+          "title": "别名，表达式中使用 obs 加别名。"
+        },
+        "type": {
+          "$ref": "#/definitions/iot.rule.v1.RuleValue.Type",
+          "title": "声明类型。"
+        },
+        "unit": {
+          "type": "string",
+          "title": "声明单位。"
+        },
+        "point": {
+          "$ref": "#/definitions/iot.rule.v1.RulePoint",
+          "title": "当前事件的固定字段。"
+        },
+        "latest": {
+          "$ref": "#/definitions/iot.rule.v1.RuleLatest",
+          "title": "已授权设备的最新合格值。"
+        },
+        "period": {
+          "$ref": "#/definitions/iot.rule.v1.RuleCalendar",
+          "title": "指定日历中的时刻判定。"
+        },
+        "output": {
+          "type": "string",
+          "title": "支配当前读取点的前驱输出，格式为节点 ID 加点号和字段名。"
+        }
+      },
+      "title": "RuleRead 把静态来源映射为受限标量。",
+      "required": [
+        "alias",
+        "type"
+      ]
+    },
+    "iot.rule.v1.RuleRecomputeDifference": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 ruleRecomputeTasks/{rule_recompute_task}/differences/{rule_recompute_difference}。"
+        },
+        "deviceId": {
+          "type": "string",
+          "title": "设备 UUID。",
+          "readOnly": true
+        },
+        "previous": {
+          "$ref": "#/definitions/iot.rule.v1.RuleValue",
+          "title": "原值。",
+          "readOnly": true
+        },
+        "current": {
+          "$ref": "#/definitions/iot.rule.v1.RuleValue",
+          "title": "新值。",
+          "readOnly": true
+        },
+        "previousCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "原样本数量。",
+          "readOnly": true
+        },
+        "currentCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "新样本数量。",
+          "readOnly": true
+        },
+        "previousQuality": {
+          "type": "string",
+          "title": "原质量。",
+          "readOnly": true
+        },
+        "currentQuality": {
+          "type": "string",
+          "title": "新质量。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "更正修订。",
+          "readOnly": true
+        }
+      },
+      "title": "RuleRecomputeDifference 按设备核对的更正前后统计。"
+    },
+    "iot.rule.v1.RuleRecomputeTask": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 ruleRecomputeTasks/{rule_recompute_task}。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.rule.v1.RuleRecomputeTask.State",
+          "title": "任务状态。",
+          "readOnly": true
+        },
+        "progressPercent": {
+          "type": "integer",
+          "format": "int32",
+          "title": "进度，范围 0 至 100。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "开始处理时刻。",
+          "readOnly": true
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "终结时刻。",
+          "readOnly": true
+        },
+        "cancelRequested": {
+          "type": "boolean",
+          "title": "已请求取消。",
+          "readOnly": true
+        },
+        "error": {
+          "$ref": "#/definitions/google.rpc.Status",
+          "title": "失败时的脱敏说明。",
+          "readOnly": true
+        },
+        "creator": {
+          "type": "string",
+          "title": "直接发起人。",
+          "readOnly": true
+        },
+        "differenceCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "已发布的差异条目数。",
+          "readOnly": true
+        },
+        "resultRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "完整发布后的结果修订。",
+          "readOnly": true
+        }
+      },
+      "title": "RuleRecomputeTask 仅重算统计结果，任何更正都不重发原动作。"
+    },
+    "iot.rule.v1.RuleRecomputeTask.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_QUEUED",
+        "STATE_RUNNING",
+        "STATE_SUCCEEDED",
+        "STATE_FAILED",
+        "STATE_CANCELED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_QUEUED: 排队中。\n - STATE_RUNNING: 执行中。\n - STATE_SUCCEEDED: 成功。\n - STATE_FAILED: 失败。\n - STATE_CANCELED: 已取消。",
+      "title": "State 任务生命周期。"
+    },
+    "iot.rule.v1.RuleRelease": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 rules/{rule}/releases/{release}。"
+        },
+        "version": {
+          "type": "string",
+          "title": "不可变逻辑版本。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.rule.v1.RuleRelease.State",
+          "title": "状态，包含准备中、计划中、生效、取消和失败。",
+          "readOnly": true
+        },
+        "effectiveTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "已确定的切换时刻。",
+          "readOnly": true
+        },
+        "catalogGeneration": {
+          "type": "string",
+          "format": "int64",
+          "title": "切换后目录代。",
+          "readOnly": true
+        },
+        "pendingWaitCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "待登记首报等待数。",
+          "readOnly": true
+        },
+        "readyReplicaCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "就绪并核对成功的副本数。",
+          "readOnly": true
+        },
+        "failureReason": {
+          "type": "string",
+          "title": "失败原因，不含实例名。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近更新时间。",
+          "readOnly": true
+        }
+      },
+      "title": "RuleRelease 一次原子切换的核对依据。"
+    },
+    "iot.rule.v1.RuleRelease.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_PREPARING",
+        "STATE_SCHEDULED",
+        "STATE_ACTIVE",
+        "STATE_CANCELED",
+        "STATE_FAILED",
+        "STATE_RETIRED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_PREPARING: 正在准备。\n - STATE_SCHEDULED: 已提交，等待生效。\n - STATE_ACTIVE: 已生效。\n - STATE_CANCELED: 取消。\n - STATE_FAILED: 失败。\n - STATE_RETIRED: 所有绑定已由后续发布接替。",
+      "title": "State 发布阶段。"
+    },
+    "iot.rule.v1.RuleSample": {
+      "type": "object",
+      "properties": {
+        "mid": {
+          "type": "string",
+          "title": "样本身份，同一标识再次出现表示重投。"
+        },
+        "device": {
+          "type": "string",
+          "title": "对象对应的设备资源名，非设备来源可空。"
+        },
+        "arrivalTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "输入按虚拟到达时间和列表顺序推进。"
+        },
+        "eventTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "样本的事件时间。"
+        },
+        "receiveTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "原平台接收时刻。"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleSampleField"
+          },
+          "title": "本次观测的静态投影。"
+        },
+        "key": {
+          "type": "string",
+          "title": "触发标识，按定义解释为事件 ID、Topic、命令方法或安全样本类型。"
+        },
+        "state": {
+          "type": "string",
+          "title": "状态或告警变化。"
+        },
+        "epoch": {
+          "type": "string",
+          "format": "int64",
+          "title": "原始连接代次。"
+        },
+        "simulated": {
+          "type": "boolean",
+          "title": "源报文的模拟标志，为真时只计数。"
+        },
+        "backfill": {
+          "type": "boolean",
+          "title": "补传标志。"
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleSampleDependency"
+          },
+          "title": "虚拟依赖，只在这一样本中可见。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "状态或指令修订。"
+        },
+        "terminalRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "指令原始终态修订。"
+        },
+        "deliveryUnconfirmed": {
+          "type": "boolean",
+          "title": "写出是否不明，未指定不触发命令终态。"
+        },
+        "window": {
+          "$ref": "#/definitions/iot.rule.v1.RuleSampleWindow",
+          "title": "可信来源的窗口或安全样本。"
+        },
+        "wakeFirst": {
+          "type": "boolean",
+          "title": "是否先处理同刻到期，用于重演提交竞态。"
+        },
+        "unavailable": {
+          "type": "boolean",
+          "title": "需要核对的历史材料缺失，与故意缺值分开。"
+        }
+      },
+      "title": "RuleSample 是仅供独立试跑宿主使用的已授权样例，不进入生产消费链。",
+      "required": [
+        "mid",
+        "arrivalTime",
+        "eventTime",
+        "receiveTime"
+      ]
+    },
+    "iot.rule.v1.RuleSampleDependency": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string",
+          "title": "设备资源名。"
+        },
+        "field": {
+          "$ref": "#/definitions/iot.rule.v1.RuleSampleField",
+          "title": "单字段投影。"
+        },
+        "complete": {
+          "type": "boolean",
+          "title": "快照是否完整。"
+        },
+        "proven": {
+          "type": "boolean",
+          "title": "是否具有相符的同代正证明。"
+        }
+      },
+      "title": "RuleSampleDependency 是已授权的虚拟最新值和证明状态。",
+      "required": [
+        "device",
+        "field"
+      ]
+    },
+    "iot.rule.v1.RuleSampleField": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "title": "固定字段路径。"
+        },
+        "value": {
+          "$ref": "#/definitions/iot.rule.v1.RuleValue",
+          "title": "样例值，缺席表示未知。"
+        },
+        "unit": {
+          "type": "string",
+          "title": "物模型单位。"
+        },
+        "sampleTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "精确采样时刻，非属性字段缺省为事件时刻。"
+        },
+        "eligible": {
+          "type": "boolean",
+          "title": "逐点资格，属性必须显式为真才可触发。"
+        },
+        "modelVersion": {
+          "type": "string",
+          "format": "int64",
+          "title": "属性实际物模型版本。"
+        }
+      },
+      "title": "RuleSampleField 携带取样时刻、单位和值存在性。",
+      "required": [
+        "path"
+      ]
+    },
+    "iot.rule.v1.RuleSampleObject": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string",
+          "title": "设备资源名，绑定对象可省略。"
+        },
+        "productParameters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleParameterValue"
+          },
+          "title": "产品参数覆盖。"
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleParameterValue"
+          },
+          "title": "对象参数覆盖。"
+        },
+        "effectiveTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "虚拟状态段的实际生效时间。"
+        },
+        "active": {
+          "type": "boolean",
+          "title": "先前活动事实，恢复仍需完整新证据。"
+        }
+      },
+      "title": "RuleSampleObject 声明试跑对象的参数和初态。"
+    },
+    "iot.rule.v1.RuleSampleReceipt": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "title": "动作路径。"
+        },
+        "occurrence": {
+          "type": "integer",
+          "format": "int32",
+          "title": "该路径出现的次序，从 1 开始。"
+        },
+        "arrivalTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "到达时刻。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "回执修订。"
+        },
+        "status": {
+          "type": "string",
+          "title": "模拟处理结果，未知不得进入失败出口。"
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleParameterValue"
+          },
+          "title": "脚本或子调用模拟输出。"
+        }
+      },
+      "title": "RuleSampleReceipt 按动作路径、出现序号及修订定位一次模拟回执。",
+      "required": [
+        "path",
+        "occurrence",
+        "arrivalTime",
+        "revision",
+        "status"
+      ]
+    },
+    "iot.rule.v1.RuleSampleWindow": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "窗口起点。"
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "窗口终点。"
+        },
+        "quality": {
+          "type": "string",
+          "title": "样本质量。"
+        },
+        "sampleCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "有效样本数。"
+        },
+        "correction": {
+          "type": "boolean",
+          "title": "是否为只读更正。"
+        },
+        "complete": {
+          "type": "boolean",
+          "title": "安全桶是否完整。"
+        },
+        "resolved": {
+          "type": "boolean",
+          "title": "证书是否已有权威终止证据。"
+        },
+        "value": {
+          "type": "string",
+          "format": "int64",
+          "title": "安全样本值。"
+        },
+        "limit": {
+          "type": "string",
+          "format": "int64",
+          "title": "安全分母。"
+        }
+      },
+      "title": "RuleSampleWindow 携带聚合或安全桶的核验材料。",
+      "required": [
+        "startTime",
+        "endTime"
+      ]
+    },
+    "iot.rule.v1.RuleSceneAction": {
+      "type": "object",
+      "properties": {
+        "rule": {
+          "type": "string",
+          "title": "规则资源名。"
+        },
+        "binding": {
+          "type": "string",
+          "title": "绑定资源名。"
+        },
+        "version": {
+          "type": "string",
+          "title": "已发布版本资源名。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "绑定修订。"
+        }
+      },
+      "title": "RuleSceneAction 固定同租户规则、绑定和版本。",
+      "required": [
+        "rule",
+        "binding",
+        "version",
+        "revision"
+      ]
+    },
+    "iot.rule.v1.RuleScriptSource": {
+      "type": "object",
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "title": "所属脚本节点。"
+        },
+        "source": {
+          "type": "string",
+          "title": "UTF-8 源码，1 字节到 128 KiB。"
+        },
+        "sourceSha256": {
+          "type": "string",
+          "title": "源码 SHA-256 小写十六进制摘要。",
+          "readOnly": true
+        }
+      },
+      "title": "RuleScriptSource 草稿节点源码。输出只返回对应节点和摘要。",
+      "required": [
+        "nodeId"
+      ]
+    },
+    "iot.rule.v1.RuleService.CancelRulePublishTaskBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成并在同一操作重试中保留的 UUIDv4。"
+        }
+      },
+      "title": "CancelRulePublishTaskRequest 请求取消尚未切换的本人发布任务。"
+    },
+    "iot.rule.v1.RuleService.CancelRuleRecomputeTaskBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成并在同一操作重试中保留的 UUIDv4。"
+        }
+      },
+      "title": "CancelRuleRecomputeTaskRequest 请求取消本人的未完成更正任务。"
+    },
+    "iot.rule.v1.RuleService.CompareRuleVersionsBody": {
+      "type": "object",
+      "properties": {
+        "baseline": {
+          "type": "string",
+          "title": "基准版本。"
+        },
+        "candidate": {
+          "type": "string",
+          "title": "对比版本，缺省使用草稿。"
+        },
+        "samples": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleSample"
+          },
+          "title": "有序样本。"
+        },
+        "simulationInputs": {
+          "$ref": "#/definitions/iot.rule.v1.RuleSimulationInputs",
+          "title": "两版共用的模拟依赖和回执。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成并在同一操作重试中保留的 UUIDv4。"
+        }
+      },
+      "title": "CompareRuleVersionsRequest 使用相同输入对比两个版本。",
+      "required": [
+        "baseline"
+      ]
+    },
+    "iot.rule.v1.RuleService.DisableRuleBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "预期的当前编辑版本标记。"
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleBindingRevision"
+          },
+          "title": "指定受影响的绑定及各自的编辑修订，缺省为全部。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "操作原因。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成并在同一操作重试中保留的 UUIDv4。"
+        }
+      },
+      "title": "DisableRuleRequest 关闭指定绑定并阻断未授权的新动作。返回仅对发起人可见的异步任务。",
+      "required": [
+        "etag",
+        "reason"
+      ]
+    },
+    "iot.rule.v1.RuleService.EnableRuleBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "预期的当前编辑版本标记。"
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleBindingRevision"
+          },
+          "title": "指定受影响的绑定及各自的编辑修订，缺省为全部。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "操作原因。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成并在同一操作重试中保留的 UUIDv4。"
+        }
+      },
+      "title": "EnableRuleRequest 启用已发布的绑定。返回仅对发起人可见的异步任务。",
+      "required": [
+        "etag",
+        "reason"
+      ]
+    },
+    "iot.rule.v1.RuleService.PreviewRuleBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，写入时与当前版本匹配。"
+        },
+        "version": {
+          "type": "string",
+          "title": "指定历史版本，省略时使用当前草稿。"
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleBindingRevision"
+          },
+          "title": "核对的绑定集合，省略时核对全部。"
+        }
+      },
+      "title": "PreviewRuleRequest 预览发布影响，不改变任何业务状态。"
+    },
+    "iot.rule.v1.RuleService.PublishRuleBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "预期的当前编辑版本标记。"
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleBindingRevision"
+          },
+          "title": "指定受影响的绑定及各自的编辑修订，缺省为全部。"
+        },
+        "previewDigest": {
+          "type": "string",
+          "title": "预览返回的摘要，草稿、版本或绑定发生变化须重新预览。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "操作原因。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成并在同一操作重试中保留的 UUIDv4。"
+        }
+      },
+      "title": "PublishRuleRequest 发布当前规则草稿。返回仅对发起人可见的异步任务。",
+      "required": [
+        "etag",
+        "previewDigest",
+        "reason"
+      ]
+    },
+    "iot.rule.v1.RuleService.RecomputeRuleAggregateBody": {
+      "type": "object",
+      "properties": {
+        "bindingId": {
+          "type": "string",
+          "title": "计划所属绑定 UUID。"
+        },
+        "occurrenceId": {
+          "type": "string",
+          "title": "原始计划发生 UUID。"
+        },
+        "expectedRevision": {
+          "type": "string",
+          "format": "int64",
+          "title": "预期原结果修订。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "操作原因。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成并在同一操作重试中保留的 UUIDv4。"
+        }
+      },
+      "title": "RecomputeRuleAggregateRequest 针对原始计划点重算统计结果，禁止重新执行关联动作。",
+      "required": [
+        "bindingId",
+        "occurrenceId",
+        "expectedRevision",
+        "reason"
+      ]
+    },
+    "iot.rule.v1.RuleService.RetryRuleActionBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "预期的当前编辑版本标记。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "操作原因。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成并在同一操作重试中保留的 UUIDv4。"
+        }
+      },
+      "title": "RetryRuleActionRequest 在强复核后仅重试原动作，目标可能执行时拒绝。",
+      "required": [
+        "etag",
+        "reason"
+      ]
+    },
+    "iot.rule.v1.RuleService.RollbackRuleBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "预期的当前编辑版本标记。"
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleBindingRevision"
+          },
+          "title": "指定受影响的绑定及各自的编辑修订，缺省为全部。"
+        },
+        "version": {
+          "type": "string",
+          "title": "回滚依据的不可变版本。"
+        },
+        "previewDigest": {
+          "type": "string",
+          "title": "预览返回的摘要，草稿、版本或绑定发生变化须重新预览。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "操作原因。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成并在同一操作重试中保留的 UUIDv4。"
+        }
+      },
+      "title": "RollbackRuleRequest 复制历史版本为新的候选发布。返回仅对发起人可见的异步任务。",
+      "required": [
+        "etag",
+        "version",
+        "previewDigest",
+        "reason"
+      ]
+    },
+    "iot.rule.v1.RuleService.RunRuleBody": {
+      "type": "object",
+      "properties": {
+        "binding": {
+          "type": "string",
+          "title": "指定入口，仅有一个绑定时可省略。"
+        },
+        "inputJson": {
+          "type": "string",
+          "title": "只包含入口声明字段的 JSON 对象，禁止动态指定目标、身份、动作或时间。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成并在同一操作重试中保留的 UUIDv4。"
+        }
+      },
+      "title": "RunRuleRequest 人工触发单个已授权入口，不接受目标或身份覆盖。",
+      "required": [
+        "inputJson"
+      ]
+    },
+    "iot.rule.v1.RuleService.TestRuleBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，写入时与当前版本匹配。"
+        },
+        "version": {
+          "type": "string",
+          "title": "指定历史版本，省略时使用当前草稿。"
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleBindingRevision"
+          },
+          "title": "核对的绑定集合，省略时核对全部。"
+        },
+        "samples": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleSample"
+          },
+          "title": "有序样本，至多 256 个且不超过 24 小时。"
+        },
+        "simulationInputs": {
+          "$ref": "#/definitions/iot.rule.v1.RuleSimulationInputs",
+          "title": "模拟依赖和回执。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成并在同一操作重试中保留的 UUIDv4。"
+        }
+      },
+      "title": "TestRuleRequest 用虚拟时钟和固定依赖试跑一个版本，禁止实际派发。"
+    },
+    "iot.rule.v1.RuleService.TestRuleScriptBody": {
+      "type": "object",
+      "properties": {
+        "script": {
+          "$ref": "#/definitions/iot.rule.v1.RuleScriptSource",
+          "title": "本次提供的节点和脚本。"
+        },
+        "inputJson": {
+          "type": "string",
+          "title": "只包含入口声明字段的 JSON 对象，禁止动态指定目标、身份、动作或时间。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成并在同一操作重试中保留的 UUIDv4。"
+        }
+      },
+      "title": "TestRuleScriptRequest 在独立规则脚本池中，以一个裁剪后的样本验证草稿源码。",
+      "required": [
+        "script",
+        "inputJson"
+      ]
+    },
+    "iot.rule.v1.RuleService.TriggerRuleWebhookBody": {
+      "type": "object",
+      "properties": {
+        "sourceEventId": {
+          "type": "string",
+          "title": "应用的原始事件 UUIDv4。"
+        },
+        "inputJson": {
+          "type": "string",
+          "title": "只包含入口声明字段的 JSON 对象，禁止动态指定目标、身份、动作或时间。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "调用方生成并在同一操作重试中保留的 UUIDv4。"
+        }
+      },
+      "title": "TriggerRuleWebhookRequest 仅接受指定 APP 的签名触发。按应用、规则和来源事件 ID 去重七天。",
+      "required": [
+        "sourceEventId",
+        "inputJson"
+      ]
+    },
+    "iot.rule.v1.RuleService.ValidateRuleBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "并发控制标记，写入时与当前版本匹配。"
+        },
+        "version": {
+          "type": "string",
+          "title": "指定历史版本，省略时使用当前草稿。"
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleBindingRevision"
+          },
+          "title": "核对的绑定集合，省略时核对全部。"
+        }
+      },
+      "title": "ValidateRuleRequest 按指定版本预检图、类型、权限、依赖和资源预算。"
+    },
+    "iot.rule.v1.RuleSimulationInputs": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "试跑起点，缺省为首样本到达时刻。"
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "试跑截止，缺省为最后样本到达时刻，不自动越过终点。"
+        },
+        "receipts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleSampleReceipt"
+          },
+          "title": "虚拟回执，未给出回执时保持等待或超时。"
+        },
+        "objects": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleSampleObject"
+          },
+          "title": "按对象声明的历史材料和参数；没有初态时从新状态段开始。"
+        },
+        "unavailable": {
+          "type": "boolean",
+          "title": "是否缺失重演所需的历史快照。"
+        }
+      },
+      "title": "RuleSimulationInputs 规定虚拟时钟和回执夹具，不携带真实服务连接。"
+    },
+    "iot.rule.v1.RuleSimulationResult": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "title": "COMPLETE、NOT_REPRODUCIBLE 或 TRUNCATED。",
+          "readOnly": true
+        },
+        "trace": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleTrace"
+          },
+          "title": "按虚拟时刻排列的判定证据。",
+          "readOnly": true
+        },
+        "processed": {
+          "type": "integer",
+          "format": "int32",
+          "title": "已完成的外部输入数。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "不可复现或截断原因。",
+          "readOnly": true
+        },
+        "pending": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleTrace"
+          },
+          "title": "未完成的等待和回执截止。",
+          "readOnly": true
+        },
+        "firstDifference": {
+          "type": "integer",
+          "format": "int32",
+          "title": "首次分歧所在轨迹序号，比较版本时输出，从 1 开始；零不能证明缺证或截断的结果相等。",
+          "readOnly": true
+        }
+      },
+      "title": "RuleSimulationResult 只返回脱敏的拟动作、等待和轨迹，不能作为已交付凭据。"
+    },
+    "iot.rule.v1.RuleStop": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string",
+          "title": "稳定的原因标识。"
+        }
+      },
+      "title": "RuleStop 表示无后继终点。"
+    },
+    "iot.rule.v1.RuleTarget": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "title": "目标资源名。"
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "目标修订。"
+        }
+      },
+      "title": "RuleTarget 指定同租户已获准的不可变目标。",
+      "required": [
+        "target",
+        "revision"
+      ]
+    },
+    "iot.rule.v1.RuleTrace": {
+      "type": "object",
+      "properties": {
+        "eventTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "逻辑时刻。",
+          "readOnly": true
+        },
+        "ordinal": {
+          "type": "integer",
+          "format": "int32",
+          "title": "输入序号，从 1 开始，激活为 0。",
+          "readOnly": true
+        },
+        "object": {
+          "type": "string",
+          "title": "逻辑对象。",
+          "readOnly": true
+        },
+        "path": {
+          "type": "string",
+          "title": "节点或动作路径。",
+          "readOnly": true
+        },
+        "kind": {
+          "type": "string",
+          "title": "条件、状态、等待、动作或回执。",
+          "readOnly": true
+        },
+        "state": {
+          "type": "string",
+          "title": "选中分支、信号方向或结果分类。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "稳定原因。",
+          "readOnly": true
+        },
+        "digest": {
+          "type": "string",
+          "format": "byte",
+          "title": "投影摘要，禁止据此推导送达。",
+          "readOnly": true
+        },
+        "action": {
+          "type": "string",
+          "title": "动作类型。",
+          "readOnly": true
+        },
+        "generation": {
+          "type": "string",
+          "format": "int64",
+          "title": "虚拟登记代次。",
+          "readOnly": true
+        }
+      },
+      "title": "RuleTrace 是一项不含原始报文和目标秘密的试跑证据。"
+    },
+    "iot.rule.v1.RuleTransform": {
+      "type": "object",
+      "properties": {
+        "script": {
+          "type": "string",
+          "title": "不可变脚本引用。"
+        },
+        "digest": {
+          "type": "string",
+          "title": "脚本源的十六进制 SHA-256 摘要。"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleAssignment"
+          },
+          "title": "固定字段名和标量映射。"
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleOutput"
+          },
+          "title": "受限输出模式。"
+        },
+        "timeout": {
+          "type": "string",
+          "title": "最长等待时长。"
+        },
+        "next": {
+          "type": "string",
+          "title": "成功后继。"
+        },
+        "onFailure": {
+          "type": "string",
+          "title": "确定失败后继。"
+        }
+      },
+      "title": "RuleTransform 声明由隔离脚本执行器接手的转换，失败不得回退为原文。",
+      "required": [
+        "script",
+        "digest",
+        "outputs",
+        "timeout",
+        "next"
+      ]
+    },
+    "iot.rule.v1.RuleTrigger": {
+      "type": "object",
+      "properties": {
+        "property": {
+          "$ref": "#/definitions/iot.rule.v1.RulePropertyTrigger",
+          "title": "匹配任一合格属性。"
+        },
+        "eventId": {
+          "type": "string",
+          "title": "按事件标识符匹配。"
+        },
+        "status": {
+          "type": "object",
+          "properties": {},
+          "title": "订阅全部连接状态变化。"
+        },
+        "command": {
+          "$ref": "#/definitions/iot.rule.v1.RuleCommandTrigger",
+          "title": "原始指令终态。"
+        },
+        "rawTopic": {
+          "type": "string",
+          "title": "经授权的自定义 Topic 路径。"
+        },
+        "alarm": {
+          "$ref": "#/definitions/iot.rule.v1.RuleAlarmTrigger",
+          "title": "经核验的告警变化。"
+        },
+        "manual": {
+          "type": "object",
+          "properties": {},
+          "title": "人工触发。"
+        },
+        "webhook": {
+          "type": "object",
+          "properties": {},
+          "title": "受控签名入口。"
+        },
+        "cron": {
+          "$ref": "#/definitions/iot.rule.v1.RuleCron",
+          "title": "已核实的周期计划。"
+        },
+        "aggregate": {
+          "$ref": "#/definitions/iot.rule.v1.RuleAggregateTrigger",
+          "title": "预先声明的受限聚合。"
+        },
+        "securityKind": {
+          "type": "string",
+          "title": "仅供托管策略的安全样本种类。"
+        },
+        "child": {
+          "type": "object",
+          "properties": {},
+          "title": "专用子调用入口。"
+        }
+      },
+      "title": "RuleTrigger 只定义触发条件，可见范围与绑定另存。"
+    },
+    "iot.rule.v1.RuleValue": {
+      "type": "object",
+      "properties": {
+        "intValue": {
+          "type": "string",
+          "format": "int64",
+          "title": "整数，不允许与浮点隐式转换。"
+        },
+        "doubleValue": {
+          "type": "number",
+          "format": "double",
+          "title": "有限浮点数。"
+        },
+        "boolValue": {
+          "type": "boolean",
+          "title": "布尔值。"
+        },
+        "textValue": {
+          "type": "string",
+          "title": "UTF-8 文本，至多 4096 字节。"
+        },
+        "enumValue": {
+          "type": "string",
+          "format": "int64",
+          "title": "枚举项。"
+        },
+        "dateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "UTC 毫秒精度时刻。"
+        },
+        "durationValue": {
+          "type": "string",
+          "title": "精确到毫秒的时长。"
+        },
+        "resourceValue": {
+          "type": "string",
+          "title": "受限资源名，在宿主授权后固定为同租户对象。"
+        }
+      },
+      "title": "RuleValue 是受限标量，保留零值、精确整数和语义类型。"
+    },
+    "iot.rule.v1.RuleValue.Type": {
+      "type": "string",
+      "enum": [
+        "TYPE_UNSPECIFIED",
+        "TYPE_INT",
+        "TYPE_DOUBLE",
+        "TYPE_BOOL",
+        "TYPE_TEXT",
+        "TYPE_ENUM",
+        "TYPE_DATE",
+        "TYPE_DURATION",
+        "TYPE_RESOURCE"
+      ],
+      "default": "TYPE_UNSPECIFIED",
+      "description": "- TYPE_UNSPECIFIED: 未指定。\n - TYPE_INT: 有符号整数。\n - TYPE_DOUBLE: 有限浮点数。\n - TYPE_BOOL: 布尔值。\n - TYPE_TEXT: 文本。\n - TYPE_ENUM: 枚举成员。\n - TYPE_DATE: 日期时刻。\n - TYPE_DURATION: 毫秒精度时长。\n - TYPE_RESOURCE: 资源引用。",
+      "title": "Type 是模型投影和参数统一采用的类型。"
+    },
+    "iot.rule.v1.RuleVersion": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 rules/{rule}/versions/{version}。"
+        },
+        "versionNumber": {
+          "type": "string",
+          "format": "int64",
+          "title": "规则内递增版本。",
+          "readOnly": true
+        },
+        "definition": {
+          "$ref": "#/definitions/iot.rule.v1.RuleDefinition",
+          "title": "不可变定义，不含脚本源码。",
+          "readOnly": true
+        },
+        "digest": {
+          "type": "string",
+          "title": "逻辑摘要。",
+          "readOnly": true
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleDependency"
+          },
+          "title": "固定依赖。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        }
+      },
+      "title": "RuleVersion 发布快照。禁止通过 PATCH 修改。"
+    },
+    "iot.rule.v1.RuleWait": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 rules/{rule}/bindings/{binding}/waits/{rule_wait}。"
+        },
+        "objectType": {
+          "type": "string",
+          "title": "对象类别。",
+          "readOnly": true
+        },
+        "objectId": {
+          "type": "string",
+          "title": "对象 UUID。",
+          "readOnly": true
+        },
+        "stateEpoch": {
+          "type": "string",
+          "title": "状态代。",
+          "readOnly": true
+        },
+        "nodeId": {
+          "type": "string",
+          "title": "所属节点。",
+          "readOnly": true
+        },
+        "actionId": {
+          "type": "string",
+          "title": "延迟动作 UUID。",
+          "readOnly": true
+        },
+        "kind": {
+          "type": "string",
+          "title": "等待用途。",
+          "readOnly": true
+        },
+        "status": {
+          "type": "string",
+          "title": "当前处置。",
+          "readOnly": true
+        },
+        "generation": {
+          "type": "string",
+          "format": "int64",
+          "title": "登记代次。",
+          "readOnly": true
+        },
+        "fireId": {
+          "type": "string",
+          "title": "已核对的定时器投递 ID。",
+          "readOnly": true
+        },
+        "fireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "计划唤醒时刻。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近更新时间。",
+          "readOnly": true
+        }
+      },
+      "title": "RuleWait 指定代次的等待与处理状态。"
+    },
+    "iot.rule.v1.RuleWindow": {
+      "type": "object",
+      "properties": {
+        "lateness": {
+          "type": "string",
+          "title": "乱序预算，默认 5 秒，可显式指定 0 秒。"
+        },
+        "lastReads": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "跨等待保存的末次完整投影别名。"
+        },
+        "onEnter": {
+          "type": "string",
+          "title": "满足条件时的出口。"
+        },
+        "onExit": {
+          "type": "string",
+          "title": "恢复时的出口。"
+        },
+        "hold": {
+          "$ref": "#/definitions/iot.rule.v1.RuleHold",
+          "title": "迟滞、持续及恢复。"
+        },
+        "quiet": {
+          "$ref": "#/definitions/iot.rule.v1.RuleDebounce",
+          "title": "安静期防抖。"
+        },
+        "periodLast": {
+          "$ref": "#/definitions/iot.rule.v1.RuleDebounce",
+          "title": "按首次命中封桶合并。"
+        },
+        "consecutive": {
+          "$ref": "#/definitions/iot.rule.v1.RuleConsecutive",
+          "title": "连续命中计数。"
+        },
+        "rollingCount": {
+          "$ref": "#/definitions/iot.rule.v1.RuleCountIn",
+          "title": "滚动命中计数。"
+        },
+        "change": {
+          "$ref": "#/definitions/iot.rule.v1.RuleChange",
+          "title": "变化检测。"
+        },
+        "missing": {
+          "$ref": "#/definitions/iot.rule.v1.RuleMissing",
+          "title": "单测点缺报。"
+        },
+        "offline": {
+          "$ref": "#/definitions/iot.rule.v1.RuleOffline",
+          "title": "连接断开时长。"
+        },
+        "security": {
+          "type": "object",
+          "properties": {},
+          "title": "托管安全策略的完整桶计数。"
+        }
+      },
+      "title": "RuleWindow 声明一个状态段的有序算子，必须覆盖全部相关输入。",
+      "required": [
+        "onEnter"
+      ]
+    },
+    "iot.rule.v1.TestRuleResponse": {
+      "type": "object",
+      "properties": {
+        "result": {
+          "$ref": "#/definitions/iot.rule.v1.RuleSimulationResult",
+          "title": "单版本试跑结果。"
+        }
+      },
+      "title": "TestRuleResponse 用虚拟时钟和固定依赖试跑一个版本，禁止实际派发。"
+    },
+    "iot.rule.v1.TestRuleScriptResponse": {
+      "type": "object",
+      "properties": {
+        "outputJson": {
+          "type": "string",
+          "title": "测试输出，仅返回给授权编辑者。"
+        },
+        "reason": {
+          "type": "string",
+          "title": "测试诊断。"
+        }
+      },
+      "title": "TestRuleScriptResponse 在独立规则脚本池中，以一个裁剪后的样本验证草稿源码。"
+    },
+    "iot.rule.v1.TriggerRuleWebhookResponse": {
+      "type": "object",
+      "properties": {
+        "executionId": {
+          "type": "string",
+          "title": "受理的执行 UUID。"
+        }
+      },
+      "title": "TriggerRuleWebhookResponse 仅接受指定 APP 的签名触发。按应用、规则和来源事件 ID 去重七天。"
+    },
+    "iot.rule.v1.ValidateRuleResponse": {
+      "type": "object",
+      "properties": {
+        "valid": {
+          "type": "boolean",
+          "title": "当前版本、授权和依赖均可发布。"
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleNodeDiagnostic"
+          },
+          "title": "有界、脱敏的问题清单。"
+        },
+        "truncated": {
+          "type": "boolean",
+          "title": "诊断或示例已截断。"
+        }
+      },
+      "title": "ValidateRuleResponse 按指定版本预检图、类型、权限、依赖和资源预算。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

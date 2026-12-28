@@ -21,7 +21,7 @@ func TestStandardStreams(t *testing.T) {
 		assert.Equal(t, jetstream.FileStorage, c.Storage)
 		assert.Equal(t, int64(1<<30), c.MaxBytes)
 	}
-	require.Len(t, cfgs, 3*2+9)
+	require.Len(t, cfgs, 3*2+10)
 	tests := []struct {
 		name      string
 		subjects  []string
@@ -49,7 +49,8 @@ func TestStandardStreams(t *testing.T) {
 		{"TASKS", []string{"task.>"}, jetstream.WorkQueuePolicy, jetstream.DiscardNew, 7 * 24 * time.Hour, 10 * time.Minute},
 		{"NOTIFY", []string{"notify.>"}, jetstream.WorkQueuePolicy, jetstream.DiscardNew, 24 * time.Hour, 10 * time.Minute},
 		{"AUDIT", []string{"audit.>"}, jetstream.WorkQueuePolicy, jetstream.DiscardNew, 7 * 24 * time.Hour, 10 * time.Minute},
-		{"SINK_default", []string{"sink.>"}, jetstream.WorkQueuePolicy, jetstream.DiscardNew, DefaultSinkMaxAge, 2 * time.Minute},
+		{StreamRuleExec, []string{"rule.exec.*"}, jetstream.WorkQueuePolicy, jetstream.DiscardNew, day, internalDuplicates},
+		{StreamIngestReceipts, []string{"ingest.receipt.*"}, jetstream.WorkQueuePolicy, jetstream.DiscardNew, day, internalDuplicates},
 		{"SUB", []string{"sub.>"}, jetstream.LimitsPolicy, jetstream.DiscardOld, DefaultSubMaxAge, 2 * time.Minute},
 		{"DLQ", []string{"dlq.>"}, jetstream.LimitsPolicy, jetstream.DiscardOld, 14 * 24 * time.Hour, 2 * time.Minute},
 	}
@@ -62,7 +63,9 @@ func TestStandardStreams(t *testing.T) {
 		assert.Equal(t, tt.maxAge, c.MaxAge, tt.name)
 		assert.Equal(t, tt.dup, c.Duplicates, tt.name)
 	}
-	sink := byName["SINK_default"]
+	assert.NotContains(t, byName, "SINK_default")
+	assert.Equal(t, int64(1_000_000), byName[StreamSub].MaxMsgsPerSubject)
+	sink := SinkStream("default", []uuid.UUID{tenantA}, 0, StreamOptions{})
 	assert.True(t, sink.DiscardNewPerSubject)
 	assert.Equal(t, int64(DefaultSinkMaxMsgsPerSubject), sink.MaxMsgsPerSubject)
 
@@ -76,7 +79,7 @@ func TestStandardStreams(t *testing.T) {
 	assert.Equal(t, []string{"UPLINK_0"}, UplinkStreamNames(0))
 	assert.Equal(t, []string{"EVENTS_0", "EVENTS_1"}, EventsStreamNames(2))
 	assert.Equal(t, []string{"TRACE_0", "TRACE_1", "TRACE_2"}, TraceStreamNames(3))
-	assert.Len(t, StandardStreams(0, StreamOptions{}), 3+9)
+	assert.Len(t, StandardStreams(0, StreamOptions{}), 3+10)
 }
 
 func TestEnsureAndVerifyStreams(t *testing.T) {

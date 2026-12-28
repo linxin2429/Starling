@@ -8,7 +8,7 @@
 #                  profile，run iam 的一次性服务时带上 --profile infra --profile demo
 #   demo           示例服务 obsdemo（P0 验收，改动记录 0019）、iam 及其一次性前置服务（nats-init、iam-migrate、
 #                  iam-bootstrap）、device 与 device-migrate、product 及其一次性前置服务 product-migrate、pki 及其一次性前置作业、API 网关 apigw，
-#                  两个 connector、processor、command、scheduler、两个 script 池、data-api、data-writer 和 push
+#                  两个 connector、processor、command、scheduler、三个 script 池、data-api、data-writer、push、规则、告警、通知和本地 TLS 入口
 #
 # 统一入口是 Makefile（make up / up-infra / up-obs / down / ps / logs / clean-data / smoke），
 # 口令与端口来自 deploy/compose/.env（make up 时由 .env.example 自动生成，已被 git 忽略）。
@@ -58,6 +58,9 @@ x-iam: &iam
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   environment:
+    IOT_IAM_PRINCIPAL_TOKEN__KEYS__RULEDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_ruledev1_pub
+    IOT_IAM_PRINCIPAL_TOKEN__KEYS__ALARMDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_alarmdev1_pub
+    IOT_IAM_PRINCIPAL_TOKEN__KEYS__NOTIFYDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_notifydev1_pub
     IOT_IAM_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
     IOT_IAM_DB__PASSWORD_FILE: /run/secrets/pg_app_password
     IOT_IAM_DB_DEK__PASSWORD_FILE: /run/secrets/pg_app_password
@@ -81,6 +84,9 @@ x-iam: &iam
     IOT_IAM_PRINCIPAL_TOKEN__KEYS__COMMANDDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_commanddev1_pub
     IOT_IAM_PRINCIPAL_TOKEN__KEYS__PUSHDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_pushdev1_pub
   secrets:
+    - principal_ruledev1_pub
+    - principal_alarmdev1_pub
+    - principal_notifydev1_pub
     - dev-secret.sha256
     - pg_app_password
     - pg_migrator_password
@@ -118,6 +124,8 @@ x-product: &product
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   environment:
+    IOT_PRODUCT_PRINCIPAL_TOKEN__KEYS__RULEDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_ruledev1_pub
+    IOT_PRODUCT_PRINCIPAL_TOKEN__KEYS__ALARMDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_alarmdev1_pub
     GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
     IOT_PRODUCT_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
     IOT_PRODUCT_DB__PASSWORD_FILE: /run/secrets/pg_app_password
@@ -135,6 +143,8 @@ x-product: &product
     IOT_PRODUCT_PRINCIPAL_TOKEN__KEYS__COMMANDDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_commanddev1_pub
     IOT_PRODUCT_PRINCIPAL_TOKEN__KEYS__SCRIPTDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_scriptdev1_pub
   secrets:
+    - principal_ruledev1_pub
+    - principal_alarmdev1_pub
     - dev-secret.sha256
     - pg_app_password
     - nats_product_password
@@ -160,6 +170,8 @@ x-device: &device
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   environment:
+    IOT_DEVICE_PRINCIPAL_TOKEN__KEYS__RULEDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_ruledev1_pub
+    IOT_DEVICE_PRINCIPAL_TOKEN__KEYS__ALARMDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_alarmdev1_pub
     GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
     IOT_DEVICE_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
     IOT_DEVICE_DB__PASSWORD_FILE: /run/secrets/pg_app_password
@@ -179,6 +191,8 @@ x-device: &device
     IOT_DEVICE_PRINCIPAL_TOKEN__KEYS__COMMANDDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_commanddev1_pub
     IOT_DEVICE_PRINCIPAL_TOKEN__KEYS__PUSHDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_pushdev1_pub
   secrets:
+    - principal_ruledev1_pub
+    - principal_alarmdev1_pub
     - dev-secret.sha256
     - pg_app_password
     - pg_platform_password
@@ -209,7 +223,7 @@ x-pki: &pki
   volumes:
     - ../../configs/pki.yaml:/etc/iot/pki.yaml:ro
 
-# P2 常驻进程使用只读根文件系统，各单元分别列出账号、可信签发方和依赖。
+# P2 与 P3 常驻进程使用只读根文件系统，各单元分别列出账号、可信签发方和依赖。
 x-p2-process: &p2-process
   profiles: [demo]
   restart: unless-stopped
@@ -245,6 +259,7 @@ services:
   # ======================================================================
 
   postgres:
+    networks: [default, rule-outbound]
     image: postgres:17.11
     profiles: [infra]
     restart: unless-stopped
@@ -321,12 +336,19 @@ services:
 
   nats:
     # 使用同版本的 alpine 变体：默认镜像基于 scratch，没有可用于 healthcheck 的命令
+    networks: [default, rule-outbound]
     image: nats:2.15.2-alpine
     profiles: [infra]
     restart: unless-stopped
     logging: *logging
     command: ["nats-server", "--config", "/etc/nats/nats-server.conf"]
-    env_file: [./data/secrets/nats-data-api.env, ./data/secrets/nats-p2.env, ./data/secrets/pki/nats.env]
+    # 补证口令仅在服务端配置。普通工具箱和常驻客户端均不获得此身份。
+    env_file:
+      - ./data/secrets/nats-data-api.env
+      - ./data/secrets/nats-p2.env
+      - ./data/secrets/pki/nats.env
+      - ./data/secrets/p3/nats.env
+      - ./data/secrets/p3/nats-recovery.env
     environment:
       IOT_NATS_SYS_PASSWORD: ${IOT_NATS_SYS_PASSWORD:?缺少 IOT_NATS_SYS_PASSWORD}
       IOT_NATS_IOTCTL_PASSWORD: ${IOT_NATS_IOTCTL_PASSWORD:?缺少 IOT_NATS_IOTCTL_PASSWORD}
@@ -337,7 +359,8 @@ services:
       IOT_NATS_DEVICE_PASSWORD: ${IOT_NATS_DEVICE_PASSWORD:?缺少 IOT_NATS_DEVICE_PASSWORD}
     volumes:
       - nats-data:/data
-      - ../nats:/etc/nats:ro
+      - ./data/secrets/p3/nats-server.conf:/etc/nats/nats-server.conf:ro
+      - ../nats/nats-cluster.conf:/etc/nats/nats-cluster.conf:ro
     ports:
       - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_NATS_PORT:-4222}:4222
       # 监控端口没有认证，固定绑定 127.0.0.1
@@ -428,6 +451,7 @@ services:
     restart: unless-stopped
     logging: *logging
     entrypoint: ["/bin/sh", "/etc/iot/seaweedfs/start.sh"]
+    env_file: [./data/secrets/p3/s3.env]
     environment:
       IOT_S3_ADMIN_ACCESS_KEY: ${IOT_S3_ADMIN_ACCESS_KEY:?缺少 IOT_S3_ADMIN_ACCESS_KEY}
       IOT_S3_ADMIN_SECRET_KEY: ${IOT_S3_ADMIN_SECRET_KEY:?缺少 IOT_S3_ADMIN_SECRET_KEY}
@@ -491,6 +515,7 @@ services:
   # ======================================================================
 
   otel-collector:
+    networks: [default, rule-outbound, notify-outbound, rule-script]
     image: starling-local/otel-collector-contrib:0.165.0
     # 官方镜像没有 shell 与 wget：叠加静态链接的 busybox 用于 healthcheck
     build:
@@ -521,6 +546,7 @@ services:
       test: ["CMD", "/usr/local/bin/busybox", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:13133/"]
 
   prometheus:
+    networks: [default, rule-outbound, notify-outbound, rule-script]
     image: prom/prometheus:v3.16.0
     profiles: [observability]
     restart: unless-stopped
@@ -742,7 +768,7 @@ services:
   # 成功退出后再启动 iam；任一失败时 up 以非零状态结束，iam 不会启动。每次 make up 都会重新执行（均幂等）。
 
   nats-init:
-    # 按 pkg/mq 与 pkg/leader 的定义幂等创建 DOMAIN、AUDIT、DLQ、TASKS、TIMERS、SCRIPT_RETRY 及三个分区流族与 leader 租约 bucket（以 iotctl 用户连接）
+    # 由 iotctl 幂等建流及租约 bucket，保存经过核验的摄取基线。应用只能读同一份基线。
     image: starling/iotctl:${COMPOSE_PROJECT_NAME:-starling}
     pull_policy: never
     profiles: [demo]
@@ -750,16 +776,22 @@ services:
     logging: *logging
     command: ["nats", "init"]
     volumes:
+      - ingest-baseline:/var/lib/starling
       - ../../configs/iotctl/dev.yaml:/etc/iot/iotctl.yaml:ro
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
+      IOT_IOTCTL_P3__BLOCK_SIZE: "4096"
+      IOT_IOTCTL_P3__BASELINE_PATH: /var/lib/starling/ingest/baseline.json
+      IOT_IOTCTL_P3__SINK_GROUPS: default=${IOT_P3_DELIVERY_TENANTS:?缺少转发租户清单}
+      IOT_IOTCTL_P3__SOURCE_EPOCH_FILE: /run/secrets/ingest_source_epoch
       IOT_IOTCTL_DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_IOTCTL_NATS__SERVERS: nats://nats:4222
       IOT_IOTCTL_NATS__USER: iotctl
       IOT_IOTCTL_NATS__PASSWORD_FILE: /run/secrets/nats_iotctl_password
     secrets:
+      - ingest_source_epoch
       - dev-secret.sha256
       - nats_iotctl_password
     depends_on:
@@ -797,6 +829,7 @@ services:
       iam_kek, iam_jwt_iamdev1, iam_refresh_key, iam_captcha_key, iam_pii_hmac_key, iam_key_hash_key, iam_pagination_key,
       principal_apigwdev1_pub, principal_productdev1_pub, principal_devicedev1_pub, principal_pkidev1_pub, principal_datadev1_pub,
       principal_connectordev1_pub, principal_commanddev1_pub, principal_pushdev1_pub,
+      principal_ruledev1_pub, principal_alarmdev1_pub, principal_notifydev1_pub,
       iam_bootstrap_password
     ]
     depends_on: !override
@@ -822,6 +855,7 @@ services:
       iam_kek, iam_jwt_iamdev1, iam_refresh_key, iam_captcha_key, iam_pii_hmac_key, iam_key_hash_key, iam_pagination_key,
       principal_apigwdev1_pub, principal_productdev1_pub, principal_devicedev1_pub, principal_pkidev1_pub, principal_datadev1_pub,
       principal_connectordev1_pub, principal_commanddev1_pub, principal_pushdev1_pub,
+      principal_ruledev1_pub, principal_alarmdev1_pub, principal_notifydev1_pub,
       iam_seed_password
     ]
     depends_on: !override
@@ -848,6 +882,7 @@ services:
       iam_kek, iam_jwt_iamdev1, iam_refresh_key, iam_captcha_key, iam_pii_hmac_key, iam_key_hash_key, iam_pagination_key,
       principal_apigwdev1_pub, principal_productdev1_pub, principal_devicedev1_pub, principal_pkidev1_pub, principal_datadev1_pub,
       principal_connectordev1_pub, principal_commanddev1_pub, principal_pushdev1_pub,
+      principal_ruledev1_pub, principal_alarmdev1_pub, principal_notifydev1_pub,
       pg_platform_password
     ]
     depends_on: !override
@@ -859,6 +894,7 @@ services:
     profiles: [demo]
     restart: unless-stopped
     command: ["serve"]
+    stop_grace_period: 45s
     ports:
       # 管理端口（/metrics、/readyz）没有认证，全部只绑定 127.0.0.1
       - 127.0.0.1:${IOT_IAM_HTTP_PORT:-18081}:8080
@@ -903,6 +939,7 @@ services:
     profiles: [demo]
     restart: unless-stopped
     command: ["serve"]
+    stop_grace_period: 45s
     ports:
       - 127.0.0.1:${IOT_DEVICE_GRPC_PORT:-19004}:9000
       - 127.0.0.1:${IOT_DEVICE_ADMIN_PORT:-19094}:9090
@@ -919,6 +956,8 @@ services:
         condition: service_healthy
       seaweedfs:
         condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
       otel-collector:
         condition: service_healthy
         required: false
@@ -950,6 +989,7 @@ services:
     profiles: [demo]
     restart: unless-stopped
     command: ["serve"]
+    stop_grace_period: 45s
     ports:
       # 没有业务 HTTP 端口；gRPC 与管理端口（/metrics、/readyz，没有认证）都只绑定 127.0.0.1
       - 127.0.0.1:${IOT_PRODUCT_GRPC_PORT:-19003}:9000
@@ -1038,6 +1078,7 @@ services:
     <<: *pki
     restart: unless-stopped
     command: ["serve"]
+    stop_grace_period: 45s
     ports:
       - 127.0.0.1:${IOT_PKI_GRPC_PORT:-19005}:9000
       - 127.0.0.1:${IOT_PKI_ADMIN_PORT:-19095}:9090
@@ -1106,6 +1147,84 @@ services:
       tdengine-init:
         condition: service_completed_successfully
 
+  # P2 卷也需补齐 writer 和转发组的受限身份。只给引导作业管理凭据。
+  data-pg-init:
+    image: starling/iotctl:${COMPOSE_PROJECT_NAME:-starling}
+    pull_policy: never
+    profiles: [demo]
+    restart: "no"
+    logging: *logging
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["pg", "init", "--service", "data"]
+    environment:
+      IOT_IOTCTL_DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
+      IOT_IOTCTL_PG__DSN: postgres://postgres@postgres:5432/postgres?sslmode=disable
+      IOT_IOTCTL_PG__PASSWORD_FILE: /run/secrets/pg_superuser_password
+      IOT_IOTCTL_PG__WRITER_PASSWORD_FILE: /run/secrets/pg_data_writer_password
+    secrets:
+      - dev-secret.sha256
+      - pg_superuser_password
+      - pg_data_writer_password
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  rule-pg-init:
+    image: starling/iotctl:${COMPOSE_PROJECT_NAME:-starling}
+    pull_policy: never
+    profiles: [demo]
+    restart: "no"
+    logging: *logging
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["pg", "init", "--service", "rule"]
+    environment:
+      IOT_IOTCTL_DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
+      IOT_IOTCTL_PG__DSN: postgres://postgres@postgres:5432/postgres?sslmode=disable
+      IOT_IOTCTL_PG__PASSWORD_FILE: /run/secrets/pg_superuser_password
+      IOT_IOTCTL_PG__SINK_GROUP: default
+      IOT_IOTCTL_PG__SINK_PASSWORD_FILE: /run/secrets/pg_rule_sink_default_password
+    secrets:
+      - dev-secret.sha256
+      - pg_superuser_password
+      - pg_rule_sink_default_password
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  rule-migrate:
+    <<: *p2-migration
+    image: starling/rule:${COMPOSE_PROJECT_NAME:-starling}
+    depends_on:
+      rule-pg-init:
+        condition: service_completed_successfully
+    volumes:
+      - ../../configs/rule.yaml:/etc/iot/rule.yaml:ro
+    environment:
+      IOT_RULE_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
+      IOT_RULE_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
+
+  alarm-migrate:
+    <<: *p2-migration
+    image: starling/alarm:${COMPOSE_PROJECT_NAME:-starling}
+    volumes:
+      - ../../configs/alarm.yaml:/etc/iot/alarm.yaml:ro
+    environment:
+      IOT_ALARM_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
+      IOT_ALARM_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
+
+  notify-migrate:
+    <<: *p2-migration
+    image: starling/notify:${COMPOSE_PROJECT_NAME:-starling}
+    volumes:
+      - ../../configs/notify.yaml:/etc/iot/notify.yaml:ro
+    environment:
+      IOT_NOTIFY_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
+      IOT_NOTIFY_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
+
   scheduler-migrate:
     <<: *p2-migration
     image: starling/scheduler:${COMPOSE_PROJECT_NAME:-starling}
@@ -1114,6 +1233,27 @@ services:
     environment:
       IOT_SCHEDULER_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_SCHEDULER_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
+
+  # 维护分区不向常驻进程提供迁移身份。日常开发用 make partitions 按需执行。
+  rule-partitions:
+    extends: rule-migrate
+    profiles: !override [tools]
+    command: ["migrate", "partitions"]
+
+  alarm-partitions:
+    extends: alarm-migrate
+    profiles: !override [tools]
+    command: ["migrate", "partitions"]
+
+  notify-partitions:
+    extends: notify-migrate
+    profiles: !override [tools]
+    command: ["migrate", "partitions"]
+
+  scheduler-partitions:
+    extends: scheduler-migrate
+    profiles: !override [tools]
+    command: ["migrate", "partitions"]
 
   command-migrate:
     <<: *p2-migration
@@ -1127,6 +1267,9 @@ services:
   data-migrate:
     <<: *p2-migration
     image: starling/data:${COMPOSE_PROJECT_NAME:-starling}
+    depends_on:
+      data-pg-init:
+        condition: service_completed_successfully
     volumes:
       - ../../configs/data.yaml:/etc/iot/data.yaml:ro
     environment:
@@ -1138,6 +1281,10 @@ services:
     image: starling/scheduler:${COMPOSE_PROJECT_NAME:-starling}
     mem_limit: 512m
     environment:
+      IOT_SCHEDULER_PAGINATION__KEY_FILE: /run/secrets/scheduler_pagination_key
+      IOT_SCHEDULER_PRINCIPAL_TOKEN__KEYS__RULEDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_ruledev1_pub
+      IOT_SCHEDULER_PRINCIPAL_TOKEN__KEYS__ALARMDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_alarmdev1_pub
+      IOT_SCHEDULER_PRINCIPAL_TOKEN__KEYS__DATADEV1__PUBLIC_KEY_FILE: /run/secrets/principal_datadev1_pub
       GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
       IOT_SCHEDULER_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_SCHEDULER_DB__PASSWORD_FILE: /run/secrets/pg_app_password
@@ -1147,6 +1294,10 @@ services:
       IOT_SCHEDULER_PRINCIPAL_TOKEN__KEYS__PROCESSORDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_processordev1_pub
       IOT_SCHEDULER_PRINCIPAL_TOKEN__KEYS__COMMANDDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_commanddev1_pub
     secrets:
+      - scheduler_pagination_key
+      - principal_ruledev1_pub
+      - principal_alarmdev1_pub
+      - principal_datadev1_pub
       - dev-secret.sha256
       - pg_app_password
       - pg_platform_password
@@ -1238,30 +1389,408 @@ services:
         condition: service_healthy
         required: false
 
+  # 出站工作负载、规则脚本各在独立内网。宿主调试端口由 local-ingress 只在回环透传。
+  script-r0:
+    <<: *p2-process
+    image: starling/script:${COMPOSE_PROJECT_NAME:-starling}
+    mem_limit: 2g
+    stop_grace_period: 60s
+    cpus: 4
+    networks: [rule-script]
+    environment:
+      GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
+      IOT_SCRIPT_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
+      IOT_SCRIPT_SERVICE_TOKEN__KEYS__SCRIPTR0DEV1__PRIVATE_KEY_FILE: /run/secrets/principal_scriptr0dev1_key
+      IOT_SCRIPT_PRINCIPAL_TOKEN__KEYS__RULEDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_ruledev1_pub
+      GOMEMLIMIT: 640MiB
+      IOT_SCRIPT_POOL__NAME: r0
+    secrets:
+      - dev-secret.sha256
+      - principal_scriptr0dev1_key
+      - principal_ruledev1_pub
+    volumes:
+      - ../../configs/script-rule.yaml:/etc/iot/script.yaml:ro
+    depends_on:
+      otel-collector:
+        condition: service_healthy
+        required: false
+
+  rule-eval:
+    <<: *p2-process
+    image: starling/rule:${COMPOSE_PROJECT_NAME:-starling}
+    mem_limit: 8g
+    stop_grace_period: 60s
+    networks:
+      default: {}
+      local-entry: {aliases: [rule-entry]}
+      rule-outbound: {}
+      rule-script: {}
+    environment:
+      GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
+      IOT_RULE_ROLLOUT__INTERNAL: "${IOT_P3_ROLLOUT_INTERNAL-}"
+      IOT_RULE_ROLLOUT__EXTERNAL: "${IOT_P3_ROLLOUT_EXTERNAL-}"
+      IOT_RULE_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
+      IOT_RULE_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+      IOT_RULE_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
+      IOT_RULE_DEK_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+      IOT_RULE_KMS__LOCAL__KEYS_FILE: /run/secrets/rule_kek
+      IOT_RULE_PAGINATION__KEY_FILE: /run/secrets/rule_pagination_key
+      IOT_RULE_CACHE__PASSWORD_FILE: /run/secrets/valkey_rule_password
+      IOT_RULE_LATEST__PROOF_EPOCH_FILE: /run/secrets/latest_proof_epoch
+      IOT_RULE_NATS__PASSWORD_FILE: /run/secrets/nats_rule_eval_password
+      IOT_RULE_SERVICE_TOKEN__KEYS__RULEDEV1__PRIVATE_KEY_FILE: /run/secrets/principal_ruledev1_key
+      IOT_RULE_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_apigwdev1_pub
+      IOT_RULE_PRINCIPAL_TOKEN__KEYS__ALARMDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_alarmdev1_pub
+      IOT_RULE_PRINCIPAL_TOKEN__KEYS__COMMANDDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_commanddev1_pub
+      IOT_RULE_PRINCIPAL_TOKEN__KEYS__NOTIFYDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_notifydev1_pub
+      IOT_RULE_PRINCIPAL_TOKEN__KEYS__RULESINKDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_rulesinkdev1_pub
+      IOT_RULE_PRINCIPAL_TOKEN__KEYS__SCRIPTR0DEV1__PUBLIC_KEY_FILE: /run/secrets/principal_scriptr0dev1_pub
+      GOMEMLIMIT: 6400MiB
+      IOT_RULE_UNITS: eval
+      IOT_RULE_SUBSCRIPTION__TENANTS: ${IOT_P3_DELIVERY_TENANTS:?缺少订阅租户清单}
+      IOT_RULE_SUBSCRIPTION__TRUSTED_PROXIES: ${IOT_LOCAL_INGRESS_IP:?缺少代理地址}/32
+      IOT_RULE_SINK__SLOTS: "${IOT_P3_SINK_SLOTS:-16}"
+      IOT_RULE_SINK__TENANTS: ${IOT_P3_DELIVERY_TENANTS:?缺少转发租户清单}
+    secrets:
+      - dev-secret.sha256
+      - pg_app_password
+      - pg_platform_password
+      - rule_kek
+      - rule_pagination_key
+      - valkey_rule_password
+      - latest_proof_epoch
+      - nats_rule_eval_password
+      - principal_ruledev1_key
+      - principal_apigwdev1_pub
+      - principal_alarmdev1_pub
+      - principal_commanddev1_pub
+      - principal_notifydev1_pub
+      - principal_rulesinkdev1_pub
+      - principal_scriptr0dev1_pub
+    volumes:
+      - type: bind
+        source: ${IOT_P3_RULE_CONFIG:-../../configs/rule.yaml}
+        target: /etc/iot/rule.yaml
+        read_only: true
+        bind: {create_host_path: false}
+    ports:
+      - 127.0.0.1:${IOT_RULE_EVAL_GRPC_PORT:-19030}:9000
+      - 127.0.0.1:${IOT_RULE_EVAL_HTTP_PORT:-18090}:8080
+      - 127.0.0.1:${IOT_RULE_EVAL_ADMIN_PORT:-19130}:9090
+    depends_on:
+      rule-migrate:
+        condition: service_completed_successfully
+      nats:
+        condition: service_healthy
+      nats-init:
+        condition: service_completed_successfully
+      iam:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      product:
+        condition: service_healthy
+      device:
+        condition: service_healthy
+      scheduler:
+        condition: service_healthy
+      data-api:
+        condition: service_healthy
+      data-consumers-ready:
+        condition: service_completed_successfully
+      script-r0:
+        condition: service_healthy
+      otel-collector:
+        condition: service_healthy
+        required: false
+
+  rule-sink-default:
+    <<: *p2-process
+    image: starling/rule:${COMPOSE_PROJECT_NAME:-starling}
+    mem_limit: 2g
+    stop_grace_period: 60s
+    networks: [rule-outbound]
+    environment:
+      GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
+      IOT_RULE_ROLLOUT__INTERNAL: "${IOT_P3_ROLLOUT_INTERNAL-}"
+      IOT_RULE_ROLLOUT__EXTERNAL: "${IOT_P3_ROLLOUT_EXTERNAL-}"
+      IOT_RULE_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
+      IOT_RULE_DB__PASSWORD_FILE: /run/secrets/pg_rule_sink_default_password
+      IOT_RULE_NATS__PASSWORD_FILE: /run/secrets/nats_rule_sink_default_password
+      IOT_RULE_SERVICE_TOKEN__KEYS__RULESINKDEV1__PRIVATE_KEY_FILE: /run/secrets/principal_rulesinkdev1_key
+      GOMEMLIMIT: 1600MiB
+      IOT_RULE_UNITS: sink
+      IOT_RULE_SINK__GROUP: default
+      IOT_RULE_SINK__SLOTS: "${IOT_P3_SINK_SLOTS:-16}"
+      IOT_RULE_SINK__TENANTS: ${IOT_P3_DELIVERY_TENANTS:?缺少转发租户清单}
+    secrets:
+      - dev-secret.sha256
+      - pg_rule_sink_default_password
+      - nats_rule_sink_default_password
+      - principal_rulesinkdev1_key
+    volumes:
+      - ../../configs/rule-sink.yaml:/etc/iot/rule.yaml:ro
+    depends_on:
+      rule-migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      nats-init:
+        condition: service_completed_successfully
+      rule-eval:
+        condition: service_healthy
+      otel-collector:
+        condition: service_healthy
+        required: false
+
+  alarm:
+    <<: *p2-process
+    image: starling/alarm:${COMPOSE_PROJECT_NAME:-starling}
+    mem_limit: 4g
+    stop_grace_period: 150s
+    environment:
+      GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
+      IOT_ALARM_ROLLOUT__INTERNAL: "${IOT_P3_ROLLOUT_INTERNAL-}"
+      IOT_ALARM_ROLLOUT__EXTERNAL: "${IOT_P3_ROLLOUT_EXTERNAL-}"
+      IOT_ALARM_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
+      IOT_ALARM_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+      IOT_ALARM_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
+      IOT_ALARM_DEK_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+      IOT_ALARM_KMS__LOCAL__KEYS_FILE: /run/secrets/alarm_kek
+      IOT_ALARM_PAGINATION__KEY_FILE: /run/secrets/alarm_pagination_key
+      IOT_ALARM_OSS__SECRET_KEY_FILE: /run/secrets/s3_alarm_secret_key
+      IOT_ALARM_NATS__PASSWORD_FILE: /run/secrets/nats_alarm_password
+      IOT_ALARM_SERVICE_TOKEN__KEYS__ALARMDEV1__PRIVATE_KEY_FILE: /run/secrets/principal_alarmdev1_key
+      IOT_ALARM_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_apigwdev1_pub
+      IOT_ALARM_PRINCIPAL_TOKEN__KEYS__RULEDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_ruledev1_pub
+      IOT_ALARM_PRINCIPAL_TOKEN__KEYS__NOTIFYDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_notifydev1_pub
+      GOMEMLIMIT: 3200MiB
+      IOT_ALARM_OSS__ACCESS_KEY: iot-alarm
+      IOT_ALARM_OSS__PUBLIC_ENDPOINT: http://127.0.0.1:${IOT_S3_PORT:-8333}
+    secrets:
+      - dev-secret.sha256
+      - pg_app_password
+      - pg_platform_password
+      - alarm_kek
+      - alarm_pagination_key
+      - s3_alarm_secret_key
+      - nats_alarm_password
+      - principal_alarmdev1_key
+      - principal_apigwdev1_pub
+      - principal_ruledev1_pub
+      - principal_notifydev1_pub
+    volumes:
+      - ../../configs/alarm.yaml:/etc/iot/alarm.yaml:ro
+    ports:
+      - 127.0.0.1:${IOT_ALARM_GRPC_PORT:-19032}:9000
+      - 127.0.0.1:${IOT_ALARM_ADMIN_PORT:-19132}:9090
+    depends_on:
+      alarm-migrate:
+        condition: service_completed_successfully
+      nats:
+        condition: service_healthy
+      nats-init:
+        condition: service_completed_successfully
+      iam:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      scheduler:
+        condition: service_healthy
+      device:
+        condition: service_healthy
+      product:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
+      otel-collector:
+        condition: service_healthy
+        required: false
+
+  notify-api:
+    <<: *p2-process
+    image: starling/notify:${COMPOSE_PROJECT_NAME:-starling}
+    mem_limit: 4g
+    stop_grace_period: 45s
+    networks: [default, notify-outbound]
+    environment:
+      GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
+      IOT_NOTIFY_ROLLOUT__INTERNAL: "${IOT_P3_ROLLOUT_INTERNAL-}"
+      IOT_NOTIFY_ROLLOUT__EXTERNAL: "${IOT_P3_ROLLOUT_EXTERNAL-}"
+      IOT_NOTIFY_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
+      IOT_NOTIFY_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+      IOT_NOTIFY_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
+      IOT_NOTIFY_DEK_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+      IOT_NOTIFY_KMS__LOCAL__KEYS_FILE: /run/secrets/notify_kek
+      IOT_NOTIFY_PAGINATION__KEY_FILE: /run/secrets/notify_pagination_key
+      IOT_NOTIFY_PII_HMAC_KEY_FILE: /run/secrets/notify_pii_hmac_key
+      IOT_NOTIFY_NATS__PASSWORD_FILE: /run/secrets/nats_notify_api_password
+      IOT_NOTIFY_SERVICE_TOKEN__KEYS__NOTIFYDEV1__PRIVATE_KEY_FILE: /run/secrets/principal_notifydev1_key
+      IOT_NOTIFY_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_apigwdev1_pub
+      IOT_NOTIFY_PRINCIPAL_TOKEN__KEYS__RULEDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_ruledev1_pub
+      IOT_NOTIFY_PRINCIPAL_TOKEN__KEYS__ALARMDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_alarmdev1_pub
+      IOT_NOTIFY_PRINCIPAL_TOKEN__KEYS__NOTIFYEGRESSDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_notifyegressdev1_pub
+      GOMEMLIMIT: 3200MiB
+      IOT_NOTIFY_UNITS: api
+    secrets:
+      - dev-secret.sha256
+      - pg_app_password
+      - pg_platform_password
+      - notify_kek
+      - notify_pagination_key
+      - notify_pii_hmac_key
+      - nats_notify_api_password
+      - principal_notifydev1_key
+      - principal_apigwdev1_pub
+      - principal_ruledev1_pub
+      - principal_alarmdev1_pub
+      - principal_notifyegressdev1_pub
+    volumes:
+      - ../../configs/notify.yaml:/etc/iot/notify.yaml:ro
+    ports:
+      - 127.0.0.1:${IOT_NOTIFY_API_GRPC_PORT:-19033}:9000
+      - 127.0.0.1:${IOT_NOTIFY_API_ADMIN_PORT:-19133}:9090
+    depends_on:
+      notify-migrate:
+        condition: service_completed_successfully
+      nats:
+        condition: service_healthy
+      nats-init:
+        condition: service_completed_successfully
+      iam:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      otel-collector:
+        condition: service_healthy
+        required: false
+
+  notify-egress:
+    <<: *p2-process
+    image: starling/notify:${COMPOSE_PROJECT_NAME:-starling}
+    mem_limit: 1g
+    stop_grace_period: 45s
+    networks: [notify-outbound]
+    environment:
+      GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
+      IOT_NOTIFY_ROLLOUT__INTERNAL: "${IOT_P3_ROLLOUT_INTERNAL-}"
+      IOT_NOTIFY_ROLLOUT__EXTERNAL: "${IOT_P3_ROLLOUT_EXTERNAL-}"
+      IOT_NOTIFY_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
+      IOT_NOTIFY_SERVICE_TOKEN__KEYS__NOTIFYEGRESSDEV1__PRIVATE_KEY_FILE: /run/secrets/principal_notifyegressdev1_key
+      GOMEMLIMIT: 800MiB
+      IOT_NOTIFY_UNITS: egress
+    secrets:
+      - dev-secret.sha256
+      - principal_notifyegressdev1_key
+    volumes:
+      - ../../configs/notify-egress.yaml:/etc/iot/notify.yaml:ro
+    depends_on:
+      notify-api:
+        condition: service_healthy
+      otel-collector:
+        condition: service_healthy
+        required: false
+
+  # 在首次入口放量前核对 P3 全部 durable。该身份只能读取登记的消费者元数据。
+  p3-consumers-ready:
+    image: natsio/nats-box:0.20.2
+    profiles: [demo]
+    restart: "no"
+    logging: *logging
+    entrypoint: ["sh", "/wait-data-consumers.sh"]
+    depends_on:
+      data-api: {condition: service_healthy}
+      data-consumers-ready: {condition: service_completed_successfully}
+      rule-eval: {condition: service_healthy}
+      rule-sink-default: {condition: service_healthy}
+      alarm: {condition: service_healthy}
+      notify-api: {condition: service_healthy}
+    environment:
+      NATS_URL: nats://nats:4222
+      NATS_USER: startup-check
+    secrets: [nats_startup_check_password]
+    volumes:
+      - ./wait-data-consumers.sh:/wait-data-consumers.sh:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  local-ingress:
+    image: nginx:1.31.11-alpine
+    profiles: [demo]
+    logging: *logging
+    restart: unless-stopped
+    read_only: true
+    user: "101:101"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      local-entry:
+        ipv4_address: ${IOT_LOCAL_INGRESS_IP:?缺少代理地址}
+      rule-outbound: {}
+      notify-outbound: {}
+      rule-script: {}
+    environment:
+      INGRESS_ADDRESS: ${IOT_LOCAL_INGRESS_IP:?缺少代理地址}
+    tmpfs: ["/run:rw,nosuid,noexec,uid=101,gid=101,mode=0750"]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        envsubst '$$INGRESS_ADDRESS' </etc/iot/local-ingress.conf >/run/nginx.conf
+        exec nginx -c /run/nginx.conf -g 'daemon off;'
+    secrets: [local_ingress_cert, local_ingress_key]
+    volumes:
+      - ./local-ingress.conf:/etc/iot/local-ingress.conf:ro
+    ports:
+      - 127.0.0.1:${IOT_LOCAL_HTTPS_PORT:-18443}:8443
+      - 127.0.0.1:${IOT_RULE_SINK_DEFAULT_ADMIN_PORT:-19131}:19131
+      - 127.0.0.1:${IOT_NOTIFY_EGRESS_ADMIN_PORT:-19134}:19134
+      - 127.0.0.1:${IOT_SCRIPT_R0_GRPC_PORT:-19035}:19035
+      - 127.0.0.1:${IOT_SCRIPT_R0_ADMIN_PORT:-19135}:19135
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+    depends_on:
+      apigw: {condition: service_healthy}
+      push: {condition: service_healthy}
+      notify-egress: {condition: service_healthy}
+
   processor:
     <<: *p2-process
     image: starling/processor:${COMPOSE_PROJECT_NAME:-starling}
-    mem_limit: 2g
+    mem_limit: 3g
     environment:
+      IOT_PROCESSOR_INGEST__BLOCK_SIZE: "4096"
+      IOT_PROCESSOR_INGEST__VERIFY_SLOT: "0"
+      IOT_PROCESSOR_INGEST__BASELINE_PATH: /var/lib/starling/ingest/baseline.json
+      IOT_PROCESSOR_INGEST__SOURCE_EPOCH_FILE: /run/secrets/ingest_source_epoch
       GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
-      GOMEMLIMIT: 1600MiB
+      GOMEMLIMIT: 2400MiB
       IOT_PROCESSOR_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_PROCESSOR_NATS__PASSWORD_FILE: /run/secrets/nats_processor_password
       IOT_PROCESSOR_CACHE__PASSWORD_FILE: /run/secrets/valkey_processor_password
       IOT_PROCESSOR_SERVICE_TOKEN__KEYS__PROCESSORDEV1__PRIVATE_KEY_FILE: /run/secrets/principal_processordev1_key
       IOT_PROCESSOR_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_apigwdev1_pub
     secrets:
+      - ingest_source_epoch
       - dev-secret.sha256
       - nats_processor_password
       - valkey_processor_password
       - principal_processordev1_key
       - principal_apigwdev1_pub
     volumes:
+      - ingest-baseline:/var/lib/starling:ro
       - ../../configs/processor.yaml:/etc/iot/processor.yaml:ro
     ports:
       - 127.0.0.1:${IOT_PROCESSOR_GRPC_PORT:-19012}:9000
       - 127.0.0.1:${IOT_PROCESSOR_ADMIN_PORT:-19112}:9090
     depends_on:
+      p3-consumers-ready:
+        condition: service_completed_successfully
       # EVENTS 按兴趣保留，设备状态、指令应答和送达回执都须在首次发布前建立订阅。
       command:
         condition: service_healthy
@@ -1293,8 +1822,11 @@ services:
     mem_limit: 512m
     stop_grace_period: 50s
     environment:
+      IOT_COMMAND_PRINCIPAL_TOKEN__KEYS__RULEDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_ruledev1_pub
       GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
       GOMEMLIMIT: 400MiB
+      IOT_COMMAND_ROLLOUT__INTERNAL: "${IOT_P3_ROLLOUT_INTERNAL-}"
+      IOT_COMMAND_ROLLOUT__EXTERNAL: "${IOT_P3_ROLLOUT_EXTERNAL-}"
       IOT_COMMAND_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_COMMAND_DB__PASSWORD_FILE: /run/secrets/pg_app_password
       IOT_COMMAND_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
@@ -1305,6 +1837,7 @@ services:
       IOT_COMMAND_SERVICE_TOKEN__KEYS__COMMANDDEV1__PRIVATE_KEY_FILE: /run/secrets/principal_commanddev1_key
       IOT_COMMAND_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_apigwdev1_pub
     secrets:
+      - principal_ruledev1_pub
       - dev-secret.sha256
       - pg_app_password
       - pg_platform_password
@@ -1315,11 +1848,17 @@ services:
       - principal_commanddev1_key
       - principal_apigwdev1_pub
     volumes:
-      - ../../configs/command.yaml:/etc/iot/command.yaml:ro
+      - type: bind
+        source: ${IOT_P3_COMMAND_CONFIG:-../../configs/command.yaml}
+        target: /etc/iot/command.yaml
+        read_only: true
+        bind: {create_host_path: false}
     ports:
       - 127.0.0.1:${IOT_COMMAND_GRPC_PORT:-19013}:9000
       - 127.0.0.1:${IOT_COMMAND_ADMIN_PORT:-19113}:9090
     depends_on:
+      p3-consumers-ready:
+        condition: service_completed_successfully
       data-consumers-ready:
         condition: service_completed_successfully
       command-migrate:
@@ -1353,10 +1892,16 @@ services:
     image: starling/data:${COMPOSE_PROJECT_NAME:-starling}
     mem_limit: 1g
     cpus: 2
-    stop_grace_period: 50s
+    stop_grace_period: 150s
     environment:
+      IOT_DATA_OSS__PUBLIC_ENDPOINT: http://127.0.0.1:${IOT_S3_PORT:-8333}
+      IOT_DATA_OSS__ACCESS_KEY: iot-data-api
+      IOT_DATA_OSS__SECRET_KEY_FILE: /run/secrets/s3_data_api_secret_key
+      IOT_DATA_PRINCIPAL_TOKEN__KEYS__RULEDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_ruledev1_pub
       GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
       GOMEMLIMIT: 800MiB
+      IOT_DATA_ROLLOUT__INTERNAL: "${IOT_P3_ROLLOUT_INTERNAL-}"
+      IOT_DATA_ROLLOUT__EXTERNAL: "${IOT_P3_ROLLOUT_EXTERNAL-}"
       IOT_DATA_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_DATA_DB__PASSWORD_FILE: /run/secrets/pg_app_password
       IOT_DATA_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
@@ -1372,6 +1917,8 @@ services:
       IOT_DATA_SERVICE_TOKEN__KEYS__DATADEV1__PRIVATE_KEY_FILE: /run/secrets/principal_datadev1_key
       IOT_DATA_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_apigwdev1_pub
     secrets:
+      - s3_data_api_secret_key
+      - principal_ruledev1_pub
       - dev-secret.sha256
       - pg_app_password
       - pg_platform_password
@@ -1387,6 +1934,12 @@ services:
       - 127.0.0.1:${IOT_DATA_API_GRPC_PORT:-19014}:9000
       - 127.0.0.1:${IOT_DATA_API_ADMIN_PORT:-19114}:9090
     depends_on:
+      scheduler:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
       data-migrate:
         condition: service_completed_successfully
       postgres:
@@ -1418,12 +1971,22 @@ services:
     image: starling/data:${COMPOSE_PROJECT_NAME:-starling}
     mem_limit: 1g
     cpus: 2
-    stop_grace_period: 50s
+    stop_grace_period: 60s
     environment:
+      IOT_DATA_APP__SHUTDOWN__TIMEOUT: 45s
+      IOT_DATA_LATEST__PROOF_EPOCH_FILE: /run/secrets/latest_proof_epoch
+      IOT_DATA_WRITER__INGEST__PLAN_MAINTAINER_NATS__PASSWORD_FILE: /run/secrets/nats_ingest_plan_maintainer_password
+      IOT_DATA_WRITER__INGEST__SOURCE_EPOCH_FILE: /run/secrets/ingest_source_epoch
+      IOT_DATA_DB__DSN: postgres://data_writer_app@postgres:5432/iot_data?sslmode=disable
+      IOT_DATA_WRITER__INGEST__BASELINE_PATH: /var/lib/starling/ingest/baseline.json
+      IOT_DATA_OSS__ACCESS_KEY: iot-data-writer
+      IOT_DATA_OSS__SECRET_KEY_FILE: /run/secrets/s3_data_writer_secret_key
       GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
       GOMEMLIMIT: 800MiB
+      IOT_DATA_ROLLOUT__INTERNAL: "${IOT_P3_ROLLOUT_INTERNAL-}"
+      IOT_DATA_ROLLOUT__EXTERNAL: "${IOT_P3_ROLLOUT_EXTERNAL-}"
       IOT_DATA_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
-      IOT_DATA_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+      IOT_DATA_DB__PASSWORD_FILE: /run/secrets/pg_data_writer_password
       IOT_DATA_NATS__PASSWORD_FILE: /run/secrets/nats_data_writer_password
       IOT_DATA_CACHE__PASSWORD_FILE: /run/secrets/valkey_data_writer_password
       IOT_DATA_UNITS: writer
@@ -1434,17 +1997,26 @@ services:
       IOT_DATA_TDENGINE__PASSWORD_FILE: /run/secrets/tdengine_writer_password
       IOT_DATA_SERVICE_TOKEN__KEYS__DATADEV1__PRIVATE_KEY_FILE: /run/secrets/principal_datadev1_key
     secrets:
+      - latest_proof_epoch
+      - nats_ingest_plan_maintainer_password
+      - ingest_source_epoch
+      - s3_data_writer_secret_key
       - dev-secret.sha256
-      - pg_app_password
+      - pg_data_writer_password
       - nats_data_writer_password
       - valkey_data_writer_password
       - tdengine_writer_password
       - principal_datadev1_key
     volumes:
+      - ingest-baseline:/var/lib/starling:ro
       - ../../configs/data.yaml:/etc/iot/data.yaml:ro
     ports:
       - 127.0.0.1:${IOT_DATA_WRITER_ADMIN_PORT:-19115}:9090
     depends_on:
+      seaweedfs:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
       data-migrate:
         condition: service_completed_successfully
       postgres:
@@ -1609,6 +2181,9 @@ services:
         required: false
 
   push:
+    networks:
+      default: {}
+      local-entry: {aliases: [push-entry]}
     <<: *p2-process
     image: starling/push:${COMPOSE_PROJECT_NAME:-starling}
     mem_limit: 1536m
@@ -1617,6 +2192,7 @@ services:
     environment:
       GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
       GOMEMLIMIT: 1228MiB
+      IOT_PUSH_HTTP_EDGE__TRUSTED_PROXIES: ${IOT_LOCAL_INGRESS_IP:?缺少代理地址}/32
       IOT_PUSH_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_PUSH_NATS__PASSWORD_FILE: /run/secrets/nats_push_password
       IOT_PUSH_SERVICE_TOKEN__KEYS__PUSHDEV1__PRIVATE_KEY_FILE: /run/secrets/principal_pushdev1_key
@@ -1646,6 +2222,9 @@ services:
   # 非 secret 配置只来自挂载的 configs/apigw.yaml，环境变量只用于以 *_FILE 注入 secret（CFG-30）。
   # /readyz 只含「路由表已构建、JWKS 首次拉取成功」，因此依赖 iam healthy；Valkey、NATS 故障只延迟后台组件，不影响就绪
   apigw:
+    networks:
+      default: {}
+      local-entry: {aliases: [gateway-entry]}
     image: starling/apigw:${COMPOSE_PROJECT_NAME:-starling}
     pull_policy: never
     profiles: [demo]
@@ -1655,7 +2234,9 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     command: ["serve"]
+    stop_grace_period: 50s
     environment:
+      IOT_APIGW_GATEWAY__TRUSTED_PROXIES: ${IOT_LOCAL_INGRESS_IP:?缺少代理地址}/32
       GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
       IOT_APIGW_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_APIGW_CACHE__PASSWORD_FILE: /run/secrets/valkey_apigw_password
@@ -1674,6 +2255,14 @@ services:
       - 127.0.0.1:${IOT_APIGW_HTTP_PORT:-18082}:8080
       - 127.0.0.1:${IOT_APIGW_ADMIN_PORT:-19092}:9090
     depends_on:
+      p3-consumers-ready:
+        condition: service_completed_successfully
+      rule-eval:
+        condition: service_healthy
+      alarm:
+        condition: service_healthy
+      notify-api:
+        condition: service_healthy
       command:
         condition: service_healthy
       connector-1:
@@ -1714,8 +2303,10 @@ services:
     image: natsio/nats-box:0.20.2
     profiles: [tools]
     logging: *logging
-    env_file: [./data/secrets/nats-data-api.env, ./data/secrets/nats-p2.env, ./data/secrets/pki/nats.env]
+    secrets: [ingest_source_epoch]
+    env_file: [./data/secrets/nats-data-api.env, ./data/secrets/nats-p2.env, ./data/secrets/pki/nats.env, ./data/secrets/p3/nats.env]
     environment:
+      IOT_P3_DELIVERY_TENANTS: ${IOT_P3_DELIVERY_TENANTS:?缺少转发租户清单}
       NATS_URL: nats://nats:4222
       NATS_USER: iotctl
       NATS_PASSWORD: ${IOT_NATS_IOTCTL_PASSWORD:?缺少 IOT_NATS_IOTCTL_PASSWORD}
@@ -1729,6 +2320,7 @@ services:
   aws-cli:
     <<: *aws-cli
     profiles: [tools]
+    env_file: [./data/secrets/p3/s3.env]
     environment:
       AWS_ENDPOINT_URL: http://seaweedfs:8333
       AWS_ACCESS_KEY_ID: ${IOT_S3_ADMIN_ACCESS_KEY:?缺少 IOT_S3_ADMIN_ACCESS_KEY}
@@ -1904,7 +2496,94 @@ secrets:
     file: ./data/secrets/nats_push_password
 
 
+  alarm_kek:
+    file: ./data/secrets/p3/alarm_kek
+  alarm_pagination_key:
+    file: ./data/secrets/p3/alarm_pagination_key
+  nats_alarm_password:
+    file: ./data/secrets/p3/nats_alarm_password
+  nats_ingest_plan_maintainer_password:
+    file: ./data/secrets/p3/nats_ingest_plan_maintainer_password
+  nats_notify_api_password:
+    file: ./data/secrets/p3/nats_notify_api_password
+  nats_rule_eval_password:
+    file: ./data/secrets/p3/nats_rule_eval_password
+  nats_rule_sink_default_password:
+    file: ./data/secrets/p3/nats_rule_sink_default_password
+  nats_startup_check_password:
+    file: ./data/secrets/p3/nats_startup_check_password
+  notify_kek:
+    file: ./data/secrets/p3/notify_kek
+  notify_pagination_key:
+    file: ./data/secrets/p3/notify_pagination_key
+  notify_pii_hmac_key:
+    file: ./data/secrets/p3/notify_pii_hmac_key
+  pg_data_writer_password:
+    file: ./data/secrets/p3/pg_data_writer_password
+  pg_rule_sink_default_password:
+    file: ./data/secrets/p3/pg_rule_sink_default_password
+  rule_kek:
+    file: ./data/secrets/p3/rule_kek
+  rule_pagination_key:
+    file: ./data/secrets/p3/rule_pagination_key
+  s3_alarm_secret_key:
+    file: ./data/secrets/p3/s3_alarm_secret_key
+  s3_data_api_secret_key:
+    file: ./data/secrets/p3/s3_data_api_secret_key
+  s3_data_writer_secret_key:
+    file: ./data/secrets/p3/s3_data_writer_secret_key
+  scheduler_pagination_key:
+    file: ./data/secrets/p3/scheduler_pagination_key
+  principal_ruledev1_key:
+    file: ./data/secrets/keys/ruledev1.key
+  principal_ruledev1_pub:
+    file: ./data/secrets/keys/ruledev1.pub
+  principal_rulesinkdev1_key:
+    file: ./data/secrets/keys/rulesinkdev1.key
+  principal_rulesinkdev1_pub:
+    file: ./data/secrets/keys/rulesinkdev1.pub
+  principal_alarmdev1_key:
+    file: ./data/secrets/keys/alarmdev1.key
+  principal_alarmdev1_pub:
+    file: ./data/secrets/keys/alarmdev1.pub
+  principal_notifydev1_key:
+    file: ./data/secrets/keys/notifydev1.key
+  principal_notifydev1_pub:
+    file: ./data/secrets/keys/notifydev1.pub
+  principal_notifyegressdev1_key:
+    file: ./data/secrets/keys/notifyegressdev1.key
+  principal_notifyegressdev1_pub:
+    file: ./data/secrets/keys/notifyegressdev1.pub
+  principal_scriptr0dev1_key:
+    file: ./data/secrets/keys/scriptr0dev1.key
+  principal_scriptr0dev1_pub:
+    file: ./data/secrets/keys/scriptr0dev1.pub
+  valkey_rule_password:
+    file: ./data/secrets/valkey_rule_password
+  ingest_source_epoch:
+    file: ./data/secrets/p3/source_epoch
+  latest_proof_epoch:
+    file: ./data/secrets/p3/proof_epoch
+  local_ingress_key:
+    file: ./data/secrets/p3/tls/server.key
+  local_ingress_cert:
+    file: ./data/secrets/p3/tls/server.crt
+
+networks:
+  local-entry:
+    ipam:
+      config:
+        - subnet: ${IOT_LOCAL_INGRESS_SUBNET:?缺少本地 TLS 子网}
+          ip_range: ${IOT_LOCAL_INGRESS_RANGE:?缺少本地 TLS 自动分配网段}
+  rule-outbound:
+    internal: true
+  notify-outbound:
+    internal: true
+  rule-script:
+    internal: true
+
 volumes:
+  ingest-baseline:
   pg-data:
   valkey-data:
   nats-data:

@@ -11,7 +11,7 @@
   "graphTooltip": 1,
   "refresh": "30s",
   "schemaVersion": 41,
-  "version": 2,
+  "version": 3,
   "time": {
     "from": "now-1h",
     "to": "now"
@@ -22,7 +22,43 @@
   "annotations": {
     "list": []
   },
-  "links": [],
+  "links": [
+    {
+      "title": "P3 总览",
+      "type": "link",
+      "url": "/d/iot-p3",
+      "keepTime": true,
+      "targetBlank": false
+    },
+    {
+      "title": "规则",
+      "type": "link",
+      "url": "/d/iot-rule",
+      "keepTime": true,
+      "targetBlank": false
+    },
+    {
+      "title": "告警",
+      "type": "link",
+      "url": "/d/iot-alarm",
+      "keepTime": true,
+      "targetBlank": false
+    },
+    {
+      "title": "通知",
+      "type": "link",
+      "url": "/d/iot-notify",
+      "keepTime": true,
+      "targetBlank": false
+    },
+    {
+      "title": "数据",
+      "type": "link",
+      "url": "/d/iot-data",
+      "keepTime": true,
+      "targetBlank": false
+    }
+  ],
   "panels": [
     {
       "type": "row",
@@ -1266,89 +1302,868 @@
         }
       ]
     },
-    {"type": "row", "title": "TDengine 存储与查询", "id": 28, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 66}, "panels": []},
+    {
+      "type": "row",
+      "title": "TDengine 存储与查询",
+      "id": 28,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 66
+      },
+      "panels": []
+    },
     {
       "type": "timeseries",
       "title": "集群在线节点",
       "id": 29,
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 67},
-      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
-      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 67
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
       "targets": [
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "taos_cluster_info_dnodes_alive", "legendFormat": "dnodes {{cluster_id}} 在线"},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "taos_cluster_info_dnodes_total", "legendFormat": "dnodes {{cluster_id}} 登记"},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "C", "expr": "taos_cluster_info_mnodes_alive", "legendFormat": "mnodes {{cluster_id}} 在线"},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "D", "expr": "taos_cluster_info_mnodes_total", "legendFormat": "mnodes {{cluster_id}} 登记"},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "E", "expr": "taos_cluster_info_vnodes_alive", "legendFormat": "vnodes {{cluster_id}} 在线"},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "F", "expr": "taos_cluster_info_vnodes_total", "legendFormat": "vnodes {{cluster_id}} 登记"},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "G", "expr": "taos_cluster_info_vgroups_alive", "legendFormat": "vgroups {{cluster_id}} 在线"},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "H", "expr": "taos_cluster_info_vgroups_total", "legendFormat": "vgroups {{cluster_id}} 登记"}
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "taos_cluster_info_dnodes_alive",
+          "legendFormat": "dnodes {{cluster_id}} 在线"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "taos_cluster_info_dnodes_total",
+          "legendFormat": "dnodes {{cluster_id}} 登记"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "C",
+          "expr": "taos_cluster_info_mnodes_alive",
+          "legendFormat": "mnodes {{cluster_id}} 在线"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "D",
+          "expr": "taos_cluster_info_mnodes_total",
+          "legendFormat": "mnodes {{cluster_id}} 登记"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "E",
+          "expr": "taos_cluster_info_vnodes_alive",
+          "legendFormat": "vnodes {{cluster_id}} 在线"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "F",
+          "expr": "taos_cluster_info_vnodes_total",
+          "legendFormat": "vnodes {{cluster_id}} 登记"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "G",
+          "expr": "taos_cluster_info_vgroups_alive",
+          "legendFormat": "vgroups {{cluster_id}} 在线"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "H",
+          "expr": "taos_cluster_info_vgroups_total",
+          "legendFormat": "vgroups {{cluster_id}} 登记"
+        }
       ]
     },
     {
       "type": "timeseries",
       "title": "节点磁盘占用",
       "id": 30,
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 67},
-      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0}, "overrides": []},
-      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 67
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
       "targets": [
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "taos_dnodes_info_disk_used / (taos_dnodes_info_disk_total > 0)", "legendFormat": "{{dnode_ep}}"}
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "taos_dnodes_info_disk_used / (taos_dnodes_info_disk_total > 0)",
+          "legendFormat": "{{dnode_ep}}"
+        }
       ]
     },
     {
       "type": "timeseries",
       "title": "子表与超级表",
       "id": 31,
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 67},
-      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
-      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 67
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
       "targets": [
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "taos_cluster_info_tbs_total", "legendFormat": "子表 {{cluster_id}}"},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "taos_cluster_info_stbs_total", "legendFormat": "超级表 {{cluster_id}}"}
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "taos_cluster_info_tbs_total",
+          "legendFormat": "子表 {{cluster_id}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "taos_cluster_info_stbs_total",
+          "legendFormat": "超级表 {{cluster_id}}"
+        }
       ]
     },
     {
       "type": "timeseries",
       "title": "各库分区子表",
       "id": 32,
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 75},
-      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
-      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 75
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
       "targets": [
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "taos_taosd_vgroups_info_tables_num", "legendFormat": "{{database_name}} {{vgroup_id}}"}
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "taos_taosd_vgroups_info_tables_num",
+          "legendFormat": "{{database_name}} {{vgroup_id}}"
+        }
       ]
     },
     {
       "type": "timeseries",
       "title": "批量写入",
       "id": 33,
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 75},
-      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
-      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 75
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
       "targets": [
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.50, sum by (le, db) (rate(iot_tdx_write_duration_seconds_bucket[5m])))", "legendFormat": "P50 {{db}}", "exemplar": true},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "histogram_quantile(0.95, sum by (le, db) (rate(iot_tdx_write_duration_seconds_bucket[5m])))", "legendFormat": "P95 {{db}}", "exemplar": true},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "C", "expr": "histogram_quantile(0.99, sum by (le, db) (rate(iot_tdx_write_duration_seconds_bucket[5m])))", "legendFormat": "P99 {{db}}", "exemplar": true}
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "histogram_quantile(0.50, sum by (le, db) (rate(iot_tdx_write_duration_seconds_bucket[5m])))",
+          "legendFormat": "P50 {{db}}",
+          "exemplar": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, db) (rate(iot_tdx_write_duration_seconds_bucket[5m])))",
+          "legendFormat": "P95 {{db}}",
+          "exemplar": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le, db) (rate(iot_tdx_write_duration_seconds_bucket[5m])))",
+          "legendFormat": "P99 {{db}}",
+          "exemplar": true
+        }
       ]
     },
     {
       "type": "timeseries",
       "title": "查询耗时",
       "id": 34,
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 75},
-      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
-      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 75
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
       "targets": [
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.50, sum by (le, query_kind) (rate(iot_tdx_query_duration_seconds_bucket[5m])))", "legendFormat": "P50 {{query_kind}}", "exemplar": true},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "histogram_quantile(0.95, sum by (le, query_kind) (rate(iot_tdx_query_duration_seconds_bucket[5m])))", "legendFormat": "P95 {{query_kind}}", "exemplar": true},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "C", "expr": "histogram_quantile(0.99, sum by (le, query_kind) (rate(iot_tdx_query_duration_seconds_bucket[5m])))", "legendFormat": "P99 {{query_kind}}", "exemplar": true}
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "histogram_quantile(0.50, sum by (le, query_kind) (rate(iot_tdx_query_duration_seconds_bucket[5m])))",
+          "legendFormat": "P50 {{query_kind}}",
+          "exemplar": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, query_kind) (rate(iot_tdx_query_duration_seconds_bucket[5m])))",
+          "legendFormat": "P95 {{query_kind}}",
+          "exemplar": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le, query_kind) (rate(iot_tdx_query_duration_seconds_bucket[5m])))",
+          "legendFormat": "P99 {{query_kind}}",
+          "exemplar": true
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "P3 就绪、消费与保留",
+      "id": 35,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 83
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "P3 真实就绪结果",
+      "id": 36,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 84
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "iot_app_ready{service=~\"rule-eval|rule-sink-.+|alarm|notify-api|notify-egress|scheduler|processor|data-(writer|api)|script|push|command|iam|device\"} and (time() - iot_app_readiness_timestamp_seconds < 60)",
+          "legendFormat": "{{service}} {{workload}} · {{instance}}",
+          "exemplar": true,
+          "range": true
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "最近一次就绪探测距今",
+      "id": 37,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 84
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "time() - iot_app_readiness_timestamp_seconds{service=~\"rule-eval|rule-sink-.+|alarm|notify-api|notify-egress|scheduler|processor|data-(writer|api)|script|push|command|iam|device\"}",
+          "legendFormat": "{{service}} · {{instance}}",
+          "exemplar": true,
+          "range": true
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "P3 流的硬性余量",
+      "id": 38,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 92
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "stream:iot_mq_remaining_bytes:min{stream_name=~\"RULE_EXEC|NOTIFY|SUB|SINK_[a-z][a-z0-9-]*|INGEST_RECEIPTS|PROC_PLAN_[0-9]+|PROC_GUARD\"}",
+          "legendFormat": "{{stream_name}}",
+          "exemplar": true,
+          "range": true
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "各流的全部拉取者是否暂停",
+      "id": 39,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 92
+      },
+      "description": "1 表示同流同 durable 当前所有可观测的消费实例均已暂停。离线、容量与死信独立告警。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "stream_consumer:iot_mq_paused:min",
+          "legendFormat": "{{stream_name}} · {{consumer_name}}",
+          "exemplar": true,
+          "range": true
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "滚动保留头部的每秒推进",
+      "id": 40,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 100
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "deriv(stream:iot_mq_first_sequence:max[5m])",
+          "legendFormat": "{{stream_name}}",
+          "exemplar": true,
+          "range": true
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "确认位置距保留头的序号差",
+      "id": 41,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 100
+      },
+      "description": "对过滤流只有相对位置意义。用实际缺口和业务索引判断是否丢失，不能将序号差等同于消息数。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "stream_consumer:iot_mq_ack_stream_sequence:max - on (stream_name) group_left stream:iot_mq_first_sequence:max",
+          "legendFormat": "{{stream_name}} · {{consumer_name}}",
+          "exemplar": true,
+          "range": true
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "5 分钟出站安全拒绝",
+      "id": 42,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 108
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (service,reason) (increase(iot_egress_blocked_total[5m]))",
+          "legendFormat": "{{service}} · {{reason}}",
+          "exemplar": true,
+          "range": true
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "5 分钟审计持久化",
+      "id": 43,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 108
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (result) (increase(iot_iam_audit_records_total[5m]))",
+          "legendFormat": "{{result}}",
+          "exemplar": true,
+          "range": true
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Tempo 当前最高活跃追踪数",
+      "id": 44,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 116
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "max(tempo_ingester_live_traces)",
+          "legendFormat": "活跃追踪最大值",
+          "exemplar": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Tempo 活跃追踪超限造成的丢弃",
+      "id": 45,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 116
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum(increase(tempo_discarded_spans_total{reason=\"live_traces_exceeded\"}[5m]))",
+          "legendFormat": "5 分钟丢弃 span",
+          "exemplar": false,
+          "range": true
+        }
       ]
     }
   ]

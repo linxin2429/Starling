@@ -13,8 +13,16 @@ func NewLoad(key *biz.Key, src biz.Source) Frame {
 	b := make([]byte, keySize, keySize+len(src.Code))
 	if key != nil {
 		copy(b[:16], key.TenantID[:])
-		copy(b[16:32], key.ProductID[:])
-		binary.BigEndian.PutUint64(b[32:], uint64(key.Version)) //nolint:gosec // 版本已由接口检查为正数
+		if key.IsRule() {
+			copy(b[16:32], key.RuleID[:])
+			b[40] = 1
+			copy(b[41:57], key.VersionID[:])
+			copy(b[57:89], key.NodeID)
+			copy(b[89:], key.SourceSHA256[:])
+		} else {
+			copy(b[16:32], key.ProductID[:])
+			binary.BigEndian.PutUint64(b[32:], uint64(key.Version)) //nolint:gosec // 版本已由接口检查为正数
+		}
 	}
 	return Frame{Kind: Load, Body: append(b, src.Code...)}
 }
@@ -49,7 +57,10 @@ func (f Frame) Input() (biz.Function, biz.Input, error) {
 	}
 	fn, n := biz.Function(b[0]), int(binary.BigEndian.Uint16(b[1:]))
 	b = b[runSize:]
-	if fn < biz.Decode || fn > biz.Transform || n > biz.MaxTopic || n > len(b) ||
+	if fn == biz.RuleTransform && n != 0 {
+		return 0, biz.Input{}, ErrInvalid
+	}
+	if fn < biz.Decode || fn > biz.RuleTransform || n > biz.MaxTopic || n > len(b) ||
 		len(b)-n > biz.MaxPayload || !utf8.Valid(b[:n]) {
 		return 0, biz.Input{}, ErrInvalid
 	}

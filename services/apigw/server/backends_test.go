@@ -16,6 +16,7 @@ import (
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/api/annotations"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
@@ -24,6 +25,9 @@ import (
 	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/emptypb"
 
+	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/scheduler/v1" // 调度接口只供内部调用。
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/script/v1"    // 脚本执行接口不经网关。
 	"github.com/linxin2429/Starling/pkg/authn"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
@@ -70,13 +74,17 @@ func TestBackendRoutes(t *testing.T) {
 		svc, _ := splitRPC(t, r.RPC)
 		assert.Equal(t, owner[svc], r.Backend, "%s 路由到登记该服务的后端", r.RPC)
 		assert.NotContains(t, r.RPC, "InternalService")
+		requireApp := r.Backend == "rule" || r.Backend == "notify" || r.Backend == "alarm" ||
+			svc == "iot.data.v1.AnalysisService" || svc == "iot.data.v1.RollupPolicyService" ||
+			svc == "iot.data.v1.DataExportTaskService"
+		assert.Equal(t, requireApp, r.RequireAppIdentity, "%s 的密钥引用要求", r.RPC)
 		perBackend[r.Backend]++
 		if r.Anonymous {
 			anonymous[r.RPC] = r.AnonymousClass
 		}
 	}
 	assert.Equal(t, expectedBackendRoutes(), perBackend)
-	assert.Equal(t, 172, tbl.Len())
+	assert.Equal(t, 386, tbl.Len())
 	assert.Equal(t, map[string]biz.AnonymousClass{
 		"/iot.iam.v1.AuthService/GenerateCaptcha":       biz.AnonymousClassLogin,
 		"/iot.iam.v1.AuthService/Login":                 biz.AnonymousClassLogin,
@@ -91,6 +99,7 @@ func TestBackendRoutes(t *testing.T) {
 	assert.Equal(t, map[string]string{
 		"iam": authn.AudienceInternalIAM, "product": audienceInternal, "device": audienceInternal, "pki": audienceInternal,
 		"connector": audienceInternal, "processor": audienceInternal, "data": audienceInternal, "command": audienceInternal,
+		"rule": audienceInternal, "alarm": audienceInternal, "notify": audienceInternal,
 	}, specs, "发往 iam 以外后端的内部令牌受众为 iot-internal（D16）")
 	assert.Equal(t, authn.DefaultPrincipalTokenConfig().Audience, audienceInternal, "与业务服务校验的受众一致")
 	require.NoError(t, checkBackendConfig(backends(), validTestBackends()))
@@ -102,10 +111,36 @@ func TestBackendRoutes(t *testing.T) {
 	}
 }
 
+func TestRequestRouteGroups(t *testing.T) {
+	t.Parallel()
+	table := gatewayRoutes(t)
+	groups := requestRouteGroups(table)
+	pairs := map[biz.RouteKey]bool{}
+	var grouped int
+	for _, r := range table.Routes() {
+		key := r.Key()
+		group := groups[r.Template]
+		require.Equal(t, r.RequestGroup, group, "使用相同模板的所有方法必须使用相同分组")
+		if group != "" {
+			grouped++
+			key.Template = group
+			require.Equal(t, "/api/v1/"+r.Backend+"/*", group)
+		}
+		pairs[key] = true
+	}
+	require.Equal(t, 214, grouped)
+	require.Equal(t, 172+15, len(pairs))
+	require.LessOrEqual(t, (len(pairs)+12)*4, 1000, "另计 JWKS、文档和未匹配方法，按四种常见状态码估算")
+	for _, route := range syncWaitRoutes() {
+		require.NotContains(t, groups, route, "同步命令的可用性规则依赖完整路由")
+	}
+}
+
 func expectedBackendRoutes() map[string]int {
 	return map[string]int{
 		"iam": 65, "product": 36, "device": 30, "pki": 5,
-		"connector": 2, "processor": 3, "data": 18, "command": 13,
+		"connector": 2, "processor": 3, "data": 30, "command": 13,
+		"rule": 89, "alarm": 46, "notify": 67,
 	}
 }
 
@@ -150,13 +185,17 @@ func validTestBackends() map[string]conf.BackendConfig {
 
 // TestRouteTableConsistency：已认证且非 GET 的路由中，不可回放的恰好是 iam 的 CreateAccessKey、RotateAccessKey（响应含 SK）、
 // product 的 ResetProductSecret、RevealProductSecret（响应含 productSecret，product 设计第 9.1 节）与 device 返回明文密钥
-// 或预签名 URL 的 8 个方法（D19），以及 pki 返回一次性私钥的 GenerateDeviceCertificate。
+// 或预签名 URL 的 8 个方法（D19），pki 返回一次性私钥的方法，以及 P3 的下载、脚本试跑、订阅签票和拉取。
 // 所有已认证非 GET 方法都带 audit = true（代租户审计只补写 audit = false
 // 的读方法，设计第 5.4、8.2 节）。登记新服务导致集合变化时需人工确认。
 func TestRouteTableConsistency(t *testing.T) {
 	t.Parallel()
 	var notReplayable []string
-	for _, r := range gatewayRoutes(t).Routes() {
+	tbl := gatewayRoutes(t)
+	note, ok := tbl.Lookup(http.MethodGet, "/api/v1/{name=alarmNotes/*}")
+	require.True(t, ok)
+	assert.False(t, note.Replayable, "私密告警备注不能缓存")
+	for _, r := range tbl.Routes() {
 		if r.Anonymous || r.Method == http.MethodGet {
 			continue
 		}
@@ -167,6 +206,8 @@ func TestRouteTableConsistency(t *testing.T) {
 	}
 	slices.Sort(notReplayable)
 	assert.Equal(t, []string{
+		"/iot.alarm.v1.AlarmExportTaskService/GenerateAlarmExportTaskDownloadUrl",
+		"/iot.data.v1.DataExportTaskService/GenerateDataExportTaskDownloadUrl",
 		"/iot.device.v1.DeviceExportTaskService/GenerateDeviceExportTaskDownloadUrl",
 		"/iot.device.v1.DeviceImportTaskService/GenerateDeviceImportTaskDownloadUrl",
 		"/iot.device.v1.DeviceImportTaskService/GenerateDeviceImportUploadUrl",
@@ -178,6 +219,9 @@ func TestRouteTableConsistency(t *testing.T) {
 		"/iot.iam.v1.AppService/CreateAccessKey", "/iot.iam.v1.AppService/RotateAccessKey",
 		"/iot.pki.v1.DeviceCertificateService/GenerateDeviceCertificate",
 		"/iot.product.v1.ProductService/ResetProductSecret", "/iot.product.v1.ProductService/RevealProductSecret",
+		"/iot.rule.v1.RuleService/TestRuleScript",
+		"/iot.rule.v1.SubscriptionService/IssueSubscriptionGroupTicket",
+		"/iot.rule.v1.SubscriptionService/PullSubscriptionMessages",
 	}, notReplayable)
 }
 
@@ -239,10 +283,15 @@ func (testUsers) Check(_ context.Context, tok biz.UserToken, _ biz.UserRequest) 
 	return tok.Principal(), nil
 }
 
-// noAccessKeys 拒绝全部 AK/SK 请求（路由解析用例只走用户令牌）。
-type noAccessKeys struct{}
+// testAccessKeys 只接受路由解析测试指定的 AK；真实签名另有集成测试。
+type testAccessKeys struct{}
 
-func (noAccessKeys) Authenticate(*http.Request, biz.Route) (*principal.Principal, *biz.AppRateLimit, error) {
+func (testAccessKeys) Authenticate(r *http.Request, _ biz.Route) (*principal.Principal, *biz.AppRateLimit, error) {
+	if r.Header.Get(authn.HeaderAccessKey) == "test-app" {
+		return &principal.Principal{
+			Type: principal.TypeApp, ID: "app", TenantID: "t1", AccessKeyRef: sampleID, AppRevision: 1,
+		}, nil, nil
+	}
 	return nil, nil, biz.ErrUnauthenticated
 }
 
@@ -273,7 +322,7 @@ func routedGateway(t *testing.T) (http.Handler, *recordingBackend, *[]string) {
 	ew := httpx.ErrorWriter{Catalog: errorx.NewCatalog(), Domain: "apigw.iot"}
 	mux, err := service.NewGatewayMux(service.GatewayConfig{
 		BackendTimeouts: backendTimeouts(conf.DefaultConfig()),
-		Routes:          gatewayRoutes(t), Users: users, AccessKeys: noAccessKeys{}, Limiter: noLimits{},
+		Routes:          gatewayRoutes(t), Users: users, AccessKeys: testAccessKeys{}, Limiter: noLimits{},
 		After: []runtime.Middleware{spy}, ErrorWriter: ew, Metrics: (*data.Metrics)(nil), Clock: clock.Real(),
 	})
 	require.NoError(t, err)
@@ -333,15 +382,23 @@ func TestGatewayResolvesEveryRoute(t *testing.T) {
 		}
 	}
 	for _, r := range routes {
-		req := httptest.NewRequestWithContext(context.Background(), r.Method, samplePath(r.Template),
-			strings.NewReader("{}"))
+		body := "{}"
+		if r.RPC == "/iot.rule.v1.RuleService/TriggerRuleWebhook" {
+			body = `{"sourceEventId":"36090cef-0af3-4f19-9a53-4ab75ec65c12","inputJson":"{}"}`
+		}
+		req := httptest.NewRequestWithContext(t.Context(), r.Method, samplePath(r.Template), strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		if !r.Anonymous {
+		if r.RequiredType == principal.TypeApp {
+			req.Header.Set(authn.HeaderAccessKey, "test-app")
+		} else if !r.Anonymous {
 			req.Header.Set("Authorization", "Bearer good")
 		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
 		assert.Equal(t, http.StatusOK, w.Code, "%s %s: %s", r.Method, r.Template, w.Body.String())
+		if !r.Replayable {
+			assert.Equal(t, "no-store", w.Header().Get("Cache-Control"), r.RPC)
+		}
 		assert.Equal(t, []string{r.RPC}, *resolved, "%s %s 解析到的路由", r.Method, r.Template)
 		assert.Equal(t, []string{r.RPC}, backend.take(), "%s %s 调用的 RPC", r.Method, r.Template)
 		*resolved = nil
@@ -375,19 +432,40 @@ func TestGatewayResolvesEveryRoute(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Equal(t, []string{"/iot.iam.v1.UserService/GetUser"}, backend.take())
 
-	// 各后端的 InternalService 都没有对外路由
-	for _, p := range []string{
-		"/iot.iam.v1.InternalService/ResolveAccessKey", "/iot.product.v1.InternalService/ResolveProductConfig",
-		"/iot.device.v1.InternalService/CountProductDevices", "/iot.device.v1.InternalService/ResolveDeviceAuthContext",
-		"/iot.device.v1.InternalService/ResolveDeviceTargets", "/iot.device.v1.InternalService/ResolveDeviceIdentity",
-		"/iot.pki.v1.InternalService/ResolveCertificateBinding", "/iot.pki.v1.InternalService/ResolveCertificateRevocationList",
-	} {
+	// 按全局描述符枚举所有后端的内部方法，检查升级后新增的方法同样不可从 HTTP 调用。
+	for _, p := range internalMethods(t) {
 		req = httptest.NewRequestWithContext(context.Background(), http.MethodPost, p, http.NoBody)
 		w = httptest.NewRecorder()
 		h.ServeHTTP(w, req)
 		assert.Equal(t, http.StatusNotFound, w.Code, p)
 	}
 	assert.Empty(t, backend.take())
+}
+
+func internalMethods(t *testing.T) []string {
+	t.Helper()
+	var rpcs []string
+	protoregistry.GlobalFiles.RangeFiles(func(f protoreflect.FileDescriptor) bool {
+		svc := f.Services().ByName("InternalService")
+		if svc == nil || !strings.HasPrefix(string(f.Package()), "iot.") {
+			return true
+		}
+		methods := svc.Methods()
+		for i := range methods.Len() {
+			method := methods.Get(i)
+			auth, _ := proto.GetExtension(method.Options(), commonv1.E_Auth).(*commonv1.AuthRule)
+			assert.True(t, auth.GetInternal(), "%s 不是内部方法", method.FullName())
+			assert.False(t, proto.HasExtension(method.Options(), annotations.E_Http), "%s 不能声明 HTTP 路由", method.FullName())
+			rpcs = append(rpcs, "/"+string(svc.FullName())+"/"+string(method.Name()))
+		}
+		return true
+	})
+	require.Contains(t, rpcs, "/iot.device.v1.InternalService/ReportSecurityWindow")
+	require.Contains(t, rpcs, "/iot.iam.v1.InternalService/ResolveAccessKey")
+	require.Contains(t, rpcs, "/iot.scheduler.v1.InternalService/ScheduleTimers")
+	require.Contains(t, rpcs, "/iot.script.v1.InternalService/BatchTransformRule")
+	require.Contains(t, rpcs, "/iot.rule.v1.InternalService/AuthorizeSinkAttempt")
+	return rpcs
 }
 
 // TestPatchMaskOnlyFromQuery 校验 API-31：每个 PATCH 接口的掩码只取自查询参数 updateMask。省略时后端收到空掩码，由后端只更新
@@ -435,4 +513,46 @@ func TestSamplePath(t *testing.T) {
 		samplePath("/api/v1/{name=users/*/sessions/*}:revoke"))
 	assert.Equal(t, "/api/v1/account", samplePath("/api/v1/{account.name=account}"))
 	assert.Equal(t, "/api/v1/x/"+sampleID, samplePath("/api/v1/x/{id}"))
+}
+
+func TestAppAndUserRouteIsolation(t *testing.T) {
+	t.Parallel()
+	h, backend, resolved := routedGateway(t)
+	for _, r := range gatewayRoutes(t).Routes() {
+		if r.Anonymous || r.RequiredType == principal.TypeUnspecified {
+			continue
+		}
+		req := httptest.NewRequestWithContext(t.Context(), r.Method, samplePath(r.Template), strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "wrong-identity")
+		if r.RequiredType == principal.TypeApp {
+			req.Header.Set("Authorization", "Bearer good")
+		} else {
+			req.Header.Set(authn.HeaderAccessKey, "test-app")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusForbidden, rec.Code, r.RPC)
+		assert.Empty(t, *resolved, "主体错误不得进入幂等或授权后的处理")
+		assert.Empty(t, backend.take(), r.RPC)
+	}
+}
+
+func TestPrivateAndDirectEndpointsStayOutsideGateway(t *testing.T) {
+	t.Parallel()
+	h, backend, _ := routedGateway(t)
+	for _, path := range []string{
+		"/ws/v1/ruleSubscriptions/" + sampleID + "/groups/" + sampleID,
+		"/api/v1/realtime/ws", "/api/v1/realtime/sse",
+		"/api/v1/notify:callback", "/api/v1/rule:authorizeSinkAttempt",
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(t.Context(), method, path, http.NoBody)
+			req.Header.Set("Authorization", "Bearer good")
+			h.ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusNotFound, rec.Code, path)
+		}
+	}
+	assert.Empty(t, backend.take())
 }

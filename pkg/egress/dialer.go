@@ -119,19 +119,20 @@ func (d *Dialer) dial(ctx context.Context, network, address string) (net.Conn, e
 	if err != nil {
 		return nil, blocked(ReasonPort, portStr)
 	}
-	if err := d.policy.CheckPort(int(port)); err != nil {
+	if err := d.policy.CheckTarget(host, int(port)); err != nil {
 		return nil, err
 	}
-	if err := d.policy.CheckHost(host); err != nil {
-		return nil, err
-	}
-	addrs, err := d.resolve(ctx, ipNetwork, host)
+	addrs, err := d.resolve(ctx, ipNetwork, host, int(port))
 	if err != nil {
 		return nil, err
 	}
+	dialer := d.net
+	if d.policy.strict() {
+		dialer.ControlContext = d.controlTarget(host, int(port))
+	}
 	var errs []error
 	for _, a := range addrs {
-		conn, err := d.net.DialContext(ctx, network, netip.AddrPortFrom(a, uint16(port)).String())
+		conn, err := dialer.DialContext(ctx, network, netip.AddrPortFrom(a, uint16(port)).String())
 		if err == nil {
 			return conn, nil
 		}
@@ -146,25 +147,32 @@ func (d *Dialer) dial(ctx context.Context, network, address string) (net.Conn, e
 var ipNetworks = map[string]string{"tcp": "ip", "tcp4": "ip4", "tcp6": "ip6"}
 
 // resolve 返回允许连接的地址；全部被禁止时返回第一个拒绝错误。
-func (d *Dialer) resolve(ctx context.Context, network, host string) ([]netip.Addr, error) {
+func (d *Dialer) resolve(ctx context.Context, network, host string, port int) ([]netip.Addr, error) {
 	if a, err := netip.ParseAddr(host); err == nil {
 		return []netip.Addr{a.Unmap()}, nil // CheckHost 已校验
 	}
-	addrs, err := d.resolver.LookupNetIP(ctx, network, host)
+	query := network
+	if d.policy.strict() {
+		query = "ip" // 不能只看当前连接的地址族而漏掉另一族的禁止地址。
+	}
+	addrs, err := d.resolver.LookupNetIP(ctx, query, host)
 	if err != nil {
 		return nil, fmt.Errorf("egress: 解析 %s: %w", host, err)
 	}
 	allowed := make([]netip.Addr, 0, len(addrs))
 	var firstErr error
 	for _, a := range addrs {
-		a = a.Unmap()
-		if network == "ip4" && !a.Is4() || network == "ip6" && !a.Is6() {
-			continue
-		}
-		if err := d.policy.CheckAddr(a); err != nil {
+		if err := d.policy.checkCandidate(host, port, a); err != nil {
+			if d.policy.strict() {
+				return nil, err
+			}
 			if firstErr == nil {
 				firstErr = err
 			}
+			continue
+		}
+		a = a.Unmap()
+		if network == "ip4" && !a.Is4() || network == "ip6" && !a.Is6() {
 			continue
 		}
 		allowed = append(allowed, a)
@@ -176,6 +184,23 @@ func (d *Dialer) resolve(ctx context.Context, network, host string) ([]netip.Add
 		return nil, firstErr
 	}
 	return nil, fmt.Errorf("egress: 解析 %s: 没有可用地址", host)
+}
+
+// controlTarget 把解析时选定的域名、端口带到套接字创建点，按实际地址复核许可。
+func (d *Dialer) controlTarget(host string, port int) func(context.Context, string, string, syscall.RawConn) error {
+	return func(ctx context.Context, network, address string, raw syscall.RawConn) error {
+		if err := d.control(ctx, network, address, raw); err != nil {
+			return err
+		}
+		ap, err := netip.ParseAddrPort(address)
+		if err != nil || int(ap.Port()) != port {
+			return blocked(ReasonPort, address)
+		}
+		if err := d.policy.checkCandidate(host, port, ap.Addr()); err != nil {
+			return err
+		}
+		return permitOf(ctx).dial()
+	}
 }
 
 // control 在套接字连接前按实际地址校验（防 DNS rebinding 的最后一道关口）。
@@ -216,6 +241,13 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 			Namespace: metrics.Namespace, Subsystem: "egress", Name: "blocked_total",
 			Help: "被出站策略拒绝的次数，按拒绝原因统计。",
 		}, []string{"reason"}),
+	}
+	// 首次拦截前就暴露零基线，便于基于 increase 的告警捕捉首次变化。
+	for _, reason := range []BlockReason{
+		ReasonScheme, ReasonCredentials, ReasonAmbiguousIP, ReasonHost, ReasonPort, ReasonAddress,
+		ReasonNetwork, ReasonRedirectLimit,
+	} {
+		m.blocked.WithLabelValues(string(reason))
 	}
 	for _, c := range []prometheus.Collector{m.requests, m.blocked} {
 		if err := reg.Register(c); err != nil {

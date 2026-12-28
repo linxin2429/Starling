@@ -70,6 +70,7 @@ type wireCtx struct {
 	platform *db.DB
 
 	// outbox 与审计。writer 为 outbox 写入器（T5 的 lro.NewStore 与 events、auditor 共用）。
+	journal biz.ScopeJournal
 	writer  *outbox.Writer
 	events  biz.EventPublisher
 	auditor biz.Auditor
@@ -157,6 +158,7 @@ func newWireCtx(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*
 	w.auditCodec = aip.NewCodec("审计值")
 	w.eventCodec = aip.NewCodec("事件载荷")
 	w.writer = outbox.NewWriter(outbox.WriterOptions{Service: data.ServiceName, Clock: a.Clock(), IDs: idgen.V7{}})
+	w.journal = data.NewScopeJournal(w.data, w.writer)
 	w.events = data.NewEventPublisher(w.data, w.writer, w.eventCodec)
 	recorder, err := audit.NewRecorder(data.ServiceName, w.writer, audit.WithClock(a.Clock()))
 	if err != nil {

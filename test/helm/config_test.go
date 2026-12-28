@@ -28,16 +28,19 @@ import (
 	"github.com/linxin2429/Starling/pkg/conf"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
+	alarm "github.com/linxin2429/Starling/services/alarm/conf"
 	apigw "github.com/linxin2429/Starling/services/apigw/conf"
 	command "github.com/linxin2429/Starling/services/command/conf"
 	connector "github.com/linxin2429/Starling/services/connector/conf"
 	data "github.com/linxin2429/Starling/services/data/conf"
 	device "github.com/linxin2429/Starling/services/device/conf"
 	iam "github.com/linxin2429/Starling/services/iam/conf"
+	notify "github.com/linxin2429/Starling/services/notify/conf"
 	pki "github.com/linxin2429/Starling/services/pki/conf"
 	processor "github.com/linxin2429/Starling/services/processor/conf"
 	product "github.com/linxin2429/Starling/services/product/conf"
 	push "github.com/linxin2429/Starling/services/push/conf"
+	rule "github.com/linxin2429/Starling/services/rule/conf"
 	scheduler "github.com/linxin2429/Starling/services/scheduler/conf"
 	script "github.com/linxin2429/Starling/services/script/conf"
 )
@@ -56,8 +59,9 @@ type containerSpec struct {
 		} `yaml:"valueFrom"`
 	}
 	VolumeMounts []struct {
-		Name string
-		Path string `yaml:"mountPath"`
+		Name        string
+		Path        string `yaml:"mountPath"`
+		SubPathExpr string `yaml:"subPathExpr"`
 	} `yaml:"volumeMounts"`
 }
 
@@ -101,8 +105,28 @@ type release struct {
 func chartServices() []string {
 	return []string{
 		iam.Name, product.Name, device.Name, pki.Name, apigw.Name, connector.Name, scheduler.Name,
-		data.Name, push.Name, command.Name, processor.Name, script.Name,
+		data.Name, push.Name, command.Name, processor.Name, script.Name, rule.Name, notify.Name, alarm.Name,
 	}
+}
+
+// 配置加载后再核对实际进程时限，防止共享配置覆盖另一个单元的退出预算。
+func checkProcessShutdown(t *testing.T, name string, cfg app.Config, grace time.Duration) {
+	t.Helper()
+	timeout := 30 * time.Second
+	switch {
+	case name == "data-api" || name == "alarm":
+		timeout = 120 * time.Second
+	case name == "data-writer" || strings.HasPrefix(name, "rule-") || strings.HasPrefix(name, "script-r"):
+		timeout = 45 * time.Second
+	case name == "notify-api" || name == "notify-egress":
+		require.Equal(t, 5*time.Second, cfg.Shutdown.DrainDelay, name)
+	case name == "apigw" || name == "command" || name == "push":
+		timeout = 40 * time.Second
+	case strings.HasPrefix(name, "connector"):
+		timeout = 150 * time.Second
+	}
+	require.Equal(t, timeout, cfg.Shutdown.Timeout, name)
+	require.Less(t, cfg.Shutdown.DrainDelay+cfg.Shutdown.Timeout, grace, name)
 }
 
 func TestServiceConfig(t *testing.T) {
@@ -115,7 +139,7 @@ func TestServiceConfig(t *testing.T) {
 			keys := signingKeys(t, r.KeyIDs)
 			require.Len(t, r.pods, len(services))
 			require.Len(t, r.jobs, len(migrationServices()))
-			require.Len(t, r.secrets, len(r.pods)+len(r.jobs))
+			require.Len(t, r.secrets, len(r.pods)+len(r.jobs)+2)
 			for _, workload := range services {
 				t.Run(workload, func(t *testing.T) {
 					t.Parallel()
@@ -124,18 +148,28 @@ func TestServiceConfig(t *testing.T) {
 					vars, files := r.project(t, r.pods[workload], keys)
 					loaded, err := load(service, cfg, vars)
 					require.NoError(t, err)
-					require.Equal(t, service, loaded.Name)
+					identity := service
+					if workload == "notify-egress" {
+						identity = workload
+					}
+					require.Equal(t, identity, loaded.Name)
 					require.Equal(t, env, loaded.Env)
 					require.True(t, loaded.StrictSecrets())
 					require.Equal(t, ":9090", loaded.Admin.Addr)
 					require.True(t, loaded.Telemetry.Enabled)
 					require.Equal(t, "otel-collector.monitoring.svc:4317", loaded.Telemetry.Endpoint)
-					budget := loaded.Shutdown.DrainDelay + loaded.Shutdown.Timeout
-					require.Less(t, budget, time.Duration(r.pods[workload].GracePeriod)*time.Second)
+					checkProcessShutdown(t, workload, loaded, time.Duration(r.pods[workload].GracePeriod)*time.Second)
 					// 将每个值分别加入拒绝清单，确认真实加载器把每份投影读到了预期的字段，
 					// 包括口令可选的 DB、NATS 等。可捕获拼错变量名后静默忽略的情况。
 					checkRuntime(t, workload, cfg, vars)
-					checkFingerprints(t, service, cfg, vars, files)
+					if slices.Contains(rolloutWorkloads(), workload) {
+						prefix := "IOT_" + strings.ToUpper(service) + "_ROLLOUT__"
+						for _, key := range []string{"INTERNAL=*", "EXTERNAL=" + tenant} {
+							_, err := load(service, cfg, append(slices.Clip(vars), prefix+key))
+							require.ErrorContains(t, err, "rollout.")
+						}
+					}
+					checkFingerprints(t, workload, cfg, vars, files)
 				})
 			}
 			for _, service := range migrationServices() {
@@ -158,14 +192,14 @@ func render(t *testing.T, env string, overrides ...string) release {
 	prefix := "starling/staging"
 	if env == app.EnvProd {
 		prefix = "p1/prod"
-		args = append(args, "--set-string", "environment=prod", "--set-string", "externalSecrets.prefix="+prefix)
+		args = append(args, "--set-string", "environment=prod", "--set-string", "externalSecrets.prefix="+prefix, "--set-string", "sink.groups.default.tenants={"+tenant+"}")
 		for _, name := range chartServices() {
 			digest := fmt.Sprintf("image.digests.%s=sha256:%x", name, sha256.Sum256([]byte(name)))
 			args = append(args, "--set-string", digest)
 		}
 		// 生产使用另一组 kid，确保模板和配置不会暗中依赖预发布默认值。
 		for name := range r.KeyIDs {
-			r.KeyIDs[name] = "next" + name
+			r.KeyIDs[name] = "next" + strings.ReplaceAll(name, "-", "")
 			args = append(args, "--set-string", "keyIDs."+name+"="+r.KeyIDs[name])
 		}
 	}
@@ -194,7 +228,7 @@ func (r release) read(t *testing.T, args []string, prefix, role string) {
 		}
 		require.NoError(t, err)
 		switch doc.Kind {
-		case "Deployment", "Job":
+		case "Deployment", "StatefulSet", "Job":
 			pod := doc.Spec.Template.Spec
 			require.Len(t, pod.Containers, 1)
 			c := pod.Containers[0]
@@ -211,12 +245,17 @@ func (r release) read(t *testing.T, args []string, prefix, role string) {
 				require.True(t, strings.HasSuffix(service, "-migrate"))
 				service = strings.TrimSuffix(service, "-migrate")
 				require.Contains(t, migrationServices(), service)
-			} else {
+			} else if service != "ingest-plan-maintainer" && service != "processor-slots" {
 				require.Contains(t, chartServices(), serviceName(service))
 			}
 			props := map[string]string{}
 			for _, field := range doc.Spec.Data {
-				require.Equal(t, prefix+"/"+service+"/"+role, field.RemoteRef.Key)
+				remote := service
+				if service == "processor-slots" {
+					remote = "processor-" + strings.TrimPrefix(field.SecretKey, "slot-")
+					require.Equal(t, "NATS__PASSWORD", field.RemoteRef.Property)
+				}
+				require.Equal(t, prefix+"/"+remote+"/"+role, field.RemoteRef.Key)
 				require.NotContains(t, props, field.SecretKey)
 				props[field.SecretKey] = field.RemoteRef.Property
 			}
@@ -236,6 +275,11 @@ func (r release) project(t *testing.T, pod podSpec, keys map[string]string) ([]s
 	mounts := map[string]string{}
 	for _, mount := range container.VolumeMounts {
 		mounts[mount.Name] = mount.Path
+		if mount.Name == "nats-slot" {
+			require.Equal(t, "slot-$(IOT_PROCESSOR_INGEST__VERIFY_SLOT)", mount.SubPathExpr)
+		} else {
+			require.Empty(t, mount.SubPathExpr)
+		}
 	}
 	dir := t.TempDir()
 	var configPath string
@@ -250,17 +294,40 @@ func (r release) project(t *testing.T, pod podSpec, keys map[string]string) ([]s
 			cfg := volume.ConfigMap.Items[0]
 			require.Equal(t, service+".yaml", cfg.Key)
 			configPath = path.Join(mount, cfg.Path)
-		case "credentials":
+		case "ingest":
+			values := ingestFiles(t, 1048576)
+			for _, item := range volume.ConfigMap.Items {
+				require.Contains(t, values, item.Key)
+				file := filepath.Join(dir, item.Key)
+				require.NoError(t, os.WriteFile(file, values[item.Key], 0o600))
+				paths[path.Join(mount, item.Path)] = file
+			}
+		case "credentials", "maintenance", "nats-slot":
 			props, exists := r.secrets[volume.Secret.Name]
 			require.True(t, exists)
 			require.Len(t, volume.Secret.Items, len(props))
 			for _, item := range volume.Secret.Items {
 				property := props[item.Key]
-				require.Equal(t, item.Key, property)
+				if volume.Name == "nats-slot" {
+					require.Equal(t, item.Key, item.Path)
+					require.Equal(t, "NATS__PASSWORD", property)
+					if item.Key != "slot-0" {
+						continue
+					}
+				} else {
+					require.Equal(t, item.Key, property)
+				}
+				if volume.Name == "maintenance" {
+					property = "WRITER__INGEST__PLAN_MAINTAINER_" + property
+				}
 				require.True(t, filepath.IsLocal(property))
 				file := filepath.Join(dir, property)
 				require.NoError(t, os.WriteFile(file, []byte(credential(t, keys, property)+"\n"), 0o600))
-				paths[path.Join(mount, item.Path)] = file
+				if volume.Name == "nats-slot" {
+					paths[mount] = file
+				} else {
+					paths[path.Join(mount, item.Path)] = file
+				}
 				files[property] = file
 			}
 		case "mqtt-tls", "mqtt-policy":
@@ -286,9 +353,20 @@ func (r release) project(t *testing.T, pod podSpec, keys map[string]string) ([]s
 	for _, variable := range container.Env {
 		value := variable.Value
 		if ref := variable.ValueFrom.FieldRef.Path; ref != "" {
-			require.Equal(t, "metadata.uid", ref)
-			require.Equal(t, "IOT_CONNECTOR_NODE__NAME", variable.Name)
-			value = idgen.NewString()
+			switch variable.Name {
+			case "IOT_PROCESSOR_INGEST__VERIFY_SLOT":
+				require.Equal(t, "metadata.labels['apps.kubernetes.io/pod-index']", ref)
+				value = "0"
+			case "IOT_CONNECTOR_NODE__NAME":
+				require.Equal(t, "metadata.uid", ref)
+				value = idgen.NewString()
+			default:
+				t.Fatalf("未登记的字段注入 %s", ref)
+			}
+		}
+		if variable.Name == "IOT_PROCESSOR_NATS__USER" {
+			require.Contains(t, vars, "IOT_PROCESSOR_INGEST__VERIFY_SLOT=0")
+			value = strings.ReplaceAll(value, "$(IOT_PROCESSOR_INGEST__VERIFY_SLOT)", "0")
 		}
 		if strings.HasSuffix(variable.Name, "_FILE") || strings.HasSuffix(variable.Name, "_PATH") {
 			require.Contains(t, paths, value, "%s", variable.Name)
@@ -304,10 +382,17 @@ func checkRuntime(t *testing.T, workload, file string, vars []string) {
 	opt := conf.WithEnviron(func() []string { return vars })
 	services := func(bus mq.Config, kv *cache.Config) {
 		t.Helper()
-		require.Equal(t, workload, bus.User)
+		natsUser, cacheUser := workload, workload
+		if workload == "processor" {
+			natsUser = "processor-0"
+		}
+		if workload == "rule-eval" {
+			cacheUser = "rule"
+		}
+		require.Equal(t, natsUser, bus.User)
 		require.Equal(t, []string{"nats://nats.messaging.svc:4222"}, bus.Servers)
 		if kv != nil {
-			require.Equal(t, workload, kv.Username)
+			require.Equal(t, cacheUser, kv.Username)
 			require.Equal(t, []string{"valkey.databases.svc:6379"}, kv.Addrs)
 		}
 	}
@@ -384,6 +469,11 @@ func checkRuntime(t *testing.T, workload, file string, vars []string) {
 	case processor.Name:
 		c, err := processor.LoadConfig(file, opt)
 		require.NoError(t, err)
+		require.Equal(t, sourceEpoch, c.Ingest.SourceEpoch)
+		require.EqualValues(t, 1048576, c.Ingest.BlockSize)
+		require.EqualValues(t, 0, c.Ingest.VerifySlot)
+		require.Equal(t, 3, c.Ingest.Replicas)
+		require.FileExists(t, c.Ingest.BaselinePath)
 		services(c.NATS, &c.Cache)
 		require.Equal(t, ":9000", c.GRPC.Addr)
 		check(map[string]string{
@@ -399,7 +489,7 @@ func checkRuntime(t *testing.T, workload, file string, vars []string) {
 		require.Contains(t, c.Migrate.DSN, "@postgres.databases.svc:5432/iot_command?")
 		require.Equal(t, ":9000", c.GRPC.Addr)
 		check(map[string]string{
-			"iam": c.IAM.Target, "device": c.Device.Target, "product": c.Product.Target, "scheduler": c.Scheduler.Target,
+			"iam": c.IAM.Target, "device": c.Device.Target, "product": c.Product.Target, "scheduler": c.Scheduler.Target, "rule-eval": c.Rule.Target,
 			"script-p0": c.Script.Pools["p0"].Target, "script-p1": c.Script.Pools["p1"].Target,
 		})
 		require.Equal(t, 8, c.NATS.Partitions)
@@ -417,11 +507,15 @@ func checkRuntime(t *testing.T, workload, file string, vars []string) {
 		pools(c.DB.DSN, c.DBPlatform.DSN)
 		require.Equal(t, ":9000", c.GRPC.Addr)
 		require.True(t, c.DBPlatform.AllowPlatform)
-	case "script-p0", "script-p1":
+	case "script-p0", "script-p1", "script-r0":
 		c, err := script.LoadConfig(file, opt)
 		require.NoError(t, err)
 		require.Equal(t, ":9000", c.GRPC.Addr)
-		check(map[string]string{"product": c.Product.Target})
+		if workload == "script-r0" {
+			check(map[string]string{"rule-eval": c.Rule.Target})
+		} else {
+			check(map[string]string{"product": c.Product.Target})
+		}
 		require.Equal(t, strings.TrimPrefix(workload, "script-"), c.Pool.Name)
 	case "data-api", "data-writer":
 		c, err := data.LoadConfig(file, opt)
@@ -431,13 +525,25 @@ func checkRuntime(t *testing.T, workload, file string, vars []string) {
 		pools(c.DB.DSN)
 		require.Equal(t, 8, c.NATS.Partitions)
 		targets := map[string]string{"iam": c.IAM.Target, "product": c.Product.Target}
+		require.Equal(t, "iot-"+workload, c.OSS.AccessKey)
+		require.Equal(t, "https://seaweedfs-s3.storage.svc:8333", c.OSS.Endpoint)
 		user := "reader"
 		if workload == "data-writer" {
+			require.Contains(t, c.DB.DSN, "postgres://data_writer_app@")
+			require.Equal(t, proofEpoch, c.Latest.ProofEpoch)
+			require.Equal(t, sourceEpoch, c.Writer.Ingest.SourceEpoch)
+			require.EqualValues(t, 1048576, c.Writer.Ingest.BlockSize)
+			require.Equal(t, 3, c.Writer.Ingest.Replicas)
+			require.FileExists(t, c.Writer.Ingest.BaselinePath)
+			require.Equal(t, "ingest-plan-maintainer", c.Writer.Ingest.PlanMaintainerNATS.User)
+			require.Equal(t, c.NATS.Servers, c.Writer.Ingest.PlanMaintainerNATS.Servers)
+			require.NotEqual(t, c.NATS.Password, c.Writer.Ingest.PlanMaintainerNATS.Password)
 			user = "writer"
 			require.Empty(t, c.DBPlatform.Password)
 			require.Empty(t, c.PrincipalToken.Keys)
 		} else {
 			targets["device"] = c.Device.Target
+			targets["scheduler"] = c.Scheduler.Target
 			pools(c.DBPlatform.DSN)
 			require.Equal(t, ":9000", c.GRPC.Addr)
 		}
@@ -447,6 +553,47 @@ func checkRuntime(t *testing.T, workload, file string, vars []string) {
 			"taosadapter-" + user + "-a.databases.svc:6041",
 			"taosadapter-" + user + "-b.databases.svc:6041",
 		}, c.TDengine.Endpoints)
+	case alarm.Name:
+		c, err := alarm.LoadConfig(file, opt)
+		require.NoError(t, err)
+		services(c.NATS, nil)
+		pools(c.DB.DSN, c.DBPlatform.DSN, c.DEKDB.DSN)
+		require.Equal(t, "iot-alarm", c.OSS.AccessKey)
+		require.Equal(t, "https://seaweedfs-s3.storage.svc:8333", c.OSS.Endpoint)
+		check(map[string]string{"iam": c.IAM.Target, "device": c.Device.Target, "product": c.Product.Target, "scheduler": c.Scheduler.Target, "notify-api": c.Notify.Target, "rule-eval": c.Rule.Target})
+	case "rule-eval", "rule-sink-default":
+		c, err := rule.LoadConfig(file, opt)
+		require.NoError(t, err)
+		services(c.NATS, c.Cache)
+		pools(c.DB.DSN)
+		if workload == "rule-eval" {
+			require.Equal(t, "eval", c.Units)
+			require.Equal(t, 40, c.Workflow.ArchiveRPCPerSecond)
+			require.Equal(t, int64(5120)<<30, c.Workflow.ArchiveReservedBytes)
+			require.Equal(t, proofEpoch, c.Latest.ProofEpoch)
+			require.Equal(t, ":8080", c.Subscription.WSAddr)
+			pools(c.DBPlatform.DSN, c.DEKDB.DSN)
+			check(map[string]string{"iam": c.IAM.Target, "device": c.Device.Target, "product": c.Product.Target, "command": c.Command.Target, "scheduler": c.Scheduler.Target, "alarm": c.Alarm.Target, "data-api": c.Data.Target, "notify-api": c.Notify.Target, "script-r0": c.Script.Pools["r0"].Target})
+		} else {
+			require.Equal(t, "sink", c.Units)
+			require.Equal(t, "default", c.Sink.Group)
+			require.Nil(t, c.Cache)
+			check(map[string]string{"rule-eval": c.Rule.Target})
+		}
+	case "notify-api", "notify-egress":
+		c, err := notify.LoadConfig(file, opt)
+		require.NoError(t, err)
+		if workload == "notify-api" {
+			require.Equal(t, "api", c.Units)
+			services(c.NATS, nil)
+			pools(c.DB.DSN, c.DBPlatform.DSN, c.DEKDB.DSN)
+			check(map[string]string{"iam": c.IAM.Target, "alarm": c.Alarm.Target, "rule-eval": c.Rule.Target})
+		} else {
+			require.Equal(t, "egress", c.Units)
+			require.Empty(t, c.NATS.Password)
+			require.Empty(t, c.DB.Password)
+			check(map[string]string{"notify-api": c.Notify.Target})
+		}
 	case connector.Name:
 		c, err := connector.LoadConfig(file, opt)
 		require.NoError(t, err)
@@ -509,12 +656,21 @@ func load(service, file string, vars []string) (app.Config, error) {
 	case script.Name:
 		c, err := script.LoadConfig(file, opt)
 		return c.App, err
+	case alarm.Name:
+		c, err := alarm.LoadConfig(file, opt)
+		return c.App, err
+	case rule.Name:
+		c, err := rule.LoadConfig(file, opt)
+		return c.App, err
+	case notify.Name:
+		c, err := notify.LoadConfig(file, opt)
+		return c.App, err
 	default:
 		return app.Config{}, fmt.Errorf("未登记服务 %q", service)
 	}
 }
 
-// checkMigration 验证独立访问层产生的迁移凭据足以加载七个作业。
+// checkMigration 验证独立访问层产生的迁移凭据足以加载十个作业。
 func checkMigration(t *testing.T, r release, service, cfg, env string) {
 	t.Helper()
 	vars, files := r.project(t, r.jobs[service], nil)
@@ -551,13 +707,29 @@ func loadMigration(service, file string, vars []string) (app.Config, error) {
 	case scheduler.Name:
 		c, err := scheduler.LoadMigration(file, opt)
 		return c.App, err
+	case alarm.Name:
+		c, err := alarm.LoadMigration(file, opt)
+		return c.App, err
+	case rule.Name:
+		c, err := rule.LoadMigration(file, opt)
+		return c.App, err
+	case notify.Name:
+		c, err := notify.LoadMigration(file, opt)
+		return c.App, err
 	default:
 		return app.Config{}, fmt.Errorf("未登记迁移服务 %q", service)
 	}
 }
 
-func checkFingerprints(t *testing.T, service, cfg string, vars []string, files map[string]string) {
+func checkFingerprints(t *testing.T, workload, cfg string, vars []string, files map[string]string) {
 	t.Helper()
+	service := serviceName(workload)
+	if workload == "notify-egress" {
+		require.NotContains(t, files, "DB__PASSWORD")
+		require.NotContains(t, files, "NATS__PASSWORD")
+		checkDenied(t, service, cfg, vars, files, load)
+		return
+	}
 	const list = "APP__DEV_SECRET_SHA256"
 	require.Contains(t, files, list)
 	switch service {

@@ -37,7 +37,10 @@ func toPoints(points []ingest.Point) ([]*eventv1.PropertyPoint, error) {
 		default:
 			return nil, ingest.ErrInvalid
 		}
-		out = append(out, &eventv1.PropertyPoint{PropertyId: p.ID, SampleTime: timestamppb.New(p.Time), Value: value})
+		out = append(out, &eventv1.PropertyPoint{
+			PropertyId: p.ID, SampleTime: timestamppb.New(p.Time),
+			Value: value, RuleEligible: p.Eligible,
+		})
 	}
 	return out, nil
 }
@@ -54,17 +57,22 @@ func (s Store) Apply(ctx context.Context, reports []backfill.Report) []backfill.
 	merged := make([]backfill.Merged, len(reports))
 	updates := make([]latest.Update, 0, len(reports))
 	index := make([]int, 0, len(reports))
-	for i, r := range reports {
+	for i := range reports {
+		r := &reports[i]
 		points, err := toPoints(r.Points)
 		if err != nil {
 			merged[i].Err = err
 			continue
 		}
-		updates = append(updates, latest.Update{TenantID: r.TenantID, DeviceID: r.DeviceID, Points: points})
+		updates = append(updates, latest.Update{
+			TenantID: r.TenantID, DeviceID: r.DeviceID, Points: points,
+			ProductID: r.ProductID, MID: r.MID, ReceiveTime: r.Received, ModelVersion: r.Version, Backfill: r.Backfill,
+		})
 		index = append(index, i)
 	}
 	for i, r := range s.Writer.Apply(ctx, updates) {
 		merged[index[i]].Complete = r.Complete
+		merged[index[i]].FillID, merged[index[i]].FillTime = r.FillID, r.FillTime
 		if r.Err != nil {
 			merged[index[i]].Err = fmt.Errorf("写入 Valkey: %w", classifyLatest(r.Err))
 		}
@@ -90,6 +98,23 @@ func (s Store) Probe(ctx context.Context, target circuit.Target) error {
 	defer cancel()
 	if err := s.Writer.Probe(ctx, target.TenantID, target.ID); err != nil {
 		return fmt.Errorf("探测最新值写入: %w", err)
+	}
+	return nil
+}
+
+// MarkProofBackfilled 仅能传递普通历史查询前后均已核实的证据。Valkey 在提交时再次检查本次填充身份。
+func (s Store) MarkProofBackfilled(ctx context.Context, t backfill.Trigger,
+	values []ingest.Point, proof backfill.Verification,
+) error {
+	points, err := toPoints(values)
+	if err != nil {
+		return err
+	}
+	err = s.Writer.MarkProofBackfilled(ctx, t.TenantID, t.DeviceID, points, latest.BackfillEvidence{
+		FillID: t.FillID, HistoryComplete: proof.Complete, CheckpointReady: proof.Accelerated,
+	})
+	if err != nil {
+		return fmt.Errorf("核实最新值回填: %w", classifyLatest(err))
 	}
 	return nil
 }

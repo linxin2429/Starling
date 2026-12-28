@@ -689,3 +689,45 @@ func TestRunnerPickErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestRunnerSettleTimeout(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	opt := RunnerOptions{
+		Kind: "export", Steps: stepsOf(countingStep(0)),
+		Consumer: mq.ConsumerSpec{AckWait: 180 * time.Second, HandlerTimeout: 90 * time.Second},
+	}
+	for _, tc := range []struct{ override, want time.Duration }{
+		{0, 30 * time.Second},
+		{10 * time.Second, 10 * time.Second},
+		{30 * time.Second, 30 * time.Second},
+		{30*time.Second + 1, 0},
+		{-1, 0},
+	} {
+		opt.SettleTimeout = tc.override
+		r, _, err := newRunner(e.store, e.tx, opt)
+		if tc.want == 0 {
+			require.Error(t, err)
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, tc.want, r.settleTimeout)
+	}
+}
+
+func TestPrepareReceivesCurrentAttempt(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	step := countingStep(1)
+	var attempts []int
+	step.prepare = func(_ context.Context, task *Task) (any, error) {
+		attempts = append(attempts, task.Attempt)
+		return task.Step, nil
+	}
+	r := newTestRunner(t, e, RunnerOptions{Steps: stepsOf(step)})
+	task := e.create(t, tenantA, "import")
+	require.NoError(t, deliver(t, e, r, 2))
+	require.NoError(t, deliver(t, e, r, 1))
+	assert.Equal(t, []int{2, 1}, attempts)
+	assert.Equal(t, 1, e.db.task(task.ID).Attempt)
+}

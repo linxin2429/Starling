@@ -33,9 +33,9 @@ type repo interface {
 	listExpired(ctx context.Context, tx *gorm.DB, before time.Time, limit int) ([]taskRef, error)
 	// listStuck 列出 progress_time 早于 before 的排队中、运行中任务，至多 limit 个。
 	listStuck(ctx context.Context, tx *gorm.DB, before time.Time, limit int) ([]taskRef, error)
-	// deleteExpired 删除租户内 ids 中仍满足过期条件的任务，返回删除数。
+	// deleteExpired 删除租户内 ids 中仍满足过期条件的任务，返回实际删除的任务标识供同一事务内的清理钩子使用。
 	deleteExpired(ctx context.Context, tx *gorm.DB, tenantID uuid.UUID, ids []uuid.UUID,
-		before time.Time) (int64, error)
+		before time.Time) ([]ExpiredTask, error)
 }
 
 // taskColumns 是读取任务时的列（PG-38：不使用 SELECT *）。
@@ -185,13 +185,14 @@ func listRefs(ctx context.Context, tx *gorm.DB, q string, before time.Time, limi
 
 func (r pgRepo) deleteExpired(ctx context.Context, tx *gorm.DB, tenantID uuid.UUID, ids []uuid.UUID,
 	before time.Time,
-) (int64, error) {
-	res := tx.WithContext(ctx).Exec(`DELETE FROM `+r.table+` WHERE tenant_id = ? AND id = ANY(?) AND state IN `+
-		terminalStates+` AND end_time < ?`, tenantID, db.Array(ids), before)
-	if res.Error != nil {
-		return 0, fmt.Errorf("lro: 删除过期任务: %w", db.MapError(res.Error))
+) ([]ExpiredTask, error) {
+	var tasks []ExpiredTask
+	err := tx.WithContext(ctx).Raw(`DELETE FROM `+r.table+` WHERE tenant_id = ? AND id = ANY(?) AND state IN `+
+		terminalStates+` AND end_time < ? RETURNING id,kind`, tenantID, db.Array(ids), before).Scan(&tasks).Error
+	if err != nil {
+		return nil, fmt.Errorf("lro: 删除过期任务: %w", db.MapError(err))
 	}
-	return res.RowsAffected, nil
+	return tasks, nil
 }
 
 // isNotFound 判断错误是否为 ErrNotFound。

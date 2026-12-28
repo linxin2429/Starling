@@ -26,9 +26,9 @@ import (
 //
 //   - 已观测 revision：按键记录广播中收到过的最大 revision 与最近的变化类别（有界 LRU），只提升、不降低。缓存条目的 revision
 //     小于它即失效；回源结果小于它时不写入并重新回源。内部接口只读主库，回源开始之前已观测到的 revision 必然已提交，
-//     因此重新回源的结果仍小于「该次回源开始时」的已观测值，才是权威 revision 回退（主库切换、PITR）或伪造广播，此时以权威
+//     因此重新回源的结果仍小于「该次回源开始时」的已观测值，才是权威 revision 回退（主库切换、PITR）或伪造广播，默认以权威
 //     结果为准（重置已观测值并计数告警）；结果不小于开始时的值、只是回源期间又到达了更大的广播，属于连续写入下的正常竞态，
-//     继续重新回源，达到 maxFetchAttempts 时把结果返回给调用方但不写缓存。
+//     继续重新回源，达到 maxFetchAttempts 时默认只返回不写缓存。RefreshChanges 模式拒绝已知过时的结果。
 //   - 复核代数：NATS 订阅经服务器确认、重连或 slow consumer 时加 1，把全部条目标记为待复核；待复核的条目在 TTL 内照常使用，由 Run 按限速逐个
 //     回源刷新。回源开始之后代数发生变化时，结果写入缓存并标记为待复核。已观测 revision 不因此清除。
 //   - 负缓存：PRODUCT_NOT_FOUND 缓存 NegativeTTL，放在独立的有界 LRU 中（productKey 来自设备输入，大量不存在的键只会互相淘汰，
@@ -94,6 +94,8 @@ type Options struct {
 	NegativeTTL time.Duration
 	// RefreshRate 为待复核条目每秒的后台回源次数上限（每副本）。
 	RefreshRate int
+	// RefreshChanges 让已加载且被广播失效的产品按原键排入限速回源。失效条目和落后于广播的在途结果不再供读取。
+	RefreshChanges bool
 	// LoadTimeout 为一次回源（配置回源含全部重新回源）的最长时间，也是回源 goroutine 的最长存活时间。
 	LoadTimeout time.Duration
 	// Clock 为时钟；为 nil 时使用真实时钟。
@@ -144,6 +146,8 @@ type configEntry struct {
 	expiresAt time.Time
 	// stale 表示待复核：TTL 内照常使用，由 Run 限速刷新。
 	stale bool
+	// invalid 表示已收到更高版本的失效广播，保留键供后台刷新，但旧配置不可读。
+	invalid bool
 }
 
 // negativeEntry 是负缓存条目，err 为回源得到的 PRODUCT_NOT_FOUND。
@@ -276,6 +280,9 @@ func (c *Cache) cached(key Key) (cfg *productv1.ProductConfig, hit bool, err err
 			c.configs.remove(key)
 			return nil, false, nil
 		}
+		if e.invalid {
+			return nil, false, nil
+		}
 		if obs, ok := c.observed.peek(key); ok && e.cfg.GetRevision() < obs.revision {
 			c.configs.remove(key)
 			return nil, false, nil
@@ -321,7 +328,7 @@ func waitConfig(ctx context.Context, ch <-chan singleflight.Result) (*productv1.
 }
 
 // fetch 回源并写入缓存：结果旧于已观测 revision 时重新回源，判定规则见文件开头的缓存语义；
-// 第 maxFetchAttempts 次仍是正常竞态时返回该结果但不写缓存（产品正在被连续修改，下一次读取再回源）。
+// 连续写入超过上限时，规则侧不允许用已知过期的配置推进状态。其他调用者沿用原有语义。
 func (c *Cache) fetch(ctx context.Context, key Key) (*productv1.ProductConfig, error) {
 	for attempt := 1; ; attempt++ {
 		gen, start := c.snapshot(key)
@@ -329,7 +336,16 @@ func (c *Cache) fetch(ctx context.Context, key Key) (*productv1.ProductConfig, e
 		if err != nil {
 			return nil, c.failed(key, classify(err))
 		}
-		if c.store(key, cfg, gen, start, attempt > 1) || attempt == maxFetchAttempts {
+		if c.store(key, cfg, gen, start, attempt > 1) {
+			return cfg, nil
+		}
+		if attempt == maxFetchAttempts {
+			if c.opts.RefreshChanges {
+				if cfg.GetRevision() < start {
+					c.regressions.Inc()
+				}
+				return nil, errorx.Unavailable(errorx.ReasonUnavailable, "产品配置正在变更，请稍后重试")
+			}
 			return cfg, nil
 		}
 	}
@@ -344,14 +360,14 @@ func (c *Cache) snapshot(key Key) (generation uint64, observed int64) {
 }
 
 // store 写入回源结果，返回 false 表示结果旧于当前已观测 revision、未写入（由调用方重新回源）。gen 与 start 为回源开始时的
-// 复核代数与已观测 revision。retry 为 true（重新回源）且结果仍小于 start 时是权威 revision 回退：以权威结果为准，
+// 复核代数与已观测 revision。RefreshChanges 始终保留高水位。默认模式重试后仍低于 start 则权威版本回退，
 // 把已观测值重置为结果的 revision、计数并写入；结果不小于 start 时只是回源期间到达了更大的广播，按在途竞态不写入。
 func (c *Cache) store(key Key, cfg *productv1.ProductConfig, gen uint64, start int64, retry bool) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	rev := cfg.GetRevision()
 	if obs, ok := c.observed.peek(key); ok && rev < obs.revision {
-		if !retry || rev >= start {
+		if c.opts.RefreshChanges || !retry || rev >= start {
 			return false
 		}
 		c.observed.put(key, observation{revision: rev})
@@ -406,10 +422,22 @@ func (c *Cache) observe(tenantID, productID uuid.UUID, productKey string, revisi
 			c.negatives.remove(k)
 		}
 		if e, ok := c.configs.peek(k); ok && e.cfg.GetRevision() < revision {
-			c.configs.remove(k)
+			c.invalidateLocked(k, e)
 		}
 	}
 	return raised
+}
+
+// invalidateLocked 不允许后台排队、刷新失败或 observed 淘汰使已失效的旧值重新可见。
+func (c *Cache) invalidateLocked(k Key, e *configEntry) {
+	if !c.opts.RefreshChanges {
+		c.configs.remove(k)
+		return
+	}
+	if !e.invalid {
+		e.stale, e.invalid = true, true
+		c.enqueueLocked(k)
+	}
 }
 
 // markStale 在可能丢失广播时（NATS 重连、slow consumer、订阅建立）递增复核代数并把全部条目标记为待复核，
@@ -428,7 +456,17 @@ func (c *Cache) markStale() {
 
 // enqueueLocked 把 key 加入待复核队列并唤醒 Run；调用方持有 mu。
 func (c *Cache) enqueueLocked(key Key) {
-	c.pending = append(c.pending, key)
+	if len(c.pending) >= 2*c.opts.MaxEntries {
+		// 热产品反复失效并在队列消费前同步加载时，压缩过期项和重复项。
+		c.pending = c.pending[:0]
+		c.configs.each(func(k Key, e *configEntry) {
+			if e.stale {
+				c.pending = append(c.pending, k)
+			}
+		})
+	} else {
+		c.pending = append(c.pending, key)
+	}
 	c.signalLocked()
 }
 

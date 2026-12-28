@@ -51,14 +51,50 @@ type Envelope struct {
 	Bytes                                 []byte
 	Headers                               map[string][]string
 	TraceParent                           *trace.SpanContext
+	Delivery                              *InputPosition
+}
+
+// ValidIngestIdentity 核对可信上行及其防抖载荷。会话状态写入前必须具有正代次。
+func (e *Envelope) ValidIngestIdentity() bool {
+	for _, id := range [...]uuid.UUID{e.MID, e.TenantID, e.ProductID, e.DeviceID} {
+		if id.Version() != 7 || id.Variant() != uuid.RFC4122 {
+			return false
+		}
+	}
+	switch e.Kind {
+	case Publish:
+		return true
+	case Connect, Disconnect, SubLogin, SubLogout:
+		return !e.Simulated && e.Epoch > 0
+	case Delivered:
+		return !e.Simulated
+	default:
+		return false
+	}
+}
+
+// SourcePosition 是首次 UPLINK 的不可变位置，跨脚本转存、重投与受控重放保持不变。
+type SourcePosition struct {
+	Epoch     string
+	Partition int
+	Sequence  int64
+}
+
+// InputPosition 区分原始来源和本轮实际消费的位置。Pool 为空表示本轮来自 UPLINK。
+type InputPosition struct {
+	SourcePosition
+	PhysicalSequence int64
+	Pool, Phase      string
+	Digest           [32]byte
+	Replay           bool
 }
 
 // ProductConfig 是判定一条信封所需的配置快照。
 type ProductConfig struct {
-	TenantID, ProductID                  uuid.UUID
-	ModelVersion, ScriptVersion          int64
-	Debounce, LateThreshold              time.Duration
-	Lenient, DeviceLog, Debug, NumericID bool
+	TenantID, ProductID                   uuid.UUID
+	Revision, ModelVersion, ScriptVersion int64
+	Debounce, LateThreshold               time.Duration
+	Lenient, DeviceLog, Debug, NumericID  bool
 	// Publishers 只包含允许发布的自定义路径，值为是否开启解析脚本。
 	Publishers map[string]bool
 }
@@ -90,13 +126,25 @@ type Event struct {
 	State                          *State
 	Raw                            *Raw
 	Delivery                       *Delivery
+	Source                         SourcePosition
+	Frozen                         *FrozenEvent
+}
+
+// FrozenEvent 是已经选中并核对过的原始输出。发布方不能再根据当前产品配置编码。
+type FrozenEvent struct {
+	Subject string
+	Headers map[string][]string
+	Body    []byte
+	// Retain 在异步传输期间保留原始字节，返回仅由最终回调调用的释放函数。
+	Retain func() func()
 }
 
 // Point 是一个已经过物模型校验的数据点。
 type Point struct {
-	Identifier string
-	Value      tsl.Value
-	Time       time.Time
+	Identifier   string
+	Value        tsl.Value
+	Time         time.Time
+	RuleEligible bool
 }
 
 // Report 是设备事件，参数已通过物模型校验。

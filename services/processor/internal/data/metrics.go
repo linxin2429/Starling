@@ -13,6 +13,7 @@ import (
 
 // Metrics 只使用枚举值与配置中有限的池名，启动时预置各标签，确保第一次错误可以触发告警。
 type Metrics struct {
+	ingestMetrics
 	latency, stage                                                             *prometheus.HistogramVec
 	messages, points, dedup, debounce, degraded, retries, rejected, bestEffort *prometheus.CounterVec
 	dedupErrors, cancelFailures, syncFailures, auditFailures                   prometheus.Counter
@@ -42,6 +43,7 @@ func histogram(name, help, label string) *prometheus.HistogramVec {
 // NewMetrics 注册上行处理、离线防抖、脚本转存、依赖熔断与人工干预指标。
 func NewMetrics(reg prometheus.Registerer, pools []string) (*Metrics, error) {
 	m := &Metrics{
+		ingestMetrics:  newIngestMetrics(pools),
 		latency:        histogram("process_duration_seconds", "从接收上报到事件全部确认的耗时。", "source"),
 		stage:          histogram("batch_stage_duration_seconds", "每组在各个处理阶段耗时。", "stage"),
 		messages:       counter("messages_total", "上行信封按处理结果统计的条数。", "result"),
@@ -66,6 +68,9 @@ func NewMetrics(reg prometheus.Registerer, pools []string) (*Metrics, error) {
 			m.latency, m.stage, m.messages, m.points, m.dedup, m.debounce, m.degraded, m.retries, m.rejected,
 			m.bestEffort, m.dedupErrors, m.cancelFailures, m.syncFailures,
 			m.auditFailures, m.product, m.overrides, m.open,
+			m.rulePoints, m.ingestFailures, m.planUsage, m.planBytes, m.planParts,
+			m.receiptBatches, m.receiptItems, m.verifyItems, m.planMemory,
+			m.planReads, m.planSize, m.receiptSize, m.verifyDuration,
 		} {
 			if err := reg.Register(collector); err != nil {
 				return nil, fmt.Errorf("processor: 注册指标: %w", err)
@@ -84,7 +89,9 @@ func initLabels(v *prometheus.CounterVec, labels ...string) {
 func (m *Metrics) init(pools []string) {
 	m.latency.WithLabelValues("uplink")
 	m.latency.WithLabelValues("script_retry")
-	for _, name := range []string{"resolve", "script", "dedup", "recheck", "publish", "record", "encode", "defer"} {
+	for _, name := range []string{
+		"resolve", "script", "dedup", "recheck", "publish", "record", "encode", "defer", "receipt",
+	} {
 		m.stage.WithLabelValues(name)
 	}
 	initLabels(m.messages, "ok", "device_error", "unsupported", "duplicate", "script_error", "forbidden",
@@ -108,7 +115,14 @@ func (m *Metrics) init(pools []string) {
 }
 
 // Message 按最终消费结论计数。
-func (m *Metrics) Message(result string) { m.messages.WithLabelValues(result).Inc() }
+func (m *Metrics) Message(ctx context.Context, result string, parent *trace.SpanContext) {
+	c := m.messages.WithLabelValues(result)
+	if parent == nil || !parent.IsSampled() {
+		c.Inc()
+		return
+	}
+	metrics.AddCtx(messageContext(ctx, parent), c, 1)
+}
 
 // Latency 记录已提交的上报处理时延。
 func (m *Metrics) Latency(ctx context.Context, source string, parent *trace.SpanContext, d time.Duration) {
@@ -122,6 +136,10 @@ func (m *Metrics) Stage(ctx context.Context, name string, d time.Duration) {
 
 // Points 累计成功或丢弃的数据点。
 func (m *Metrics) Points(kind, result string, n int) {
+	if kind == "rule" {
+		m.rulePoints.WithLabelValues(result).Add(float64(n))
+		return
+	}
 	if n > 0 {
 		m.points.WithLabelValues(kind, result).Add(float64(n))
 	}

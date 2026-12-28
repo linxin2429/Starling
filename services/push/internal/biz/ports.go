@@ -70,6 +70,8 @@ type Metrics interface {
 	Dropped(reason string, count uint64)
 	Notice(cause string)
 	Delivery(kind string, elapsed time.Duration, origin trace.SpanContext)
+	UpdateAge(kind string, age time.Duration, origin trace.SpanContext)
+	UpdateDropped(kind, reason string)
 	Resolve(ctx context.Context, trigger string, elapsed time.Duration, err error)
 	Revocations(count, evicted int)
 }

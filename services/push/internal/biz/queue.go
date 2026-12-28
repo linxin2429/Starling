@@ -10,12 +10,14 @@ import (
 // message 是扇出时唯一被保留的事件内容，不保留原始报文与闭包。
 type message struct {
 	Frame
-	received time.Time
-	origin   trace.SpanContext
-	kind     Kind
-	device   uuid.UUID
-	task     TaskKind
-	creator  string
+	received  time.Time
+	changed   time.Time
+	origin    trace.SpanContext
+	kind      Kind
+	device    uuid.UUID
+	recipient uuid.UUID
+	task      TaskKind
+	creator   string
 }
 
 func (u *Update) encode() *message {
@@ -26,19 +28,20 @@ func (u *Update) encode() *message {
 			return nil
 		}
 		u.encoded = &message{
-			Frame: frame, received: u.Received, origin: u.Origin, kind: u.Kind,
-			device: u.Device, task: u.TaskKind, creator: u.Creator,
+			Frame: frame, received: u.Received, changed: u.Changed, origin: u.Origin, kind: u.Kind,
+			device: u.Device, recipient: u.Recipient, task: u.TaskKind, creator: u.Creator,
 		}
 	}
 	return u.encoded
 }
 
 type item struct {
-	charged bool
-	cause   string
-	msg     *message
-	owner   *tenant
-	paused  time.Duration
+	generation uint64
+	charged    bool
+	cause      string
+	msg        *message
+	owner      *tenant
+	paused     time.Duration
 }
 
 // ring 按需扩展，不为每条空闲连接预分配 256 个位置。
@@ -105,21 +108,62 @@ func (s *Session) full(q *ring, n int64, limit int) string {
 func (s *Session) enqueue(q *ring, msg *message, paused time.Duration) {
 	owner := s.tenant.Load()
 	s.account(owner, int64(len(msg.Data)))
-	q.push(item{charged: true, msg: msg, owner: owner, paused: paused})
+	q.push(item{charged: true, msg: msg, owner: owner, paused: paused, generation: s.authGeneration})
 	signal(s.wake)
 }
 
-func (s *Session) allowed(kind Kind, id uuid.UUID, task TaskKind, creator string) bool {
-	if kind == Task {
-		return s.types&Task != 0 && s.access.mayRead(task, creator)
+const authorizationPause = permissionCheck | scopeRefresh | visibilityExpired | reauthentication
+
+// BoundToGrant 判断提示是否只在原授权代次内有效。原四类更新逐项复核积压。
+func (k Kind) BoundToGrant(task TaskKind) bool {
+	const boundTasks = DataExport | AlarmExport | RulePublish | RuleRecompute
+	return k&(Alarm|PlatformAlarm|Inbox) != 0 || k == Task && task&boundTasks != 0
+}
+
+func (s *Session) allowed(kind Kind, device, recipient uuid.UUID, task TaskKind, creator string) bool {
+	if !s.active || s.types&kind == 0 {
+		return false
 	}
-	return s.visible[id]&kind != 0
+	switch kind {
+	case Task:
+		return s.access.mayRead(task, creator)
+	case Inbox:
+		return recipient != uuid.Nil() && recipient == s.idn.UserID
+	case PlatformAlarm:
+		return s.access.types&PlatformAlarm != 0
+	default:
+		return s.visible[device]&kind != 0
+	}
+}
+
+func (s *Session) mayWriteLocked(v item) bool {
+	m := v.msg
+	if m.kind.BoundToGrant(m.task) && v.generation != s.authGeneration {
+		return false
+	}
+	return v.owner == s.tenant.Load() && s.allowed(m.kind, m.device, m.recipient, m.task, m.creator)
+}
+
+func (s *Session) invalidateHintsLocked() {
+	s.authGeneration++
+	s.filterLocked()
+}
+
+func (s *Session) discard(v item, reason string) {
+	if v.msg.kind.BoundToGrant(v.msg.task) {
+		s.hub.deps.Metrics.UpdateDropped(v.msg.kind.String(), reason)
+	}
+	s.releaseItem(v)
 }
 
 func (s *Session) deliver(u *Update) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ending != nil || !s.allowed(u.Kind, u.Device, u.TaskKind, u.Creator) {
+	if s.ending != nil || !s.allowed(u.Kind, u.Device, u.Recipient, u.TaskKind, u.Creator) {
+		return
+	}
+	if u.Kind.BoundToGrant(u.TaskKind) && s.paused&authorizationPause != 0 {
+		s.hub.deps.Metrics.UpdateDropped(u.Kind.String(), "authorization")
 		return
 	}
 	m := u.encode()
@@ -134,7 +178,7 @@ func (s *Session) deliver(u *Update) {
 			break
 		}
 		old := s.updates.pop()
-		s.releaseItem(old)
+		s.discard(old, reason)
 		s.dropped++
 		s.hub.deps.Metrics.Dropped(reason, 1)
 		now := s.now()
@@ -150,11 +194,10 @@ func (s *Session) deliver(u *Update) {
 func (s *Session) filterLocked() {
 	for range s.updates.count {
 		v := s.updates.pop()
-		m := v.msg
-		if s.allowed(m.kind, m.device, m.task, m.creator) {
+		if s.mayWriteLocked(v) {
 			s.updates.push(v)
 		} else {
-			s.releaseItem(v)
+			s.discard(v, "authorization")
 		}
 	}
 }
@@ -162,7 +205,7 @@ func (s *Session) filterLocked() {
 func (s *Session) clearLocked() {
 	for _, q := range []*ring{&s.updates, &s.controls} {
 		for q.count > 0 {
-			s.releaseItem(q.pop())
+			s.discard(q.pop(), "closed")
 		}
 	}
 }

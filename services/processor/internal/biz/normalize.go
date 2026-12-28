@@ -57,16 +57,25 @@ func failure(code alink.Code) verdict {
 }
 
 func baseEvent(e Envelope) Event {
-	return Event{
+	ev := Event{
 		Identity: e.Identity, MID: e.MID, ReceiveTime: e.ReceiveTime, EventTime: e.ReceiveTime,
 		Simulated: e.Simulated, TraceParent: e.TraceParent,
 	}
+	if e.Delivery != nil {
+		ev.Source = e.Delivery.SourcePosition
+	}
+	return ev
+}
+
+// EffectiveThreshold 返回规范化实际采用的阈值，缺省为一小时。
+func (c ProductConfig) EffectiveThreshold() time.Duration {
+	return cmp.Or(c.LateThreshold, time.Hour)
 }
 
 func (p Product) timedEvent(e Envelope, t sampleTime) Event {
 	ev := baseEvent(e)
 	ev.EventTime, ev.Corrected = t.at, t.corrected
-	ev.Backfill = e.ReceiveTime.Sub(t.at) > cmp.Or(p.Config.LateThreshold, time.Hour)
+	ev.Backfill = e.ReceiveTime.Sub(t.at) > p.Config.EffectiveThreshold()
 	return ev
 }
 
@@ -220,7 +229,16 @@ func (a *accumulator) addProperty(pt Point, t sampleTime) {
 	}
 	group := &a.events[i]
 	group.Corrected = group.Corrected || t.corrected
+	// 保留原报文的补传判定。点时间只使用经过校正的毫秒值，不信任设备自报的资格。
+	pt.RuleEligible = Eligible(group.Simulated, group.Backfill, group.ReceiveTime, pt.Time,
+		a.product.Config.EffectiveThreshold())
 	group.Points = append(group.Points, pt)
+}
+
+// Eligible 用原接收时间与已选阈值逐点判定，区间两端均闭。
+func Eligible(simulated, backfill bool, received, sampled time.Time, threshold time.Duration) bool {
+	age := received.UnixMilli() - sampled.UnixMilli()
+	return !simulated && !backfill && age >= 0 && age <= threshold.Milliseconds()
 }
 
 func (a *accumulator) result() verdict {

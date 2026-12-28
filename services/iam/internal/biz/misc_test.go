@@ -61,7 +61,7 @@ func TestEventNames(t *testing.T) {
 		assert.Equal(t, c.action, a)
 		assert.Equal(t, c.agg, c.p.AggregateType())
 	}
-	for r := biz.PermissionChangeReason(0); r <= biz.PermReasonRoleTemplateChanged; r++ {
+	for r := biz.PermissionChangeReason(0); r <= biz.PermReasonGrantEpochChanged; r++ {
 		assert.NotEmpty(t, r.String())
 	}
 	for r := biz.TokenRevokeReason(0); r <= biz.RevokeUserDepartmentChanged; r++ {

@@ -33,6 +33,9 @@ func TestOwnedAppAuditValues(t *testing.T) {
 	e.users.EXPECT().SetUserState(gomock.Any(), tenantA, userTargetID, biz.UserDisabled).Return(disabled, nil)
 	e.sessions.EXPECT().RevokeUserSessions(gomock.Any(), tenantA, userTargetID, "user_disabled", uuid.Nil).
 		Return(nil, nil)
+	e.vrepo.EXPECT().AdvanceEpochs(gomock.Any(), tenantA, biz.EpochOwner, userTargetID).
+		DoAndReturn(epochAdvanced)
+	e.expectGrantBroadcast()
 	e.apps.EXPECT().DisableAppsByOwner(gomock.Any(), tenantA, userTargetID).Return([]biz.OwnedApp{
 		{AppID: withValues, Disabled: true, Before: before, After: after},
 		{AppID: bare, Disabled: true},
@@ -40,6 +43,10 @@ func TestOwnedAppAuditValues(t *testing.T) {
 	_, err := e.uc.Disable(ctx, userTargetID, 0)
 	require.NoError(t, err)
 	require.Equal(t, []string{"user.disabled", "app.disabled", "app.disabled"}, e.auditActions())
+	require.Len(t, e.events.events, 3)
+	assert.Equal(t, biz.PermissionChanged{
+		PermVersion: 2, OrgTreeVersion: 1, Reason: biz.PermReasonGrantEpochChanged,
+	}, e.events.events[0].Payload)
 
 	got := e.auditor.entries[1]
 	assert.Equal(t, biz.AppResourceType, got.ResourceType)

@@ -9,6 +9,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/rulecommand"
 	"github.com/linxin2429/Starling/protocol/tsl"
 )
 
@@ -82,12 +83,19 @@ type Requests interface {
 type Store interface {
 	Requests
 	Create(context.Context, Command, Request) error
+	RuleCommand(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (Command, error)
+	PurgeRuleAction(context.Context, Ref, time.Time) error
 	Get(context.Context, Ref) (Command, error)
+	History(context.Context, Ref) (Command, error)
 	Change(context.Context, Ref, func(*Change) error) (Command, error)
 	List(context.Context, Query) ([]Command, error)
 	FindNumeric(context.Context, Key, int64, time.Time) (uuid.UUID, error)
 	Superseded(context.Context, Command) (bool, error)
 	Queued(context.Context, Key, uuid.UUID, int) ([]Command, error)
+	StageResend(context.Context, Ref, int64, time.Time) (bool, error)
+	TakeResend(context.Context, Ref, time.Time, time.Time) (ResendCursor, error)
+	AdvanceResend(context.Context, ResendCursor, uuid.UUID, time.Time, time.Time) error
+	PendingResend(context.Context, Ref) (bool, error)
 	EvictFirst(context.Context, Key, time.Time) (uuid.UUID, error)
 	StaleMembers(context.Context, Key, []uuid.UUID) ([]uuid.UUID, error)
 	SaveIntent(context.Context, Intent) error
@@ -123,25 +131,31 @@ type Observer interface {
 	TimeoutWriteFailed()
 	ResendDegraded()
 	Broadcast(result string)
+	RuleDispatch(trigger, result string)
 }
 
 // Dependencies 集中列出业务依赖，禁止业务层自行建立外部连接。
 type Dependencies struct {
-	Store     Store
-	Queue     Queue
-	Devices   Devices
-	Products  Products
-	Sessions  Sessions
-	Encoder   Encoder
-	Outbound  Outbound
-	Scheduler Scheduler
-	Metrics   Observer
-	Clock     clock.Clock
-	IDs       idgen.Generator
+	// RuleExternal 仅限制规则动作，空值关闭实际设备控制。目标审批和单次许可仍分别核对。
+	RuleExternal func(uuid.UUID) bool
+	Rules        RuleAuthority
+	Targets      *rulecommand.Catalog
+	Store        Store
+	Queue        Queue
+	Devices      Devices
+	Products     Products
+	Sessions     Sessions
+	Encoder      Encoder
+	Outbound     Outbound
+	Scheduler    Scheduler
+	Metrics      Observer
+	Clock        clock.Clock
+	IDs          idgen.Generator
 }
 
 // Options 保存已验证的业务参数。
 type Options struct {
+	DispatchTTL, RuleRetention                   time.Duration
 	DefaultTimeout, DefaultTTL, Retention        time.Duration
 	MaxSync, MaxSyncPerTenant, MaxListsPerTenant int
 	QueueCapacity, ResendBatch                   int

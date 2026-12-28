@@ -526,6 +526,39 @@ sequenceDiagram
 3. 启动消费者与 gRPC 服务，进入就绪。product、scheduler、script-runner、Valkey 不可用不阻止启动，由熔断与降级处理。
 4. 退出：停止拉取，等待处理中的批次完成（不超过 10 s），等待异步发布的确认，关闭连接。留在本地未处理的消息由服务端在 AckWait 后重投。
 
+### 6.12 启用 P3 的上行处理
+
+首次启用先按[上行完整性方案](p3-ingest.md)第 7 节停发、排空并登记来源代。启动时将只读激活清单与显式配置、实际流逐项比对，检查分区数、创建时间、位序、副本数、关闭边界和技术流配额。任一不符均退出。保持 P2 配置的实例不签发来源、逐点资格或处理凭证，切换时须先撤销旧实例的写权限。
+
+启动时和运行期间每 10 秒，业务连接和技术连接各自核对 UPLINK、SCRIPT_RETRY、EVENTS、计划、关闭边界与凭证流的物理身份。两端均关闭重连发送缓冲。任一连接断开、重连或暂时无法核实时，暂停拉取、业务发布、新计划与凭证，并让就绪检查失败。此后逐秒复查，双端核对通过且校验期间没有再次切换连接才能恢复。已经确认流重建、数据丢失或位序回退时，原进程保持暂停。核账后重新启动，来源代变更还须按切换步骤重新部署。
+
+```mermaid
+flowchart TD
+  I["核实当前投递与首次 UPLINK 位置"] --> P{"已选中规范化结果？"}
+  P -->|否，且原位置开放| C["解析、验模、计算逐点资格并竞争完整计划头"]
+  P -->|是| R["校验原文、阶段、输出清单与摘要"]
+  C --> R
+  R --> G{"关闭边界的条件写是否确认？"}
+  G -->|否| H["保留源项，下一次重新核实"]
+  G -->|是| O["按原字节发布、执行固定转存或只补应答"]
+  O --> A{"所有必需的发布均已确认？"}
+  A -->|否| H
+  A -->|是| B["按实际来源合并成功序号及下游水位"]
+  B --> V{"处理凭证是否获确认？"}
+  V -->|是| K["确认源项"]
+  V -->|否| H
+```
+
+图中主线适用于新鲜或已选定的 PUBLISH。重放缺少选定证据时不得创建新决定。已关闭的原始重投和可信重复转存只补当前物理位置的完成凭证。非 PUBLISH 沿用原有状态机，成功后同样等待凭证。模拟输入只保存跳过业务处理的决定，调试输出显式携带模拟标记和不合格位。
+
+- 真正执行状态机前，逐一核对 mid、租户、产品及设备身份均为 RFC 4122 变体的 UUIDv7。实际上下线要求会话代次大于零。受控重放由 data-api 登记原位置保护，直到新物理位置获得连续证明。若原位置已关闭，未经证明的重放隔离。JetStream 再次投递已关闭的重放 U 时，只为该 U 补凭证。
+- 恢复已选计划时，用其中待记账的去重键初始化批内索引。新到的同键设备重发必须等原项发布成功后才可选定重发结果。已有的两个独立决定保持各自原字节。
+- 在 `internal/biz/normalize.go` 确定每个点的有效采样时间后计算 `rule_eligible`。当且仅当信封非模拟、事件非补传，且接收毫秒值减去采样毫秒值在零和本次产品阈值之间时为真，含两个端点。控制资格缺席时下游不可补算。
+- `internal/data/plan_session.go` 先查已选计划，再决定能否访问产品、脚本和重发窗口。选定的业务结果按原序发布。原始转存、解码和编码应答以摘要相连。重试编码只补应答，在 SCRIPT_RETRY 内禁止递归转存。
+- `internal/data/plan_verify.go` 将同一分区和同一关闭边界的计划合并校验，每批至多 512 项、8 MiB 或等待 10 ms。单次校验上限 50 ms。10164 随机退避 1～8 ms，10071 直接结束该批。下一次源投递须重读边界和整份结果。大项独占一个 512 MiB 名额，普通项在全部分区共享 128 MiB。启动核算完整批次展开上界，运行时按实际字节预留。预留失败暂停拉取，异步回调未结束时继续保留相应预算。
+- 主连接沿用第 6.1 节的名额。处理证据使用同身份的独立连接，计划写上限 512，凭证发布单独保留 128。每次处理完成时按 UPLINK 分区或真实脚本池合并 1～64 个已成功的物理序号，不补空洞。转存与事件的最高序号以实际 PubAck 为准。消费停止后等待两个连接上的在途确认。
+- 计划空间达到 70% 时限制普通并发，达到 80% 或者余量不足时停止新计划。每个 UPLINK 分区独立暂停。首次停止时读取该分区 durable 的 `Delivered.Stream`，固定当时已交付的范围。只允许其中受阻后本地保留的原项、服务端重投和已选计划的后续阶段使用补全余量。每分区至多跟踪 1024 个受阻位置，普通准入成功后清空。这个范围只限制容量分配，关闭与回收仍以 writer 的实际凭证为准。范围以外的缺口或物理空间不足时应检查回收进度并按需扩容。
+
 ## 7. 状态机
 
 ### 7.1 熔断与暂停
@@ -693,6 +726,11 @@ PostgreSQL、TDengine、S3：不涉及，本服务没有这些存储的账号。
 | `app` | `name=processor` | 进程级配置 |
 | `grpc` | `:9000` | 只供 apigw |
 | `nats` | 用户 `processor`；`partitions` 8；`async_max_pending` 4096 | 分区数与 connector 一致（MQ-12）；`async_max_pending` 只能为 4096，与第 6.1 节的发布名额一致 |
+| `ingest.source_epoch` | 空 | 启用 P3 时显式填写激活清单中的小写 UUIDv7 |
+| `ingest.block_size` | 4096 | 与来源代共同固定，可选 4096、262144、1048576 |
+| `ingest.verify_slot` | 未分配 | 启用后每个副本独占 0～63 的一个槽，空标签拒绝启动 |
+| `ingest.replicas` | 1 | 允许 1 或 3，启用后预发和生产要求 3 |
+| `ingest.baseline_path` | `/var/lib/starling/ingest/baseline.json` | 与 data-writer 共用的只读激活清单 |
 | `cache` | 用户 `processor`；读写超时 500 ms，重试 1 次 | Valkey，`pkg/cache` |
 | `principal_token` | 60 s，受众 `iot-internal` | 登记 apigw 的 kid；`trusted_client_info_issuers` 为 `apigw` |
 | `service_token` | `processordev1`（`make env` 随机生成） | 调用 product、scheduler、script-runner 的身份 |
@@ -817,7 +855,18 @@ PostgreSQL、TDengine、S3：不涉及，本服务没有这些存储的账号。
 | `iot_processor_process_duration_seconds` | histogram | `source` | 数据面契约 §14；桶为 5、10、25、50、100、250、500、750 ms，1、1.5、2.5、5、10、30、60、300 s |
 | `iot_processor_messages_total` | counter | `result` | 每条信封一次处理计一次：`ok`、`device_error`、`unsupported`、`duplicate`、`script_error`、`forbidden`、`deferred`（转存）、`retry`、`hold`、`invalid` |
 | `iot_processor_points_total` | counter | `kind`（`property` / `event`）、`result`（`accepted` / `dropped`） | 数据点计量 |
-| `iot_processor_batch_stage_duration_seconds` | histogram | `stage`（`resolve` / `script` / `dedup` / `recheck` / `publish` / `record` / `encode` / `defer`） | 各阶段与转存的耗时，每组每阶段记一次 |
+| `iot_processor_rule_points_total` | counter | `result` | 已发布点的资格分类，区分 `eligible`、`simulated`、`backfill`、`late`、`future` 和 `missing` |
+| `iot_processor_ingest_failures_total` | counter | `stage` | 按 `guard`、`lookup`、`selection`、`verify`、`verify_timeout`、`corrupt`、`receipt`、`pressure` 统计来源证明失败 |
+| `iot_processor_ingest_plan_usage_ratio` | gauge | `partition` | 分区计划空间实际用量占比，70% 限流，80% 停止新计划准入 |
+| `iot_processor_ingest_plan_memory_bytes` | gauge | `class` | `ordinary` 和 `exclusive` 各自已预留的在途计划字节 |
+| `iot_processor_ingest_plan_bytes_total`、`iot_processor_ingest_plan_parts_total` | counter | `partition`、`phase` | 提交计划的字节数和逻辑分片数，内联按一片计算 |
+| `iot_processor_ingest_plan_size_bytes` | histogram | `partition`、`phase` | 每次提交的完整计划大小 |
+| `iot_processor_ingest_plan_reads_total` | counter | `partition`、`reason` | `restore` 恢复已有选择，`selection` 未获明确创建确认后读回 |
+| `iot_processor_ingest_verified_total` | counter | `partition` | 获得明确校验确认的计划数 |
+| `iot_processor_ingest_verification_seconds` | histogram | `partition`、`result` | 单批校验含排队和退避耗时，`stale` 表示 10071，`conflict` 表示 10164 |
+| `iot_processor_ingest_receipts_total`、`iot_processor_ingest_receipt_items_total` | counter | `source` | 获得发布确认的凭证批数和实际序号数 |
+| `iot_processor_ingest_receipt_size_bytes` | histogram | `source`、`partition`、`pool` | 已确认凭证的消息大小含头，UPLINK 填分区，SCRIPT_RETRY 填池 |
+| `iot_processor_batch_stage_duration_seconds` | histogram | `stage`（`resolve` / `script` / `dedup` / `recheck` / `publish` / `record` / `encode` / `defer` / `receipt`） | 各阶段、转存与凭证确认的耗时，每组每阶段记一次 |
 | `iot_processor_dedup_total`、`iot_processor_dedup_errors_total` | counter | `result`（`hit` / `miss`）；— | 去重 |
 | `iot_processor_debounce_total` | counter | `result`（`scheduled` / `superseded` / `offline` / `reconnected`） | 防抖登记与到期判定的正常结果，到期时刻已过的直接判定计入后两项 |
 | `iot_processor_debounce_degraded_total` | counter | `cause` | 数据面契约 §5.2 |
@@ -830,6 +879,8 @@ PostgreSQL、TDengine、S3：不涉及，本服务没有这些存储的账号。
 | `iot_processor_script_overrides` | gauge | — | 控制表中的人工打开记录数，含脚本版本已更新、不再起作用的记录 |
 | `iot_processor_script_override_sync_failures_total` | counter | — | 轮询控制表失败 |
 | `iot_processor_audit_result_failures_total` | counter | — | 人工干预执行后的审计没有写入（第 10 节） |
+
+P3 的分区指标按生产分区 0～7 独立记录。额外分区的标签合为 `other`，容量占比取其中最大值。凭证大小按配置中的前 64 个脚本池分别记录，其余标为 `*`。含桶的单实例序列上限为计划大小 648、校验耗时 594、凭证大小 740。来源判定、停止线和凭证始终使用精确分区与池。
 
 `iot_mq_*`、`iot_scriptclient_*`、`iot_productclient_*`、`grpc_*`、`process_*` 由共享库提供。
 

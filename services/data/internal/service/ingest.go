@@ -20,11 +20,12 @@ type WriterMetrics interface {
 
 // Consumers 把领域结果逐条映射为 MQ-49 的确认、退避、暂停或永久失败。
 type Consumers struct {
-	Decoder Decoder
-	Clock   clock.Clock
-	Metrics WriterMetrics
-	Latest  *latest.Queue
-	Valkey  *circuit.Breaker
+	Decoder  Decoder
+	Clock    clock.Clock
+	Metrics  WriterMetrics
+	Latest   *latest.Queue
+	Valkey   *circuit.Breaker
+	Progress *Progress
 }
 
 // Batch 构造设备、指令或追踪批处理器；同一批内的消息可以来自不同租户。
@@ -35,11 +36,18 @@ func (c Consumers) Batch(name string, writer *ingest.Writer) mq.BatchHandler {
 		owner := make([]int, 0, len(ds))
 		for i, d := range ds {
 			messages = c.Decoder.Append(messages, &d.Message, name)
+			if c.Progress != nil {
+				c.Progress.checkDelivery(name, d, &messages[len(messages)-1])
+			}
 			for len(owner) < len(messages) {
 				owner = append(owner, i)
 			}
 		}
-		return c.settle(ctx, name, ds, owner, writer.Write(ctx, messages), start)
+		results := writer.Write(ctx, messages)
+		if c.Progress != nil {
+			c.Progress.persist(ctx, name, ds, messages, results, start)
+		}
+		return c.settle(ctx, name, ds, owner, results, start)
 	}
 }
 
@@ -102,19 +110,43 @@ func (c Consumers) Apply(ctx context.Context, ds []*mq.Delivery) []error {
 	owner := make([]int, len(ds))
 	reports := make([]latest.Report, 0, len(ds))
 	index := make([]int, 0, len(ds))
+	var digests ingest.WireDigests
 	for i, d := range ds {
 		owner[i] = i
 		m, err := c.Decoder.Decode(&d.Message, WriterLatest)
+		if c.Progress != nil && err == nil {
+			c.Progress.checkDelivery(WriterLatest, d, &m)
+			err = m.Invalid
+		}
 		switch {
+		case errors.Is(err, mq.ErrSkip), err == nil && m.Simulated:
+			results[i].Outcome = ingest.Skipped
 		case err != nil:
 			results[i] = ingest.Result{Outcome: ingest.Invalid, Err: err}
-		case m.Simulated:
-			results[i].Outcome = ingest.Skipped
 		default:
+			if len(ds) > 1 {
+				digests.Add(&m)
+			}
 			t := latest.Trigger{Device: m.Device, Version: m.Version, Stream: d.Stream(), Sequence: d.Sequence()}
-			reports = append(reports, latest.Report{Trigger: t, Points: m.Points})
+			reports = append(reports, latest.Report{
+				Trigger: t, Points: m.Points, MID: m.Mid,
+				Received: m.Received, Backfill: m.Backfill,
+			})
 			index = append(index, i)
 		}
+	}
+	// 首次出现的报文也须隔离。不能在合并及签发之后才检查同批中的重放版本。
+	if len(digests.Conflicts) > 0 {
+		n := 0
+		for i := range reports {
+			if digests.Conflicts[reports[i].MID] {
+				results[index[i]] = ingest.Result{Outcome: ingest.Invalid, Err: ingest.ErrInvalid}
+				continue
+			}
+			reports[n], index[n] = reports[i], index[i]
+			n++
+		}
+		reports, index = reports[:n], index[:n]
 	}
 	errs := c.Latest.Apply(ctx, reports)
 	open := c.Valkey.IsOpen()

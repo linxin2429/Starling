@@ -13,6 +13,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/grpcx"
+	"github.com/linxin2429/Starling/pkg/iamclient"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
@@ -26,6 +27,7 @@ import (
 )
 
 type wiring struct {
+	leases        *iamclient.GrantLeases
 	app           *app.App
 	cfg           *conf.Config
 	infra         *infra
@@ -69,7 +71,18 @@ func wire(a *app.App, cfg *conf.Config, in *infra) (*wiring, error) {
 	models := productclient.CompiledOptions{
 		MaxEntries: cfg.ProductCache.CompiledMaxEntries, MaxBytes: cfg.ProductCache.CompiledMaxBytes,
 	}
+	targets, err := cfg.RuleCommandTargets.Compile()
+	if err != nil {
+		return nil, err
+	}
+	gate, err := cfg.Rollout.Compile(cfg.App.Env)
+	if err != nil {
+		return nil, err
+	}
+	w.leases = iamclient.NewGrantLeases(in.iam, a.Clock())
 	w.use = biz.New(biz.Dependencies{
+		RuleExternal: gate.External,
+		Targets:      targets, Rules: data.NewRuleAuthority(in.devices, in.rules, w.leases),
 		Store: w.repository, Queue: w.queue, Devices: w.devices,
 		Products: data.NewProducts(in.productSource, in.products, models),
 		Sessions: data.NewSessions(in.cache, a.Clock()), Encoder: data.NewEncoder(in.scripts),
@@ -83,6 +96,7 @@ func wire(a *app.App, cfg *conf.Config, in *infra) (*wiring, error) {
 		return nil, err
 	}
 	handlers := service.New(w.use, pager.Codec())
+	commandv1.RegisterInternalServiceServer(w.grpc.GRPC(), handlers)
 	commandv1.RegisterCommandServiceServer(w.grpc.GRPC(), handlers)
 	commandv1.RegisterBroadcastServiceServer(w.grpc.GRPC(), handlers)
 	commandv1.RegisterCommandScriptCircuitServiceServer(w.grpc.GRPC(), handlers)
@@ -100,6 +114,7 @@ func wire(a *app.App, cfg *conf.Config, in *infra) (*wiring, error) {
 
 func options(c *conf.Config) biz.Options {
 	return biz.Options{
+		DispatchTTL: c.Grant.DispatchTTL, RuleRetention: c.RuleAction.Retention,
 		DefaultTimeout: c.Sync.DefaultTimeout, DefaultTTL: c.Async.DefaultTTL, Retention: c.Retention,
 		MaxSync: c.Sync.MaxInflight, MaxSyncPerTenant: c.Sync.MaxInflightPerTenant,
 		MaxListsPerTenant: c.Query.ConcurrencyPerTenant, QueueCapacity: c.Queue.MaxLength,
@@ -125,12 +140,23 @@ func (w *wiring) server() (*authz.Authorizer, error) {
 	}
 	az := authz.New(w.infra.iam, authz.WithStrictServiceScopes(), authz.WithMetrics(metrics),
 		authz.WithClock(a.Clock()))
+	methods := []string{
+		commandv1.InternalService_IssueRuleCommand_FullMethodName,
+		commandv1.InternalService_GetRuleCommand_FullMethodName,
+	}
+	callers, err := authz.NewCallerAuthorizer(az, cfg.Internal.Callers, methods, w.infra.metrics.InternalCall)
+	if err != nil {
+		return nil, fmt.Errorf("command: internal.callers: %w", err)
+	}
+	for caller, method := range callers.Series() {
+		w.infra.metrics.InitInternalCallDenial(caller, method)
+	}
 	messages := errorx.NewCatalog()
 	service.RegisterMessages(messages)
 	authn.RegisterMessages(messages)
 	w.grpc, err = grpcx.NewServer(cfg.GRPC, grpcx.ServerDeps{
 		Logger: a.Logger(), Registry: a.Metrics(), Health: a.Health(), Verifier: verifier,
-		Authorizer: az, Catalog: messages, Domain: conf.Name + ".iot",
+		Authorizer: callers, Catalog: messages, Domain: conf.Name + ".iot",
 		TrustedClientInfoIssuers: cfg.PrincipalToken.TrustedClientInfoIssuers,
 	}, grpc.ChainUnaryInterceptor(traceRPC))
 	if err != nil {

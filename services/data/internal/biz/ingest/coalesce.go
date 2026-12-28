@@ -5,6 +5,8 @@ import (
 	"errors"
 	"slices"
 	"sync"
+
+	"github.com/linxin2429/Starling/services/data/internal/biz/schema"
 )
 
 // Rejected 存放驱动逐行拒绝的原因，索引对应 Batch.Rows 的位置。
@@ -136,6 +138,10 @@ var errRewrite = errors.New("合并写入被拒，按原批次重写")
 
 // Write 将等待与执行都纳入调用者时限。若驱动整批拒绝合并请求，先分别重写各原始分组再定位。
 func (c *Coalescer) Write(ctx context.Context, b Batch) (Rejected, error) {
+	// 复合主键的写入确认要逐批核对实际影响行数，不能把并发重投合并后丢失归属。
+	if b.Target.IsMirror() || b.Target.Stable == schema.RuleExec {
+		return c.Sink.Write(ctx, b)
+	}
 	key := b.signature()
 	w := c.join(key, b)
 	for {

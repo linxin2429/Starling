@@ -47,7 +47,7 @@ func startQueryFixture(t *testing.T) queryFixture {
 	admin, err := tdx.Open(ctx, cfg, tdx.Deps{})
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, admin.Close()) })
-	for _, db := range []string{"iot_d30", "iot_d90", schema.TraceDatabase} {
+	for _, db := range []string{"iot_d30", "iot_d90", schema.TraceDatabase, schema.OpsDatabase, schema.RollupDatabase} {
 		spec, ok := tdx.LookupDatabase(db)
 		require.True(t, ok)
 		_, err := admin.EnsureDatabase(ctx, tdx.DatabaseOptions{
@@ -149,6 +149,7 @@ func TestQueryReader(t *testing.T) {
 	f := startQueryFixture(t)
 	f.setup(t)
 	t.Run("property", f.rawQueries)
+	t.Run("export", f.exportQueries)
 	t.Run("aggregate", f.aggregateQueries)
 	t.Run("trace", f.traceQueries)
 	t.Run("trace-without-messages", f.traceWithoutMessages)
@@ -241,4 +242,49 @@ func (f queryFixture) aggregateQueries(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (f queryFixture) exportQueries(t *testing.T) {
+	ctx := query.WithWorkload(t.Context(), query.Export)
+	var repairs []schema.Target
+	f.Repair = func(_ context.Context, target schema.Target) (int64, error) {
+		repairs = append(repairs, target)
+		return 1, nil
+	}
+	r := query.PropertyRead{
+		Origin:  query.Origin{TenantID: f.key.TenantID, Target: query.Target{DeviceID: idgen.New(), ProductID: f.key.ProductID}, Database: f.db},
+		Columns: schema.Directory{"Temp": f.dir["Temp"]},
+		Page:    query.Page{Range: query.Range{Start: f.now, End: f.now.Add(time.Hour)}, Ascending: true, Limit: 10},
+	}
+	rows, err := f.Properties(ctx, r, nil)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	require.Empty(t, repairs)
+	r.DeviceID = f.device
+	rows, err = f.Properties(ctx, r, nil)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	r.Columns["missing"] = f.dir["missing"]
+	_, err = f.Properties(ctx, r, nil)
+	require.ErrorIs(t, err, biz.ErrUnavailable)
+	target := schema.ProductTable(f.db.Name, f.key)
+	require.Equal(t, []schema.Target{target}, repairs)
+	_, err = f.Aggregate(ctx, query.AggregateRead{
+		TenantID: f.key.TenantID, ProductID: f.key.ProductID, DeviceIDs: []uuid.UUID{f.device}, Database: f.db,
+		Column: f.dir["missing"].Columns[0], Range: r.Range, Interval: time.Hour, Windows: 1, Functions: []query.Function{query.Sum},
+	}, nil)
+	require.ErrorIs(t, err, biz.ErrUnavailable)
+	require.Equal(t, []schema.Target{target, target}, repairs)
+	r.Columns = schema.Directory{"arr": f.dir["arr"], "txt": f.dir["txt"]}
+	r.Extended = true
+	rows, err = f.Properties(ctx, r, nil)
+	require.NoError(t, err)
+	require.Len(t, rows, 3)
+	r.ProductID = idgen.New()
+	r.Columns = schema.Directory{"Temp": f.dir["Temp"]}
+	r.Extended = false
+	_, err = f.Properties(ctx, r, nil)
+	require.ErrorIs(t, err, biz.ErrUnavailable)
+	require.Len(t, repairs, 3)
+	require.Equal(t, r.ProductID, repairs[2].Product.ProductID)
 }

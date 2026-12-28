@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -39,8 +41,10 @@ var errNoGrant = errorx.Internal(errorx.ReasonInternal, "AK/SK 认证缺少解�
 // Guard.CheckApp（封禁、纪元与 nonce 恢复窗口）→ X-Tenant-Id 一律 TENANT_MISMATCH → 应用主体。签名后钩子与主体都从
 // 内容器读取，不再查缓存，避免两次读取之间被 app.changed 失效造成不一致。可并发使用。
 type AccessKeyAuth struct {
-	verifier *authn.AKSKVerifier
-	guard    AppGuard
+	verifier       *authn.AKSKVerifier
+	strictVerifier *authn.AKSKVerifier
+	guard          AppGuard
+	clock          clock.Clock
 }
 
 var _ AccessKeyAuthenticator = (*AccessKeyAuth)(nil)
@@ -52,20 +56,39 @@ func NewAccessKeyAuth(cfg AccessKeyAuthConfig, keys *biz.AccessKeys, nonces auth
 	if keys == nil || guard == nil {
 		return nil, errors.New("apigw: AK/SK 认证需要解析用例与状态判定")
 	}
-	v, err := authn.NewAKSKVerifier(authn.AKSKConfig{Window: cfg.Window, MaxBodyBytes: cfg.MaxBodyBytes},
-		secretLookup{keys: keys}, nonces, clk, authn.WithPostSignatureCheck(checkSource))
+	verifier := func(window time.Duration) (*authn.AKSKVerifier, error) {
+		return authn.NewAKSKVerifier(authn.AKSKConfig{Window: window, MaxBodyBytes: cfg.MaxBodyBytes},
+			secretLookup{keys: keys}, nonces, clk, authn.WithPostSignatureCheck(checkSource))
+	}
+	v, err := verifier(cfg.Window)
 	if err != nil {
 		return nil, err
 	}
-	return &AccessKeyAuth{verifier: v, guard: guard}, nil
+	strict := v
+	if cfg.Window > authn.DefaultSignatureWindow {
+		strict, err = verifier(authn.DefaultSignatureWindow)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &AccessKeyAuth{verifier: v, strictVerifier: strict, guard: guard, clock: clk}, nil
 }
 
 // Authenticate 实现 AccessKeyAuthenticator：返回应用主体与应用的限流参数（nil 表示使用 ratelimit.app_default）。
 // 请求体被替换为可重复读取的副本，后续的 grpc-gateway handler 照常读取。
-func (a *AccessKeyAuth) Authenticate(r *http.Request, _ biz.Route) (*principal.Principal, *biz.AppRateLimit, error) {
+func (a *AccessKeyAuth) Authenticate(r *http.Request, route biz.Route,
+) (*principal.Principal, *biz.AppRateLimit, error) {
+	verifier := a.verifier
+	if route.RequireAppIdentity {
+		if !httpx.ClientHTTPSFrom(r.Context()) || !httpx.ClientAddrFrom(r.Context()).IsValid() ||
+			!signedHeadersOK(r.Header) {
+			return nil, nil, biz.ErrSignatureInvalid
+		}
+		verifier = a.strictVerifier
+	}
 	h := &grantHolder{}
 	ctx := context.WithValue(r.Context(), grantKey{}, h)
-	if _, err := a.verifier.Verify(ctx, r); err != nil {
+	if _, err := verifier.Verify(ctx, r); err != nil {
 		return nil, nil, err
 	}
 	if !h.ok {
@@ -79,10 +102,34 @@ func (a *AccessKeyAuth) Authenticate(r *http.Request, _ biz.Route) (*principal.P
 	if err := a.guard.CheckApp(ctx, h.grant.TenantID, time.Unix(sec, 0)); err != nil {
 		return nil, nil, err
 	}
-	if r.Header.Get(HeaderTenantID) != "" {
+	if len(r.Header.Values(HeaderTenantID)) != 0 {
 		return nil, nil, biz.ErrTenantMismatch
 	}
+	if route.RequireAppIdentity && (h.grant.AccessKeyRef == "" || h.grant.AppRevision <= 0 ||
+		!h.grant.ExpireTime.IsZero() && !h.grant.ExpireTime.After(a.clock.Now())) {
+		return nil, nil, biz.ErrSignatureInvalid
+	}
 	return biz.AppPrincipal(h.grant), h.grant.RateLimit, nil
+}
+
+// signedHeadersOK 拒绝混用凭据、重复签名头和冒充内部主体的头。只向后端发送本次认证后签发的主体。
+func signedHeadersOK(h http.Header) bool {
+	if len(h.Values(headerAuthorization)) > 0 || len(h.Values(headerContentType)) > 1 {
+		return false
+	}
+	for _, name := range accessKeyHeaders {
+		if len(h.Values(name)) != 1 {
+			return false
+		}
+	}
+	for name := range h {
+		key := strings.ToLower(name)
+		if strings.HasPrefix(key, "grpc-metadata-") || strings.HasPrefix(key, "x-iot-") &&
+			!slices.ContainsFunc(accessKeyHeaders, func(k string) bool { return strings.EqualFold(k, key) }) {
+			return false
+		}
+	}
+	return true
 }
 
 // grantHolder 是本请求的 AK 解析结果容器：SecretLookup 写入，签名后钩子与主体构造读取（同一请求内顺序访问）。

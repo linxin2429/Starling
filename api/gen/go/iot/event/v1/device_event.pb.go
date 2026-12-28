@@ -509,7 +509,9 @@ type PropertyPoint struct {
 	Value *PropertyValue `protobuf:"bytes,2,opt,name=value,proto3" json:"value,omitempty"`
 	// 取值时间（设备时间，经时间戳校验）：取属性 time，缺省为报文 ts。get_reply 派生的 PROPERTY（含 down_raw_reply 解码出的
 	// thing.property.get 应答）一律取信封 receive_time，不读取应答中的 ts 或取值里的 time。
-	SampleTime    *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=sample_time,json=sampleTime,proto3" json:"sample_time,omitempty"`
+	SampleTime *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=sample_time,json=sampleTime,proto3" json:"sample_time,omitempty"`
+	// processor 按处理当时的配置判定的实时资格。缺席或 false 都不能用于实时求值、续期或规则聚合。
+	RuleEligible  *bool `protobuf:"varint,4,opt,name=rule_eligible,json=ruleEligible,proto3,oneof" json:"rule_eligible,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -565,6 +567,13 @@ func (x *PropertyPoint) GetSampleTime() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *PropertyPoint) GetRuleEligible() bool {
+	if x != nil && x.RuleEligible != nil {
+		return *x.RuleEligible
+	}
+	return false
+}
+
 // PropertyReport 是一次属性上报（已通过物模型校验）。
 type PropertyReport struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -577,8 +586,16 @@ type PropertyReport struct {
 	Dropped []string `protobuf:"bytes,2,rep,name=dropped,proto3" json:"dropped,omitempty"`
 	// processor 校验所用的已发布物模型版本（product Q8）；data-writer 在其大于存储 schema 缓存版本时回源 ResolveStorageSchema。
 	ThingModelVersion int64 `protobuf:"varint,3,opt,name=thing_model_version,json=thingModelVersion,proto3" json:"thing_model_version,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// 首次上行来源的实际 UPLINK 序号，重放或转存不替换。旧消息为 0，并无规则来源证明。
+	SourceSeq int64 `protobuf:"varint,4,opt,name=source_seq,json=sourceSeq,proto3" json:"source_seq,omitempty"`
+	// 上行激活代（UUIDv7），不得从当前环境倒推旧消息的代。
+	SourceEpoch string `protobuf:"bytes,5,opt,name=source_epoch,json=sourceEpoch,proto3" json:"source_epoch,omitempty"`
+	// 首次上行分区。0 为有效分区，缺席为来源无法证明。网关拆包沿用原分区。
+	// (-- api-linter: core::0141::forbidden-types=disabled
+	//     aip.dev/not-precedent: 内部流的原分区使用 uint32，与 IngestReceiptBatch 的来源坐标同型，0 有明确存在性。 --)
+	SourcePartition *uint32 `protobuf:"varint,6,opt,name=source_partition,json=sourcePartition,proto3,oneof" json:"source_partition,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *PropertyReport) Reset() {
@@ -628,6 +645,27 @@ func (x *PropertyReport) GetDropped() []string {
 func (x *PropertyReport) GetThingModelVersion() int64 {
 	if x != nil {
 		return x.ThingModelVersion
+	}
+	return 0
+}
+
+func (x *PropertyReport) GetSourceSeq() int64 {
+	if x != nil {
+		return x.SourceSeq
+	}
+	return 0
+}
+
+func (x *PropertyReport) GetSourceEpoch() string {
+	if x != nil {
+		return x.SourceEpoch
+	}
+	return ""
+}
+
+func (x *PropertyReport) GetSourcePartition() uint32 {
+	if x != nil && x.SourcePartition != nil {
+		return *x.SourcePartition
 	}
 	return 0
 }
@@ -920,6 +958,10 @@ type DeviceEvent struct {
 	EventTimeCorrected bool `protobuf:"varint,11,opt,name=event_time_corrected,json=eventTimeCorrected,proto3" json:"event_time_corrected,omitempty"`
 	// 规则链路跳数，用于防止场景之间循环触发。
 	Hop int32 `protobuf:"varint,12,opt,name=hop,proto3" json:"hop,omitempty"`
+	// 根消息 ID，规则来源必填。旧的原始事件缺席时以自身 mid 为根。
+	RootMid string `protobuf:"bytes,13,opt,name=root_mid,json=rootMid,proto3" json:"root_mid,omitempty"`
+	// 直接前因消息 ID，规则来源必填。
+	CausationMid string `protobuf:"bytes,14,opt,name=causation_mid,json=causationMid,proto3" json:"causation_mid,omitempty"`
 	// 事件内容。
 	//
 	// Types that are valid to be assigned to Payload:
@@ -1048,6 +1090,20 @@ func (x *DeviceEvent) GetHop() int32 {
 		return x.Hop
 	}
 	return 0
+}
+
+func (x *DeviceEvent) GetRootMid() string {
+	if x != nil {
+		return x.RootMid
+	}
+	return ""
+}
+
+func (x *DeviceEvent) GetCausationMid() string {
+	if x != nil {
+		return x.CausationMid
+	}
+	return ""
 }
 
 func (x *DeviceEvent) GetPayload() isDeviceEvent_Payload {
@@ -1390,9 +1446,15 @@ type CommandRecord struct {
 	// 指令有效期：异步指令到达有效期仍未完成（离线排队未下发，或已下发但未收到应答）时置 EXPIRED；同步指令为空。
 	ExpireTime *timestamppb.Timestamp `protobuf:"bytes,20,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
 	// 下发尝试次数（含离线补发）。
-	Attempts      int32 `protobuf:"varint,21,opt,name=attempts,proto3" json:"attempts,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Attempts int32 `protobuf:"varint,21,opt,name=attempts,proto3" json:"attempts,omitempty"`
+	// 规则发起的原动作 ID，非规则来源不填。终态补记沿用原值。
+	ActionId string `protobuf:"bytes,22,opt,name=action_id,json=actionId,proto3" json:"action_id,omitempty"`
+	// 写出结果是否尚未确认。缺席时没有可信交付证据。
+	DeliveryUnconfirmed *bool `protobuf:"varint,23,opt,name=delivery_unconfirmed,json=deliveryUnconfirmed,proto3,oneof" json:"delivery_unconfirmed,omitempty"`
+	// 首次进入终态时的修订，后续补记不改变它。缺席的旧记录不触发独立终态规则。
+	TerminalRevision *int64 `protobuf:"varint,24,opt,name=terminal_revision,json=terminalRevision,proto3,oneof" json:"terminal_revision,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *CommandRecord) Reset() {
@@ -1572,6 +1634,27 @@ func (x *CommandRecord) GetAttempts() int32 {
 	return 0
 }
 
+func (x *CommandRecord) GetActionId() string {
+	if x != nil {
+		return x.ActionId
+	}
+	return ""
+}
+
+func (x *CommandRecord) GetDeliveryUnconfirmed() bool {
+	if x != nil && x.DeliveryUnconfirmed != nil {
+		return *x.DeliveryUnconfirmed
+	}
+	return false
+}
+
+func (x *CommandRecord) GetTerminalRevision() int64 {
+	if x != nil && x.TerminalRevision != nil {
+		return *x.TerminalRevision
+	}
+	return 0
+}
+
 var File_iot_event_v1_device_event_proto protoreflect.FileDescriptor
 
 const file_iot_event_v1_device_event_proto_rawDesc = "" +
@@ -1585,17 +1668,24 @@ const file_iot_event_v1_device_event_proto_rawDesc = "" +
 	"\fstring_value\x18\x04 \x01(\tH\x00R\vstringValue\x12\x1f\n" +
 	"\n" +
 	"json_value\x18\x05 \x01(\tH\x00R\tjsonValueB\a\n" +
-	"\x05value\"\xa0\x01\n" +
+	"\x05value\"\xdc\x01\n" +
 	"\rPropertyPoint\x12\x1f\n" +
 	"\vproperty_id\x18\x01 \x01(\tR\n" +
 	"propertyId\x121\n" +
 	"\x05value\x18\x02 \x01(\v2\x1b.iot.event.v1.PropertyValueR\x05value\x12;\n" +
 	"\vsample_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"sampleTime\"\x98\x01\n" +
+	"sampleTime\x12(\n" +
+	"\rrule_eligible\x18\x04 \x01(\bH\x00R\fruleEligible\x88\x01\x01B\x10\n" +
+	"\x0e_rule_eligible\"\xbf\x02\n" +
 	"\x0ePropertyReport\x123\n" +
 	"\x06points\x18\x01 \x03(\v2\x1b.iot.event.v1.PropertyPointR\x06points\x12\x18\n" +
 	"\adropped\x18\x02 \x03(\tR\adropped\x127\n" +
-	"\x13thing_model_version\x18\x03 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\x11thingModelVersion\"_\n" +
+	"\x13thing_model_version\x18\x03 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\x11thingModelVersion\x12&\n" +
+	"\n" +
+	"source_seq\x18\x04 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\tsourceSeq\x12.\n" +
+	"\fsource_epoch\x18\x05 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\vsourceEpoch\x128\n" +
+	"\x10source_partition\x18\x06 \x01(\rB\b\xbaH\x05*\x03\x10\x80\bH\x00R\x0fsourcePartition\x88\x01\x01B\x13\n" +
+	"\x11_source_partition\"_\n" +
 	"\vEventReport\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12\x14\n" +
 	"\x05level\x18\x02 \x01(\tR\x05level\x12\x1f\n" +
@@ -1616,7 +1706,7 @@ const file_iot_event_v1_device_event_proto_rawDesc = "" +
 	"\x06method\x18\x03 \x01(\tR\x06method\x12\x12\n" +
 	"\x04code\x18\x04 \x01(\x05R\x04code\x12\x18\n" +
 	"\amessage\x18\x05 \x01(\tR\amessage\x12\x1b\n" +
-	"\tdata_json\x18\x06 \x01(\tR\bdataJson\"\xdc\x06\n" +
+	"\tdata_json\x18\x06 \x01(\tR\bdataJson\"\xb6\a\n" +
 	"\vDeviceEvent\x12\x10\n" +
 	"\x03mid\x18\x01 \x01(\tR\x03mid\x121\n" +
 	"\x04type\x18\x02 \x01(\x0e2\x1d.iot.event.v1.DeviceEventTypeR\x04type\x12\x1b\n" +
@@ -1633,7 +1723,9 @@ const file_iot_event_v1_device_event_proto_rawDesc = "" +
 	"\tsimulated\x18\n" +
 	" \x01(\bR\tsimulated\x120\n" +
 	"\x14event_time_corrected\x18\v \x01(\bR\x12eventTimeCorrected\x12\x10\n" +
-	"\x03hop\x18\f \x01(\x05R\x03hop\x12:\n" +
+	"\x03hop\x18\f \x01(\x05R\x03hop\x12&\n" +
+	"\broot_mid\x18\r \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\arootMid\x120\n" +
+	"\rcausation_mid\x18\x0e \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\fcausationMid\x12:\n" +
 	"\bproperty\x18\x14 \x01(\v2\x1c.iot.event.v1.PropertyReportH\x00R\bproperty\x121\n" +
 	"\x05event\x18\x15 \x01(\v2\x19.iot.event.v1.EventReportH\x00R\x05event\x12F\n" +
 	"\fconnectivity\x18\x16 \x01(\v2 .iot.event.v1.ConnectivityChangeH\x00R\fconnectivity\x122\n" +
@@ -1657,7 +1749,8 @@ const file_iot_event_v1_device_event_proto_rawDesc = "" +
 	"\rconnection_id\x18\x03 \x01(\tB\n" +
 	"\xbaH\ar\x05\x10\x01(\x80\x01R\fconnectionId\x12\x1d\n" +
 	"\x05epoch\x18\x04 \x01(\x03B\a\xbaH\x04\"\x02(\x01R\x05epoch\x12\x19\n" +
-	"\x03qos\x18\x05 \x01(\x05B\a\xbaH\x04\x1a\x02\b\x01R\x03qos\"\xfb\b\n" +
+	"\x03qos\x18\x05 \x01(\x05B\a\xbaH\x04\x1a\x02\b\x01R\x03qos\"\xc7\n" +
+	"\n" +
 	"\rCommandRecord\x12)\n" +
 	"\vcommand_mid\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\n" +
 	"commandMid\x12#\n" +
@@ -1690,7 +1783,12 @@ const file_iot_event_v1_device_event_proto_rawDesc = "" +
 	"finishTime\x12;\n" +
 	"\vexpire_time\x18\x14 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"expireTime\x12#\n" +
-	"\battempts\x18\x15 \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\battempts*\x86\x02\n" +
+	"\battempts\x18\x15 \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\battempts\x12(\n" +
+	"\taction_id\x18\x16 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\bactionId\x126\n" +
+	"\x14delivery_unconfirmed\x18\x17 \x01(\bH\x00R\x13deliveryUnconfirmed\x88\x01\x01\x129\n" +
+	"\x11terminal_revision\x18\x18 \x01(\x03B\a\xbaH\x04\"\x02 \x00H\x01R\x10terminalRevision\x88\x01\x01B\x17\n" +
+	"\x15_delivery_unconfirmedB\x14\n" +
+	"\x12_terminal_revision*\x86\x02\n" +
 	"\x0fDeviceEventType\x12!\n" +
 	"\x1dDEVICE_EVENT_TYPE_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aDEVICE_EVENT_TYPE_PROPERTY\x10\x01\x12\x1b\n" +
@@ -1806,6 +1904,8 @@ func file_iot_event_v1_device_event_proto_init() {
 		(*PropertyValue_StringValue)(nil),
 		(*PropertyValue_JsonValue)(nil),
 	}
+	file_iot_event_v1_device_event_proto_msgTypes[1].OneofWrappers = []any{}
+	file_iot_event_v1_device_event_proto_msgTypes[2].OneofWrappers = []any{}
 	file_iot_event_v1_device_event_proto_msgTypes[6].OneofWrappers = []any{
 		(*DeviceEvent_Property)(nil),
 		(*DeviceEvent_Event)(nil),
@@ -1815,6 +1915,7 @@ func file_iot_event_v1_device_event_proto_init() {
 		(*DeviceEvent_Delivery)(nil),
 		(*DeviceEvent_Command)(nil),
 	}
+	file_iot_event_v1_device_event_proto_msgTypes[9].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

@@ -30,6 +30,10 @@ var (
 	ErrUnknown           = errorx.FailedPrecondition("COMMAND_DELIVERY_UNKNOWN", "投递结果未知且超过去重窗口")
 	ErrSuperseded        = errorx.FailedPrecondition("COMMAND_SUPERSEDED", "指令已被更新的属性设置取代")
 	ErrAttempts          = errorx.FailedPrecondition("COMMAND_ATTEMPTS_EXHAUSTED", "指令重投次数已耗尽")
+	// ErrRuleRevoked 表示已确认失权，未写出的指令不得补发。
+	ErrRuleRevoked = errorx.FailedPrecondition("COMMAND_RULE_AUTHORIZATION_REVOKED", "原规则授权已失效")
+	// ErrRuleUnsafe 表示缺少已核实的目标许可或接收端去重证据。
+	ErrRuleUnsafe = errorx.FailedPrecondition("COMMAND_RULE_TARGET_UNSAFE", "目标未通过规则下发审核")
 )
 
 // 公共错误与内部幂等冲突标记。

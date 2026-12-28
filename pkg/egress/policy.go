@@ -70,6 +70,8 @@ func ReasonOf(err error) BlockReason {
 
 // PolicyConfig 是出站目标策略的配置。
 type PolicyConfig struct {
+	// Targets 非空时启用严格模式：按域名、端口和全部解析地址联合收窄，禁用代理与重定向。
+	Targets []Target `koanf:"targets"`
 	// AllowCIDRs 显式放行的网段或单个 IP（可放行默认禁止的私网，例如私有化部署的接收端）。
 	// 云元数据等硬禁止地址（见 hardBlocked）不能被放行；/0 网段视为误配置而拒绝。
 	AllowCIDRs []string `koanf:"allow_cidrs"`
@@ -85,6 +87,7 @@ type PolicyConfig struct {
 
 // Policy 是编译后的出站目标策略，可并发使用。
 type Policy struct {
+	targets    map[targetKey][]netip.Prefix
 	allow      []netip.Prefix
 	deny       []netip.Prefix
 	allowHosts []string
@@ -213,7 +216,11 @@ func NewPolicy(cfg PolicyConfig) (*Policy, error) {
 		}
 		ports = append(ports, uint16(p))
 	}
-	return &Policy{allow: allow, deny: deny, allowHosts: allowHosts, denyHosts: denyHosts, ports: ports}, nil
+	p := &Policy{allow: allow, deny: deny, allowHosts: allowHosts, denyHosts: denyHosts, ports: ports}
+	if err := p.setTargets(cfg.Targets); err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 // DefaultPolicy 返回只包含默认禁止规则的策略。
@@ -256,6 +263,9 @@ func (p *Policy) CheckPort(port int) error {
 // CheckHost 校验主机（主机名或 IP 字面量）：
 // 非规范 IPv4 写法一律拒绝；IP 字面量按 CheckAddr 校验；主机名按 localhost 规则与 Deny / Allow 名单校验。
 func (p *Policy) CheckHost(host string) error {
+	if p.strict() {
+		return p.checkFixedHost(host)
+	}
 	if host == "" {
 		return blocked(ReasonHost, "empty")
 	}

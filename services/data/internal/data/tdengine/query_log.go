@@ -41,11 +41,12 @@ func (q Queries) Logs(ctx context.Context, r query.LogRead, p query.Pending) ([]
 		return nil, biz.ErrPermissionDenied
 	}
 	cols := schema.Fixed(table)
+	target := schema.Target{Database: r.Database.Name, Stable: table}
+	stmt := tdx.NewQuery(r.Database.Name, table).Tenant(idgen.Compact(r.TenantID))
 	if r.DeviceID != uuid.Nil {
-		table = prefix + idgen.Compact(r.DeviceID)
+		stmt = deviceQuery(ctx, target, prefix, r.TenantID, r.DeviceID)
 	}
-	stmt := tdx.NewQuery(r.Database.Name, table).Tenant(idgen.Compact(r.TenantID)).
-		Select(tdx.Col("ts"), tdx.Col("mid"), tdx.Col("device_id"))
+	stmt.Select(tdx.Col("ts"), tdx.Col("mid"), tdx.Col("device_id"))
 	for _, col := range cols[2:] {
 		if r.KeysOnly && col.Name != "event_count" {
 			continue
@@ -57,7 +58,7 @@ func (q Queries) Logs(ctx context.Context, r query.LogRead, p query.Pending) ([]
 	}
 	filterLogs(stmt, r.Filter)
 	withPage(stmt, r.Page, true)
-	rows, err := q.read(ctx, stmt, p, func(rows *sql.Rows) (query.Entry, error) {
+	rows, err := q.scoped(target).read(ctx, stmt, p, func(rows *sql.Rows) (query.Entry, error) {
 		return scanLog(rows, r)
 	})
 	return rows, q.failure(ctx, err)

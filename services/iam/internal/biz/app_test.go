@@ -416,6 +416,7 @@ func TestAppStateLoad(t *testing.T) {
 			e.expectGet(appApp(), biz.LockUpdate)
 			e.roles.EXPECT().SubjectRoles(gomock.Any(), tenantA, biz.SubjectApp, appID).Return([]*biz.Role{custom}, nil)
 			setup(e)
+			e.expectLockTenant()
 			require.ErrorIs(t, e.uc.Delete(ctx, appID, 0, true), errUserBoom)
 		})
 	}
@@ -478,6 +479,7 @@ func TestAppDisable(t *testing.T) {
 	updated := appWith(a, func(x *biz.App) { x.State, x.Revision = biz.AppStateDisabled, 4 })
 	e.apps.EXPECT().SetAppState(gomock.Any(), tenantA, appID, biz.AppStateDisabled).Return(updated, nil)
 	e.expectKeys("ak-1", "ak-2")
+	e.expectLockTenant()
 	v, err := e.uc.Disable(ctx, appID, 3)
 	require.NoError(t, err)
 	assert.Equal(t, updated, v.App)
@@ -495,6 +497,7 @@ func TestAppDisable(t *testing.T) {
 	ctx = e.admin()
 	e.expectGet(updated, biz.LockUpdate)
 	e.expectLoad(updated, []*biz.Role{hiRole()}, appUser(appOwnerID, userDeptA), false)
+	e.expectLockTenant()
 	v, err = e.uc.Disable(ctx, appID, 4)
 	require.NoError(t, err)
 	assert.Equal(t, int64(4), v.App.Revision)
@@ -516,6 +519,7 @@ func TestAppDisable(t *testing.T) {
 		ctx := tc.caller(e)
 		e.expectGet(a, biz.LockUpdate)
 		e.expectLoad(a, []*biz.Role{hiRole()}, tc.owner, false)
+		e.expectLockTenant()
 		_, err := e.uc.Disable(ctx, appID, tc.rev)
 		assertAppErr(t, err, tc.reason, nil)
 		assert.Empty(t, e.events.events, tc.name)
@@ -527,6 +531,7 @@ func TestAppDisable(t *testing.T) {
 	e.expectLoad(a, []*biz.Role{hiRole()}, appUser(appOwnerID, userDeptA), false)
 	e.apps.EXPECT().SetAppState(gomock.Any(), tenantA, appID, biz.AppStateDisabled).Return(updated, nil)
 	e.keys.EXPECT().AccessKeyIDsOfApp(gomock.Any(), tenantA, appID).Return(nil, errUserBoom)
+	e.expectLockTenant()
 	_, err = e.uc.Disable(ctx, appID, 0)
 	require.ErrorIs(t, err, errUserBoom)
 }
@@ -623,6 +628,7 @@ func TestAppDelete(t *testing.T) {
 			Return([]uuid.UUID{appRoleLow}, nil),
 		e.apps.EXPECT().DeleteApp(gomock.Any(), tenantA, appID).Return(nil),
 	)
+	e.expectLockTenant()
 	require.NoError(t, e.uc.Delete(ctx, appID, 3, true))
 	assert.Equal(t, []biz.AppChanged{{AppID: appID, AccessKeyIDs: []string{"ak-1", "ak-2"}, Change: biz.AppDeleted}},
 		e.appChanges())
@@ -645,6 +651,7 @@ func TestAppDelete(t *testing.T) {
 	e.expectGet(a, biz.LockUpdate)
 	e.expectLoad(a, []*biz.Role{lowRole()}, appUser(appOwnerID, userDeptA), true)
 	e.keys.EXPECT().CountValidAccessKeys(gomock.Any(), tenantA, appID, appNow).Return(2, nil)
+	e.expectLockTenant()
 	assertAppErr(t, e.uc.Delete(ctx, appID, 0, false), "PRECONDITION_FAILED", map[string]string{"access_keys": "2"})
 	assert.Empty(t, e.auditor.entries)
 
@@ -656,6 +663,7 @@ func TestAppDelete(t *testing.T) {
 	e.keys.EXPECT().DeleteAppAccessKeys(gomock.Any(), tenantA, appID).Return(keys[1:], nil)
 	e.roles.EXPECT().DeleteSubjectBindings(gomock.Any(), tenantA, biz.SubjectApp, appID).Return(nil, nil)
 	e.apps.EXPECT().DeleteApp(gomock.Any(), tenantA, appID).Return(nil)
+	e.expectLockTenant()
 	require.NoError(t, e.uc.Delete(ctx, appID, 0, false))
 	assert.Equal(t, []string{"app.deleted", "access_key.deleted"}, e.auditActions())
 
@@ -706,6 +714,7 @@ func TestAppDelete(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(e)
 			}
+			e.expectLockTenant()
 			err := e.uc.Delete(ctx, appID, tc.rev, false)
 			if tc.is != nil {
 				require.ErrorIs(t, err, tc.is)

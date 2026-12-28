@@ -81,13 +81,22 @@ func (p *sample) Run(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (p *sample) Submit(_ context.Context, phase int, m load.Message, _ bool) error {
+func (p *sample) Submit(_ context.Context, phase int, m load.Message, sampled bool) error {
 	p.posts++
 	if p.failSubmit {
 		return errors.New("full")
 	}
 	if p.slow {
 		<-p.clk.After(150 * time.Millisecond)
+	}
+	if m.PlannedMS != 0 {
+		id := "probe-" + strconv.FormatInt(m.Seq, 36)
+		p.slot.Book.Enqueued(m, id)
+		ms := p.slot.ClockMS()
+		p.slot.Complete(&ledger.Flight{Phase: phase, Message: m, Sampled: sampled, Outcome: ledger.Outcome{
+			ID: id, Committed: true, Result: "ok", Code: 200, SentMS: ms, AckedMS: ms + 1, RepliedMS: ms + 2,
+		}})
+		return nil
 	}
 	p.slot.Complete(&ledger.Flight{Phase: phase, Message: m, Outcome: ledger.Outcome{
 		Committed: true, Result: "ok", Code: 200,
@@ -171,6 +180,40 @@ func TestBreakAndResume(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestSampledFlight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		body := `version: 1
+name: sample
+seed: 57
+tenants: [a]
+targets: [tcp://127.0.0.1:1883]
+groups: [{name: g, count: 1, profile: json2}]
+connect: {rate: 1, margin: 1s}
+load: {mix: {property: 100}}
+phases:
+  - {name: before, duration: 20s, load_ratio: 0.5}
+  - {name: run, duration: 40s, measure: true}
+  - {name: drain, duration: 5s, load_ratio: 0}
+`
+		r := create(t, body)
+		p := &sample{}
+		require.NoError(t, r.Execute(t.Context(), p.setup()))
+		report := r.Stats.Close()
+		require.True(t, report.Valid)
+		require.True(t, r.Manifest.ValidClock())
+		require.Len(t, r.Manifest.Clock, 4)
+		require.Len(t, r.Manifest.Products[0].Slots, 1)
+		require.Equal(t, int64(4), report.Total.OK)
+		require.Equal(t, 5, p.posts)
+		require.Len(t, r.Books[0].Uplinks[0].SentMS, 5)
+		require.Len(t, r.Stats.Samples, 1)
+		require.Equal(t, "probe-1", r.Stats.Samples[0].ID)
+		require.Equal(t, r.Stats.Samples[0].SentMS-100, r.Stats.Samples[0].PropertyTimes[0])
+		_, err := New(r.sc, &provision.Catalog{}, Params{Shard: scenario.Shard{Count: 1}, Start: clock.Real().Now()})
+		require.Error(t, err)
+	})
 }
 
 func TestManifestExt(t *testing.T) {

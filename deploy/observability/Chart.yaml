@@ -1,0 +1,5 @@
+apiVersion: v2
+name: starling-observability
+description: Starling 平台告警规则与 Grafana 看板
+type: application
+version: 0.1.0

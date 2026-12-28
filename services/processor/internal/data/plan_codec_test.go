@@ -1,0 +1,237 @@
+package data
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
+
+	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
+	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/mq/ingest"
+	"github.com/linxin2429/Starling/services/processor/internal/biz"
+)
+
+func TestPlanWireIsCanonical(t *testing.T) {
+	t.Parallel()
+	h := newPlanFixture(t)
+	extra := h.d.Events[0]
+	extra.Points = nil
+	add := func(ev biz.Event) {
+		ev.MID = idgen.Derive(h.e.MID, uint32(len(h.d.Events)))
+		h.d.Events = append(h.d.Events, ev)
+	}
+	ev := extra
+	ev.Report = &biz.Report{ID: "alarm", Level: "error", ParamsJSON: "{}"}
+	add(ev)
+	ev = extra
+	ev.Command = &biz.CommandReply{ID: "c1", Code: 200}
+	add(ev)
+	ev = extra
+	ev.Raw = &biz.Raw{Topic: "/Product1/meter1/user/temp", Payload: bytes.Repeat([]byte("x"), planChunkBytes)}
+	add(ev)
+	h.d.Method, h.d.ID, h.d.RecordDedup = "thing.property.post", "1", true
+	h.d.Dropped = []string{"bad"}
+	s, _ := h.open(t, h.e)
+	defer s.Release()
+	ctx := t.Context()
+	data, err := s.encode(ctx, phaseIngress, &h.d)
+	require.NoError(t, err)
+	require.Greater(t, len(data), planChunkBytes)
+	var standard eventv1.ProcessingPlan
+	require.NoError(t, proto.Unmarshal(data, &standard))
+	deterministic, err := proto.MarshalOptions{Deterministic: true}.Marshal(&standard)
+	require.NoError(t, err)
+	require.Equal(t, deterministic, data)
+	p, err := decodePlan(data)
+	require.NoError(t, err)
+	require.True(t, proto.Equal(&standard, p))
+	require.Len(t, p.Outputs, 4)
+	d, err := s.decode(ingest.Plan{Phase: phaseIngress, Sequence: 8, Data: data, Digest: sha256.Sum256(data)}, phaseIngress)
+	require.NoError(t, err)
+	require.Equal(t, "alarm", d.Events[1].Report.ID)
+	require.Equal(t, "c1", d.Events[2].Command.ID)
+	require.Equal(t, ev.Raw.Topic, d.Events[3].Raw.Topic)
+	for i, out := range p.Outputs {
+		require.Same(t, &out.Body[0], &d.Events[i].Frozen.Body[0])
+		ev, err := encodeDeviceEvent(&h.d.Events[i], mq.Partition(h.e.DeviceID, h.cfg.Partitions))
+		require.NoError(t, err)
+		require.Equal(t, ev.Data, out.Body)
+		require.Equal(t, ev.Subject, out.Subject)
+	}
+}
+
+func TestInvalidCandidateNeverSelected(t *testing.T) {
+	t.Parallel()
+	h := newPlanFixture(t)
+	s, _ := h.open(t, h.e)
+	defer s.Release()
+	for _, bad := range []func(*biz.Decision){
+		func(d *biz.Decision) { d.Kind = biz.Finished },
+		func(d *biz.Decision) { d.Events = make([]biz.Event, maxOutputs+1) },
+		func(d *biz.Decision) { d.MaxEventSeq = make([]int64, h.cfg.Partitions+1) },
+		func(d *biz.Decision) { d.Kind = biz.Transfer },
+		func(d *biz.Decision) { d.Pool = "p0" },
+		func(d *biz.Decision) { d.Duplicate = true },
+		func(d *biz.Decision) { d.Code = 0 },
+		func(d *biz.Decision) { d.Config.LateThreshold = 30 * time.Second },
+		func(d *biz.Decision) { d.Events[0].DeviceID = idgen.New() },
+		func(d *biz.Decision) { d.Events[0].MID = idgen.New() },
+		func(d *biz.Decision) { d.Events[0].Points[0].RuleEligible = false },
+		func(d *biz.Decision) { d.Events[0].Source.Sequence++ },
+		func(d *biz.Decision) { d.Events[0].Points = nil },
+		func(d *biz.Decision) { d.EncodeReply = true },
+		func(d *biz.Decision) { d.Reply = biz.Reply{Topic: "/sys/other", Payload: []byte("bad")} },
+		func(d *biz.Decision) {
+			d.Events[0].Points = nil
+			d.Events[0].Raw = &biz.Raw{Payload: make([]byte, 1<<20)}
+		},
+	} {
+		d := h.d
+		event := h.d.Events[0]
+		event.Points = append([]biz.Point(nil), event.Points...)
+		d.Events = []biz.Event{event}
+		bad(&d)
+		_, err := s.Select(t.Context(), d, false)
+		require.ErrorIs(t, err, biz.ErrEventInvalid)
+		require.Empty(t, h.mem.selected)
+	}
+}
+
+func planFor(t *testing.T, s *planSession, d *biz.Decision) ingest.Plan {
+	t.Helper()
+	data, err := s.encode(t.Context(), phaseIngress, d)
+	require.NoError(t, err)
+	return ingest.Plan{Sequence: s.env.Delivery.Sequence, Phase: phaseIngress, Data: data, Digest: sha256.Sum256(data)}
+}
+
+func TestCorruptSelectedPlan(t *testing.T) {
+	t.Parallel()
+	h := newPlanFixture(t)
+	s, _ := h.open(t, h.e)
+	defer s.Release()
+	valid := planFor(t, s, &h.d)
+	for _, bad := range []func(p *eventv1.ProcessingPlan){
+		func(p *eventv1.ProcessingPlan) { p.FormatVersion = 2 },
+		func(p *eventv1.ProcessingPlan) { p.SourcePartition = nil },
+		func(p *eventv1.ProcessingPlan) { p.SourceSeq++ },
+		func(p *eventv1.ProcessingPlan) { p.SourceEpoch = idgen.NewString() },
+		func(p *eventv1.ProcessingPlan) { p.TenantId = idgen.NewString() },
+		func(p *eventv1.ProcessingPlan) { p.ProductId = idgen.NewString() },
+		func(p *eventv1.ProcessingPlan) { p.EnvelopeDigest[0]++ },
+		func(p *eventv1.ProcessingPlan) { p.PredecessorDigest = []byte{1} },
+		func(p *eventv1.ProcessingPlan) { p.Outputs[0].Digest[1]++ },
+		func(p *eventv1.ProcessingPlan) { p.Outputs[0].Subject = "iot.evt.0.invalid" },
+		func(p *eventv1.ProcessingPlan) { p.Outputs[0].Headers[mq.HeaderTenant] = idgen.NewString() },
+		func(p *eventv1.ProcessingPlan) { p.Outputs[0].Headers["Iot-Unknown"] = "bad" },
+		func(p *eventv1.ProcessingPlan) { p.Outputs[0].Headers[mq.HeaderTracestate] = "s=x\n" },
+		func(p *eventv1.ProcessingPlan) { p.LateThreshold = durationpb.New(8 * 24 * time.Hour) },
+		func(p *eventv1.ProcessingPlan) { p.MaxEventSeq = []int64{0, 1} },
+		func(p *eventv1.ProcessingPlan) { p.Disposition = eventv1.ProcessingPlan_DISPOSITION_SIMULATED },
+		func(p *eventv1.ProcessingPlan) { p.ScriptPool = "unknown" },
+		func(p *eventv1.ProcessingPlan) { p.ModelVersion = 9 },
+		func(p *eventv1.ProcessingPlan) { p.ProtoReflect().SetUnknown([]byte{0x98, 0x06, 1}) },
+	} {
+		p, err := decodePlan(valid.Data)
+		require.NoError(t, err)
+		bad(p)
+		raw, err := proto.Marshal(p)
+		require.NoError(t, err)
+		plan := valid
+		plan.Data, plan.Digest = raw, sha256.Sum256(raw)
+		_, err = s.decode(plan, phaseIngress)
+		require.ErrorIs(t, err, ingest.ErrCorrupt)
+	}
+	valid.Digest[0]++
+	_, err := s.decode(valid, phaseIngress)
+	require.ErrorIs(t, err, ingest.ErrCorrupt)
+}
+
+func TestCorruptFrozenEvent(t *testing.T) {
+	t.Parallel()
+	h := newPlanFixture(t)
+	s, _ := h.open(t, h.e)
+	defer s.Release()
+	plan := planFor(t, s, &h.d)
+	p, err := decodePlan(plan.Data)
+	require.NoError(t, err)
+	for _, change := range []func(*eventv1.DeviceEvent){
+		func(ev *eventv1.DeviceEvent) { ev.Mid = idgen.NewString() },
+		func(ev *eventv1.DeviceEvent) { ev.Simulated = true },
+		func(ev *eventv1.DeviceEvent) { ev.Hop = 1 },
+		func(ev *eventv1.DeviceEvent) { ev.ReceiveTime = nil },
+		func(ev *eventv1.DeviceEvent) { ev.Type = eventv1.DeviceEventType_DEVICE_EVENT_TYPE_STATUS },
+		func(ev *eventv1.DeviceEvent) { ev.GetProperty().SourcePartition = nil },
+		func(ev *eventv1.DeviceEvent) { ev.GetProperty().SourceSeq++ },
+		func(ev *eventv1.DeviceEvent) {
+			ev.Backfill = true
+			ev.GetProperty().Points[0].RuleEligible = new(false)
+		},
+		func(ev *eventv1.DeviceEvent) { ev.GetProperty().ProtoReflect().SetUnknown([]byte{0x98, 0x06, 1}) },
+		func(ev *eventv1.DeviceEvent) {
+			ev.GetProperty().Points[0].ProtoReflect().SetUnknown([]byte{0x98, 0x06, 1})
+		},
+		func(ev *eventv1.DeviceEvent) { ev.GetProperty().Points[0].RuleEligible = nil },
+		func(ev *eventv1.DeviceEvent) { ev.GetProperty().Points[0].RuleEligible = new(false) },
+		func(ev *eventv1.DeviceEvent) { ev.GetProperty().Points[0].Value = nil },
+		func(ev *eventv1.DeviceEvent) { ev.GetProperty().Points[0].SampleTime = nil },
+		func(ev *eventv1.DeviceEvent) { ev.GetProperty().Points = nil },
+	} {
+		out := proto.CloneOf(p.Outputs[0])
+		body := new(eventv1.DeviceEvent)
+		require.NoError(t, proto.Unmarshal(out.Body, body))
+		change(body)
+		out.Body, err = proto.Marshal(body)
+		require.NoError(t, err)
+		sum := sha256.Sum256(out.Body)
+		out.Digest = sum[:]
+		_, err = s.readEvent(out, 0, &h.d.Config)
+		require.ErrorIs(t, err, ingest.ErrCorrupt)
+	}
+}
+
+func TestSourcePresence(t *testing.T) {
+	t.Parallel()
+	h := newPlanFixture(t)
+	ev := h.d.Events[0]
+	p, err := properties(&ev)
+	require.NoError(t, err)
+	require.Equal(t, new(uint32(0)), p.Property.SourcePartition)
+	require.Equal(t, new(true), p.Property.Points[0].RuleEligible)
+	require.Equal(t, new(false), p.Property.Points[1].RuleEligible)
+	ev.Source.Partition = -1
+	_, err = properties(&ev)
+	require.ErrorIs(t, err, biz.ErrEventInvalid)
+	ev.Source = biz.SourcePosition{}
+	p, err = properties(&ev)
+	require.NoError(t, err)
+	require.Nil(t, p.Property.SourcePartition)
+	require.Nil(t, p.Property.Points[0].RuleEligible)
+	require.Nil(t, p.Property.Points[1].RuleEligible)
+}
+
+func FuzzProcessingPlan(f *testing.F) {
+	f.Add([]byte{0x08, 0x01})
+	f.Add([]byte{0x82, 0x01, 0x03, 0x1a, 1, 7})
+	f.Add([]byte{0x82, 0x01, 0x06, 0x1a, 1, 7, 0x1a, 1, 8})
+	f.Add([]byte{0x82, 0x01, 0x01, 0x1f})
+	f.Add(protowire.AppendTag(nil, outputsField, protowire.VarintType))
+	f.Add(bytes.Repeat([]byte{0x82, 0x01, 0}, maxOutputs+1))
+	f.Add([]byte{0xff})
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		p, err := decodePlan(raw)
+		if err != nil {
+			require.ErrorIs(t, err, ingest.ErrCorrupt)
+			return
+		}
+		decoded := new(eventv1.ProcessingPlan)
+		require.NoError(t, proto.Unmarshal(raw, decoded))
+		require.True(t, proto.Equal(p, decoded))
+	})
+}

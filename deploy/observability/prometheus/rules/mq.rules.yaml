@@ -1,4 +1,4 @@
-# P2 业务流（MQ-10 / MQ-61 / MQ-73）。只取 IOT 账号的 leader，先合并采集副本再计算变化，
+# P2、P3 业务流与上行证据存储（MQ-10 / MQ-61 / MQ-73）。只取 IOT 账号的 leader，先合并采集副本再计算变化，
 # 不把 server_id、租户、subject 或选主 KV 的临时 consumer 带到记录规则。
 # outbox 延迟和隔离由各服务各自告警，值班入口见 docs/ops/runbooks/mq/README.md。
 groups:
@@ -8,22 +8,34 @@ groups:
       - record: stream:iot_mq_limit_bytes:max
         expr: |
           max by (stream_name) (
-            jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+"}
+            jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+|RULE_EXEC|NOTIFY|SUB|SINK_[a-z][a-z0-9-]*|INGEST_RECEIPTS|PROC_GUARD|PROC_PLAN_[0-9]+"}
           )
       - record: stream:iot_mq_stored_bytes:max
         expr: |
           max by (stream_name) (
-            jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+"}
+            jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+|RULE_EXEC|NOTIFY|SUB|SINK_[a-z][a-z0-9-]*|INGEST_RECEIPTS|PROC_GUARD|PROC_PLAN_[0-9]+"}
           )
       - record: stream:iot_mq_stored_messages:max
         expr: |
           max by (stream_name) (
-            jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+"}
+            jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+|RULE_EXEC|NOTIFY|SUB|SINK_[a-z][a-z0-9-]*|INGEST_RECEIPTS|PROC_GUARD|PROC_PLAN_[0-9]+"}
           )
       - record: stream:iot_mq_last_sequence:max
         expr: |
           max by (stream_name) (
-            jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+"}
+            jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+|RULE_EXEC|NOTIFY|SUB|SINK_[a-z][a-z0-9-]*|INGEST_RECEIPTS|PROC_GUARD|PROC_PLAN_[0-9]+"}
+          )
+
+      # DOMAIN 与 SUB 采用 Limits，空间稳定不能排除保留头推进。另查 pg 中的业务缺口。
+      - record: stream:iot_mq_first_sequence:max
+        expr: |
+          max by (stream_name) (
+            jetstream_stream_first_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name=~"DOMAIN|SUB"}
+          )
+      - record: stream_consumer:iot_mq_ack_stream_sequence:max
+        expr: |
+          max by (stream_name, consumer_name) (
+            jetstream_consumer_ack_floor_stream_seq{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|SUB"}
           )
 
       # last_seq 只在重建流时回退，按计数器求速率；消费、过期、删除不会抵销入流。
@@ -100,21 +112,39 @@ groups:
       - record: stream_consumer:iot_mq_backlog_messages:max
         expr: |
           max by (stream_name, consumer_name) (
-            jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+"}
-            + jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+"}
+            jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+|RULE_EXEC|NOTIFY|SUB|SINK_[a-z][a-z0-9-]*|INGEST_RECEIPTS|PROC_GUARD|PROC_PLAN_[0-9]+"}
+            + jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+|RULE_EXEC|NOTIFY|SUB|SINK_[a-z][a-z0-9-]*|INGEST_RECEIPTS|PROC_GUARD|PROC_PLAN_[0-9]+"}
           )
       - record: stream_consumer:iot_mq_ack_floor:max
         expr: |
           max by (stream_name, consumer_name) (
-            jetstream_consumer_ack_floor_consumer_seq{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+"}
+            jetstream_consumer_ack_floor_consumer_seq{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+|RULE_EXEC|NOTIFY|SUB|SINK_[a-z][a-z0-9-]*|INGEST_RECEIPTS|PROC_GUARD|PROC_PLAN_[0-9]+"}
+          )
+      # 对应流的全部活跃拉取者都暂停才抑制派生告警。混合版本期间仅在该 durable
+      # 完全没有按流采集的新指标时，保留旧消费端按 durable 的暂停语义。
+      - record: stream_consumer:iot_mq_paused:min
+        expr: |
+          min by (stream_name, consumer_name) (
+            label_replace(
+              label_replace(iot_mq_consumer_stream_paused, "stream_name", "$1", "stream", "(.+)"),
+              "consumer_name", "$1", "consumer", "(.+)"
+            )
+          )
+          or (
+            (0 * stream_consumer:iot_mq_backlog_messages:max)
+              + on (consumer_name) group_left
+              max by (consumer_name) (
+                label_replace(
+                  iot_mq_consumer_paused unless on (consumer) iot_mq_consumer_stream_paused,
+                  "consumer_name", "$1", "consumer", "(.+)"
+                )
+              )
           )
       - alert: IotMqConsumerBacklogGrowing
         expr: |
           (stream_consumer:iot_mq_backlog_messages:max > 0)
           and (delta(stream_consumer:iot_mq_backlog_messages:max[2m]) > 0)
-          unless on (consumer_name) (
-            label_replace(max by (consumer) (iot_mq_consumer_paused), "consumer_name", "$1", "consumer", "(.+)") == 1
-          )
+          unless on (stream_name, consumer_name) (stream_consumer:iot_mq_paused:min == 1)
         for: 10m
         labels:
           severity: warning
@@ -132,12 +162,10 @@ groups:
           and (changes(stream_consumer:iot_mq_ack_floor:max[30s]) == 0)
           unless (
             max by (stream_name, consumer_name) (
-              jetstream_consumer_last_ack_seconds{job="nats",account_name="IOT",is_consumer_leader="true"}
+              jetstream_consumer_last_ack_seconds{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+|RULE_EXEC|NOTIFY|SUB|SINK_[a-z][a-z0-9-]*|INGEST_RECEIPTS|PROC_GUARD|PROC_PLAN_[0-9]+"}
             ) < 30
           )
-          unless on (consumer_name) (
-            label_replace(max by (consumer) (iot_mq_consumer_paused), "consumer_name", "$1", "consumer", "(.+)") == 1
-          )
+          unless on (stream_name, consumer_name) (stream_consumer:iot_mq_paused:min == 1)
         for: 10m
         labels:
           severity: critical
@@ -155,7 +183,7 @@ groups:
         expr: |
           (stream:iot_mq_dlq_messages:increase5m < 10)
           > scalar(
-            round(sum(increase(iot_mq_dlq_messages_total{consumer=~"iam-audit|apigw-dom-.*|device-.*|data-writer-tdengine|data-writer-cmdlog|data-writer-latest|data-dom-.*|data-task-.*|command-.*|connector-dom-(device|tenant)"}[5m])))
+            round(sum(increase(iot_mq_dlq_messages_total{consumer=~"iam-audit|apigw-dom-.*|device-.*|data-writer-tdengine|data-writer-cmdlog|data-writer-latest|data-dom-.*|data-task-.*|command-.*|connector-dom-(device|tenant)|rule-.*|alarm-.*|notify-.*"}[5m])))
             or vector(0)
           )
         for: 30s
@@ -202,3 +230,137 @@ groups:
           summary: "JetStream 发布错误率过高"
           description: "{{ $labels.service }} 发布到 {{ $labels.stream }} 的近 5 分钟错误率为 {{ $value | humanizePercentage }}，连续 2 分钟超过 5% 且至少失败 3 次"
           runbook_url: "docs/ops/runbooks/mq/iot-mq-publish-error-rate-high.md"
+  - name: iot-mq-p3
+    interval: 15s
+    rules:
+      - alert: IotMqEvidenceBufferLow
+        expr: |
+          iot_mq_stream_buffer_seconds{stream=~"INGEST_RECEIPTS|RULE_EXEC"} < 1800
+        for: 2m
+        labels:
+          severity: warning
+          service: mq
+        annotations:
+          summary: "处理凭证或执行摘要缓冲不足 30 分钟"
+          description: "{{ $labels.stream }} 连续 2 分钟预计仅剩 {{ $value | humanizeDuration }}，核实最老消息年龄及磁盘余量。"
+          runbook_url: "docs/ops/runbooks/mq/iot-mq-evidence-buffer-low.md"
+
+      - alert: IotMqDeliveryCapacityExhausted
+        expr: |
+          stream:iot_mq_remaining_bytes:min{stream_name=~"SINK_[a-z][a-z0-9-]*|NOTIFY|RULE_EXEC|INGEST_RECEIPTS|PROC_GUARD|PROC_PLAN_[0-9]+"} <= 0
+        labels:
+          severity: critical
+          service: mq
+        annotations:
+          summary: "持久交付或上行证据的字节预算已耗尽"
+          description: "{{ $labels.stream_name }} 可写字节余量为 {{ $value }}。原提交点存在未处理工作，禁止删流。"
+          runbook_url: "docs/ops/runbooks/mq/iot-mq-delivery-capacity-exhausted.md"
+
+      - alert: IotMqPipelineConsumerAbsent
+        expr: |
+          stream_consumer:iot_mq_backlog_messages:max{consumer_name=~"rule-.+|alarm-.+|notify-.+|data-(rule-exec|ingest-receipt|timer|task-export)"}
+          unless on (stream_name, consumer_name) stream_consumer:iot_mq_paused:min
+        for: 2m
+        labels:
+          severity: critical
+          service: mq
+        annotations:
+          summary: "新业务 durable 没有可观测的消费进程"
+          description: "{{ $labels.stream_name }} / {{ $labels.consumer_name }} 连续 2 分钟无消费实例状态，当前未完成 {{ $value }} 条。"
+          runbook_url: "docs/ops/runbooks/mq/iot-mq-pipeline-consumer-absent.md"
+
+      - alert: IotMqPipelineDurableMissing
+        expr: |
+          (
+            label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"DOMAIN"} + 1, "consumer_name", "rule-alarm", "", "")
+            or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"DOMAIN"} + 1, "consumer_name", "rule-security", "", "")
+            or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"DOMAIN"} + 1, "consumer_name", "rule-notify", "", "")
+            or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"DOMAIN"} + 1, "consumer_name", "alarm-notify", "", "")
+            or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"TIMERS"} + 1, "consumer_name", "rule-timer", "", "")
+            or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"TIMERS"} + 1, "consumer_name", "alarm-timer", "", "")
+            or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"TIMERS"} + 1, "consumer_name", "notify-timer", "", "")
+            or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"TIMERS"} + 1, "consumer_name", "data-timer", "", "")
+            or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"TASKS"} + 1, "consumer_name", "rule-task-publish", "", "")
+            or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"TASKS"} + 1, "consumer_name", "rule-task-recompute", "", "")
+            or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"TASKS"} + 1, "consumer_name", "alarm-task-export", "", "")
+            or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"TASKS"} + 1, "consumer_name", "data-task-export", "", "")
+            or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"SUB"} + 1, "consumer_name", "rule-sub-index", "", "")
+            or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"NOTIFY"} + 1, "consumer_name", "notify-send", "", "")
+            or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"INGEST_RECEIPTS"} + 1, "consumer_name", "data-ingest-receipt", "", "")
+            or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"RULE_EXEC"} + 1, "consumer_name", "data-rule-exec", "", "")
+            or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"EVENTS_[0-9]+"} + 1, "consumer_name", "data-writer-tdengine", "", "")
+            or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"EVENTS_[0-9]+"} + 1, "consumer_name", "rule-eval", "", "")
+            or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"SINK_[a-z][a-z0-9-]*"} + 1, "consumer_name", "rule-sink-$1", "stream_name", "SINK_(.+)")
+          )
+          and on () count(up{service=~"rule-eval|alarm|notify-api"})
+          unless on (stream_name, consumer_name) stream_consumer:iot_mq_backlog_messages:max
+        for: 2m
+        labels:
+          severity: critical
+          service: mq
+        annotations:
+          summary: "业务流缺少必需的 durable 或确认样本"
+          description: "{{ $labels.stream_name }} / {{ $labels.consumer_name }} 的缺失标志 {{ $value }} 已持续 2 分钟，必须核对原创建时间和过滤。"
+          runbook_url: "docs/ops/runbooks/mq/iot-mq-pipeline-durable-missing.md"
+
+      - alert: IotMqPipelineStreamMissing
+        expr: |
+          (
+            label_replace(vector(1), "stream_name", "RULE_EXEC", "", "")
+            or label_replace(vector(1), "stream_name", "NOTIFY", "", "")
+            or label_replace(vector(1), "stream_name", "SUB", "", "")
+            or label_replace(vector(1), "stream_name", "INGEST_RECEIPTS", "", "")
+            or label_replace(vector(1), "stream_name", "PROC_GUARD", "", "")
+            or label_replace(stream:iot_mq_limit_bytes:max{stream_name=~"UPLINK_[0-9]+"} * 0 + 1, "stream_name", "PROC_PLAN_$1", "stream_name", "UPLINK_([0-9]+)")
+            or label_replace(0 * count by (service) (up{service=~"rule-sink-.+"}) + 1, "stream_name", "SINK_$1", "service", "rule-sink-(.+)")
+          )
+          and on () count(up{service=~"rule-eval|alarm|notify-api"})
+          unless on (stream_name) stream:iot_mq_limit_bytes:max
+        for: 2m
+        labels:
+          severity: critical
+          service: mq
+        annotations:
+          summary: "新业务流缺失或 leader 指标中断"
+          description: "{{ $labels.stream_name }} 没有 IOT 账号的流上限样本，缺失标志 {{ $value }} 已持续 2 分钟。"
+          runbook_url: "docs/ops/runbooks/mq/iot-mq-pipeline-stream-missing.md"
+
+      - alert: IotMqPipelineDisconnected
+        expr: |
+          max by (unit) (
+            label_replace(iot_mq_connected{service=~"alarm|notify-api|rule-eval|rule-sink-.+"}, "unit", "$1", "service", "(.+)")
+          ) == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: mq
+        annotations:
+          summary: "业务单元的所有总线连接均断开"
+          description: "{{ $labels.unit }} 各实例的连接状态最大值连续 1 分钟为 {{ $value }}。"
+          runbook_url: "docs/ops/runbooks/mq/iot-mq-pipeline-disconnected.md"
+
+      - alert: IotMqPipelineLeaseInvalid
+        expr: |
+          sum by (election) (
+            iot_leader_is_leader{service=~"alarm|notify-api|rule-eval"}
+          ) != 1
+        for: 1m
+        labels:
+          severity: critical
+          service: mq
+        annotations:
+          summary: "业务后台任务的活动持有者数量异常"
+          description: "{{ $labels.election }} 连续 1 分钟观测到 {{ $value }} 个持有者，期望 1 个。"
+          runbook_url: "docs/ops/runbooks/mq/iot-mq-pipeline-lease-invalid.md"
+
+      - alert: IotMqSinkBufferLow
+        expr: |
+          iot_mq_stream_buffer_seconds{stream=~"SINK_[a-z][a-z0-9-]*"} < 600
+        for: 2m
+        labels:
+          severity: warning
+          service: mq
+        annotations:
+          summary: "转发组的可用流缓冲不足 10 分钟"
+          description: "{{ $labels.stream }} 在当前入流速率下预计仅剩 {{ $value | humanizeDuration }}。单目标上限另查拒绝数。"
+          runbook_url: "docs/ops/runbooks/mq/iot-mq-sink-buffer-low.md"

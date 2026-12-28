@@ -1,0 +1,30 @@
+{
+  "schema": "starling.tsl/v1",
+  "properties": [
+    {"identifier": "seq", "name": "序号", "dataType": {"type": "long"}, "accessMode": "r"},
+    {"identifier": "temp", "name": "温度", "dataType": {"type": "double", "specs": {"unit": "℃"}}, "accessMode": "r"}
+  ],
+  "events": [
+    {"identifier": "idle01", "name": "空闲事件01", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle02", "name": "空闲事件02", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle03", "name": "空闲事件03", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle04", "name": "空闲事件04", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle05", "name": "空闲事件05", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle06", "name": "空闲事件06", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle07", "name": "空闲事件07", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle08", "name": "空闲事件08", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle09", "name": "空闲事件09", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle10", "name": "空闲事件10", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle11", "name": "空闲事件11", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle12", "name": "空闲事件12", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle13", "name": "空闲事件13", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle14", "name": "空闲事件14", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle15", "name": "空闲事件15", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle16", "name": "空闲事件16", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle17", "name": "空闲事件17", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle18", "name": "空闲事件18", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle19", "name": "空闲事件19", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]},
+    {"identifier": "idle20", "name": "空闲事件20", "level": "info", "outputs": [{"identifier": "n", "name": "计数", "dataType": {"type": "long"}}]}
+  ],
+  "services": []
+}

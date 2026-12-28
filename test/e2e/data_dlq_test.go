@@ -9,17 +9,25 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	datav1 "github.com/linxin2429/Starling/api/gen/go/iot/data/v1"
+	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
+	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
+	device "github.com/linxin2429/Starling/sdk/device-go"
 )
 
 const (
@@ -27,19 +35,48 @@ const (
 	dlqSource = "dlqConsumers/data." + dlqWriter
 )
 
-// TestDataDLQOverGateway 从 EVENTS 投递非法事件，经过 data-writer 失败路径和网关运维接口，再核对原租户的审计。
+// TestDataDLQOverGateway 在独立验收项目内核对合法属性重放、截断事件拒绝、跨租户权限和原租户审计。
 func TestDataDLQOverGateway(t *testing.T) {
 	g := newGateway(t)
 	tn, owner := g.tenantAdmin(t)
 	admin := g.padm(t)
-	c, event, ack := publishInvalidEvent(t, uuid.MustParse(tn.id))
+	asTenant := gwWith(admin, map[string]string{"X-Tenant-Id": tn.id})
+	valid := g.replayPropertyDLQ(t, tn, owner, admin, func(msg *datav1.DlqMessage) {
+		path := "/api/v1/" + msg.GetName()
+		var replay datav1.ReplayDlqMessageResponse
+		g.call(t, http.MethodPost, path+":replay", &datav1.ReplayDlqMessageRequest{}, admin).decode(t, &replay)
+		require.EqualValues(t, 1, replay.GetReplayCount())
+		require.False(t, replay.GetDuplicate())
+	})
+	bad := g.invalidEventDLQ(t, tn, owner, admin)
+	for _, entry := range []struct {
+		action string
+		item   *datav1.DlqMessage
+	}{
+		{"viewed", valid}, {"replay_requested", valid}, {"discard_requested", bad},
+	} {
+		filter := fmt.Sprintf("source = %q AND action = %q AND resource_name = %q", "data", entry.action, entry.item.GetName())
+		// tenant_admin 不含审计查看权限，平台管理员代租户读取原记录。
+		logs := g.waitAuditLogs(t, asTenant, filter, "死信操作审计应归属原租户")
+		record := logs[0]
+		require.Equal(t, tn.name, record.GetTenant())
+		require.Empty(t, record.GetSourceAuditLog())
+		require.Equal(t, g.admin, record.GetActorId())
+		require.Equal(t, iamv1.AuditLog_RESULT_SUCCEEDED, record.GetResult())
+		require.Equal(t, entry.item.GetMid(), record.GetNewValue().GetFields()["mid"].GetStringValue())
+	}
+}
+
+func (g *gateway) invalidEventDLQ(t *testing.T, tn e2eTenant, owner tenantAPI, admin map[string]string) *datav1.DlqMessage {
+	t.Helper()
+	event, ack := publishInvalidEvent(t, uuid.MustParse(tn.id))
 	mid := event.ID.String()
 	t.Cleanup(func() {
 		if t.Failed() {
 			g.cleanupDLQ(t, admin, mid)
+			g.cleanupConsumerDLQ(t, admin, dlqRule, mid)
 		}
 	})
-
 	first := g.awaitDLQ(t, admin, mid)
 	require.Equal(t, dlqSource, first.GetConsumer())
 	require.Equal(t, tn.name, first.GetTenant())
@@ -47,6 +84,76 @@ func TestDataDLQOverGateway(t *testing.T) {
 	require.Equal(t, event.Subject, first.GetSubject())
 	require.Equal(t, fmt.Sprintf("%s/%d", ack.Stream, ack.Sequence), first.GetOrigin())
 	require.Contains(t, first.GetReason(), "permanent")
+	require.False(t, first.GetReplayable())
+	require.Zero(t, first.GetReplayCount())
+	require.Empty(t, first.GetPayload())
+	require.Empty(t, first.GetPayloadJson())
+	path := "/api/v1/" + first.GetName()
+	denied := owner.call(t, http.MethodGet, path, nil)
+	require.Equal(t, http.StatusForbidden, denied.status, denied.body.Reason)
+	asTenant := gwWith(admin, map[string]string{"X-Tenant-Id": tn.id})
+	delegated := g.call(t, http.MethodGet, path, nil, asTenant)
+	require.Equal(t, http.StatusForbidden, delegated.status, delegated.body.Reason)
+	var detail datav1.DlqMessage
+	g.call(t, http.MethodGet, path, nil, admin).decodePrivate(t, &detail)
+	require.Empty(t, detail.GetPayload())
+	require.Empty(t, detail.GetPayloadJson())
+	require.EqualValues(t, len(event.Data), detail.GetPayloadSizeBytes())
+	g.rejectRuleReplay(t, admin, first)
+	g.rejectReplay(t, admin, first)
+	return first
+}
+
+// 用新设备的真实上报生成死信夹具，保留原物理位置与正文。只操作自建临时消费者，业务订阅照常处理原消息。
+func (g *gateway) replayPropertyDLQ(
+	t *testing.T, tn e2eTenant, owner tenantAPI, admin map[string]string, launch func(*datav1.DlqMessage),
+) *datav1.DlqMessage {
+	t.Helper()
+	product := p3Product(t, owner, false)
+	sensor, client := p3Connect(t, product, owner, "dlq-sensor")
+	did := p3ID(t, sensor.GetName())
+	pid := p3ID(t, product.product.GetName())
+	partition := mq.Partition(uuid.MustParse(did), mq.DefaultPartitions)
+	stream := mq.PartitionStreamName(mq.StreamEvents, partition)
+	subject := mq.EventSubject(partition, mq.EventTypeProp, uuid.MustParse(tn.id), uuid.MustParse(pid))
+	bus := dataBus(t)
+	watch := watchDeviceEvents(t, bus, stream, subject)
+	marker := "private-" + idgen.NewString()
+	p3Report(t, client, clock.Real().Now().UTC().Truncate(time.Millisecond), device.Properties{"temp": 7.0, "label": marker})
+	original, err := watch.Next(jetstream.FetchContext(probeCtx(t)))
+	require.NoError(t, err)
+	meta, err := original.Metadata()
+	require.NoError(t, err)
+	require.Equal(t, stream, meta.Stream)
+	require.Equal(t, subject, original.Subject())
+	var event eventv1.DeviceEvent
+	require.NoError(t, proto.Unmarshal(original.Data(), &event))
+	require.Contains(t, string(original.Data()), marker)
+	require.Equal(t, did, event.GetDeviceId())
+	require.Equal(t, pid, event.GetProductId())
+	require.Equal(t, tn.id, event.GetTenantId())
+	require.NotEmpty(t, event.GetProperty().GetSourceEpoch())
+	require.NotNil(t, event.GetProperty().SourcePartition)
+	require.Positive(t, event.GetProperty().GetSourceSeq())
+	require.Equal(t, mq.CETypePropertyReported, original.Headers().Get(mq.HeaderType))
+	require.Equal(t, mq.SourceOf("processor"), original.Headers().Get(mq.HeaderSource))
+	require.Empty(t, original.Headers().Get(mq.HeaderReplay))
+	mid := event.GetMid()
+	require.Equal(t, mid, original.Headers().Get(mq.HeaderID))
+	require.Equal(t, mid, original.Headers().Get(mq.HeaderMsgID))
+	require.NoError(t, original.DoubleAck(probeCtx(t)))
+	t.Cleanup(func() {
+		if t.Failed() {
+			g.cleanupDLQ(t, admin, mid)
+		}
+	})
+	propertyDLQ(t, bus, original, meta)
+	first := g.awaitDLQ(t, admin, mid)
+	require.Equal(t, dlqSource, first.GetConsumer())
+	require.Equal(t, tn.name, first.GetTenant())
+	require.Equal(t, subject, first.GetSubject())
+	require.Equal(t, fmt.Sprintf("%s/%d", stream, meta.Sequence.Stream), first.GetOrigin())
+	require.Equal(t, mq.CETypePropertyReported, first.GetEventType())
 	require.True(t, first.GetReplayable())
 	require.Zero(t, first.GetReplayCount())
 	require.Empty(t, first.GetPayload())
@@ -59,59 +166,54 @@ func TestDataDLQOverGateway(t *testing.T) {
 	}))
 
 	path := "/api/v1/" + first.GetName()
-	denied := owner.call(t, http.MethodGet, path, nil)
-	require.Equal(t, http.StatusForbidden, denied.status, denied.raw)
-	asTenant := gwWith(admin, map[string]string{"X-Tenant-Id": tn.id})
-	delegated := g.call(t, http.MethodGet, path, nil, asTenant)
-	require.Equal(t, http.StatusForbidden, delegated.status, delegated.raw)
 	var detail datav1.DlqMessage
-	g.call(t, http.MethodGet, path, nil, admin).decode(t, &detail)
-	require.Equal(t, event.Data, detail.GetPayload())
-	require.Empty(t, detail.GetPayloadJson())
-	require.EqualValues(t, len(event.Data), detail.GetPayloadSizeBytes())
-
-	// 只订阅本例的租户与产品，在重放前确认订阅已生效，直接核对线上消息的身份与重放头。
-	sub, err := c.NATS().SubscribeSync(event.Subject)
+	g.call(t, http.MethodGet, path, nil, admin).decodePrivate(t, &detail)
+	require.Empty(t, detail.GetPayload())
+	require.Contains(t, detail.GetPayloadJson(), did)
+	require.NotContains(t, detail.GetPayloadJson(), marker)
+	require.NotContains(t, detail.GetPayloadJson(), "label")
+	require.EqualValues(t, len(original.Data()), detail.GetPayloadSizeBytes())
+	launch(first)
+	replayed, err := watch.Next(jetstream.FetchContext(probeCtx(t)))
 	require.NoError(t, err)
-	require.NoError(t, c.NATS().FlushWithContext(probeCtx(t)))
-	var replay datav1.ReplayDlqMessageResponse
-	g.call(t, http.MethodPost, path+":replay", &datav1.ReplayDlqMessageRequest{}, admin).decode(t, &replay)
-	require.EqualValues(t, 1, replay.GetReplayCount())
-	require.False(t, replay.GetDuplicate())
-	replayed, err := sub.NextMsgWithContext(probeCtx(t))
-	require.NoError(t, err)
-	require.Equal(t, event.Data, replayed.Data)
-	require.Equal(t, mid, replayed.Header.Get(mq.HeaderID))
-	require.Equal(t, mid+"-r1", replayed.Header.Get(mq.HeaderMsgID))
-	require.Equal(t, "1", replayed.Header.Get(mq.HeaderReplay))
-	require.Empty(t, replayed.Header.Get(mq.HeaderDLQSubject))
+	require.Equal(t, subject, replayed.Subject())
+	require.Equal(t, original.Data(), replayed.Data())
+	require.Equal(t, mid, replayed.Headers().Get(mq.HeaderID))
+	require.Equal(t, mid+"-r1", replayed.Headers().Get(mq.HeaderMsgID))
+	require.Equal(t, "1", replayed.Headers().Get(mq.HeaderReplay))
+	require.Empty(t, replayed.Headers().Get(mq.HeaderDLQSubject))
+	require.NoError(t, replayed.DoubleAck(probeCtx(t)))
 	g.requireDLQGone(t, admin, path)
+	return first
+}
 
-	// 重放不修复非法正文，应再次投递到原消费者，生成一条新的死信。
-	second := g.awaitDLQ(t, admin, mid)
-	require.NotEqual(t, first.GetName(), second.GetName())
-	require.NotEqual(t, first.GetOrigin(), second.GetOrigin())
-	require.Equal(t, first.GetSubject(), second.GetSubject())
-	require.EqualValues(t, 1, second.GetReplayCount())
-	path = "/api/v1/" + second.GetName()
-	discard := &datav1.DiscardDlqMessageRequest{Reason: "e2e 已验证非法事件重放"}
-	discarded := g.call(t, http.MethodPost, path+":discard", discard, admin)
-	require.Equal(t, 2, discarded.status/100, discarded.raw)
-	g.requireDLQGone(t, admin, path)
-
-	for _, entry := range []struct{ action, name string }{
-		{"viewed", first.GetName()}, {"replay_requested", first.GetName()}, {"discard_requested", second.GetName()},
+func propertyDLQ(t *testing.T, bus *mq.Conn, original jetstream.Msg, meta *jetstream.MsgMetadata) {
+	t.Helper()
+	seq := strconv.FormatUint(meta.Sequence.Stream, 10)
+	h := make(nats.Header)
+	for _, key := range []string{
+		mq.HeaderID, mq.HeaderTime, mq.HeaderType, mq.HeaderTenant, mq.HeaderSpecVersion,
+		mq.HeaderContentType, mq.HeaderSource, mq.HeaderTraceparent, mq.HeaderTracestate,
 	} {
-		filter := fmt.Sprintf("source = %q AND action = %q AND resource_name = %q", "data", entry.action, entry.name)
-		// tenant_admin 不含审计查看权限，平台管理员代租户读取原记录。
-		logs := g.waitAuditLogs(t, asTenant, filter, "死信操作审计应归属原租户")
-		record := logs[0]
-		require.Equal(t, tn.name, record.GetTenant())
-		require.Empty(t, record.GetSourceAuditLog())
-		require.Equal(t, g.admin, record.GetActorId())
-		require.Equal(t, iamv1.AuditLog_RESULT_SUCCEEDED, record.GetResult())
-		require.Equal(t, mid, record.GetNewValue().GetFields()["mid"].GetStringValue())
+		if value := original.Headers().Get(key); value != "" {
+			h.Set(key, value)
+		}
 	}
+	h.Set(mq.HeaderMsgID, "dlq-"+meta.Stream+"-"+seq+"-"+dlqWriter)
+	h.Set(jetstream.ExpectedStreamHeader, mq.StreamDLQ)
+	h.Set(mq.HeaderDLQStream, meta.Stream)
+	h.Set(mq.HeaderDLQSubject, original.Subject())
+	h.Set(mq.HeaderDLQSequence, seq)
+	h.Set(mq.HeaderDLQDelivered, strconv.FormatUint(meta.NumDelivered, 10))
+	h.Set(mq.HeaderDLQConsumer, dlqWriter)
+	h.Set(mq.HeaderDLQReason, mq.DLQReasonPermanent+":E2E_VERIFIED_PROPERTY")
+	h.Set(mq.HeaderDLQTime, clock.Real().Now().UTC().Format(mq.TimeLayout))
+	ack, err := bus.JetStream().PublishMsg(probeCtx(t), &nats.Msg{
+		Subject: mq.DLQSubject("data", dlqWriter), Header: h, Data: original.Data(),
+	})
+	require.NoError(t, err)
+	require.Equal(t, mq.StreamDLQ, ack.Stream)
+	require.False(t, ack.Duplicate)
 }
 
 func (g *gateway) requireDLQGone(t *testing.T, admin map[string]string, path string) {
@@ -135,8 +237,8 @@ func dataBus(t *testing.T) *mq.Conn {
 	return c
 }
 
-// 合法信封携带截断的 protobuf。只发 event，避免触发属性最新值、设备状态等其他消费者。
-func publishInvalidEvent(t *testing.T, tenant uuid.UUID) (*mq.Conn, mq.Event, mq.PubAck) {
+// 合法信封携带截断的 protobuf。只发 event，P3 的规则消费者也会接收，需分别核对并排空死信。
+func publishInvalidEvent(t *testing.T, tenant uuid.UUID) (mq.Event, mq.PubAck) {
 	t.Helper()
 	c := dataBus(t)
 	// data-writer 启动时异步创建持久消费者。EVENTS 使用 Interest 保留策略，必须先等它就绪。
@@ -152,19 +254,24 @@ func publishInvalidEvent(t *testing.T, tenant uuid.UUID) (*mq.Conn, mq.Event, mq
 	ack, err := mq.NewPublisher(c, mq.PublisherOptions{Service: "processor"}).Publish(probeCtx(t), ev)
 	require.NoError(t, err)
 	require.False(t, ack.Duplicate)
-	return c, ev, ack
+	return ev, ack
 }
 
 func (g *gateway) awaitDLQ(t *testing.T, admin map[string]string, mid string) *datav1.DlqMessage {
+	t.Helper()
+	return g.awaitConsumerDLQ(t, admin, dlqSource, mid)
+}
+
+func (g *gateway) awaitConsumerDLQ(t *testing.T, admin map[string]string, source, mid string) *datav1.DlqMessage {
 	t.Helper()
 	var found *datav1.DlqMessage
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		ctx, cancel := context.WithTimeout(t.Context(), probeTimeout)
 		defer cancel()
 		var err error
-		found, err = g.findDLQ(ctx, admin, dlqSource, mid)
+		found, err = g.findDLQ(ctx, admin, source, mid)
 		require.NoError(c, err)
-		require.NotNil(c, found, "data-writer 未投递死信 mid=%s", mid)
+		require.NotNil(c, found, "%s 未投递死信 mid=%s", source, mid)
 	}, probeTimeout, iamPollInterval)
 	return found
 }

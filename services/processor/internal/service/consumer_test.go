@@ -20,7 +20,7 @@ import (
 
 type messageCount map[string]int
 
-func (m messageCount) Message(label string) { m[label]++ }
+func (m messageCount) Message(_ context.Context, label string, _ *trace.SpanContext) { m[label]++ }
 
 func TestBatchParentsPreserveDeliveryOrder(t *testing.T) {
 	t.Parallel()
@@ -53,7 +53,7 @@ func TestBatchParentsPreserveDeliveryOrder(t *testing.T) {
 func TestUnknownTypesAndBadMessages(t *testing.T) {
 	t.Parallel()
 	m := messageCount{}
-	c, err := NewConsumers(8, nil, m, nil)
+	c, err := NewConsumers(8, "", nil, m, nil)
 	require.NoError(t, err)
 	gate := new(biz.Gate)
 	valid := rawUplink()
@@ -177,7 +177,7 @@ func TestTimerBatch(t *testing.T) {
 		Clock: clk, Sessions: ports, Publisher: ports, Notify: ports, Metrics: ports,
 	}, 2, 32)
 	var out bytes.Buffer
-	c, err := NewConsumers(8, pipe, messageCount{}, NewReporter(clk, slog.New(slog.NewJSONHandler(&out, nil))))
+	c, err := NewConsumers(8, "", pipe, messageCount{}, NewReporter(clk, slog.New(slog.NewJSONHandler(&out, nil))))
 	require.NoError(t, err)
 	gate := new(biz.Gate)
 	gate.Set("events", true)

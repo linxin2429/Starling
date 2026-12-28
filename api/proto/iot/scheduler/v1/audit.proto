@@ -40,4 +40,50 @@ message ShardLeaseAuditSummary {
   int64 failed_count = 7;
   // 本任期清理的已结束定时器数。
   int64 purged_count = 8;
+  // 本任期扫描的周期计划候选数量。
+  int64 cron_scanned_count = 9;
+  // 本任期清理的过期请求记录数量。
+  int64 request_purged_count = 10;
+}
+
+// CronAuditSummary 为登记、停用的前后状态，排除原载荷和追踪上下文。
+message CronAuditSummary {
+  // 原业务所属服务或巡检接收方。
+  string owner = 1;
+  // 服务业务键或系统保留键。
+  string key = 2;
+  // 当前最高修订。
+  int64 revision = 3;
+  // 当前状态。
+  string state = 4;
+  // 五段日历表达式。
+  string expression = 5;
+  // 时区。
+  string time_zone = 6;
+  // 固定的时区库版本。
+  string tzdb_version = 7;
+  // 漏点策略。
+  string misfire_policy = 8;
+  // 该修订启用时刻。
+  google.protobuf.Timestamp start_time = 9;
+  // 本次操作结果，仅新值使用。
+  string outcome = 10;
+}
+
+// CronInspectionAuditSummary 为分片巡检范围与核验结果。
+message CronInspectionAuditSummary {
+  // 巡检分片。
+  int32 shard = 1;
+  // 持有者租约代次。
+  int64 lease_revision = 2;
+  // 本次覆盖的时间左界。
+  google.protobuf.Timestamp start_time = 3;
+  // 本次覆盖的时间右界。
+  google.protobuf.Timestamp end_time = 4;
+  // 核对的记录数。
+  int64 checked_count = 5;
+  // 已确认的孤儿或计数不一致数量。
+  int64 orphan_count = 6;
+  // 本轮检查未完成时置为 true，不推进已检查水位。
+  bool incomplete = 7;
 }

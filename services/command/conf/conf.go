@@ -16,6 +16,8 @@ import (
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
 	"github.com/linxin2429/Starling/pkg/productclient"
+	"github.com/linxin2429/Starling/pkg/rollout"
+	"github.com/linxin2429/Starling/pkg/rulecommand"
 	"github.com/linxin2429/Starling/pkg/scriptclient"
 )
 
@@ -27,36 +29,42 @@ const EnvPrefix = "IOT_COMMAND_"
 
 // Config 是 command 运行时配置。
 type Config struct {
-	App            app.Config           `koanf:"app"`
-	GRPC           grpcx.ServerConfig   `koanf:"grpc"`
-	DB             db.Config            `koanf:"db"`
-	DBPlatform     db.Config            `koanf:"db_platform"`
-	QueryDB        PoolConfig           `koanf:"query_db"`
-	Query          QueryConfig          `koanf:"query"`
-	Migrate        MigrateConfig        `koanf:"migrate"`
-	NATS           mq.Config            `koanf:"nats"`
-	Leader         leader.Config        `koanf:"leader"`
-	Outbox         outbox.RelayConfig   `koanf:"outbox"`
-	Cache          cache.Config         `koanf:"cache"`
-	IAM            grpcx.ClientConfig   `koanf:"iam"`
-	Device         grpcx.ClientConfig   `koanf:"device"`
-	Product        grpcx.ClientConfig   `koanf:"product"`
-	ProductCache   ProductCacheConfig   `koanf:"product_cache"`
-	Scheduler      SchedulerConfig      `koanf:"scheduler"`
-	Script         scriptclient.Config  `koanf:"script"`
-	PrincipalToken PrincipalTokenConfig `koanf:"principal_token"`
-	ServiceToken   ServiceTokenConfig   `koanf:"service_token"`
-	Pagination     PaginationConfig     `koanf:"pagination"`
-	Sync           SyncConfig           `koanf:"sync"`
-	Async          AsyncConfig          `koanf:"async"`
-	Queue          QueueConfig          `koanf:"queue"`
-	Resend         ResendConfig         `koanf:"resend"`
-	Finalize       FinalizeConfig       `koanf:"finalize"`
-	TimerRegister  TimerConfig          `koanf:"timer_register"`
-	QueueRebuild   RebuildConfig        `koanf:"queue_rebuild"`
-	Stats          StatsConfig          `koanf:"stats"`
-	Broadcast      BroadcastConfig      `koanf:"broadcast"`
-	Retention      time.Duration        `koanf:"retention"`
+	Grant              GrantConfig          `koanf:"grant"`
+	App                app.Config           `koanf:"app"`
+	GRPC               grpcx.ServerConfig   `koanf:"grpc"`
+	DB                 db.Config            `koanf:"db"`
+	DBPlatform         db.Config            `koanf:"db_platform"`
+	QueryDB            PoolConfig           `koanf:"query_db"`
+	Query              QueryConfig          `koanf:"query"`
+	Migrate            MigrateConfig        `koanf:"migrate"`
+	NATS               mq.Config            `koanf:"nats"`
+	Leader             leader.Config        `koanf:"leader"`
+	Outbox             outbox.RelayConfig   `koanf:"outbox"`
+	Cache              cache.Config         `koanf:"cache"`
+	Rule               grpcx.ClientConfig   `koanf:"rule"`
+	Internal           InternalConfig       `koanf:"internal"`
+	RuleAction         RuleActionConfig     `koanf:"rule_action"`
+	RuleCommandTargets rulecommand.Targets  `koanf:"rule_command_targets"`
+	Rollout            rollout.Config       `koanf:"rollout"`
+	IAM                grpcx.ClientConfig   `koanf:"iam"`
+	Device             grpcx.ClientConfig   `koanf:"device"`
+	Product            grpcx.ClientConfig   `koanf:"product"`
+	ProductCache       ProductCacheConfig   `koanf:"product_cache"`
+	Scheduler          SchedulerConfig      `koanf:"scheduler"`
+	Script             scriptclient.Config  `koanf:"script"`
+	PrincipalToken     PrincipalTokenConfig `koanf:"principal_token"`
+	ServiceToken       ServiceTokenConfig   `koanf:"service_token"`
+	Pagination         PaginationConfig     `koanf:"pagination"`
+	Sync               SyncConfig           `koanf:"sync"`
+	Async              AsyncConfig          `koanf:"async"`
+	Queue              QueueConfig          `koanf:"queue"`
+	Resend             ResendConfig         `koanf:"resend"`
+	Finalize           FinalizeConfig       `koanf:"finalize"`
+	TimerRegister      TimerConfig          `koanf:"timer_register"`
+	QueueRebuild       RebuildConfig        `koanf:"queue_rebuild"`
+	Stats              StatsConfig          `koanf:"stats"`
+	Broadcast          BroadcastConfig      `koanf:"broadcast"`
+	Retention          time.Duration        `koanf:"retention"`
 }
 
 // PoolConfig 是由业务池派生的查询池参数。
@@ -77,7 +85,24 @@ type MigrateConfig struct {
 	PlatformRole string `koanf:"platform_role"`
 }
 
-// PrincipalTokenConfig 仅接收入站网关签名公钥。
+// GrantConfig 对应 P3 统一授权上限。每次规则写出仅使用单次派发许可。
+type GrantConfig struct {
+	RenewInterval time.Duration `koanf:"renew_interval"`
+	MaxAge        time.Duration `koanf:"max_age"`
+	DispatchTTL   time.Duration `koanf:"dispatch_ttl"`
+}
+
+// InternalConfig 仅允许规则服务调用两个受限命令方法。
+type InternalConfig struct {
+	Callers map[string][]string `koanf:"callers"`
+}
+
+// RuleActionConfig 指定不分区的规则动作凭据的最短保留时长。
+type RuleActionConfig struct {
+	Retention time.Duration `koanf:"retention"`
+}
+
+// PrincipalTokenConfig 仅接收网关与规则服务的分权签名公钥。
 type PrincipalTokenConfig struct {
 	authn.PrincipalTokenConfig `koanf:",squash"`
 	Keys                       map[string]authn.VerifierKeyConfig `koanf:"keys"`
@@ -181,7 +206,8 @@ type BroadcastConfig struct {
 func DefaultConfig() Config {
 	defaults := productclient.DefaultOptions()
 	c := Config{
-		App: app.DefaultConfig(Name), GRPC: grpcx.DefaultServerConfig(),
+		Grant: GrantConfig{RenewInterval: 2 * time.Second, MaxAge: 5 * time.Second, DispatchTTL: time.Second},
+		App:   app.DefaultConfig(Name), GRPC: grpcx.DefaultServerConfig(),
 		DB: db.DefaultConfig(Name), DBPlatform: db.DefaultConfig(Name + "-platform"),
 		QueryDB: PoolConfig{MaxConns: 8},
 		Query:   QueryConfig{StatementTimeout: 3 * time.Second, ConcurrencyPerTenant: 2},
@@ -195,7 +221,8 @@ func DefaultConfig() Config {
 			PrincipalTokenConfig: authn.DefaultPrincipalTokenConfig(), TrustedClientInfoIssuers: []string{"apigw"},
 		},
 		IAM: client("iam", time.Second), Device: client("device", 5*time.Second),
-		Product: client("product", time.Second),
+		Product: client("product", time.Second), Rule: client("rule-eval", time.Second),
+		RuleAction: RuleActionConfig{Retention: 30 * 24 * time.Hour},
 		Scheduler: SchedulerConfig{
 			ClientConfig: client("scheduler", time.Second),
 			Breaker:      BreakerConfig{Failures: 5, Timeout: 5 * time.Second},
@@ -218,6 +245,7 @@ func DefaultConfig() Config {
 		},
 		Stats: StatsConfig{Interval: time.Minute}, Broadcast: BroadcastConfig{Rate: 1}, Retention: 30 * 24 * time.Hour,
 	}
+	c.Rule.MaxAttempts = 1
 	c.App.Shutdown.Timeout = 40 * time.Second
 	c.GRPC.GracefulTimeout, c.GRPC.MaxConnectionAgeGrace = 40*time.Second, 40*time.Second
 	c.DB.MaxConns, c.DBPlatform.MaxConns, c.DBPlatform.AllowPlatform = 24, 2, true

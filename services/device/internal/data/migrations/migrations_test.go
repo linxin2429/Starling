@@ -2,6 +2,7 @@ package migrations
 
 import (
 	"io/fs"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -20,7 +21,7 @@ func TestGoMigrations(t *testing.T) {
 		assert.NotNil(t, m.UpFnContext, m.Version)
 		assert.NotNil(t, m.DownFnContext, m.Version)
 	}
-	assert.Equal(t, []int64{versionOutbox, versionTask, versionDEK, versionGrants}, versions)
+	assert.Equal(t, []int64{versionOutbox, versionTask, versionDEK, versionGrants, versionScopeGrants}, versions)
 }
 
 func TestGoMigrationsInvalidRoles(t *testing.T) {
@@ -50,19 +51,27 @@ func TestVersionSegment(t *testing.T) {
 	files, err := fs.Glob(FS, "*.sql")
 	require.NoError(t, err)
 	const expandCounts = "20261216182500_expand_device_counts.sql"
-	require.Contains(t, files, expandCounts)
+	const scope = "20261227051900_create_device_scope.sql"
+	const security = "20261227051901_create_security_sample.sql"
+	added := []string{
+		expandCounts, scope, security,
+		"20261227051903_index_device_scope.sql", "20261227051904_index_device_group_scope.sql",
+	}
+	for _, f := range added {
+		require.Contains(t, files, f)
+	}
 	seen := map[string]bool{}
 	for _, f := range files {
 		require.Greater(t, len(f), 14, f)
 		_, err := time.ParseInLocation("20060102150405", f[:14], time.UTC)
 		require.NoError(t, err, f)
 		reserved := f[:10] >= "2026120701" && f[:10] <= "2026120706" && f[14] == '_'
-		assert.True(t, reserved || f == expandCounts, f)
+		assert.True(t, reserved || slices.Contains(added, f), f)
 		assert.False(t, seen[f[:14]], "版本号重复：%s", f)
 		seen[f[:14]] = true
 	}
-	for _, v := range []int64{versionOutbox, versionTask, versionDEK, versionGrants} {
-		assert.True(t, v >= 20261207010000 && v <= 20261207019999, v)
+	for _, v := range []int64{versionOutbox, versionTask, versionDEK, versionGrants, versionScopeGrants} {
+		assert.True(t, v >= 20261207010000 && v <= 20261207019999 || v == versionScopeGrants, v)
 		assert.False(t, seen[strconv.FormatInt(v, 10)], "Go 迁移与 SQL 迁移版本号重复：%d", v)
 	}
 }

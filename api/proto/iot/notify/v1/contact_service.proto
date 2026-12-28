@@ -1,0 +1,435 @@
+syntax = "proto3";
+
+package iot.notify.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/field_mask.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/notify/v1/resources.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Notify API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// ContactService 仅供直接登录、具有全租户数据范围的用户管理外部联系人。
+service ContactService {
+  // CreateContact 新建外部联系人草稿。
+  rpc CreateContact(CreateContactRequest) returns (Contact) {
+    option (google.api.http) = {
+      post: "/api/v1/notificationContacts"
+      body: "contact"
+    };
+    option (google.api.method_signature) = "contact";
+    option (iot.common.v1.auth) = {
+      permission: "notify:contact:create"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // GetContact 获取外部联系人，未指定修订时返回当前版本。
+  rpc GetContact(GetContactRequest) returns (Contact) {
+    option (google.api.http) = {get: "/api/v1/{name=notificationContacts/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "notify:contact:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListContacts 列出受权外部联系人。可按 display_name、state 过滤。
+  rpc ListContacts(ListContactsRequest) returns (ListContactsResponse) {
+    option (google.api.http) = {get: "/api/v1/notificationContacts"};
+    option (iot.common.v1.auth) = {
+      permission: "notify:contact:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateContact 编辑外部联系人，已生效配置另建草稿。
+  rpc UpdateContact(UpdateContactRequest) returns (Contact) {
+    option (google.api.http) = {
+      patch: "/api/v1/{contact.name=notificationContacts/*}"
+      body: "contact"
+    };
+    option (google.api.method_signature) = "contact,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "notify:contact:update"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // DeleteContact 退役无引用的外部联系人，返回墓碑。
+  rpc DeleteContact(DeleteContactRequest) returns (Contact) {
+    option (google.api.http) = {delete: "/api/v1/{name=notificationContacts/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "notify:contact:delete"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // SubmitContact 校验并冻结外部联系人的候选内容，返回候选摘要。
+  rpc SubmitContact(SubmitContactRequest) returns (Contact) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationContacts/*}:submit"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:contact:submit"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // RejectContact 驳回待审外部联系人并保留脱敏原因。
+  rpc RejectContact(RejectContactRequest) returns (Contact) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationContacts/*}:reject"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:contact:reject"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // DisableContact 停用外部联系人，已撤销的修订无法恢复。
+  rpc DisableContact(DisableContactRequest) returns (Contact) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationContacts/*}:disable"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:contact:disable"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // RequestContactVerification 由独立审批人批准当前候选并登记挑战。
+  // (-- api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 该方法登记一项异步工作，直接返回可查证的记录或挑战。 --)
+  rpc RequestContactVerification(RequestContactVerificationRequest) returns (AddressChallenge) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationContacts/*}:requestVerification"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:contact:requestVerification"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // VerifyContact 核验地址、挑战、同意依据与审核有效性后启用。
+  rpc VerifyContact(VerifyContactRequest) returns (Contact) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=notificationContacts/*}:verify"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "notify:contact:verify"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+}
+
+// CreateContactRequest 新建外部联系人草稿。
+message CreateContactRequest {
+  // 待创建的外部联系人。
+  Contact contact = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// GetContactRequest 获取外部联系人，未指定修订时返回当前版本。
+// (-- api-linter: core::0131::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 支持按修订回读已发布的快照，不将修订拼接进资源名。 --)
+message GetContactRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationContacts/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Contact"
+  ];
+  // 可选已发布修订。
+  int64 revision = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+}
+
+// ListContactsRequest 分页查询外部联系人。
+message ListContactsRequest {
+  // 单页数量，默认 50，最多 500。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页的令牌，使用时不可改变过滤和排序。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 额外跳过的数量。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤表达式，可用字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 1024
+  ];
+  // 排序，默认 create_time desc, name desc。
+  string order_by = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// ListContactsResponse 外部联系人查询结果。
+message ListContactsResponse {
+  // 当前页的外部联系人。
+  repeated Contact contacts = 1;
+  // 下一页令牌，末页为空。
+  string next_page_token = 2;
+  // 符合过滤条件的总条数。
+  int32 total_size = 3;
+}
+
+// UpdateContactRequest 编辑外部联系人，已生效配置另建草稿。
+message UpdateContactRequest {
+  // 含资源名和 etag 的变更。
+  Contact contact = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 可更新字段掩码，* 替换所有可编辑字段。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DeleteContactRequest 退役无引用的外部联系人，返回墓碑。
+message DeleteContactRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationContacts/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Contact"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// SubmitContactRequest 校验并冻结外部联系人的候选内容，返回候选摘要。
+message SubmitContactRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationContacts/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Contact"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 用于发送持有证明的已批准验证渠道。
+  string verification_channel = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationChannels/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Channel"
+  ];
+  // 验证渠道的已批准修订。
+  int64 channel_revision = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// RejectContactRequest 驳回待审外部联系人并保留脱敏原因。
+message RejectContactRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationContacts/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Contact"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 提交审批时获得的候选内容摘要。
+  bytes candidate_digest = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32
+  ];
+  // 受控原因码，禁止输入敏感信息。
+  string reason = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Z][A-Z0-9_]{0,63}$"
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// DisableContactRequest 停用外部联系人，已撤销的修订无法恢复。
+message DisableContactRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationContacts/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Contact"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 指定修订，零表示停用全部。
+  int64 revision = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// RequestContactVerificationRequest 由独立审批人批准当前候选并登记挑战。
+message RequestContactVerificationRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationContacts/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Contact"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 提交审批时获得的候选内容摘要。
+  bytes candidate_digest = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes.len = 32
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}
+
+// VerifyContactRequest 核验地址、挑战、同意依据与审核有效性后启用。
+message VerifyContactRequest {
+  // 资源名，租户与归属由服务端校验。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^notificationContacts/[0-9a-f-]{36}$",
+    (google.api.resource_reference).type = "notify.iot/Contact"
+  ];
+  // 并发控制标记，更新或审批时提交最近一次读取的值。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+  // 审批或本人登记返回的挑战。
+  string challenge_id = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 地址持有人收到的 8 位验证码。
+  string code = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = INPUT_ONLY,
+    (buf.validate.field).string.pattern = "^[0-9]{8}$",
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 同意凭据编号，禁止个人资料。
+  string consent_ref = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-zA-Z0-9_-]{1,64}$"
+  ];
+  // 可选幂等键，重试时须保持同一个 UUIDv4。
+  string request_id = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (google.api.field_info).format = UUID4
+  ];
+}

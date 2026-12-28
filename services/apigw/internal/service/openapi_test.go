@@ -174,7 +174,9 @@ func mergeFixture(t *testing.T, services []string, mutate func(a, b jsonObj)) ([
 	}
 	specs := []BackendSpec{b}
 	routes, err := BuildRoutesFrom(files, specs)
-	require.NoError(t, err)
+	if err != nil {
+		return nil, err
+	}
 	a, bDoc := swaggerA(), swaggerB()
 	if mutate != nil {
 		mutate(a, bDoc)

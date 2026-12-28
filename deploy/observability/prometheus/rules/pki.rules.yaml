@@ -163,6 +163,19 @@ groups:
           description: "中间 CA 剩余寿命为 {{ $value | humanizeDuration }}，立即核实签发有效期和替换计划。"
           runbook_url: "docs/ops/runbooks/pki/iot-pki-issuer-expiring.md"
 
+      - alert: IotPkiRootExpiring
+        expr: |
+          min((iot_pki_root_expiration_timestamp_seconds > 0) and on (job, instance) (iot_leader_is_leader{election="expiry.pki"} == 1)) - time() < 120 * 86400
+        for: 5m
+        labels:
+          service: pki
+          severity: warning
+          team: security
+        annotations:
+          summary: "当前根 CA 的剩余有效期不足 120 天"
+          description: "根 CA 剩余寿命为 {{ $value | humanizeDuration }}，立即核实信任锚分发与换代计划。"
+          runbook_url: "docs/ops/runbooks/pki/iot-pki-root-expiring.md"
+
       - alert: IotPkiExpiryCheckStale
         expr: |
           (time() - max(iot_pki_expiry_check_timestamp_seconds) > 1800) or (absent(iot_pki_expiry_check_timestamp_seconds) and on() max(up{job="pki"}) == 1)
@@ -222,6 +235,19 @@ groups:
           summary: "中间 CA 寿命已不足默认签发时长"
           description: "当前剩余 {{ $value | humanizeDuration }}，默认 90 天的证书申请可能被拒绝。"
           runbook_url: "docs/ops/runbooks/pki/iot-pki-issuer-expiring.md"
+
+      - alert: IotPkiRootExpiring
+        expr: |
+          min((iot_pki_root_expiration_timestamp_seconds > 0) and on (job, instance) (iot_leader_is_leader{election="expiry.pki"} == 1)) - time() < 90 * 86400
+        for: 2m
+        labels:
+          service: pki
+          severity: critical
+          team: security
+        annotations:
+          summary: "根 CA 寿命已不足默认签发时长"
+          description: "当前剩余 {{ $value | humanizeDuration }}，核查全部信任此根的设备和服务，启动受控换代。"
+          runbook_url: "docs/ops/runbooks/pki/iot-pki-root-expiring.md"
 
       - alert: IotPkiApiAvailabilityBudgetBurn
         expr: |

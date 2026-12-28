@@ -1,0 +1,307 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Notify API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "InboxService",
+      "description": "InboxService 只处理当前用户本人资源，拒绝代管、服务或应用身份。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/inboxMessages": {
+      "get": {
+        "summary": "ListInboxMessages 按创建时间倒序分页查看站内信。可按 read、category 过滤。 API-121 本人自助，仅限直接登录的租户用户，不授予跨用户操作。",
+        "operationId": "InboxService_ListInboxMessages",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.ListInboxMessagesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "单页数量，默认 50，最多 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页的令牌，使用时不可改变过滤和排序。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "过滤表达式，可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "排序，默认 create_time desc, name desc。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "InboxService"
+        ]
+      }
+    },
+    "/api/v1/inboxMessages/{inboxMessage}": {
+      "get": {
+        "summary": "GetInboxMessage 获取本人站内信。 API-121 本人自助，仅限直接登录的租户用户，不授予跨用户操作。",
+        "operationId": "InboxService_GetInboxMessage",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.InboxMessage"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "inboxMessage",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "InboxService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteInboxMessage 删除本人正文，保留防重复投递的墓碑。 API-121 本人自助，仅限直接登录的租户用户，不授予跨用户操作。",
+        "operationId": "InboxService_DeleteInboxMessage",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.InboxMessage"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "inboxMessage",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "InboxService"
+        ]
+      }
+    },
+    "/api/v1/inboxMessages/{inboxMessage}:markRead": {
+      "post": {
+        "summary": "MarkInboxMessageRead 首次标读后幂等返回，保留第一次阅读时间。 API-121 本人自助，仅限直接登录的租户用户，不授予跨用户操作。",
+        "operationId": "InboxService_MarkInboxMessageRead",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.InboxMessage"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "inboxMessage",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.InboxService.MarkInboxMessageReadBody"
+            }
+          }
+        ],
+        "tags": [
+          "InboxService"
+        ]
+      }
+    },
+    "/api/v1/inboxMessages:countUnread": {
+      "get": {
+        "summary": "CountUnreadInboxMessages 按请求时刻统计本人未读站内信及未读公告。 API-121 本人自助，仅限直接登录的租户用户，不授予跨用户操作。",
+        "operationId": "InboxService_CountUnreadInboxMessages",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.notify.v1.CountUnreadInboxMessagesResponse"
+            }
+          }
+        },
+        "tags": [
+          "InboxService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.notify.v1.Category": {
+      "type": "string",
+      "enum": [
+        "CATEGORY_UNSPECIFIED",
+        "CATEGORY_ALARM",
+        "CATEGORY_SECURITY",
+        "CATEGORY_RULE"
+      ],
+      "default": "CATEGORY_UNSPECIFIED",
+      "description": "- CATEGORY_UNSPECIFIED: 未指定。\n - CATEGORY_ALARM: 设备告警。\n - CATEGORY_SECURITY: 平台安全告警。\n - CATEGORY_RULE: 规则提醒。",
+      "title": "Category 为通知业务分类，业务变量不得修改。"
+    },
+    "iot.notify.v1.CountUnreadInboxMessagesResponse": {
+      "type": "object",
+      "properties": {
+        "unreadCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "未读站内信数。",
+          "readOnly": true
+        },
+        "announcementCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "未读公告数。",
+          "readOnly": true
+        },
+        "readTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "计算时刻。",
+          "readOnly": true
+        }
+      },
+      "title": "CountUnreadInboxMessagesResponse 两类未读消息分别计数。"
+    },
+    "iot.notify.v1.InboxMessage": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 inboxMessages/{inbox_message}。"
+        },
+        "title": {
+          "type": "string",
+          "title": "标题。",
+          "readOnly": true
+        },
+        "body": {
+          "type": "string",
+          "title": "纯文本提醒。",
+          "readOnly": true
+        },
+        "category": {
+          "$ref": "#/definitions/iot.notify.v1.Category",
+          "title": "消息分类。",
+          "readOnly": true
+        },
+        "readTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "首次标读时间。",
+          "readOnly": true
+        },
+        "deleteTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "删除时间。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "单调递增的修订。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时刻。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最后更新时间。",
+          "readOnly": true
+        }
+      },
+      "title": "InboxMessage 本人站内信，获取不产生已读标记。"
+    },
+    "iot.notify.v1.InboxService.MarkInboxMessageReadBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "可选幂等键，重试时须保持同一个 UUIDv4。"
+        }
+      },
+      "title": "MarkInboxMessageReadRequest 首次标读后幂等返回，保留第一次阅读时间。"
+    },
+    "iot.notify.v1.ListInboxMessagesResponse": {
+      "type": "object",
+      "properties": {
+        "inboxMessages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.notify.v1.InboxMessage"
+          },
+          "title": "当前页的站内信。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，末页为空。"
+        }
+      },
+      "title": "ListInboxMessagesResponse 站内信查询结果。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

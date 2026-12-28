@@ -151,3 +151,35 @@ func TestSeedDemoConflictRecheck(t *testing.T) {
 	_, err := e.uc.SeedDemo(t.Context(), tenantStrongPassword)
 	require.ErrorIs(t, err, errTenantBoom)
 }
+
+func TestSeedDemoAt(t *testing.T) {
+	t.Parallel()
+	e := newTenantEnv(t)
+	const code = "p3fixture"
+	id := uuid.MustParse("019ba570-0000-7000-8000-000000000001")
+	for _, tc := range []struct{ code, id string }{
+		{"", id.String()},
+		{biz.PlatformTenantCode, id.String()},
+		{biz.DemoTenantCode, id.String()},
+		{code, biz.PlatformTenantID.String()},
+		{code, "bad"},
+		{code, uuid.NewString()},
+		{code, uuid.Nil.String()},
+	} {
+		_, err := e.uc.SeedDemoAt(t.Context(), tenantStrongPassword, tc.code, tc.id)
+		require.Error(t, err, tc)
+	}
+	e.reader.EXPECT().GetTenantByCode(gomock.Any(), code).Return(nil, biz.ErrTenantNotFound)
+	e.expectProvision(id, false, "", biz.TemplateTenantAdmin, "tenant_viewer")
+	got, err := e.uc.SeedDemoAt(t.Context(), tenantStrongPassword, code, id.String())
+	require.NoError(t, err)
+	assert.Equal(t, &biz.SeedResult{Created: true, TenantID: id}, got)
+	assert.Equal(t, code, e.inserted.Code)
+	e.reader.EXPECT().GetTenantByCode(gomock.Any(), code).Return(e.inserted, nil).Times(2)
+	got, err = e.uc.SeedDemoAt(t.Context(), tenantStrongPassword, code, id.String())
+	require.NoError(t, err)
+	assert.False(t, got.Created)
+	_, err = e.uc.SeedDemoAt(t.Context(), tenantStrongPassword, code, "019ba570-0000-7000-8000-000000000002")
+	require.ErrorIs(t, err, biz.ErrTenantCodeDuplicated)
+	assert.Len(t, e.tx.tenants, 1)
+}

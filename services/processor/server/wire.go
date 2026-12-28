@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"google.golang.org/grpc"
 
@@ -29,7 +30,8 @@ type wiring struct {
 	cache, controls    *cache.Client
 	product, scheduler *grpc.ClientConn
 	scripts            *scriptclient.Client
-	uplink, timer      *biz.Gate
+	uplinks            []*biz.Gate
+	timer              *biz.Gate
 	retries            map[string]*biz.Gate
 }
 
@@ -39,8 +41,15 @@ func wire(ctx context.Context, a *app.App, cfg *conf.Config) (*wiring, error) {
 		return nil, err
 	}
 	w := &wiring{
-		app: a, cfg: cfg, metrics: m, uplink: new(biz.Gate),
+		app: a, cfg: cfg, metrics: m,
 		timer: new(biz.Gate), retries: make(map[string]*biz.Gate),
+	}
+	n := 1
+	if cfg.Ingest.SourceEpoch != "" {
+		n = cfg.NATS.Partitions
+	}
+	for range n {
+		w.uplinks = append(w.uplinks, new(biz.Gate))
 	}
 	for _, name := range cfg.Script.PoolNames() {
 		w.retries[name] = new(biz.Gate)
@@ -51,7 +60,7 @@ func wire(ctx context.Context, a *app.App, cfg *conf.Config) (*wiring, error) {
 	if err := w.clients(ctx); err != nil {
 		return nil, err
 	}
-	if err := w.pipeline(); err != nil {
+	if err := w.pipeline(ctx); err != nil {
 		return nil, err
 	}
 	return w, nil
@@ -69,8 +78,12 @@ func requiredStreams(n int) []jetstream.StreamConfig {
 
 func (w *wiring) open(ctx context.Context) error {
 	a, cfg := w.app, w.cfg
-	conn, err := mq.Connect(ctx, cfg.NATS, mq.WithLogger(a.Logger()),
-		mq.WithRegisterer(a.Metrics()), mq.WithClock(a.Clock()))
+	opts := []mq.Option{mq.WithLogger(a.Logger()), mq.WithRegisterer(a.Metrics()), mq.WithClock(a.Clock())}
+	if cfg.Ingest.SourceEpoch != "" {
+		// 断开时交还上游重试，禁止重连缓冲在新连接核验前自动送出。
+		opts = append(opts, mq.WithNATSOptions(nats.ReconnectBufSize(-1)))
+	}
+	conn, err := mq.Connect(ctx, cfg.NATS, opts...)
 	if err != nil {
 		return fmt.Errorf("processor: 连接 NATS: %w", err)
 	}

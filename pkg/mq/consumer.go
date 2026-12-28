@@ -164,6 +164,8 @@ type ConsumerSpec struct {
 	MaxBatch int
 	// MaxWait 为批量处理时从首条消息开始凑批的时长上限。
 	MaxWait time.Duration
+	// BindExisting 仅允许绑定预置且参数匹配的 durable，缺失时不能自动新建或更新。
+	BindExisting bool
 	// OnGap 为可选的缺口回调，用于消费者维护的派生状态在漏消息时自行修复（如 apigw 覆盖吊销纪元，ADR-0031）。
 	// 确保 durable 时，若 durable 将新建（不存在），或已存在但有消息可能遗漏（见 CoveredUntil），
 	// 在创建或开始拉取之前调用。返回错误时不创建、不拉取，
@@ -255,6 +257,8 @@ func (s ConsumerSpec) validateHandlers() error {
 		return errors.New("BatchHandler 不能与 Dedup 同时配置")
 	case s.BatchHandler != nil && (s.MaxBatch <= 0 || s.MaxWait <= 0):
 		return errors.New("配置 BatchHandler 时 MaxBatch 与 MaxWait 必须为正数")
+	case s.BindExisting && s.OnGap != nil:
+		return errors.New("BindExisting 不能与 OnGap 同时设置")
 	case s.CoveredUntil != nil && s.OnGap == nil:
 		return errors.New("CoveredUntil 需要同时设置 OnGap")
 	default:
@@ -308,7 +312,7 @@ func NewConsumer(conn *Conn, spec ConsumerSpec) (*Consumer, error) {
 	}
 	preinitDLQ(conn.metrics, spec)
 	conn.metrics.replayed.WithLabelValues(spec.Durable)
-	conn.metrics.paused.WithLabelValues(spec.Durable).Set(0)
+	conn.metrics.observePause(spec.Durable, spec.Streams, false)
 	conn.metrics.ensureErrors.WithLabelValues(spec.Durable) // 预置为 0，首次失败即可被 increase() 观察到
 	return &Consumer{
 		conn:        conn,
@@ -360,12 +364,7 @@ func (c *Consumer) setPaused(paused bool) {
 	for q := range c.queues {
 		q.setPaused(paused)
 	}
-	gauge := c.conn.metrics.paused.WithLabelValues(c.spec.Durable)
-	if paused {
-		gauge.Set(1)
-	} else {
-		gauge.Set(0)
-	}
+	c.conn.metrics.observePause(c.spec.Durable, c.spec.Streams, paused)
 }
 
 // Run 确保各 stream 上的 durable、订阅 MAX_DELIVERIES 通告并开始消费，阻塞直到 ctx 取消且在途消息处理完成。
@@ -469,6 +468,9 @@ func (c *Consumer) ensure(ctx context.Context, streamName string) (jetstream.Con
 	c.mu.Lock()
 	c.stream[streamName] = s
 	c.mu.Unlock()
+	if c.spec.BindExisting {
+		return c.spec.bind(ctx, s)
+	}
 	var (
 		startSeq uint64
 		existing *jetstream.ConsumerInfo

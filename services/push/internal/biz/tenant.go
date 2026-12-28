@@ -23,15 +23,16 @@ type members map[*Session]struct{}
 // tenant.mu 保护身份注册、索引、待解析请求集合和租户订阅的状态。
 // 入队持有读锁直至完成；同一会话的授权切换与积压清理没有观察到半个结果的窗口。
 type tenant struct {
-	id      uuid.UUID
-	hub     *Hub
-	mu      sync.RWMutex
-	members members
-	users   map[uuid.UUID]members
-	index   map[uuid.UUID]map[*Session]Kind
-	tasks   members
-	devices int
-	queued  atomic.Int64
+	id       uuid.UUID
+	hub      *Hub
+	mu       sync.RWMutex
+	members  members
+	users    map[uuid.UUID]members
+	index    map[uuid.UUID]map[*Session]Kind
+	tasks    members
+	platform members
+	devices  int
+	queued   atomic.Int64
 
 	wake, resolve, check             chan struct{}
 	await                            *subscriptionAttempt
@@ -50,7 +51,7 @@ type tenant struct {
 func newTenant(h *Hub, id uuid.UUID) *tenant {
 	return &tenant{
 		id: id, hub: h, members: make(members), users: make(map[uuid.UUID]members),
-		index: make(map[uuid.UUID]map[*Session]Kind), tasks: make(members),
+		index: make(map[uuid.UUID]map[*Session]Kind), tasks: make(members), platform: make(members),
 		wake: make(chan struct{}, 1), resolve: make(chan struct{}, 1), check: make(chan struct{}, 1),
 		permissionAt: h.deps.Clock.Now().Add(h.refreshDelay()),
 		retireAt:     h.deps.Clock.Now().Add(h.opts.Realtime.UnsubscribeDelay),
@@ -258,15 +259,25 @@ func (t *tenant) dispatch(update *Update) {
 	u := &copyOfUpdate
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	if u.Kind == Task {
+	switch u.Kind {
+	case Task:
 		for s := range t.tasks {
 			s.deliver(u)
 		}
-		return
-	}
-	for s, k := range t.index[u.Device] {
-		if k&u.Kind != 0 {
+	case PlatformAlarm:
+		for s := range t.platform {
 			s.deliver(u)
+		}
+	case Inbox:
+		// users 以租户内登录用户分组。个人提示不查设备索引，也不向租户广播。
+		for s := range t.users[u.Recipient] {
+			s.deliver(u)
+		}
+	default:
+		for s, k := range t.index[u.Device] {
+			if k&u.Kind != 0 {
+				s.deliver(u)
+			}
 		}
 	}
 }

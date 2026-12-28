@@ -56,7 +56,7 @@ func (s *managerState) Describe(_ context.Context, t Target) ([]Column, []Column
 		return nil, nil, s.describeErr
 	}
 	if cols, ok := s.actual[t]; ok {
-		return cols, Tags(), nil
+		return cols, t.Tags(), nil
 	}
 	return nil, nil, ErrTableMissing
 }
@@ -91,7 +91,7 @@ func TestFixedStartup(t *testing.T) {
 	t.Parallel()
 	m, s, _ := managerFixture()
 	require.NoError(t, m.Initialize(t.Context()))
-	require.Len(t, s.ddl, 10)
+	require.Len(t, s.ddl, 13)
 	for i := range s.ddl {
 		p := &s.ddl[i]
 		assert.True(t, p.Created)
@@ -102,8 +102,8 @@ func TestFixedStartup(t *testing.T) {
 	}
 	s.history = nil
 	require.NoError(t, m.Initialize(t.Context()))
-	assert.Len(t, s.ddl, 10)
-	assert.Len(t, s.end, 10)
+	assert.Len(t, s.ddl, 13)
+	assert.Len(t, s.end, 13)
 	for _, event := range s.history {
 		assert.Equal(t, "begin", event)
 	}
@@ -119,7 +119,7 @@ func TestEvolveTable(t *testing.T) {
 	targ := ProductTable("iot_d30", key)
 	s.actual[targ] = []Column{col("ts", "TIMESTAMP"), col("c_temp", "FLOAT"), text("c_sys__sample__first", 4)}
 	require.NoError(t, m.Published(t.Context(), key, src.storage))
-	require.Len(t, s.ddl, 2)
+	require.Len(t, s.ddl, 4)
 	assert.Equal(t, []string{
 		"modify_column c_sys__sample__first VARCHAR(32) v1",
 		"add_column c_sys__sample__last VARCHAR(64) v3",
@@ -129,16 +129,16 @@ func TestEvolveTable(t *testing.T) {
 	assert.Zero(t, src.calls)
 	old := &Storage{Version: 1, Columns: src.storage.Columns[:1]}
 	require.NoError(t, m.Published(t.Context(), key, old))
-	assert.Len(t, s.ddl, 2)
+	assert.Len(t, s.ddl, 4)
 	assert.Equal(t, int64(3), s.begin[2].Version)
 	s.due = []Request{{Target: targ, Sequence: 1}}
 	require.NoError(t, m.Process(t.Context()))
 	assert.Equal(t, []int64{1}, s.handled)
 	assert.Equal(t, 1, src.calls)
 	assert.Equal(t, 2*time.Second, s.age)
-	assert.Equal(t, "write_compensation-succeeded", s.results[4])
+	assert.Equal(t, "write_compensation-succeeded", s.results[8])
 	require.NoError(t, m.Published(t.Context(), productKey(), &Storage{Version: 1}))
-	assert.Len(t, s.ddl, 2)
+	assert.Len(t, s.ddl, 4)
 }
 
 func TestManagerErrors(t *testing.T) {

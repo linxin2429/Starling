@@ -7,6 +7,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	"github.com/linxin2429/Starling/pkg/authz"
 	"github.com/linxin2429/Starling/pkg/metrics"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
@@ -15,24 +16,27 @@ import (
 // Metrics 是 iam 的业务指标（设计文档第 15 节）：标签有界，不含租户与用户。实现各 biz 用例声明的指标接口。
 // 方法对 nil 接收者安全（测试中可不注册指标）。
 type Metrics struct {
-	loginAttempts      *prometheus.CounterVec
-	loginDBLocked      prometheus.Counter
-	loginDuration      *prometheus.HistogramVec
-	hashDuration       *prometheus.HistogramVec
-	hashInflight       prometheus.Gauge
-	hashMaxConcurrency prometheus.Gauge
-	tokensIssued       *prometheus.CounterVec
-	tokenRefresh       *prometheus.CounterVec
-	sessionsRevoked    *prometheus.CounterVec
-	versionBumps       *prometheus.CounterVec
-	accessKeyResolves  *prometheus.CounterVec
-	internalCalls      *prometheus.CounterVec
-	platformAdminLogin prometheus.Counter
-	catalogSyncs       *prometheus.CounterVec
-	auditMirrors       prometheus.Counter
-	orphanDEKsDeleted  prometheus.Counter
-	auditRecords       *prometheus.CounterVec
-	dataScopeTruncated prometheus.Counter
+	securitySamples         *prometheus.CounterVec
+	loginAttempts           *prometheus.CounterVec
+	loginDBLocked           prometheus.Counter
+	loginDuration           *prometheus.HistogramVec
+	hashDuration            *prometheus.HistogramVec
+	hashInflight            prometheus.Gauge
+	hashMaxConcurrency      prometheus.Gauge
+	tokensIssued            *prometheus.CounterVec
+	tokenRefresh            *prometheus.CounterVec
+	sessionsRevoked         *prometheus.CounterVec
+	versionBumps            *prometheus.CounterVec
+	accessKeyResolves       *prometheus.CounterVec
+	internalCalls           *prometheus.CounterVec
+	grantChecks             *prometheus.CounterVec
+	notificationResolutions *prometheus.CounterVec
+	platformAdminLogin      prometheus.Counter
+	catalogSyncs            *prometheus.CounterVec
+	auditMirrors            prometheus.Counter
+	orphanDEKsDeleted       prometheus.Counter
+	auditRecords            *prometheus.CounterVec
+	dataScopeTruncated      prometheus.Counter
 }
 
 // NewMetrics 创建并注册 iam 指标。
@@ -48,6 +52,7 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 		})
 	}
 	m := &Metrics{
+		securitySamples: counter("security_samples_total", "登录安全分钟样本，按汇总结果计数。", "result"),
 		loginAttempts: counter("login_attempts_total",
 			"登录尝试次数；result 为 succeeded / failed / locked / captcha_required / captcha_invalid / rate_limited / "+
 				"password_expired / denied / unavailable，platform 表示是否平台租户。", "result", "platform"),
@@ -76,6 +81,8 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 			"版本递增次数，version 为 perm / org_tree / user。", "reason", "version"),
 		accessKeyResolves: counter("access_key_resolves_total",
 			"AK 解析次数，result 为 found / not_found / denied。", "result"),
+		grantChecks:             counter("grant_checks_total", "授权复核批次，按调用方及结果计数。", "caller", "result"),
+		notificationResolutions: counter("notification_resolutions_total", "收件人解析批次，按调用结果计数。", "result"),
 		internalCalls: counter("internal_calls_total",
 			"服务主体调用内部接口的次数，caller 为登记的服务名或 unknown，result 为 allowed / denied。",
 			"caller", "method", "result"),
@@ -94,7 +101,7 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 			m.tokensIssued,
 			m.tokenRefresh, m.sessionsRevoked, m.versionBumps, m.accessKeyResolves, m.internalCalls,
 			m.platformAdminLogin, m.catalogSyncs, m.auditMirrors, m.orphanDEKsDeleted, m.auditRecords,
-			m.dataScopeTruncated,
+			m.dataScopeTruncated, m.securitySamples, m.grantChecks, m.notificationResolutions,
 		} {
 			if err := reg.Register(c); err != nil {
 				return nil, fmt.Errorf("iam: 注册指标: %w", err)
@@ -113,6 +120,13 @@ func (m *Metrics) preinit() {
 	}
 	m.accessKeyResolves.WithLabelValues("denied")
 	m.auditRecords.WithLabelValues(biz.AuditIngestTenantMismatch)
+	m.notificationResolutions.WithLabelValues("denied")
+	m.securitySamples.WithLabelValues("error")
+	for _, caller := range []string{"rule", "alarm", "notify", "data", "command", authz.UnknownCaller} {
+		for _, result := range []string{"denied", "error", "allowed"} {
+			m.grantChecks.WithLabelValues(caller, result)
+		}
+	}
 }
 
 // InitInternalCallDenial 预先输出一个「调用方 × 内部方法」组合 result="denied" 的计数（值为 0），
@@ -200,6 +214,14 @@ func (m *Metrics) AccessKeyResolved(result string) {
 func (m *Metrics) InternalCall(caller, method, result string) {
 	if m != nil {
 		m.internalCalls.WithLabelValues(caller, method, result).Inc()
+		if result == authz.CallDenied {
+			switch method {
+			case iamv1.InternalService_BatchCheckGrants_FullMethodName:
+				m.GrantChecked(caller, "denied")
+			case iamv1.InternalService_ResolveNotificationRecipients_FullMethodName:
+				m.RecipientsResolved("denied")
+			}
+		}
 	}
 }
 
@@ -242,5 +264,32 @@ func (m *Metrics) AuditRecord(result string) {
 func (m *Metrics) DataScopeTruncated() {
 	if m != nil {
 		m.dataScopeTruncated.Inc()
+	}
+}
+
+// GrantChecked 记录复核批次。未登记为复核工作进程的主体一律归入 unknown。
+func (m *Metrics) GrantChecked(caller, result string) {
+	if m == nil {
+		return
+	}
+	switch caller {
+	case "rule", "alarm", "notify", "data", "command":
+	default:
+		caller = authz.UnknownCaller
+	}
+	m.grantChecks.WithLabelValues(caller, result).Inc()
+}
+
+// RecipientsResolved 记录收件人解析结果。
+func (m *Metrics) RecipientsResolved(result string) {
+	if m != nil {
+		m.notificationResolutions.WithLabelValues(result).Inc()
+	}
+}
+
+// SecuritySampled 记录一次租户窗口的采样结果。
+func (m *Metrics) SecuritySampled(result string) {
+	if m != nil {
+		m.securitySamples.WithLabelValues(result).Inc()
 	}
 }

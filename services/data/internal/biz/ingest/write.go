@@ -37,7 +37,7 @@ type Writer struct {
 
 // Write 返回与输入等长、顺序相同的结果。整批最多记一次 TDengine 失败。
 func (w Writer) Write(ctx context.Context, messages []Message) []Result {
-	rows, results := w.Planner.Prepare(ctx, messages)
+	rows, results, checks := w.Planner.prepare(ctx, messages)
 	if w.Filter != nil && len(rows) > 0 {
 		filtered, err := w.Filter.Filter(ctx, rows)
 		if err != nil {
@@ -59,16 +59,14 @@ func (w Writer) Write(ctx context.Context, messages []Message) []Result {
 		g.Go(func() error {
 			work := execution{
 				clock: w.Planner.Clock, sink: w.Sink, timeout: w.Timeout,
-				repairs: repairs, results: make(map[int]Result),
+				repairs: repairs, results: make(map[int]Result), checks: checks, guard: w.Planner.Models,
 			}
 			work.write(ctx, batch, false)
 			mu.Lock()
 			defer mu.Unlock()
 			anyFailed = anyFailed || work.unavailable
 			for i, r := range work.results {
-				if results[i].Outcome < r.Outcome {
-					results[i] = r
-				}
+				results[i] = results[i].withBatch(r, batch.Target.IsMirror())
 				anyWritten = anyWritten || r.Outcome == Written
 			}
 			return nil
@@ -78,6 +76,7 @@ func (w Writer) Write(ctx context.Context, messages []Message) []Result {
 	if err := g.Wait(); err != nil {
 		mark(results, rows, failure(err))
 	}
+	checks.verify(ctx, w.Planner.Models, results)
 	if anyFailed {
 		w.Breaker.Failure(circuit.Write, circuit.Target{})
 	} else if anyWritten {
@@ -125,15 +124,16 @@ type execution struct {
 	timeout     time.Duration
 	repairs     *repairGroup
 	results     map[int]Result
+	checks      modelChecks
+	guard       ModelGuard
+	attempted   bool
 	unavailable bool
 }
 
 func (e *execution) mark(rows []Row, r Result) {
 	for i := range rows {
 		for _, p := range rows[i].Parts {
-			if e.results[p.Index].Outcome < r.Outcome {
-				e.results[p.Index] = r
-			}
+			e.results[p.Index] = e.results[p.Index].combineRows(r)
 		}
 	}
 }
@@ -143,6 +143,11 @@ func (e *execution) write(ctx context.Context, b Batch, retried bool) {
 		e.mark(b.Rows, failure(ctx.Err()))
 		return
 	}
+	if e.attempted && !e.canResubmit(ctx, b) {
+		e.mark(b.Rows, failure(schema.ErrStale))
+		return
+	}
+	e.attempted = true
 	call, cancel := context.WithTimeout(ctx, e.timeout)
 	rejected, err := e.sink.Write(call, b)
 	cancel()

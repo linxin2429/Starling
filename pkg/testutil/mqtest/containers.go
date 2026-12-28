@@ -10,6 +10,7 @@ import (
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	tcvalkey "github.com/testcontainers/testcontainers-go/modules/valkey"
+	"github.com/testcontainers/testcontainers-go/network"
 
 	"github.com/linxin2429/Starling/pkg/testutil"
 )
@@ -75,4 +76,36 @@ func StartValkey(tb testing.TB) string {
 		tb.Fatalf("mqtest: 获取 Valkey 地址: %v", err)
 	}
 	return url
+}
+
+// StartNATSCluster 在独立网络中启动三节点 JetStream 集群，按 n1～n3 返回客户端地址。
+// 端口开放后选主可能尚未结束。调用方应等待首次建流成功。
+func StartNATSCluster(t testing.TB) []string {
+	t.Helper()
+	ctx := t.Context()
+	nw, err := network.New(ctx)
+	if err != nil {
+		t.Fatalf("mqtest: 启动 NATS 集群: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := nw.Remove(context.WithoutCancel(ctx)); err != nil {
+			t.Errorf("mqtest: 移除集群网络: %v", err)
+		}
+	})
+	urls := make([]string, 3)
+	for i, name := range []string{"n1", "n2", "n3"} {
+		node, err := tcnats.Run(ctx, NATSImage, network.WithNetwork([]string{name}, nw), testutil.NATSReady(),
+			testcontainers.WithCmd("-js", "--name", name, "--cluster_name", "mqtest",
+				"--cluster", "nats://0.0.0.0:6222",
+				"--routes", "nats://n1:6222,nats://n2:6222,nats://n3:6222"))
+		testcontainers.CleanupContainer(t, node)
+		if err != nil {
+			t.Fatalf("mqtest: 启动 NATS 集群: %v", err)
+		}
+		urls[i], err = node.ConnectionString(ctx)
+		if err != nil {
+			t.Fatalf("mqtest: 启动 NATS 集群: %v", err)
+		}
+	}
+	return urls
 }

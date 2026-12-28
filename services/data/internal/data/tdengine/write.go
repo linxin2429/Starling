@@ -28,12 +28,16 @@ type Writer struct {
 }
 
 func tableNames(t schema.Target) (kind, prefix string) {
+	if t.IsMirror() {
+		return "rprop", "rp"
+	}
 	if t.Product != (schema.Key{}) {
 		return "prop", "p"
 	}
 	prefixes := map[string]string{
 		schema.Extension: "px", schema.Events: "ev", schema.Status: "st", schema.Commands: "cmd",
 		schema.Messages: "msg", schema.Connections: "conn",
+		schema.RuleExec: "rx", schema.RollupHour: "rh", schema.RollupDay: "rd",
 	}
 	return t.Stable, prefixes[t.Stable]
 }
@@ -52,12 +56,23 @@ func (w Writer) bind(batch ingest.Batch) (*tdx.Batch, error) {
 	if err != nil {
 		return nil, err
 	}
+	tags := []string{"tenant_id", "product_id", "device_id"}
+	if batch.Target.Stable == schema.RuleExec {
+		tags = []string{"tenant_id", "rule_id"}
+	}
 	return &tdx.Batch{
 		DB: spec.Name, STable: batch.Target.Stable, Kind: kind, Columns: batch.Columns,
-		TagNames:  []string{"tenant_id", "product_id", "device_id"},
+		TagNames:  tags,
 		NotBefore: cutoff,
 		Tables:    tables,
 	}, nil
+}
+
+func tableID(r *ingest.Row) uuid.UUID {
+	if r.RuleID != uuid.Nil {
+		return r.RuleID
+	}
+	return r.DeviceID
 }
 
 type tableSlot struct {
@@ -85,7 +100,8 @@ func bindTables(batch ingest.Batch, prefix string) ([]tdx.TableRows, error) {
 		for j, col := range batch.Columns[1:] {
 			values[j+1] = r.Values[col]
 		}
-		if slot, ok := slots[r.DeviceID]; ok {
+		owner := tableID(r)
+		if slot, ok := slots[owner]; ok {
 			if batch.Rows[slot.first].Device != r.Device {
 				return nil, ingest.ErrInvalid
 			}
@@ -93,12 +109,17 @@ func bindTables(batch ingest.Batch, prefix string) ([]tdx.TableRows, error) {
 			t.Rows = append(t.Rows, values)
 			continue
 		}
-		slots[r.DeviceID] = tableSlot{table: len(tables), first: i}
+		slots[owner] = tableSlot{table: len(tables), first: i}
 		firstRows[i] = values
 		tag := tags[3*i : 3*i+3 : 3*i+3]
-		last.bind(tag, r.Device)
+		if r.RuleID != uuid.Nil {
+			tag[0], tag[1] = idgen.Compact(r.TenantID), idgen.Compact(r.RuleID)
+			tag = tag[:2:2]
+		} else {
+			last.bind(tag, r.Device)
+		}
 		tables = append(tables, tdx.TableRows{
-			Name: prefix + "_" + tag[2],
+			Name: prefix + "_" + tag[len(tag)-1],
 			Tags: tag,
 			Rows: firstRows[i : i+1 : i+1],
 		})
@@ -128,7 +149,7 @@ func rowIndices(batch ingest.Batch) map[string][]int {
 	_, prefix := tableNames(batch.Target)
 	indices := make(map[string][]int)
 	for i := range batch.Rows {
-		name := prefix + "_" + idgen.Compact(batch.Rows[i].DeviceID)
+		name := prefix + "_" + idgen.Compact(tableID(&batch.Rows[i]))
 		indices[name] = append(indices[name], i)
 	}
 	return indices
@@ -164,22 +185,53 @@ func (w Writer) Write(ctx context.Context, batch ingest.Batch) (ingest.Rejected,
 	if err != nil {
 		return nil, fmt.Errorf("批量写入 %s: %w", b.Kind, classifyWrite(err))
 	}
-	if len(result.Invalid) == 0 && result.Expired == 0 {
-		return nil, nil
+	return writeResult(batch, b.NotBefore, result)
+}
+
+func writeResult(batch ingest.Batch, cutoff time.Time, result tdx.WriteResult) (ingest.Rejected, error) {
+	var rejected ingest.Rejected
+	if len(result.Invalid) > 0 || result.Expired > 0 {
+		rejected = make(ingest.Rejected, len(result.Invalid)+result.Expired)
 	}
-	rejected := make(ingest.Rejected, len(result.Invalid)+result.Expired)
-	// 规划和实际绑定之间跨过 KEEP 截止时刻的行也必须计入 expired。
+	// 规划和实际绑定之间跨过 KEEP 截止时刻的行也必须计入过期。
 	if result.Expired > 0 {
 		for i := range batch.Rows {
-			if batch.Rows[i].At.Before(b.NotBefore) {
+			if batch.Rows[i].At.Before(cutoff) {
 				rejected[i] = ingest.ErrExpired
 			}
 		}
+		if len(rejected) != result.Expired {
+			return nil, ingest.ErrUnavailable
+		}
 	}
-	if len(result.Invalid) == 0 {
-		return rejected, nil
+	if len(result.Invalid) > 0 {
+		if _, err := classifyRows(result.Invalid, rowIndices(batch), rejected); err != nil {
+			return nil, err
+		}
 	}
-	return classifyRows(result.Invalid, rowIndices(batch), rejected)
+	strict := batch.Target.IsMirror() || batch.Target.Stable == schema.RuleExec
+	if result.Rows != len(batch.Rows)-len(rejected) || result.Affected != result.Rows &&
+		(strict || result.Affected != distinctRows(batch, rejected)) {
+		return nil, fmt.Errorf("%w: 写入行数无法核实", ingest.ErrUnavailable)
+	}
+	return rejected, nil
+}
+
+// 并发合并的普通批次可能包含重复主键，TDengine 只按一个受影响行计数。
+// 镜像及归档在提交前已合并主键，不能按普通批次容忍行数差异。
+func distinctRows(batch ingest.Batch, rejected ingest.Rejected) int {
+	type key struct {
+		owner, mid uuid.UUID
+		at         int64
+	}
+	keys := make(map[key]struct{}, len(batch.Rows))
+	for i := range batch.Rows {
+		if _, bad := rejected[i]; !bad {
+			row := &batch.Rows[i]
+			keys[key{owner: tableID(row), at: row.At.UnixMilli(), mid: row.Mid}] = struct{}{}
+		}
+	}
+	return len(keys)
 }
 
 func classifyRows(invalid []tdx.InvalidRow, indices map[string][]int, rejected ingest.Rejected,

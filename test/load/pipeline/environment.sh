@@ -174,6 +174,7 @@ start_environment() {
   prepare_cluster
   local service names
   local -a services=() init_services=()
+  compose config --no-env-resolution --format json | "$compose_dir/check-ports.sh"
   names=$(compose config --services)
   while read -r service; do
     if [[ " $IOT_LOAD_INIT_SERVICES " == *" $service "* ]]; then

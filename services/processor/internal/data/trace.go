@@ -86,7 +86,7 @@ func (p *Publisher) publishTraces(ctx context.Context, b *traceBatch) {
 			lost.Add(count)
 		}
 	}
-	if p.draining.Load() {
+	if p.draining.Load() || p.blocked != nil && p.blocked() {
 		finish(mq.PubAck{}, biz.ErrProcessing)
 		return
 	}

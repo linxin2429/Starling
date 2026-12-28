@@ -14,6 +14,8 @@ import (
 type ScriptRef struct {
 	TenantID, ProductID uuid.UUID
 	Version             int64
+	// rule 仅在规则客户端内部赋值，外部产品引用仍只允许 ProductID 和 Version。
+	rule RuleScriptRef
 }
 
 // Input 是脚本输入。ID 为批内唯一的关联标识，转换自定义 Topic 时须提供 Topic。
@@ -32,7 +34,7 @@ type Output struct {
 	Status scriptv1.ScriptOutput_Status
 	// Reason 是失败的来源，成功和草稿运行时为空。
 	Reason string
-	// ErrorMessage 是服务端返回的错误说明，不含源码与输入。
+	// ErrorMessage 是不含源码与输入的错误说明。规则池的非空说明一律转换为固定状态名。
 	ErrorMessage string
 	// Err 表示未取得结果，与批量方法返回的错误相同。
 	Err error

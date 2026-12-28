@@ -31,10 +31,12 @@ const EnvPrefix = "IOT_IAM_"
 
 // 权限码：内部方法的调用方白名单使用（设计第 9.2 节）。
 const (
-	PermResolveRolePermissions = "iam:rolePermission:resolve"
-	PermExpandDepartments      = "iam:department:expand"
-	PermResolveAccessKey       = "iam:accessKey:resolve"
-	PermListTenantStates       = "iam:tenantState:read"
+	PermResolveRolePermissions        = "iam:rolePermission:resolve"
+	PermExpandDepartments             = "iam:department:expand"
+	PermResolveAccessKey              = "iam:accessKey:resolve"
+	PermListTenantStates              = "iam:tenantState:read"
+	PermBatchCheckGrants              = "iam:grant:batchCheck"
+	PermResolveNotificationRecipients = "iam:notificationRecipient:resolve"
 )
 
 // Config 是 iam 的完整配置。
@@ -346,8 +348,11 @@ func DefaultConfig() Config {
 			"pki":     {PermResolveRolePermissions, PermExpandDepartments},
 			// 数据面服务的部门范围交由 device 展开；仅 connector 与 data 需要全量租户状态。
 			"connector": {PermListTenantStates, PermResolveRolePermissions},
-			"command":   {PermResolveRolePermissions},
-			"data":      {PermListTenantStates, PermResolveRolePermissions},
+			"command":   {PermResolveRolePermissions, PermBatchCheckGrants},
+			"data":      {PermListTenantStates, PermResolveRolePermissions, PermBatchCheckGrants},
+			"rule":      {PermResolveRolePermissions, PermBatchCheckGrants},
+			"alarm":     {PermResolveRolePermissions, PermBatchCheckGrants},
+			"notify":    {PermResolveRolePermissions, PermBatchCheckGrants, PermResolveNotificationRecipients},
 			"push":      {PermResolveRolePermissions},
 		}},
 		Refresh: RefreshConfig{ReuseGrace: 5 * time.Second},
@@ -499,17 +504,25 @@ func (c Config) validateSecrets() error {
 	return errors.Join(errs...)
 }
 
-// validateInternal 校验调用方白名单：权限码只能是内部方法的权限码，iam:accessKey:resolve 只能授予 apigw。
+// validateInternal 校验内部方法的调用方白名单，敏感读取只能授权给指定的逻辑服务身份。
 func (c Config) validateInternal() error {
-	known := []string{PermResolveRolePermissions, PermExpandDepartments, PermResolveAccessKey, PermListTenantStates}
+	known := map[string][]string{
+		PermResolveRolePermissions:        nil,
+		PermExpandDepartments:             nil,
+		PermListTenantStates:              nil,
+		PermResolveAccessKey:              {"apigw"},
+		PermBatchCheckGrants:              {"rule", "alarm", "notify", "command", "data"},
+		PermResolveNotificationRecipients: {"notify"},
+	}
 	var errs []error
 	for svc, perms := range c.Internal.Callers {
 		for _, p := range perms {
-			if !slices.Contains(known, p) {
+			allowed, ok := known[p]
+			if !ok {
 				errs = append(errs, fmt.Errorf("internal.callers.%s 含未知的内部权限码 %s", svc, p))
 			}
-			if p == PermResolveAccessKey && svc != "apigw" {
-				errs = append(errs, fmt.Errorf("internal.callers.%s 不能授予 %s（只允许 apigw）", svc, p))
+			if allowed != nil && !slices.Contains(allowed, svc) {
+				errs = append(errs, fmt.Errorf("internal.callers.%s 不能授予 %s（只允许 %v）", svc, p, allowed))
 			}
 		}
 	}

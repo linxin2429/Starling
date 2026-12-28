@@ -22,6 +22,7 @@ type tenantModel struct {
 	FeatureOverrides  []byte     `gorm:"column:feature_overrides"`
 	IsPlatform        bool       `gorm:"column:is_platform"`
 	DisabledAt        *time.Time `gorm:"column:disabled_at"`
+	TenantEpoch       int64      `gorm:"column:tenant_epoch;default:1"`
 	SessionsNotBefore *time.Time `gorm:"column:sessions_not_before"`
 	Revision          int64      `gorm:"column:revision"`
 	CreatedAt         time.Time  `gorm:"column:created_at;autoCreateTime:false"`
@@ -37,6 +38,7 @@ func (tenantModel) TableName() string { return "tenant" }
 type tenantSettingModel struct {
 	ID             uuid.UUID `gorm:"column:id;primaryKey"`
 	TenantID       uuid.UUID `gorm:"column:tenant_id"`
+	GrantEpoch     int64     `gorm:"column:grant_epoch;default:1"`
 	PermVersion    int64     `gorm:"column:perm_version"`
 	OrgTreeVersion int64     `gorm:"column:org_tree_version"`
 	CatalogVersion int32     `gorm:"column:catalog_version"`
@@ -52,7 +54,7 @@ type tenantSettingModel struct {
 func (tenantSettingModel) TableName() string { return "tenant_setting" }
 
 // versionColumns 是 tenant_setting 的三类版本列（读取与 RETURNING 共用）。
-var versionColumns = []string{"tenant_id", "perm_version", "org_tree_version", "catalog_version"}
+var versionColumns = []string{"tenant_id", "perm_version", "org_tree_version", "catalog_version", "grant_epoch"}
 
 // roleModel 对应 role。
 type roleModel struct {

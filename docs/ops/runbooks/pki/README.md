@@ -10,6 +10,7 @@
 | [IotPkiSignerUnavailable](iot-pki-signer-unavailable.md) | warning | 安全值班 | 副本连续 2 分钟签发材料不可用 |
 | [IotPkiCrlSigningFailures](iot-pki-crl-signing-failures.md) | critical | 安全值班 | 签发吊销列表失败 |
 | [IotPkiIssuerExpiring](iot-pki-issuer-expiring.md) | warning / critical | 安全值班 | 当前中间 CA 的剩余有效期不足 120 天 |
+| [IotPkiRootExpiring](iot-pki-root-expiring.md) | warning / critical | 安全值班 | 当前根 CA 的剩余有效期不足 120 天 |
 | [IotPkiExpiryCheckStale](iot-pki-expiry-check-stale.md) | warning | 平台值班 | 证书到期巡检未按时返回 |
 | [IotPkiCrlCapacityHigh](iot-pki-crl-capacity-high.md) | warning | 平台值班 | 单个中间 CA 的吊销列表超过容量预警线 |
 | [IotPkiOutboxLagHigh](iot-pki-outbox-lag-high.md) | warning | 平台值班 | 证书事件发布滞后 |

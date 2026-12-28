@@ -60,6 +60,9 @@ done
 if [[ -d $dir/mqtt ]]; then
   for file in trust.pem server.crt server.key; do digest_pem "$dir/mqtt/$file"; done
 fi
+if [[ -d $dir/p3/tls ]]; then
+  for file in ca.crt server.crt server.key; do digest_pem "$dir/p3/tls/$file"; done
+fi
 if [[ -d $dir/pki ]]; then
   certs=("$dir"/pki/ca/*.crt)
   (("${#certs[@]}" >= 2)) || fail "缺少本地 CA 证书"
@@ -73,7 +76,7 @@ if [[ -e $dir/nats-data-api.env ]]; then
 fi
 
 # 包含运维手工替换过的本地口令；取值与 pkg/conf 的 *_FILE 处理一致。
-for path in "$dir"/*{_password,_key,_token,_kek} "$dir"/pki/*{_password,_key,kek.keys}; do
+for path in "$dir"/*{_password,_key,_token,_kek} "$dir"/pki/*{_password,_key,kek.keys} "$dir"/p3/*{_password,_key,_kek}; do
   check_file "$path"
   value=$(<"$path")
   printf '%s' "${value%$'\r'}" | digest

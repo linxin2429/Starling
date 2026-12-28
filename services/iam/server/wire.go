@@ -50,6 +50,7 @@ type wireCtx struct {
 	tx         biz.Transactor
 	events     biz.EventPublisher
 	auditor    biz.Auditor
+	recorder   *audit.Recorder
 	auditCodec *aip.Codec
 	tenants    biz.TenantReader
 	policies   biz.PolicyReader
@@ -135,7 +136,9 @@ func newWireCtx(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*
 	if err != nil {
 		return nil, err
 	}
+	w.recorder = recorder
 	w.auditCodec = aip.NewCodec("审计值")
+	service.RegisterEpochAudit(w.auditCodec)
 	w.auditor = data.NewAuditor(w.data, recorder, w.auditCodec)
 	w.tenants = data.NewTenantReader(w.data)
 	w.policies = data.NewPolicyReader(w.data)

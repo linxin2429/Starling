@@ -140,6 +140,52 @@ func TestTombstoneWaitsForCreate(t *testing.T) {
 	assert.Len(t, r.ids, 2)
 }
 
+// TestTombstoneQueuesBeforeLaterCreates 覆盖写墓碑的公平性：墓碑事务开始等待后，新到的建设备事务排在它之后并看到墓碑，
+// 持续重叠的建设备不会让墓碑一直等待。
+func TestTombstoneQueuesBeforeLaterCreates(t *testing.T) {
+	e := newDeviceEnv(t)
+	tenant, product := idgen.New(), idgen.New()
+	e.insert(t, newDevice(tenant, product, "a1B2c3D4e5F", "dev-0001"))
+
+	held, release := make(chan struct{}), make(chan struct{})
+	first, tomb := make(chan error, 1), make(chan error, 1)
+	go func() {
+		first <- e.tx.InTx(context.Background(), tenant, func(ctx context.Context) error {
+			_, err := e.states.ShareProduct(ctx, tenant, product, "a1B2c3D4e5F")
+			close(held)
+			<-release
+			return err
+		})
+	}()
+	<-held
+	go func() {
+		_, err := e.tombstone(t, tenant, product, "a1B2c3D4e5F", time.Now())
+		tomb <- err
+	}()
+	e.waitForLockWait(t, 1, "墓碑事务等待先到的建设备事务")
+	type shareResult struct {
+		tombstoned bool
+		err        error
+	}
+	later := make(chan shareResult, 1)
+	go func() {
+		var r shareResult
+		r.err = e.tx.InTx(context.Background(), tenant, func(ctx context.Context) error {
+			var err error
+			r.tombstoned, err = e.states.ShareProduct(ctx, tenant, product, "a1B2c3D4e5F")
+			return err
+		})
+		later <- r
+	}()
+	e.waitForLockWait(t, 2, "后到的建设备事务排在墓碑之后")
+	close(release)
+	require.NoError(t, <-first)
+	require.NoError(t, <-tomb)
+	r := <-later
+	require.NoError(t, r.err)
+	assert.True(t, r.tombstoned, "后到的建设备事务看到墓碑")
+}
+
 func TestWindowDevicesAndRetained(t *testing.T) {
 	e := newDeviceEnv(t)
 	tenant, product, otherProduct := idgen.New(), idgen.New(), idgen.New()

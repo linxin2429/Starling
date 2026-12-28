@@ -1,0 +1,1691 @@
+syntax = "proto3";
+
+// 规则逻辑和试跑协议。这里只声明强类型投影与目标引用，所有身份、权限、时间和修订必须由宿主重新核实。
+// 声明顺序对 FIRST / ALL 有意义。图、声明的依赖、跨字段关系、展开预算与模型兼容性在发布时检查。
+package iot.rule.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+
+// RuleDefinition 是一个版本的规则图，二进制总长至多 64 KiB。
+message RuleDefinition {
+  // 格式版本，当前只支持 1。
+  int32 format_version = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32.const = 1
+  ];
+  // 唯一入口类型。
+  RuleTrigger trigger = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 参数定义，键不重复。
+  repeated RuleParameter parameters = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 32
+  ];
+  // 静态依赖，别名不重复。
+  repeated RuleRead reads = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 32
+  ];
+  // 有向无环图，所有节点均须可达。
+  repeated RuleNode nodes = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 64
+    }
+  ];
+  // 入口节点。
+  string entry_id = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 日历、频率和冷却约束。
+  RuleGuard guard = 7 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// RuleValue 是受限标量，保留零值、精确整数和语义类型。
+message RuleValue {
+  // Type 是模型投影和参数统一采用的类型。
+  enum Type {
+    // 未指定。
+    TYPE_UNSPECIFIED = 0;
+    // 有符号整数。
+    TYPE_INT = 1;
+    // 有限浮点数。
+    TYPE_DOUBLE = 2;
+    // 布尔值。
+    TYPE_BOOL = 3;
+    // 文本。
+    TYPE_TEXT = 4;
+    // 枚举成员。
+    TYPE_ENUM = 5;
+    // 日期时刻。
+    TYPE_DATE = 6;
+    // 毫秒精度时长。
+    TYPE_DURATION = 7;
+    // 资源引用。
+    TYPE_RESOURCE = 8;
+  }
+
+  // 恰好一个值。
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    // 整数，不允许与浮点隐式转换。
+    int64 int_value = 1 [(google.api.field_behavior) = OPTIONAL];
+    // 有限浮点数。
+    double double_value = 2 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).double.finite = true
+    ];
+    // 布尔值。
+    bool bool_value = 3 [(google.api.field_behavior) = OPTIONAL];
+    // UTF-8 文本，至多 4096 字节。
+    string text_value = 4 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).string.max_bytes = 4096
+    ];
+    // 枚举项。
+    int64 enum_value = 5 [(google.api.field_behavior) = OPTIONAL];
+    // UTC 毫秒精度时刻。
+    google.protobuf.Timestamp date_time = 6 [(google.api.field_behavior) = OPTIONAL];
+    // 精确到毫秒的时长。
+    google.protobuf.Duration duration_value = 7 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).duration = {
+        gte: {seconds: 0}
+        lte: {seconds: 604800}
+      }
+    ];
+    // 受限资源名，在宿主授权后固定为同租户对象。
+    string resource_value = 8 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).string = {
+        min_len: 1
+        max_bytes: 256
+      }
+    ];
+  }
+}
+
+// RuleParameter 声明编译时确定类型、绑定时选择取值的槽。
+message RuleParameter {
+  // 参数键。
+  string key = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 类型。
+  RuleValue.Type type = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 未提供值且无默认值时是否拒绝绑定。
+  bool required = 3 [(google.api.field_behavior) = OPTIONAL];
+  // 默认值，空串、false 和零都是显式默认值。
+  RuleValue default_value = 4 [(google.api.field_behavior) = OPTIONAL];
+  // 单位，按 UTF-8 字节相等判断。
+  string unit = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+  // 下界，含端点。
+  RuleValue minimum = 6 [(google.api.field_behavior) = OPTIONAL];
+  // 上界，含端点。
+  RuleValue maximum = 7 [(google.api.field_behavior) = OPTIONAL];
+  // 允许取值集合。
+  repeated RuleValue choices = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 256
+  ];
+}
+
+// RuleParameterValue 按设备、产品、模板默认值的顺序解析；同一层的键必须唯一。
+message RuleParameterValue {
+  // 参数键。
+  string key = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 显式绑定值。
+  RuleValue value = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// RuleTrigger 只定义触发条件，可见范围与绑定另存。
+message RuleTrigger {
+  // 按可信事件选择入口。
+  oneof source {
+    option (buf.validate.oneof).required = true;
+    // 匹配任一合格属性。
+    RulePropertyTrigger property = 1 [(google.api.field_behavior) = OPTIONAL];
+    // 按事件标识符匹配。
+    string event_id = 2 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).string = {
+        min_len: 1
+        max_bytes: 256
+      }
+    ];
+    // 订阅全部连接状态变化。
+    google.protobuf.Empty status = 3 [(google.api.field_behavior) = OPTIONAL];
+    // 原始指令终态。
+    RuleCommandTrigger command = 4 [(google.api.field_behavior) = OPTIONAL];
+    // 经授权的自定义 Topic 路径。
+    string raw_topic = 5 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).string = {
+        min_len: 1
+        max_bytes: 256
+      }
+    ];
+    // 经核验的告警变化。
+    RuleAlarmTrigger alarm = 6 [(google.api.field_behavior) = OPTIONAL];
+    // 人工触发。
+    google.protobuf.Empty manual = 7 [(google.api.field_behavior) = OPTIONAL];
+    // 受控签名入口。
+    google.protobuf.Empty webhook = 8 [(google.api.field_behavior) = OPTIONAL];
+    // 已核实的周期计划。
+    RuleCron cron = 9 [(google.api.field_behavior) = OPTIONAL];
+    // 预先声明的受限聚合。
+    RuleAggregateTrigger aggregate = 10 [(google.api.field_behavior) = OPTIONAL];
+    // 仅供托管策略的安全样本种类。
+    string security_kind = 11 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).string = {
+        min_len: 1
+        max_bytes: 256
+      }
+    ];
+    // 专用子调用入口。
+    google.protobuf.Empty child = 12 [(google.api.field_behavior) = OPTIONAL];
+  }
+}
+
+// RulePropertyTrigger 只索引声明的触发点，其他只读字段不触发。
+message RulePropertyTrigger {
+  // 属性标识符集合。
+  repeated string fields = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 32
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_bytes: 256
+        }
+      }
+    }
+  ];
+  // 有序窗口要求的唯一主测点。
+  string primary = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 256
+  ];
+  // 仅经授权的无状态历史转发可开启。
+  bool historical = 3 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// RuleCommandTrigger 匹配已核实首次终结的指令。
+message RuleCommandTrigger {
+  // 固定方法。
+  string method = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // 终态名单，补记、未知写出和查询结果不能触发。
+  repeated string states = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 5
+      unique: true
+      items: {
+        string: {
+          in: [
+            "SUCCEEDED",
+            "FAILED",
+            "TIMEOUT",
+            "EXPIRED",
+            "CANCELED"
+          ]
+        }
+      }
+    }
+  ];
+}
+
+// RuleAlarmTrigger 按告警策略和变化类型匹配。
+message RuleAlarmTrigger {
+  // 策略资源名。
+  string policy = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    },
+    (google.api.resource_reference).type = "alarm.iot/AlarmPolicy"
+  ];
+  // 可触发的变化种类。
+  repeated string changes = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 16
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_bytes: 32
+        }
+      }
+    }
+  ];
+}
+
+// RuleCron 以计划时刻选版，版本和发生序号由宿主管理。
+message RuleCron {
+  // 受限 cron 表达式。
+  string expression = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // 固定 IANA 时区。
+  string time_zone = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // 固定时区数据库版本，UTC 可省略。
+  string tzdb_version = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 32
+  ];
+  // 错过计划时刻的处理策略。
+  string misfire_policy = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 32
+  ];
+}
+
+// RuleAggregateTrigger 仅读已证完整的合格镜像，不接受任意查询。
+message RuleAggregateTrigger {
+  // Function 是单个合格数值列允许的算子。
+  enum Function {
+    // 未指定。
+    FUNCTION_UNSPECIFIED = 0;
+    // 有效点数。
+    FUNCTION_COUNT = 1;
+    // 总和。
+    FUNCTION_SUM = 2;
+    // 平均值。
+    FUNCTION_AVG = 3;
+    // 最小值。
+    FUNCTION_MIN = 4;
+    // 最大值。
+    FUNCTION_MAX = 5;
+    // 首个值。
+    FUNCTION_FIRST = 6;
+    // 末个值。
+    FUNCTION_LAST = 7;
+  }
+
+  // 统计计划。
+  RuleCron cron = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 单一数值属性路径。
+  string property_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // 统计方法。
+  Function operation = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 以计划时刻为右边界的回看长度，1 秒至 31 天，整秒。
+  google.protobuf.Duration width = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {seconds: 1}
+      lte: {seconds: 2678400}
+    }
+  ];
+  // 最少有效样本数，空窗不能触发或解除。
+  int64 min_samples = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+}
+
+// RuleRead 把静态来源映射为受限标量。
+message RuleRead {
+  // 别名，表达式中使用 obs 加别名。
+  string alias = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 声明类型。
+  RuleValue.Type type = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 声明单位。
+  string unit = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+  // 读取来源。
+  oneof source {
+    option (buf.validate.oneof).required = true;
+    // 当前事件的固定字段。
+    RulePoint point = 4 [(google.api.field_behavior) = OPTIONAL];
+    // 已授权设备的最新合格值。
+    RuleLatest latest = 5 [(google.api.field_behavior) = OPTIONAL];
+    // 指定日历中的时刻判定。
+    RuleCalendar period = 6 [(google.api.field_behavior) = OPTIONAL];
+    // 支配当前读取点的前驱输出，格式为节点 ID 加点号和字段名。
+    string output = 7 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).string = {
+        min_len: 1
+        max_bytes: 256
+      }
+    ];
+  }
+}
+
+// RulePoint 声明本条消息上的静态投影。
+message RulePoint {
+  // 属性路径或事件输出路径。
+  string property_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // 相对主测点采样时间的允许偏差，零表示要求同刻。
+  google.protobuf.Duration tolerance = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 0}
+      lte: {seconds: 604800}
+    }
+  ];
+}
+
+// RuleLatest 只允许读取求值时可见、有资格证明且未过期的最新投影。
+message RuleLatest {
+  // 固定设备资源名。
+  string device = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    },
+    (google.api.resource_reference).type = "device.iot/Device"
+  ];
+  // 固定属性路径。
+  string property_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // 允许的最大样本年龄，1 秒至 24 小时。
+  google.protobuf.Duration max_age = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {seconds: 1}
+      lte: {seconds: 86400}
+    }
+  ];
+}
+
+// RuleCalendar 按固定 IANA 时区解释的每周日历。
+message RuleCalendar {
+  // IANA 时区。
+  string time_zone = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // 固定时区数据库版本，UTC 可省略。
+  string tzdb_version = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 32
+  ];
+  // 每周反复适用的时段。
+  repeated RuleInterval intervals = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 64
+    }
+  ];
+}
+
+// RuleInterval 表示左闭右开的本地时间段，小于起点的结束分钟表示跨日。
+message RuleInterval {
+  // 星期，0 表示星期日。
+  int32 day = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 6
+    }
+  ];
+  // 起始分钟，午夜为零。
+  int32 start_minutes = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 1439
+    }
+  ];
+  // 结束分钟，可取全天末尾 1440。
+  int32 end_minutes = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 1440
+    }
+  ];
+}
+
+// RuleGuard 限制新业务触发，必要恢复和取消仍须处理。
+message RuleGuard {
+  // 允许触发的日历，缺省全天生效。
+  RuleCalendar calendar = 1 [(google.api.field_behavior) = OPTIONAL];
+  // 按绑定和对象跨版本延续的冷却时长。
+  google.protobuf.Duration cooldown = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 0}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 每秒执行次数，缺省 100。
+  optional int32 rule_rate_per_second = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1000
+    }
+  ];
+}
+
+// RuleNode 是固定版本的组件实例。
+message RuleNode {
+  // 节点 ID。
+  string id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 组件版本。
+  int32 version = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32.const = 1
+  ];
+  // 节点配置。
+  oneof config {
+    option (buf.validate.oneof).required = true;
+    // 有序判断。
+    RuleBranch branch = 3 [(google.api.field_behavior) = OPTIONAL];
+    // 并行分支。
+    RuleFork fork = 4 [(google.api.field_behavior) = OPTIONAL];
+    // 配对汇合。
+    RuleJoin join = 5 [(google.api.field_behavior) = OPTIONAL];
+    // 纯标量映射。
+    RuleMapping map = 6 [(google.api.field_behavior) = OPTIONAL];
+    // 有序窗口。
+    RuleWindow window = 7 [(google.api.field_behavior) = OPTIONAL];
+    // 隔离脚本转换。
+    RuleTransform transform = 8 [(google.api.field_behavior) = OPTIONAL];
+    // 持久动作。
+    RuleActionNode action = 9 [(google.api.field_behavior) = OPTIONAL];
+    // 显式终点。
+    RuleStop stop = 10 [(google.api.field_behavior) = OPTIONAL];
+  }
+}
+
+// RuleStop 表示无后继终点。
+message RuleStop {
+  // 稳定的原因标识。
+  string reason = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 128
+  ];
+}
+
+// RuleBranch 按声明顺序选择分支，未知和错误不能进入缺省出口。
+message RuleBranch {
+  // Mode 指定选中方式。
+  enum Mode {
+    // 未指定。
+    MODE_UNSPECIFIED = 0;
+    // 首个真条件；此前未知或错误则停止。
+    MODE_FIRST = 1;
+    // 所有真条件可分别执行。
+    MODE_ALL = 2;
+  }
+
+  // 选择方式。
+  Mode mode = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 声明顺序不可重排。
+  repeated RuleCase cases = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 64
+    }
+  ];
+  // 全部为假时的缺省出口。
+  string otherwise = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 全命中分支的配对汇合点。
+  string join_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.pattern = "^([a-z][a-z0-9_]{0,31})?$"
+  ];
+}
+
+// RuleCase 是单条带条件的具名出口。
+message RuleCase {
+  // 分支 ID。
+  string id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 有界布尔表达式。
+  string when = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 2048
+    }
+  ];
+  // 选中后的首个节点。
+  string next = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+}
+
+// RuleFork 冻结分支集合后分别执行。
+message RuleFork {
+  // 分支入口。
+  repeated RulePath paths = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 2
+      max_items: 8
+    }
+  ];
+  // 配对汇合点。
+  string join_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+}
+
+// RulePath 是并行分支入口。
+message RulePath {
+  // 分支 ID。
+  string id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 分支首个节点。
+  string next = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+}
+
+// RuleJoin 按分支 ID 汇合，回执先后不改变结果。
+message RuleJoin {
+  // Mode 定义完成条件。
+  enum Mode {
+    // 未指定。
+    MODE_UNSPECIFIED = 0;
+    // 所有选中分支成功。
+    MODE_ALL_SUCCESS = 1;
+    // 保留逐项结果，全部结束后推进一次。
+    MODE_EACH = 2;
+  }
+
+  // 配对来源节点。
+  string source_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 等待方式。
+  Mode mode = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 最长等待时长，计入整图 24 小时预算。
+  google.protobuf.Duration timeout = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {nanos: 1000000}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 成功后继。
+  string next = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 确定失败时的后继。
+  string on_failure = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.pattern = "^([a-z][a-z0-9_]{0,31})?$"
+  ];
+}
+
+// RuleAssignment 将命名字段绑定到预编译表达式或常量。
+message RuleAssignment {
+  // 输出字段。
+  string key = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 输出类型。
+  RuleValue.Type type = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 预期单位。
+  string unit = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+  // 赋值来源。
+  oneof source {
+    option (buf.validate.oneof).required = true;
+    // 有界标量表达式。
+    string expression = 4 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).string = {
+        min_len: 1
+        max_bytes: 2048
+      }
+    ];
+    // 强类型常量。
+    RuleValue literal = 5 [(google.api.field_behavior) = OPTIONAL];
+  }
+}
+
+// RuleMapping 生成当前分支的有名输出。
+message RuleMapping {
+  // 输出列表，字段名不重复。
+  repeated RuleAssignment outputs = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 32
+    }
+  ];
+  // 后继节点。
+  string next = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+}
+
+// RuleTransform 声明由隔离脚本执行器接手的转换，失败不得回退为原文。
+message RuleTransform {
+  // 不可变脚本引用。
+  string script = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // 脚本源的十六进制 SHA-256 摘要。
+  string digest = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-f0-9]{64}$"
+  ];
+  // 固定字段名和标量映射。
+  repeated RuleAssignment inputs = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 32
+  ];
+  // 受限输出模式。
+  repeated RuleOutput outputs = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 32
+    }
+  ];
+  // 最长等待时长。
+  google.protobuf.Duration timeout = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {nanos: 1000000}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 成功后继。
+  string next = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 确定失败后继。
+  string on_failure = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.pattern = "^([a-z][a-z0-9_]{0,31})?$"
+  ];
+}
+
+// RuleOutput 是允许返回的脚本输出字段。
+message RuleOutput {
+  // 字段名。
+  string key = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 字段类型。
+  RuleValue.Type type = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 字段单位。
+  string unit = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+}
+
+// RuleWindow 声明一个状态段的有序算子，必须覆盖全部相关输入。
+message RuleWindow {
+  // 乱序预算，默认 5 秒，可显式指定 0 秒。
+  google.protobuf.Duration lateness = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 0}
+      lte: {seconds: 60}
+    }
+  ];
+  // 跨等待保存的末次完整投影别名。
+  repeated string last_reads = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      unique: true
+      max_items: 32
+      items: {
+        string: {pattern: "^[a-z][a-z0-9_]{0,31}$"}
+      }
+    }
+  ];
+  // 满足条件时的出口。
+  string on_enter = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 恢复时的出口。
+  string on_exit = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.pattern = "^([a-z][a-z0-9_]{0,31})?$"
+  ];
+  // 算子种类。
+  oneof operator {
+    option (buf.validate.oneof).required = true;
+    // 迟滞、持续及恢复。
+    RuleHold hold = 5 [(google.api.field_behavior) = OPTIONAL];
+    // 安静期防抖。
+    RuleDebounce quiet = 6 [(google.api.field_behavior) = OPTIONAL];
+    // 按首次命中封桶合并。
+    RuleDebounce period_last = 7 [(google.api.field_behavior) = OPTIONAL];
+    // 连续命中计数。
+    RuleConsecutive consecutive = 8 [(google.api.field_behavior) = OPTIONAL];
+    // 滚动命中计数。
+    RuleCountIn rolling_count = 9 [(google.api.field_behavior) = OPTIONAL];
+    // 变化检测。
+    RuleChange change = 10 [(google.api.field_behavior) = OPTIONAL];
+    // 单测点缺报。
+    RuleMissing missing = 11 [(google.api.field_behavior) = OPTIONAL];
+    // 连接断开时长。
+    RuleOffline offline = 12 [(google.api.field_behavior) = OPTIONAL];
+    // 托管安全策略的完整桶计数。
+    google.protobuf.Empty security = 13 [(google.api.field_behavior) = OPTIONAL];
+  }
+}
+
+// RuleHold 以事件时间计算持续性，最大间隔恰好相等仍有效。
+message RuleHold {
+  // 进入条件。
+  string enter = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 2048
+    }
+  ];
+  // 退出条件。
+  string exit = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 2048
+    }
+  ];
+  // 进入持续时间，零为即时。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 保持规则定义第一版的 enterFor 和 exitFor 词法，与冷柜模板的规范样例互通。 --)
+  google.protobuf.Duration enter_for = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 0}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 退出持续时间，零为即时。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: 保持规则定义第一版的 enterFor 和 exitFor 词法，与冷柜模板的规范样例互通。 --)
+  google.protobuf.Duration exit_for = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 0}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 正持续时长要求最大有效间隔。
+  google.protobuf.Duration max_gap = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {nanos: 1000000}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 托管持续异常重复信号间隔，只允许有新增证据的触发。
+  google.protobuf.Duration repeat_interval = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 60}
+      lte: {seconds: 604800}
+    }
+  ];
+}
+
+// RuleDebounce 保留末个有效命中，先判取消再判命中。
+message RuleDebounce {
+  // 命中条件。
+  string when = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 2048
+    }
+  ];
+  // 显式取消条件。
+  string cancel = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 2048
+  ];
+  // 安静期或合并周期长度。
+  google.protobuf.Duration width = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {nanos: 1000000}
+      lte: {seconds: 604800}
+    }
+  ];
+}
+
+// RuleConsecutive 要求不超过指定间隔的连续真值。
+message RuleConsecutive {
+  // 命中条件。
+  string when = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 2048
+    }
+  ];
+  // 饱和阈值。
+  int32 count = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 256
+    }
+  ];
+  // 最大有效间隔。
+  google.protobuf.Duration max_gap = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {nanos: 1000000}
+      lte: {seconds: 604800}
+    }
+  ];
+}
+
+// RuleCountIn 使用左开右闭的滚动时间窗。
+message RuleCountIn {
+  // 命中条件。
+  string when = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 2048
+    }
+  ];
+  // 触发阈值。
+  int32 count = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 256
+    }
+  ];
+  // 统计窗口长度。
+  google.protobuf.Duration width = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {nanos: 1000000}
+      lte: {seconds: 604800}
+    }
+  ];
+}
+
+// RuleChange 首次有效观测只建立基线。
+message RuleChange {
+  // Direction 表示变化方向。
+  enum Direction {
+    // 未指定。
+    DIRECTION_UNSPECIFIED = 0;
+    // 双向。
+    DIRECTION_BOTH = 1;
+    // 仅上升。
+    DIRECTION_UP = 2;
+    // 仅下降。
+    DIRECTION_DOWN = 3;
+  }
+
+  // 观察别名。
+  string alias = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 触发方向。
+  Direction direction = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 双精度绝对差阈值，零时比较是否不等。
+  double epsilon = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).double = {
+      finite: true
+      gte: 0
+    }
+  ];
+  // 基线允许的最大样本间隔。
+  google.protobuf.Duration max_gap = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {nanos: 1000000}
+      lte: {seconds: 604800}
+    }
+  ];
+}
+
+// RuleMissing 按平台接收时间续期，采样时刻仍须在状态段内。
+message RuleMissing {
+  // 首次上报宽限。
+  google.protobuf.Duration first_grace = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {seconds: 1}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 相邻合格读数间隔上限。
+  google.protobuf.Duration missing_interval = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {seconds: 1}
+      lte: {seconds: 604800}
+    }
+  ];
+}
+
+// RuleOffline 按受信连接代次裁决。
+message RuleOffline {
+  // 从断开时刻起的等待时长。
+  google.protobuf.Duration offline_duration = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).duration = {
+      gte: {nanos: 1000000}
+      lte: {seconds: 604800}
+    }
+  ];
+}
+
+// RuleActionNode 冻结单一效果及其继续条件。地址、密钥和租户均不由映射决定。
+message RuleActionNode {
+  // Completion 区分受理和可证明的业务完成。
+  enum Completion {
+    // 未指定。
+    COMPLETION_UNSPECIFIED = 0;
+    // 已受理。
+    COMPLETION_ACCEPTED = 1;
+    // 已证实业务成功。
+    COMPLETION_SUCCEEDED = 2;
+  }
+
+  // 固定字段名和标量映射。
+  repeated RuleAssignment inputs = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 32
+  ];
+  // 完成条件，缺省取受理，延迟和脚本只认已完成。
+  optional Completion completion = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 最长等待时长。
+  google.protobuf.Duration timeout = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {nanos: 1000000}
+      lte: {seconds: 604800}
+    }
+  ];
+  // 成功后继，可空。
+  string next = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.pattern = "^([a-z][a-z0-9_]{0,31})?$"
+  ];
+  // 仅在确定失败时执行的后继。
+  string on_failure = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.pattern = "^([a-z][a-z0-9_]{0,31})?$"
+  ];
+  // 固定动作及目标。
+  oneof effect {
+    option (buf.validate.oneof).required = true;
+    // 设置设备属性。
+    RuleDeviceAction set_property = 6 [(google.api.field_behavior) = OPTIONAL];
+    // 调用设备服务。
+    RuleDeviceAction invoke_service = 7 [(google.api.field_behavior) = OPTIONAL];
+    // 发布自定义 Topic。
+    RuleDeviceAction publish_topic = 8 [(google.api.field_behavior) = OPTIONAL];
+    // 设备间转发。
+    RuleDeviceAction m2m = 9 [(google.api.field_behavior) = OPTIONAL];
+    // 通知路由。
+    RuleTarget notify = 10 [(google.api.field_behavior) = OPTIONAL];
+    // 场景型告警。
+    RuleAlarmAction alarm = 11 [(google.api.field_behavior) = OPTIONAL];
+    // 仅供服务端托管编译入口生成的信号。
+    RuleManagedSignal managed_signal = 12 [(google.api.field_behavior) = OPTIONAL];
+    // 延迟后恢复原游标。
+    google.protobuf.Duration delay = 13 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).duration = {
+        gte: {nanos: 1000000}
+        lte: {seconds: 604800}
+      }
+    ];
+    // 调用固定子场景。
+    RuleSceneAction call_scene = 14 [(google.api.field_behavior) = OPTIONAL];
+    // 启用固定场景。
+    RuleSceneAction enable_scene = 15 [(google.api.field_behavior) = OPTIONAL];
+    // 停用固定场景。
+    RuleSceneAction disable_scene = 16 [(google.api.field_behavior) = OPTIONAL];
+    // 目标转发，含 HTTPS Webhook。
+    RuleTarget sink = 17 [(google.api.field_behavior) = OPTIONAL];
+    // 托管订阅投递。
+    RuleTarget subscription = 18 [(google.api.field_behavior) = OPTIONAL];
+  }
+}
+
+// RuleDeviceAction 固定设备目标，禁止脚本或入站请求改变目标身份。
+message RuleDeviceAction {
+  // 在授权范围内选择设备。
+  oneof selector {
+    option (buf.validate.oneof).required = true;
+    // 固定设备资源名。
+    string device = 1 [
+      (google.api.field_behavior) = OPTIONAL,
+      (buf.validate.field).string = {
+        min_len: 1
+        max_bytes: 256
+      },
+      (google.api.resource_reference).type = "device.iot/Device"
+    ];
+    // 授权的当前对象。
+    google.protobuf.Empty current = 2 [(google.api.field_behavior) = OPTIONAL];
+  }
+
+  // 固定属性、服务方法或 Topic 路径。
+  string method = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+}
+
+// RuleTarget 指定同租户已获准的不可变目标。
+message RuleTarget {
+  // 目标资源名。
+  string target = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // 目标修订。
+  int64 revision = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+}
+
+// RuleSceneAction 固定同租户规则、绑定和版本。
+message RuleSceneAction {
+  // 规则资源名。
+  string rule = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    },
+    (google.api.resource_reference).type = "rule.iot/Rule"
+  ];
+  // 绑定资源名。
+  string binding = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    },
+    (google.api.resource_reference).type = "rule.iot/RuleBinding"
+  ];
+  // 已发布版本资源名。
+  string version = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    },
+    (google.api.resource_reference).type = "rule.iot/RuleVersion"
+  ];
+  // 绑定修订。
+  int64 revision = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+}
+
+// RuleManagedSignal 仅表达由宿主托管策略决定的信号方向。
+message RuleManagedSignal {
+  // Signal 是有序告警信号的类型。
+  enum Signal {
+    // 未指定。
+    SIGNAL_UNSPECIFIED = 0;
+    // 触发或重复。
+    SIGNAL_RAISE = 1;
+    // 恢复。
+    SIGNAL_CLEAR = 2;
+  }
+
+  // 信号方向。
+  Signal signal = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+}
+
+// RuleAlarmAction 引用已授权的场景型策略。
+message RuleAlarmAction {
+  // 策略资源名。
+  string policy = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    },
+    (google.api.resource_reference).type = "alarm.iot/AlarmPolicy"
+  ];
+  // 策略修订。
+  int64 revision = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 信号方向。
+  RuleManagedSignal.Signal signal = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+}
+
+// RuleSample 是仅供独立试跑宿主使用的已授权样例，不进入生产消费链。
+message RuleSample {
+  // 样本身份，同一标识再次出现表示重投。
+  string mid = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 128
+    }
+  ];
+  // 对象对应的设备资源名，非设备来源可空。
+  string device = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 256,
+    (google.api.resource_reference).type = "device.iot/Device"
+  ];
+  // 输入按虚拟到达时间和列表顺序推进。
+  google.protobuf.Timestamp arrival_time = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 样本的事件时间。
+  google.protobuf.Timestamp event_time = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 原平台接收时刻。
+  google.protobuf.Timestamp receive_time = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 本次观测的静态投影。
+  repeated RuleSampleField fields = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 64
+  ];
+  // 触发标识，按定义解释为事件 ID、Topic、命令方法或安全样本类型。
+  string key = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 256
+  ];
+  // 状态或告警变化。
+  string state = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+  // 原始连接代次。
+  int64 epoch = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 源报文的模拟标志，为真时只计数。
+  bool simulated = 10 [(google.api.field_behavior) = OPTIONAL];
+  // 补传标志。
+  bool backfill = 11 [(google.api.field_behavior) = OPTIONAL];
+  // 虚拟依赖，只在这一样本中可见。
+  repeated RuleSampleDependency dependencies = 12 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 32
+  ];
+  // 状态或指令修订。
+  int64 revision = 13 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 指令原始终态修订。
+  int64 terminal_revision = 14 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 写出是否不明，未指定不触发命令终态。
+  optional bool delivery_unconfirmed = 15 [(google.api.field_behavior) = OPTIONAL];
+  // 可信来源的窗口或安全样本。
+  RuleSampleWindow window = 16 [(google.api.field_behavior) = OPTIONAL];
+  // 是否先处理同刻到期，用于重演提交竞态。
+  bool wake_first = 17 [(google.api.field_behavior) = OPTIONAL];
+  // 需要核对的历史材料缺失，与故意缺值分开。
+  bool unavailable = 18 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// RuleSampleField 携带取样时刻、单位和值存在性。
+message RuleSampleField {
+  // 固定字段路径。
+  string path = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // 样例值，缺席表示未知。
+  RuleValue value = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 物模型单位。
+  string unit = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+  // 精确采样时刻，非属性字段缺省为事件时刻。
+  google.protobuf.Timestamp sample_time = 4 [(google.api.field_behavior) = OPTIONAL];
+  // 逐点资格，属性必须显式为真才可触发。
+  bool eligible = 5 [(google.api.field_behavior) = OPTIONAL];
+  // 属性实际物模型版本。
+  int64 model_version = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+}
+
+// RuleSampleDependency 是已授权的虚拟最新值和证明状态。
+message RuleSampleDependency {
+  // 设备资源名。
+  string device = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    },
+    (google.api.resource_reference).type = "device.iot/Device"
+  ];
+  // 单字段投影。
+  RuleSampleField field = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 快照是否完整。
+  bool complete = 3 [(google.api.field_behavior) = OPTIONAL];
+  // 是否具有相符的同代正证明。
+  bool proven = 4 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// RuleSampleWindow 携带聚合或安全桶的核验材料。
+message RuleSampleWindow {
+  // 窗口起点。
+  google.protobuf.Timestamp start_time = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 窗口终点。
+  google.protobuf.Timestamp end_time = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 样本质量。
+  string quality = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+  // 有效样本数。
+  int64 sample_count = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // 是否为只读更正。
+  bool correction = 5 [(google.api.field_behavior) = OPTIONAL];
+  // 安全桶是否完整。
+  bool complete = 6 [(google.api.field_behavior) = OPTIONAL];
+  // 证书是否已有权威终止证据。
+  bool resolved = 7 [(google.api.field_behavior) = OPTIONAL];
+  // 安全样本值。
+  int64 value = 8 [(google.api.field_behavior) = OPTIONAL];
+  // 安全分母。
+  int64 limit = 9 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// RuleSimulationInputs 规定虚拟时钟和回执夹具，不携带真实服务连接。
+message RuleSimulationInputs {
+  // 试跑起点，缺省为首样本到达时刻。
+  google.protobuf.Timestamp start_time = 1 [(google.api.field_behavior) = OPTIONAL];
+  // 试跑截止，缺省为最后样本到达时刻，不自动越过终点。
+  google.protobuf.Timestamp end_time = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 虚拟回执，未给出回执时保持等待或超时。
+  repeated RuleSampleReceipt receipts = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 4096
+  ];
+  // 按对象声明的历史材料和参数；没有初态时从新状态段开始。
+  repeated RuleSampleObject objects = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 256
+  ];
+  // 是否缺失重演所需的历史快照。
+  bool unavailable = 5 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// RuleSampleObject 声明试跑对象的参数和初态。
+message RuleSampleObject {
+  // 设备资源名，绑定对象可省略。
+  string device = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 256,
+    (google.api.resource_reference).type = "device.iot/Device"
+  ];
+  // 产品参数覆盖。
+  repeated RuleParameterValue product_parameters = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 32
+  ];
+  // 对象参数覆盖。
+  repeated RuleParameterValue parameters = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 32
+  ];
+  // 虚拟状态段的实际生效时间。
+  google.protobuf.Timestamp effective_time = 4 [(google.api.field_behavior) = OPTIONAL];
+  // 先前活动事实，恢复仍需完整新证据。
+  bool active = 5 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// RuleSampleReceipt 按动作路径、出现序号及修订定位一次模拟回执。
+message RuleSampleReceipt {
+  // 动作路径。
+  string path = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 1024
+    }
+  ];
+  // 该路径出现的次序，从 1 开始。
+  int32 occurrence = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 4096
+    }
+  ];
+  // 到达时刻。
+  google.protobuf.Timestamp arrival_time = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 回执修订。
+  int64 revision = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // 模拟处理结果，未知不得进入失败出口。
+  string status = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      in: [
+        "ACCEPTED",
+        "SUCCEEDED",
+        "FAILED",
+        "UNKNOWN"
+      ]
+    }
+  ];
+  // 脚本或子调用模拟输出。
+  repeated RuleParameterValue outputs = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 32
+  ];
+}
+
+// RuleSimulationResult 只返回脱敏的拟动作、等待和轨迹，不能作为已交付凭据。
+message RuleSimulationResult {
+  // COMPLETE、NOT_REPRODUCIBLE 或 TRUNCATED。
+  string status = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 按虚拟时刻排列的判定证据。
+  repeated RuleTrace trace = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 已完成的外部输入数。
+  int32 processed = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 不可复现或截断原因。
+  string reason = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 未完成的等待和回执截止。
+  repeated RuleTrace pending = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 首次分歧所在轨迹序号，比较版本时输出，从 1 开始；零不能证明缺证或截断的结果相等。
+  int32 first_difference = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// RuleTrace 是一项不含原始报文和目标秘密的试跑证据。
+message RuleTrace {
+  // 逻辑时刻。
+  google.protobuf.Timestamp event_time = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 输入序号，从 1 开始，激活为 0。
+  int32 ordinal = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 逻辑对象。
+  string object = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 节点或动作路径。
+  string path = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 条件、状态、等待、动作或回执。
+  string kind = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 选中分支、信号方向或结果分类。
+  string state = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 稳定原因。
+  string reason = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 投影摘要，禁止据此推导送达。
+  bytes digest = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 动作类型。
+  string action = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 虚拟登记代次。
+  int64 generation = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// RuleNodeDiagnostic 给出可定位的规则问题，不返回原文或凭据。
+message RuleNodeDiagnostic {
+  // 关联节点。
+  string node_id = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 字段路径。
+  string path = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 稳定原因。
+  string reason = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 表达式位置。
+  int32 offset = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 诊断是否达到上限。
+  bool truncated = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// RuleComponent 描述当前编译器可识别的固定版本组件。
+message RuleComponent {
+  option (google.api.resource) = {
+    type: "rule.iot/RuleComponent"
+    pattern: "ruleComponents/{rule_component}"
+    singular: "ruleComponent"
+    plural: "ruleComponents"
+  };
+  // 资源名，格式 ruleComponents/{rule_component}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 组件类型。
+  string kind = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 语义版本。
+  int32 version = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 配置与投影约束。
+  string description = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 可用出口。
+  repeated string exits = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 必需权限，实际引用在发布时重新核验。
+  repeated string permissions = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否保存状态。
+  bool stateful = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否产生外部意图。
+  bool effect = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 需要回执夹具的试跑行为。
+  bool fixture = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前服务是否支持发布。
+  bool available = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 不可用原因。
+  string reason = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 允许的部署位置。
+  repeated string platforms = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 单次最少计入的节点预算。
+  int32 cost = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+}

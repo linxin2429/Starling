@@ -22,7 +22,7 @@ import (
 // 以下用假驱动覆盖 SQL 之外的流程与错误分支；真实 SQL 由集成测试（outbox_integration_test.go）在 PostgreSQL 上验证。
 
 // lockColumns 是 lockBatch 读取的列。
-var lockColumns = []string{"id", "subject", "headers", "payload", "attempts"}
+var lockColumns = []string{"id", "subject", "headers", "payload", "attempts", "tenant_id"}
 
 // newFakeStore 返回使用假驱动的 pgStore。
 func newFakeStore(t *testing.T, setup func(f *dbtest.Driver)) (pgStore, *dbtest.Driver) {
@@ -48,10 +48,10 @@ func TestPGStoreClaim(t *testing.T) {
 	id1, id2, id3, id4 := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	batch := func(f *dbtest.Driver) *dbtest.Rule {
 		return f.On(`FOR UPDATE SKIP LOCKED`).Return(lockColumns,
-			[]driver.Value{id1.String(), "dom.a.b.c", []byte(`{"ce-id":["1"]}`), []byte("p1"), int64(2)},
-			[]driver.Value{id2.String(), "dom.a.b.c", []byte(`{}`), []byte("p2"), int64(0)},
-			[]driver.Value{id3.String(), "dom.a.b.c", []byte(`{}`), []byte("p3"), int64(0)},
-			[]driver.Value{id4.String(), "dom.a.b.c", []byte(`{`), []byte("p4"), int64(0)},
+			[]driver.Value{id1.String(), "dom.a.b.c", []byte(`{"ce-id":["1"]}`), []byte("p1"), int64(2), nil},
+			[]driver.Value{id2.String(), "dom.a.b.c", []byte(`{}`), []byte("p2"), int64(0), nil},
+			[]driver.Value{id3.String(), "dom.a.b.c", []byte(`{}`), []byte("p3"), int64(0), nil},
+			[]driver.Value{id4.String(), "dom.a.b.c", []byte(`{`), []byte("p4"), int64(0), nil},
 		)
 	}
 	publishMixed := func(recs []record) []outcome {
@@ -66,7 +66,10 @@ func TestPGStoreClaim(t *testing.T) {
 
 	var got []record
 	st, fake := newFakeStore(t, func(f *dbtest.Driver) { batch(f) })
-	n, err := st.claim(t.Context(), 10, nowFn, func(recs []record) []outcome {
+	afterAck := now.Add(1500 * time.Millisecond)
+	at := now
+	n, err := st.claim(t.Context(), 10, func() time.Time { return at }, func(recs []record) []outcome {
+		at = afterAck
 		got = recs
 		return publishMixed(recs)
 	})
@@ -83,7 +86,7 @@ func TestPGStoreClaim(t *testing.T) {
 	require.Len(t, calls, 4)
 	assert.Equal(t, []any{now, 10}, calls[0].Args, "到期时间与批量大小")
 	assert.Contains(t, calls[1].SQL, "SET published_at")
-	assert.Equal(t, []any{now, db.Array([]uuid.UUID{id1})}, calls[1].Args)
+	assert.Equal(t, []any{afterAck, db.Array([]uuid.UUID{id1})}, calls[1].Args)
 	assert.Contains(t, calls[2].SQL, "next_attempt_at = f.next")
 	retryErrs, ok := calls[2].Args[1].(pgtype.Array[string])
 	require.True(t, ok)
@@ -112,7 +115,7 @@ func TestPGStoreClaim(t *testing.T) {
 		{"开启事务失败", func(f *dbtest.Driver) { f.FailBegin(errBoom) }},
 		{"查询失败", func(f *dbtest.Driver) { f.On(`FOR UPDATE`).Fail(errBoom) }},
 		{"扫描失败", func(f *dbtest.Driver) {
-			f.On(`FOR UPDATE`).Return(lockColumns, []driver.Value{"not-a-uuid", "s", []byte(`{}`), []byte("p"), int64(0)})
+			f.On(`FOR UPDATE`).Return(lockColumns, []driver.Value{"not-a-uuid", "s", []byte(`{}`), []byte("p"), int64(0), nil})
 		}},
 		{"遍历失败", func(f *dbtest.Driver) { f.On(`FOR UPDATE`).Return(lockColumns).RowsErr(errBoom) }},
 		{"标记已发布失败", func(f *dbtest.Driver) { batch(f); f.On(`SET published_at`).Fail(errBoom) }},
@@ -147,7 +150,7 @@ func TestLockBatchPriority(t *testing.T) {
 		ids[i] = uuid.Must(uuid.NewV7())
 	}
 	row := func(i int, subject string) []driver.Value {
-		return []driver.Value{ids[i].String(), subject, []byte(`{}`), []byte("p"), int64(0)}
+		return []driver.Value{ids[i].String(), subject, []byte(`{}`), []byte("p"), int64(0), nil}
 	}
 	// perSubject 匹配逐个优先 subject 的锁定语句，normalRest 匹配补满本批的语句。
 	const perSubject, normalRest = `subject >= \$2 AND subject <= \$3 ORDER BY subject, id`, `subject <> ALL`

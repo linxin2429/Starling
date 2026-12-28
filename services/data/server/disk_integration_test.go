@@ -92,8 +92,9 @@ func (r *writerRig) diskPressure(t *testing.T, duration time.Duration) {
 				"rpm": {ID: "rpm", Columns: []schema.Field{{Name: "c_rpm", Type: tsl.TypeInt}}},
 			}, time.Now())
 		require.NoError(t, err)
-		require.Len(t, values, 1)
-		require.Equal(t, int64(8), values[0].Value)
+		require.True(t, values.AllColumns)
+		require.Len(t, values.Points, 1)
+		require.Equal(t, int64(8), values.Points[0].Value)
 	}
 	verify()
 	r.noRedelivery(t, service.WriterTD, 2*duration, verify)

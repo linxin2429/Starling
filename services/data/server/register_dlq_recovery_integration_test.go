@@ -102,7 +102,8 @@ func dlqWorker(t *testing.T, pool *db.DB, conn *mq.Conn, cut *dlqCut) *lro.Runne
 	repo := dlqdata.NewRepository(tx, store, quota, rec, service.DLQTaskResource)
 	metrics, err := dlqdata.NewMetrics(prometheus.NewRegistry())
 	require.NoError(t, err)
-	stream := dlqdata.NewStream(conn, mq.NewPublisher(conn, mq.PublisherOptions{Service: "data"}))
+	pub := mq.NewPublisher(conn, mq.PublisherOptions{Service: "data"})
+	stream := dlqdata.NewStream(conn, pub, dlqdata.ReplayOptions{AllowLegacy: true})
 	uc := dlq.New(audit.PlatformTenantID, stream, repo, metrics, repo, 2)
 	steps := dlqdata.NewSteps(repo, uc, noop.NewTracerProvider().Tracer("dlq"))
 	next := steps.Next

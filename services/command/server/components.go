@@ -40,9 +40,15 @@ func (w *wiring) components(ctx context.Context) ([]app.Component, error) {
 	if err != nil {
 		return nil, err
 	}
-	permissions, err := iamclient.NewBroadcast(in.nats, a.Logger(), []iamclient.Handler{
+	handlers := []iamclient.Handler{
 		iamclient.NewPermissionHandler(w.devices, nil, iamclient.DefaultMaxVersionJump),
-	}, iamclient.WithRegisterer(a.Metrics()))
+	}
+	for _, handler := range w.leases.Handlers() {
+		if handler.Subject() != iamclient.SubjectAppChanged {
+			handlers = append(handlers, handler)
+		}
+	}
+	permissions, err := iamclient.NewBroadcast(in.nats, a.Logger(), handlers, iamclient.WithRegisterer(a.Metrics()))
 	if err != nil {
 		return nil, err
 	}

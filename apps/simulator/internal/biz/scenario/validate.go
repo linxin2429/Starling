@@ -38,6 +38,7 @@ func (s *Scenario) validate() error {
 	s.validateLoad(&p)
 	groups := s.validateGroups(&p)
 	phases := s.validatePhases(&p)
+	s.validateSampling(&p)
 	s.validateActions(&p, groups, phases)
 	s.validateEndpoints(&p)
 	s.validateRequirements(&p)
@@ -78,6 +79,8 @@ func (m Mix) valid() bool { return percent(m.Property, m.Event, m.Batch, m.Reply
 // Width 是一个完整属性组的标量属性数，含 seq。
 func Width(profile string) int {
 	switch profile {
+	case "json2":
+		return 2
 	case "json4", "raw4":
 		return 4
 	case "json8":

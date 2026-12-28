@@ -43,11 +43,23 @@ type SeaweedFS struct {
 
 // StartSeaweedFS 启动 SeaweedFS 容器并创建 buckets，等待 S3 网关就绪后返回。调用方负责 Terminate。
 func StartSeaweedFS(ctx context.Context, buckets ...string) (*SeaweedFS, error) {
+	appActions := make([]string, 0, 4*len(buckets))
+	for _, b := range buckets {
+		for _, a := range []string{"Read", "Write", "List", "Tagging"} {
+			appActions = append(appActions, a+":"+b)
+		}
+	}
+	return StartSeaweedFSWithActions(ctx, appActions, buckets...)
+}
+
+// StartSeaweedFSWithActions 明确限制业务身份的动作和对象前缀，运维身份仅用于预建测试桶。
+// 不追加默认权限，便于验证最小授权下的实际存取及禁止列桶等约束。
+func StartSeaweedFSWithActions(ctx context.Context, appActions []string, buckets ...string) (*SeaweedFS, error) {
 	s := &SeaweedFS{
 		AdminAccessKey: "admin" + s3Credential(8), AdminSecretKey: s3Credential(20),
 		AppAccessKey: "app" + s3Credential(8), AppSecretKey: s3Credential(20),
 	}
-	conf, err := s.s3Config(buckets)
+	conf, err := s.s3Config(appActions)
 	if err != nil {
 		return nil, err
 	}
@@ -85,14 +97,8 @@ func StartSeaweedFS(ctx context.Context, buckets ...string) (*SeaweedFS, error) 
 	return s, nil
 }
 
-// s3Config 生成 S3 身份配置（格式与业务身份的按 bucket 授权同 deploy/seaweedfs/start.sh）。
-func (s *SeaweedFS) s3Config(buckets []string) (string, error) {
-	appActions := make([]string, 0, 4*len(buckets))
-	for _, b := range buckets {
-		for _, a := range []string{"Read", "Write", "List", "Tagging"} {
-			appActions = append(appActions, a+":"+b)
-		}
-	}
+// s3Config 生成测试用 S3 身份配置。
+func (s *SeaweedFS) s3Config(appActions []string) (string, error) {
 	type cred struct {
 		AccessKey string `json:"accessKey"`
 		SecretKey string `json:"secretKey"`

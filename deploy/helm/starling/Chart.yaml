@@ -1,7 +1,7 @@
 apiVersion: v2
 name: starling
-description: Starling 身份、模型与 MQTT 数据面服务
+description: Starling 身份、模型、MQTT、分析、规则、告警与通知服务
 type: application
-version: 0.2.0
+version: 0.3.0
 kubeVersion: ">=1.28.0-0"
 home: https://github.com/linxin2429/Starling

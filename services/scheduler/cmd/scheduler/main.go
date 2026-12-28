@@ -1,4 +1,4 @@
-// Command scheduler 提供一次性定时器的内部接口、投递、迁移与健康检查。
+// Command scheduler 提供一次性定时器和周期计划的内部接口、投递、迁移与健康检查。
 package main
 
 import (
@@ -12,7 +12,7 @@ import (
 
 func main() {
 	os.Exit(cli.Execute(cli.Spec{
-		Name: conf.Name, Short: "一次性定时器调度服务", EnvPrefix: conf.EnvPrefix,
+		Name: conf.Name, Short: "一次性定时器与周期调度服务", EnvPrefix: conf.EnvPrefix,
 		Serve: server.Serve, Migrate: server.Migrate,
 	}))
 }

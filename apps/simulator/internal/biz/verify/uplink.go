@@ -77,6 +77,9 @@ func (e *Engine) uplink(rows []ledger.Uplink) (checker, error) {
 	if len(samples) != e.samples {
 		return nil, errors.New("抽样记录条数与分片清单不一致")
 	}
+	if e.plan != nil {
+		return e.sampling(all, samples)
+	}
 	return func(ctx context.Context, r *Result) error {
 		populated := map[string]bool{}
 		for k, t := range all {

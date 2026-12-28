@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	"github.com/linxin2429/Starling/pkg/pagination"
@@ -154,7 +155,15 @@ func (s *InternalService) ResolveDeviceTargets(ctx context.Context, req *devicev
 	if err != nil {
 		return nil, biz.InvalidField("tenant_id", "须为 UUID")
 	}
-	in := biz.TargetsInput{TenantID: tenantID}
+	if req.GetIncludeConnectivity() {
+		if err := requireService(ctx, "data"); err != nil {
+			return nil, err
+		}
+	}
+	in := biz.TargetsInput{
+		TenantID: tenantID, RequireCurrentScope: req.GetRequireCurrentScope(),
+		ExpectedOrgTreeVersion: req.GetExpectedOrgTreeVersion(), IncludeConnectivity: req.GetIncludeConnectivity(),
+	}
 	if in.Scope, err = snapshotFromProto(req.GetScope()); err != nil {
 		return nil, err
 	}
@@ -163,6 +172,12 @@ func (s *InternalService) ResolveDeviceTargets(ctx context.Context, req *devicev
 		return nil, err
 	}
 	parts := append([]string{targetsCollection, tenantID.String()}, target...)
+	// 旧请求保持原令牌摘要；强读令牌不能降级或跨授权版本使用。
+	if in.RequireCurrentScope || in.IncludeConnectivity || in.ExpectedOrgTreeVersion != 0 {
+		parts = append(parts, strconv.FormatBool(in.RequireCurrentScope),
+			strconv.FormatInt(in.ExpectedOrgTreeVersion, 10),
+			strconv.FormatBool(in.IncludeConnectivity))
+	}
 	hash := pagination.FilterHash(append(parts, snapshotHash(in.Scope)...)...)
 	pos, err := s.targetCodec.Resolve(pagination.Request{PageSize: req.GetPageSize(), PageToken: req.GetPageToken()},
 		hash)
@@ -188,7 +203,29 @@ func (s *InternalService) ResolveDeviceTargets(ctx context.Context, req *devicev
 	for _, t := range page.Targets {
 		resp.Targets = append(resp.Targets, &devicev1.DeviceTarget{
 			DeviceId: t.DeviceID.String(), ProductId: t.ProductID.String(), DeviceName: t.DeviceName,
+			Disabled: new(t.Disabled), CreateTime: timestamppb.New(t.CreatedAt),
+			Connectivity: proofToProto(t.Connectivity),
 		})
 	}
 	return resp, nil
+}
+
+// requireService 在额外的敏感读取分支复核调用方，权限白名单不能隐式扩大该能力。
+func requireService(ctx context.Context, name string) error {
+	p, ok := principal.From(ctx)
+	if !ok || p.Type != principal.TypeService || p.ID != name {
+		return biz.ErrPermissionDenied
+	}
+	return nil
+}
+
+func proofToProto(c *biz.Connectivity) *devicev1.DeviceConnectivity {
+	if c == nil {
+		return nil
+	}
+	out := &devicev1.DeviceConnectivity{State: connStates[c.State], Epoch: c.Epoch}
+	if !c.ChangeTime.IsZero() {
+		out.ChangeTime = timestamppb.New(c.ChangeTime)
+	}
+	return out
 }

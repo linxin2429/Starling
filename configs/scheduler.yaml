@@ -29,6 +29,15 @@ cache:
 # 只接受登记方签发的服务主体。调用权限按服务和方法逐项检查。
 principal_token:
   keys:
+    ruledev1:
+      service: rule
+      principal_types: [service]
+    alarmdev1:
+      service: alarm
+      principal_types: [service]
+    datadev1:
+      service: data
+      principal_types: [service]
     processordev1:
       service: processor
       principal_types: [service]
@@ -39,3 +48,9 @@ internal:
   callers:
     processor: ["scheduler:timer:schedule", "scheduler:timer:cancel"]
     command: ["scheduler:timer:schedule", "scheduler:timer:cancel"]
+    rule: ["scheduler:timer:schedule", "scheduler:timer:cancel", "scheduler:timer:read", "scheduler:cron:upsert", "scheduler:cron:disable", "scheduler:cron:read"]
+    alarm: ["scheduler:timer:schedule", "scheduler:timer:cancel", "scheduler:timer:read"]
+    data: ["scheduler:cron:upsert", "scheduler:cron:disable", "scheduler:cron:read"]
+cron:
+  enabled: true
+  system_checks_enabled: true

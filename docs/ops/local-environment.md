@@ -6,7 +6,7 @@
 | 入口 | `make up` / `make smoke` / `make verify-obs`（`make help` 的「本地环境」分组） |
 | 配置 | `deploy/compose/docker-compose.yaml`、`deploy/{postgres,valkey,nats,tdengine,seaweedfs,zlm,observability}/**` |
 | 口令与端口 | `deploy/compose/.env`（由 `.env.example` 生成，已被 git 忽略） |
-| 依据 | 设计文档 §3、§5.4、§5.5、§5.12、§9；ADR-0011；改动记录 0006、0019（demo profile 与示例服务）、0035（iam 接入）、0044（apigw 接入）、0055（product 接入）、0075（device 接入）、[0081](../0081-pki-deploy-observability-e2e.md)（pki 接入） |
+| 依据 | 设计文档 §3、§5.4、§5.5、§5.12、§9；ADR-0011；改动记录 0006、0019（demo profile 与示例服务）、0035（iam 接入）、0044（apigw 接入）、0055（product 接入）、0075（device 接入）、[0081](../0081-pki-deploy-observability-e2e.md)（pki 接入）、[P3 上线与恢复](p3-upgrade.md) |
 
 ## 1. 前置条件
 
@@ -15,19 +15,22 @@
 | Docker Engine | 24 及以上（本机验证 29.8） | Linux 或 WSL2 中的原生 Docker Engine。Docker Desktop 的容器日志目录不在宿主机上，需修改 `IOT_DOCKER_CONTAINERS_DIR` 或接受容器日志不进 Loki |
 | Docker Compose | v2.24 及以上（本机验证 v5.5） | 用到 `--wait --wait-timeout`、`dockerfile_inline`、healthcheck `start_interval` |
 | bash、curl | — | `make smoke` 在宿主机上执行；其余工具（psql、valkey-cli、nats、aws、telemetrygen）都在容器内运行 |
-| jq | 1.6 及以上 | `make verify-obs` 解析 Grafana / Prometheus / Tempo / Loki 的 JSON 响应 |
+| jq | 1.6 及以上 | `make up` 在启动前检查最终端口映射，`make verify-obs` 解析 Grafana / Prometheus / Tempo / Loki 的 JSON 响应 |
 | git | — | `make up` 构建示例服务镜像，构建上下文取自 `git ls-files`（见[容器镜像](container-images.md)） |
-| OpenSSL | 3.0 及以上 | 生成并验证本机 MQTT 服务端证书 |
+| OpenSSL | 3.0 及以上 | 生成并验证本机 MQTT、HTTPS 和 WSS 服务端证书 |
 | 资源 | 至少 4 核、8 GiB 内存、30 GiB 可用磁盘 | 镜像构建、全栈联调和规模压测对资源的需求不同。压测前单独核对连接、CPU、存储与端口余量 |
 
 ## 2. 快速开始
+
+以下命令适用于独立空环境。**完整 `make e2e` 会在 EVENTS 注入截断消息并留下处理证明缺口，仅在可回收的验收项目中运行。** 详情见 [P3 功能验收](p3-acceptance.md)。保留旧卷时请先按 [P3 升级手册](p3-upgrade.md)封存上行与写入者，检查凭据、幂等水位及对象权限。重建空卷无法验证原有数据的升级路径。
 
 ```bash
 make up          # 构建镜像，依次建流、建库、迁移、校验写入消费者并启动服务
 make smoke       # 冒烟验证：账号权限、存储、追踪 / 日志 / 指标 / 告警链路
 make verify-obs  # 示例服务的指标 exemplar → Tempo 追踪 → Loki 日志关联验证（第 9 节）
-make seed        # TDengine 库与种子步骤（iotctl），再写入 iam 演示租户 demo（iam seed demo）与 product 演示产品「演示水泵」，再创建两台演示设备
-make e2e         # 需要先 make seed，验证双节点 MQTT、读写、下行、推送和北向安全
+make partitions  # 在四个库独立检查月分区
+make seed        # 创建演示租户、演示产品与设备，并预置独立的 p3subscriber
+make e2e         # 需要先 make seed，验证 MQTT、读写、下行、规则、告警、站内信、托管订阅与北向安全
 make ps          # 查看状态
 make logs S=nats # 跟踪某个服务的日志（S 可写多个，省略则跟踪全部）
 make down        # 停止并删除容器，保留数据卷
@@ -40,9 +43,11 @@ make clean-data CONFIRM=1   # 删除容器与全部数据卷（不可恢复）
 |---|---|
 | `make env` | 由 `.env.example` 生成 `.env`（已存在则不覆盖），检查 `.env` 是否缺少模板中新增的变量，生成 compose secret 文件（`deploy/compose/data/secrets/`，已被 git 忽略），并调用 `bin/iotctl jwt keypair` 按需生成本地 Ed25519 密钥对（`data/secrets/keys/`，已存在则跳过，见第 6.7 节），按第 6.11 节初始化 PKI 开发材料 |
 | `make docker-demo` | 构建 `DEMO_IMAGES` 列出的本仓库镜像，标签取 `.env` 中的 `COMPOSE_PROJECT_NAME`。模拟器作为宿主进程单独运行 |
-| `make up` | 启动 `infra`、`observability` 和 `demo`。等待依赖健康与前置作业成功，最后执行 `s3-init`。首次上线顺序见第 9 节 |
+| `make up` | 启动 `infra`、`observability` 和 `demo`。在启动前检查端口映射。应用等待数据库、建流、S3 和消费者检查成功。首次上线顺序见第 9 节 |
 | `make seed` | 需先 `make up`：iotctl 初始化 TDengine 库并执行种子步骤，然后运行 `iam-seed`（`iam seed demo`，演示租户 `demo` 与用户 `admin`、`viewer`，口令为 `IOT_IAM_SEED_PASSWORD`；已存在则不修改），接着执行 `deploy/compose/seed-product.sh`：经 apigw 以 demo 租户管理员登录，创建演示产品「演示水泵」（品类水泵的标准模板）、发布物模型 v1 并发布产品；已存在时只补齐未完成的步骤（product 设计 §20 Q7）。最后执行 `deploy/compose/seed-device.sh`，按产品和设备名补齐 `pump-001`、`pump-002`，不覆盖已存在的设备 |
 | `make e2e` | 需先 `make up` 与 `make seed`：e2e 用例（`test/e2e`，含 `test/e2e/security`），检查 P1 服务与数据面各副本 `/readyz`，用 SDK 验证 MQTT，用 WS 和 SSE 验证 push。iam、product、device 与 pki 的 REST 用例全部经 apigw（`IOT_E2E_APIGW_URL`）：测试租户编码以 `e2e-` 开头、结束时停用；「新建租户后立即代租户写」之前先读 apigw 管理端口的 `/metrics`（`IOT_E2E_APIGW_ADMIN_URL`），确认 `rebuild_min_interval` 内没有全量重建；平台租户的验证码恒为 ALWAYS，平台超级管理员 `admin` 的访问令牌由测试以本地用户令牌签名密钥 `keys/iamdev1.key`（`IOT_E2E_IAM_JWT_KEY_FILE`）签发；安全用例以 demo 租户管理员登录（`IOT_E2E_IAM_SEED_PASSWORD`）；product 的内部接口由测试以 `keys/devicedev1.key`、`keys/datadev1.key`（`IOT_E2E_KEYS_DIR`）按 device、data 的服务身份签发令牌，经 product 的 gRPC 端口（`IOT_E2E_PRODUCT_GRPC_ADDR`）调用。device 内部接口由 `connectordev1` 与 `datadev1` 通过 `IOT_E2E_DEVICE_GRPC_ADDR` 验证。pki 的内部接口和签发链分别通过 `IOT_E2E_PKI_GRPC_ADDR` 与 `IOT_E2E_PKI_TRUST_FILE` 核对 |
+| `make partitions` | 按顺序运行 scheduler、rule、alarm、notify 的独立 `migrate partitions`，凭据仅来自迁移作业 |
+| `make verify-obs-p3` | 只读核验与受控追踪、消息编号关联的 P3 业务观测数据，使用方法见 [P3 手册](p3-upgrade.md) |
 | `make up-infra` / `make up-obs` | 只启动对应 profile |
 | `make down` | `down --remove-orphans`，保留数据卷 |
 | `make ps` / `make logs` | 查看状态 / 日志 |
@@ -117,8 +122,8 @@ sequenceDiagram
 |---|---|---|
 | `infra` | postgres、valkey、nats、tdengine、tdengine-init、tdengine-reader-adapter、seaweedfs、s3-init、zlmediakit | `*-init` 为一次性初始化服务，幂等，可重复执行 |
 | `observability` | otel-collector、prometheus、alertmanager、loki、tempo、grafana、mailpit、postgres-exporter、redis-exporter、nats-exporter | otel-collector / loki / tempo 的官方镜像没有 shell，compose 用 `dockerfile_inline` 叠加静态 busybox（`busybox:1.38.0-musl`）做 healthcheck，镜像名 `starling-local/*` |
-| `tools` | nats-box、aws-cli、telemetrygen、iam-seed、iam-dek-rewrap | 一次性工具，用 `run` 指定服务运行，不需要用 `--profile tools` 启用：nats-box、aws-cli、telemetrygen 直接 `docker compose ... run --rm <服务> <命令>`（smoke 也这样用）；iam-seed、iam-dek-rewrap 依赖 infra 的服务，运行时带 `--profile infra --profile demo`（第 9 节）。`iam-seed` 只由 `make seed` 执行。单独启用 `--profile tools` 时，compose 找不到 iam-seed 依赖的 infra 服务，会报 `depends on undefined service` |
-| `demo` | obsdemo、iam、device、product、pki、apigw、scheduler、script-p0 / p1、processor、command、data-writer / api、connector-1 / 2、push 及各项前置作业 | 见第 9 节 |
+| `tools` | nats-box、aws-cli、telemetrygen、iam-seed、iam-dek-rewrap 及四个分区维护作业 | 一次性工具，用 `run` 指定服务运行，不需要用 `--profile tools` 启用：nats-box、aws-cli、telemetrygen 直接 `docker compose ... run --rm <服务> <命令>`（smoke 也这样用）；iam-seed、iam-dek-rewrap 依赖 infra 的服务，运行时带 `--profile infra --profile demo`（第 9 节）。`iam-seed` 只由 `make seed` 执行。单独启用 `--profile tools` 时，compose 找不到 iam-seed 依赖的 infra 服务，会报 `depends on undefined service` |
+| `demo` | obsdemo、iam、device、product、pki、apigw、scheduler、script-p0 / p1 / r0、processor、command、data-writer / api、connector-1 / 2、push、rule-eval / sink-default、alarm、notify-api / egress、local-ingress 及各项前置作业 | 见第 9 节 |
 
 镜像版本全部固定：
 
@@ -129,6 +134,7 @@ sequenceDiagram
 | 媒体 | `zlmediakit/zlmediakit@sha256:96182a1d07cea1ed9ec6d8bdd9df5a0524b7dc3281f17ec7bf71967117806e94`（上游只发布滚动标签，按 digest 固定） |
 | 可观测性 | `otel/opentelemetry-collector-contrib:0.165.0`、`prom/prometheus:v3.16.0`、`prom/alertmanager:v0.34.2`、`grafana/grafana:13.2.5`、`grafana/loki:3.6.20`、`grafana/tempo:2.10.10` |
 | exporter | `prometheuscommunity/postgres-exporter:v0.20.1`、`oliver006/redis_exporter:v1.97.0-alpine`、`natsio/prometheus-nats-exporter:0.20.3` |
+| 开发入口 | `nginx:1.31.11-alpine`，签票和托管订阅使用同一 TLS 终止点 |
 | 其他 | `axllent/mailpit:v1.33.1`、`busybox:1.38.0-musl`、`natsio/nats-box:0.20.2`、`amazon/aws-cli:2.39.6`、`ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.165.0` |
 
 ## 5. 端口
@@ -179,10 +185,19 @@ sequenceDiagram
 | connector-2 | 21883 / 28883 / 28083 / 28084 | `IOT_CONNECTOR2_MQTT_PORT` / `IOT_CONNECTOR2_MQTTS_PORT` / `IOT_CONNECTOR2_WS_PORT` / `IOT_CONNECTOR2_WSS_PORT` | 1883 / 8883 / 8083 / 8084 | `IOT_BIND_ADDR` | MQTT、MQTT over TLS、WS 与 WSS，后两者使用 `/mqtt` |
 | data-writer | 19115 | `IOT_DATA_WRITER_ADMIN_PORT` | 9090 | 固定 127.0.0.1 | 仅管理端口 |
 | push | 18083 / 19096 | `IOT_PUSH_HTTP_PORT` / `IOT_PUSH_ADMIN_PORT` | 8080 / 9090 | 固定 127.0.0.1 | WS 与 SSE、管理端口 |
+| rule-eval | 19030 / 18090 / 19130 | `IOT_RULE_EVAL_GRPC_PORT` / `IOT_RULE_EVAL_HTTP_PORT` / `IOT_RULE_EVAL_ADMIN_PORT` | 9000 / 8080 / 9090 | 固定 127.0.0.1 | 内部 gRPC、订阅 WS 和管理端口 |
+| rule-sink-default | 19131 | `IOT_RULE_SINK_DEFAULT_ADMIN_PORT` | 9090 | 固定 127.0.0.1 | 隔离网络，经 local-ingress 透传管理端口 |
+| alarm | 19032 / 19132 | `IOT_ALARM_GRPC_PORT` / `IOT_ALARM_ADMIN_PORT` | 9000 / 9090 | 固定 127.0.0.1 | 内部 gRPC 与管理端口 |
+| notify-api | 19033 / 19133 | `IOT_NOTIFY_API_GRPC_PORT` / `IOT_NOTIFY_API_ADMIN_PORT` | 9000 / 9090 | 固定 127.0.0.1 | 内部 gRPC 与管理端口 |
+| notify-egress | 19134 | `IOT_NOTIFY_EGRESS_ADMIN_PORT` | 9090 | 固定 127.0.0.1 | 隔离网络，经 local-ingress 透传管理端口 |
+| script-r0 | 19035 / 19135 | `IOT_SCRIPT_R0_GRPC_PORT` / `IOT_SCRIPT_R0_ADMIN_PORT` | 9000 / 9090 | 固定 127.0.0.1 | 隔离网络，经 local-ingress 透传 gRPC 和管理端口 |
+| local-ingress | 18443 | `IOT_LOCAL_HTTPS_PORT` | 8443 | 固定 127.0.0.1 | 本地 HTTPS 与 WSS |
 | simulator | 19120 | `IOT_SIMULATOR_APP__ADMIN__ADDR` 或 `make load` 的 `IOT_LOAD_SIMULATOR_PORT` | 宿主进程 | 默认 127.0.0.1，压测时使用 Docker 宿主网关地址 | `/metrics`、`/healthz`，独立开发运行另可开 pprof |
 | device-2 | 19025 | `IOT_LOAD_DEVICE2_GRPC_PORT` | 9000 | 固定 127.0.0.1 | 仅压测环境，供接入节点 2 和 4 调用设备认证 gRPC |
 | connector-load-1～4 | 1883、11883、21883、31883 / 19021～19024 / 19121～19124 | `IOT_LOAD_CONNECTOR{1..4}_{MQTT,GRPC,ADMIN}_PORT` | 宿主网络 | MQTT 与 gRPC 固定 127.0.0.1，管理端口绑定宿主网关地址 | MQTT over TCP / gRPC / 管理端口（`/metrics`、`/readyz`） |
 
+- `make up` 通过 `deploy/compose/check-ports.sh` 检查 Compose 最终清单。相同协议的同址或通配冲突、非回环的调试端口、无效端口都会中止启动。另需核对宿主机上其他项目、进程和桥接子网。
+- 本地入口为 `https://127.0.0.1:18443`，信任链为 `deploy/compose/data/secrets/p3/tls/ca.crt`。REST 走 `/api/v1/`，push 走 `/api/v1/realtime/`，托管订阅 WSS 走 `/ws/v1/ruleSubscriptions/`。代理保留原始 Host，覆盖协议和来源头。签票与升级使用同一客户端地址。直接连接 18090 并伪造转发头会被拒绝。
 - RTP 端口要求宿主端口与容器端口一致：设备按 SDP 中的端口推流，ZLMediaKit 只知道容器内的端口。修改这两个变量会同时作用于端口映射和 ZLMediaKit 配置。
 - exporter、Collector 自身指标（8888）、taosAdapter `/metrics` 不映射到宿主，只在 compose 网络内被 Prometheus 抓取。
 - 多套环境并存时，所有端口变量（含 ZLMediaKit 的 RTP 端口段）之间也不能重叠：Docker 对端口段中某个端口已被占用的情况可能只是不发布该容器的端口而不报错（容器仍为 healthy），`make smoke` 的 ZLMediaKit 检查会因此失败。
@@ -205,6 +220,8 @@ sequenceDiagram
 | `<svc>_app` | `IOT_PG_APP_PASSWORD` | **非 owner**，`NOBYPASSRLS`；经默认权限获得 migrator 所建表的 DML、序列使用权 | 服务运行时 |
 | `<svc>_platform` | `IOT_PG_PLATFORM_PASSWORD` | `BYPASSRLS`；表级 DML 由迁移脚本按表显式 `GRANT`（PG-28） | 登记过的跨租户平台任务 |
 | `<svc>_ro` | `IOT_PG_RO_PASSWORD` | 非 owner，`NOBYPASSRLS`，经默认权限获得只读 | 排障、报表 |
+| `data_writer_app` | `p3/pg_data_writer_password` | 只操作写入者授权的表与列，不持有平台权限 | data-writer |
+| `rule_sink_default` | `p3/pg_rule_sink_default_password` | 仅继承无登录角色 `rule_sink_app`，有限列权限与本组 RLS | rule-sink-default |
 | `iot_monitor` | `IOT_PG_MONITOR_PASSWORD` | `pg_monitor` | postgres-exporter |
 
 - app 账号不是表的 owner，加上 `FORCE ROW LEVEL SECURITY`，RLS 才对它生效；`make smoke` 会在 `iot_device` 中建临时表验证跨租户读写被拒绝、未设置租户时报错（fail closed）。
@@ -222,7 +239,7 @@ sequenceDiagram
 - 连接串示例（宿主机）：`postgres://device_app:<IOT_PG_APP_PASSWORD>@127.0.0.1:5432/iot_device?sslmode=disable`。
 - 生产环境由 [`iotctl pg init`](iotctl.md#13-postgresql-分库初始化) 直连主库初始化库、角色与默认权限，每个账号独立口令，业务经 PgBouncer 连接（PG-04、PG-05）。
 
-iam、product、device、pki、scheduler、command 和 data 使用 `migrate up`。作业仅挂载运行迁移所需的配置与凭据。独立部署方式见 [Helm 工作负载说明](../../deploy/helm/starling/README.md)。
+iam、product、device、pki、scheduler、command、data、rule、alarm 和 notify 使用 `migrate up`。`rule-pg-init` 和 `data-pg-init` 先核对通用角色并初始化专属账号。作业仅挂载运行迁移所需的配置与凭据。独立部署方式见 [Helm 工作负载说明](../../deploy/helm/starling/README.md)。
 
 ### 6.2 Valkey
 
@@ -231,10 +248,10 @@ iam、product、device、pki、scheduler、command 和 data 使用 `migrate up`�
 | `default` | `IOT_VALKEY_PASSWORD` | 全部 | 全部（`requirepass`，只用于运维与 iotctl） |
 | `connector` | `IOT_VALKEY_CONNECTOR_PASSWORD` | 读写 `iot:sess:*`、`iot:node:*`、`iot:rl:connector:*`（连接频率、IP 与租户准入限流） | 全部命令去掉 `@admin`、`@dangerous` 与 `KEYS`、`SCAN`、`RANDOMKEY`；无 pub/sub 频道 |
 | `processor`（P2） | `IOT_VALKEY_PROCESSOR_PASSWORD` | 读写 `iot:proc:*`（去重窗口）；只读 `iot:sess:*`（`%R~`，离线防抖到期复核） | 同上 |
-| `data-writer` | `IOT_VALKEY_DATA_WRITER_PASSWORD` | 读写 `iot:dp:*` | 同上 |
+| `data-writer` | `IOT_VALKEY_DATA_WRITER_PASSWORD` | 读写 `iot:dp:*` 与 `iot:dp-proof:*` | 同上 |
 | `data-api`（P2） | `IOT_VALKEY_DATA_API_PASSWORD` | 只读 `iot:dp:*`（`%R~`，最新值查询） | 同上 |
 | `command` | `IOT_VALKEY_COMMAND_PASSWORD` | 读写 `iot:cq:*`、`iot:rl:command:*`（广播频率）；只读 `iot:sess:*`、`iot:node:*` | 同上 |
-| `rule` | `IOT_VALKEY_RULE_PASSWORD` | 读写 `iot:rs:*`；只读 `iot:dp:*` | 同上 |
+| `rule` | `IOT_VALKEY_RULE_PASSWORD` | 读写 `iot:rs:*` 和 `iot:rl:rule:*`，仅可读取 `iot:dp:*` 和 `iot:dp-proof:*` | 同上 |
 | `scheduler` | `IOT_VALKEY_SCHEDULER_PASSWORD` | 读写 `iot:sch:*` | 同上 |
 | `reader` | `IOT_VALKEY_READER_PASSWORD` | 只读 `iot:sess:*`、`iot:node:*`、`iot:dp:*` | 只有 `@read`、`@connection`，去掉 `@dangerous` 与 `KEYS`、`SCAN`、`RANDOMKEY` |
 | `iam` | `IOT_VALKEY_IAM_PASSWORD` | 读写 `iot:iam:*`（登录失败计数、锁定标记、验证码）、`iot:rl:iam:*`（登录限流） | 同 `connector` |
@@ -253,18 +270,21 @@ iam、product、device、pki、scheduler、command 和 data 使用 `migrate up`�
 |---|---|---|---|
 | `SYS` | `sys` | `IOT_NATS_SYS_PASSWORD` | 系统账号：`nats server list / report` 等运维查询 |
 | `IOT` | `iotctl` | `IOT_NATS_IOTCTL_PASSWORD` | 账号内不受限：stream、KV bucket 的创建、更新、清空、删除 |
-| `IOT` | `iam` | `IOT_NATS_IAM_PASSWORD` | 最小授权（`IAM_PERMISSIONS`）：发布 `dom.iam.>`、`audit.iam.>`、`dlq.iam.>`；拉取 AUDIT 上的 `iam-audit`；订阅 `dom.iam.permission.changed`；leader 租约 key `outbox.iam`、`partman.iam`、`cleanup.iam`、`catalog.iam`、`access-key-cleanup.iam` |
+| `IOT` | `iam` | `IOT_NATS_IAM_PASSWORD` | 最小授权（`IAM_PERMISSIONS`）：发布 `dom.iam.>`、`audit.iam.>`、`dlq.iam.>`；拉取 AUDIT 上的 `iam-audit`；订阅 `dom.iam.permission.changed`；leader 租约 key `outbox.iam`、`partman.iam`、`cleanup.iam`、`catalog.iam`、`access-key-cleanup.iam`、`security-sample.iam` |
 | `IOT` | `apigw` | `IOT_NATS_APIGW_PASSWORD` | 最小授权（`APIGW_PERMISSIONS`）：发布 `audit.apigw.>`（代租户审计）、`dlq.apigw.>`；查询 DOMAIN 与 DLQ stream，创建、查询、拉取与 ack DOMAIN 上的 `apigw-dom-token`、`apigw-dom-tenant`，读取 DOMAIN 的单条消息（MAX_DELIVERIES 补转）；订阅 `dom.iam.app.changed` 与两个 durable 的 MAX_DELIVERIES 通告 |
 | `IOT` | `product` | `IOT_NATS_PRODUCT_PASSWORD` | 最小授权（`PRODUCT_PERMISSIONS`）：发布 `dom.product.>`（含产品缓存失效广播）、`audit.product.>`；查询 DOMAIN 与 AUDIT stream；leader 租约 key `outbox.product`；订阅 `dom.iam.permission.changed`；没有 durable consumer，不需要 `dlq.product.>` |
-| `IOT` | `device` | `IOT_NATS_DEVICE_PASSWORD` | 独立授权，发布 `dom.device.>`、`audit.device.>`、`task.device.>`、`dlq.device.>`、`iot.up.*.sim` 与 `rt.*.task`。按流授权四类消费者，以及 `outbox.device`、`task-cleanup.device` 两把租约和 iam、product 广播 |
-| `IOT` | `data-api` | `make env` 随机生成 `data/secrets/nats-data-api.env` | 供 DLQ 查看与重放，禁止四个 core 广播。P2 起重放发布权增加 `iot.up.*`、`iot.up.*.sim`、`iot.scriptretry.>` 与 `timer.>`，并发布 `rt.*.task`（批量重放任务）、拉取与 ack TASKS 上的 `data-task-dlq-replay`、订阅产品与权限广播、使用 `task-cleanup.data` 租约；任务步骤 `task.data.>` 由 data-writer 的 outbox relay 发布 |
-| `IOT` | `connector`（每节点）、`processor`、`data-writer`、`command`、`scheduler`、`push`（P2） | 独立口令 `IOT_NATS_CONNECTOR_PASSWORD`、`IOT_NATS_PROCESSOR_PASSWORD`、`IOT_NATS_DATA_WRITER_PASSWORD`、`IOT_NATS_COMMAND_PASSWORD`、`IOT_NATS_SCHEDULER_PASSWORD`、`IOT_NATS_PUSH_PASSWORD`（留空由 `make env` 生成） | 按 [NATS 规范](../standards/messaging-nats.md) 第 13 节与 [P2 数据面共享契约](../design/data-plane.md) §11.1 的最小授权：connector 发布 `iot.up.*`、`iot.trace.*`、`iot.node.*.ctl`、`audit.connector.>`，订阅 `iot.down.*`、`iot.node.*.ctl`（本地为静态账号，不能限定到单个节点；生产按节点限定，第 8 节）、`dom.device.device.changed`、`dom.product.product.changed`、`dom.iam.permission.changed`；processor 发布自己产出的 `iot.evt` 类型、`iot.scriptretry.>`（脚本池不可用或租户过载时转存）、`iot.trace.*`、`iot.down.*`、`rt.*.prop`、`rt.*.status`、`audit.processor.>`；data-writer 只拉取自己的 durable 并发布 `audit.data.>`、`task.data.>`（data 的 outbox relay）；command 发布 `iot.down.*`、`iot.evt.*.cmd.>`、`iot.rpc.reply.*`、`rt.*.cmd`、`audit.command.>`；scheduler 只发布 `timer.>` 与 `audit.scheduler.>`；push 只订阅 `rt.>`、`dom.iam.permission.changed`、`dom.iam.token.revoked` 与 `dom.iam.tenant.disabled`（后两项见 ADR-0045）。script-runner 没有 NATS 账号 |
-| `IOT` | `pki` | `make env` 随机生成 `data/secrets/pki/nats.env` | `PKI_PERMISSIONS` 只发布吊销与审计、操作 `outbox.pki` / `expiry.pki` 租约、校验流并订阅 IAM 权限广播 |
-| `IOT` | `rule`、`alarm`、`notify`、`ota`、`asset`、`edge`、`video` | `IOT_NATS_SERVICE_PASSWORD`（本地共用） | 拒绝破坏性流管理、产品、证书与设备专属发布、已部署的业务租约、消费者 API 与 ack。共用授权另拒绝发布 `iot.up.>`、`iot.evt.>`、`iot.scriptretry.>`、`iot.trace.>`、`iot.down.>`、`iot.node.>`、`iot.rpc.reply.>`、`rt.>`、`timer.>`、`task.data.>`、`audit.connector.>`、`audit.processor.>`、`audit.data.>`、`audit.command.>`、`audit.scheduler.>`，拒绝订阅 `iot.down.>`、`iot.node.>`、`rt.>` |
+| `IOT` | `device` | `IOT_NATS_DEVICE_PASSWORD` | 独立授权，发布 `dom.device.>`、`audit.device.>`、`task.device.>`、`dlq.device.>`、`iot.up.*.sim` 与 `rt.*.task`。按流授权四类消费者，以及 `outbox.device`、`task-cleanup.device`、`security-sample.device` 三把租约和 iam、product 广播 |
+| `IOT` | `data-api` | `make env` 随机生成 `data/secrets/nats-data-api.env` | 查询和受控重放 DLQ，消费重放任务、导出任务与定时事件。按分区查询 PROC_PLAN 元数据，禁止读取计划内容。监听产品和授权失效广播，含 APP 变更。第 8 节列出重放限制。 |
+| `IOT` | `connector`（每节点）、`processor`、`data-writer`、`command`、`scheduler`、`push`（P2） | 独立口令 `IOT_NATS_CONNECTOR_PASSWORD`、`IOT_NATS_PROCESSOR_PASSWORD`、`IOT_NATS_DATA_WRITER_PASSWORD`、`IOT_NATS_COMMAND_PASSWORD`、`IOT_NATS_SCHEDULER_PASSWORD`、`IOT_NATS_PUSH_PASSWORD`（留空由 `make env` 生成） | 按 [NATS 规范](../standards/messaging-nats.md) 第 13 节与 [P2 数据面共享契约](../design/data-plane.md) §11.1 的最小授权：connector 发布 `iot.up.*`、`iot.trace.*`、`iot.node.*.ctl`、`audit.connector.>`，订阅 `iot.down.*`、`iot.node.*.ctl`（本地为静态账号，不能限定到单个节点；生产按节点限定，第 8 节）、`dom.device.device.changed`、`dom.product.product.changed`、`dom.iam.permission.changed`；processor 发布自己产出的 `iot.evt` 类型、`iot.scriptretry.>`（脚本池不可用或租户过载时转存）、`iot.trace.*`、`iot.down.*`、`rt.*.prop`、`rt.*.status`、`audit.processor.>`；data-writer 只拉取自己的 durable 并发布 `audit.data.>`、`task.data.>`（data 的 outbox relay）；command 发布 `iot.down.*`、`iot.evt.*.cmd.>`、`iot.rpc.reply.*`、`rt.*.cmd`、`audit.command.>`；scheduler 只发布逐项登记的定时主题与 `audit.scheduler.>`；push 只订阅 `rt.>`、`dom.iam.permission.changed`、`dom.iam.token.revoked` 与 `dom.iam.tenant.disabled`（后两项见 ADR-0045）。script-runner 没有 NATS 账号。P3 的计划、回执与执行归档增量见第 8 节 |
+| `IOT` | `pki` | `make env` 随机生成 `data/secrets/pki/nats.env` | `PKI_PERMISSIONS` 发布吊销、安全采样与审计、操作 `outbox.pki`、`expiry.pki`、`security-sample.pki` 租约、校验流并订阅 IAM 权限广播 |
+| `IOT` | `rule-eval`、`rule-sink-default`、`alarm`、`notify-api` | `p3/nats.env` 的独立口令 | 依服务限定生产、拉取、确认、审计与选主。只有 eval 可发布到登记租户的 SINK 和 SUB |
+| `IOT` | `ingest-recovery` | `p3/nats_ingest_recovery_password` | 离线补证与换代作业专用。只读指定流及消费者元数据、PROC_GUARD 原始记录，独立于维护账号。 |
+| `IOT` | `ingest-plan-maintainer`、`startup-check` | `p3/nats.env` 的独立口令 | 前者只能核对计划元数据、推进 guard、清理计划段，后者只查询登记的流与消费者 |
+| `IOT` | `ota`、`asset`、`edge`、`video` | `IOT_NATS_SERVICE_PASSWORD`（本地共用） | 仅允许冒烟测试、JetStream INFO 与请求响应收件箱 |
 
-- `make env` 将数据面凭据按用户写入独立的 `*_password` 文件并登记开发摘要。NATS 服务端与运维工具读取 `nats-p2.env` 和 `nats-data-api.env`，Valkey 服务端读取 `valkey-p2.env`，业务进程只读自己的口令。可在 `.env` 中为新增账号分别指定 16～128 位字母、数字、下划线或连字符。保留原有的 data-api 重放口令文件。
-- JetStream 只对 `IOT` 账号开启（文件存储，`max_file_store` 12GB）；SYS 与 IOT 的 subject 空间互相隔离。
-- stream 与 leader 租约 bucket 不在服务端配置中：定义的唯一来源是 `pkg/mq`（DOMAIN、AUDIT、DLQ、TASKS、TIMERS、SCRIPT_RETRY 与 UPLINK、TRACE、EVENTS 各 8 个分区）与 `pkg/leader`（`iot_leader`），由 demo profile 的一次性服务 `nats-init`（iotctl 镜像，以 `iotctl` 用户执行 `iotctl nats init`）在 iam 启动前幂等创建（MQ-11）。服务只校验，不建流；检查现状用 `iotctl nats status`。30 个业务流每副本共用 10 GiB 预算，配置合计 10,208 MiB。AUDIT 为 2.5 GiB，TIMERS 为 32 MiB，SCRIPT_RETRY 为 64 MiB，UPLINK、EVENTS 和 TRACE 每个分区分别为 32、512、16 MiB。分配与存量流升级见 [iotctl 第 7 节](iotctl.md#7-nats-jetstream-初始化) 和[容量设计](../design/jetstream.md)。P2 压测环境按[容量设计第 5 节](../design/jetstream.md#5-p2-数据面流)取值，业务流合计约 52.5 GiB，`max_file_store` 至少 64 GB。
+- `make env` 将数据面凭据按用户写入独立的 `*_password` 文件并登记开发摘要。NATS 服务端与运维工具读取 `nats-p2.env`、`nats-data-api.env` 和 `p3/nats.env`，Valkey 服务端读取 `valkey-p2.env`，业务进程只读自己的口令。可在 `.env` 中为新增账号分别指定 16～128 位字母、数字、下划线或连字符。保留原有的 data-api 重放口令文件。
+- JetStream 只对 `IOT` 账号开启（文件存储，`max_file_store` 24GB）；SYS 与 IOT 的 subject 空间互相隔离。
+- 业务流和租约定义来自 `pkg/mq`、`pkg/leader`，demo 由 `nats-init` 幂等执行 `iotctl nats init`。日常实例在 P2 的 30 条业务流之外增加 8 条 PROC_PLAN 分区流，以及 PROC_GUARD、INGEST_RECEIPTS、RULE_EXEC、NOTIFY、SUB 和 SINK_default。每副本业务流预算 20 GiB，现状由 `iotctl nats status` 核对。应用无建流权限。`deploy/nats/render-p3.sh` 只按完整小写 UUIDv7 渲染真实来源代与获准租户，保留口令引用。
 - 精确授权见 `deploy/nats/nats-server.conf` 和 [NATS 规范](../standards/messaging-nats.md) 第 13 节。`make smoke` 验证每个已接入账号及共用账号，覆盖真实与模拟上行、脚本转存、重放与任务推送。负例会在 nats-server 留下来自 NATS CLI 的预期拒绝记录，排障时应区分服务进程与测试客户端。
 - 生产 subject 授权方案见第 8 节。
 
@@ -285,8 +305,11 @@ iam、product、device、pki、scheduler、command 和 data 使用 `migrate up`�
 | 身份 | 变量 | 权限 |
 |---|---|---|
 | `admin` | `IOT_S3_ADMIN_ACCESS_KEY` / `IOT_S3_ADMIN_SECRET_KEY` | 全部（建桶、生命周期等运维操作） |
-| `iot-app` | `IOT_S3_APP_ACCESS_KEY` / `IOT_S3_APP_SECRET_KEY` | 7 个平台 bucket 的 Read、Write、List、Tagging；不能建删桶 |
-| `iot-device` | `IOT_S3_DEVICE_ACCESS_KEY` / `IOT_S3_DEVICE_SECRET_KEY` | 仅 `iot-exports` 的 Read、Write、List，其他桶的读写和列举由冒烟测试验证拒绝 |
+| `iot-app` | `IOT_S3_APP_ACCESS_KEY` / `IOT_S3_APP_SECRET_KEY` | 6 个非导出 bucket 的 Read、Write、List、Tagging；不能建删桶 |
+| `iot-device` | `IOT_S3_DEVICE_ACCESS_KEY` / `IOT_S3_DEVICE_SECRET_KEY` | 仅允许读写 `iot-exports/{tenant}/device/*` |
+| `iot-alarm` | `p3/s3_alarm_secret_key` | 仅允许读写 `iot-exports/{tenant}/alarm/*` |
+| `iot-data-api` | `p3/s3_data_api_secret_key` | 仅允许读写 `iot-exports/{tenant}/data/*`，暂存对象不签发 |
+| `iot-data-writer` | `p3/s3_data_writer_secret_key` | 只读 `iot-exports/{tenant}/data/rollup/*`，不能访问聚合暂存 |
 
 bucket：`iot-firmware`、`iot-files`、`iot-exports`、`iot-video`、`iot-edge`、`iot-archive`、`iot-observability`（设计文档 §5.5），由 s3-init 幂等创建。客户端使用 path-style 访问，endpoint 为 `http://127.0.0.1:8333`，region 任意（如 `us-east-1`），校验和设为 `WhenRequired`。
 
@@ -382,6 +405,23 @@ product 的非 secret 配置只来自 `configs/product.yaml`（只读挂载为�
 - 两个接入节点的共享 DNS 名为 `connector`。调试跨节点行为时通过 `connector-1` 和 `connector-2` 的独立端口指定节点。明文 1883 和 8083 只用于开发，生产默认关闭。
 - 脚本服务按池部署为 `script-p0` 和 `script-p1`。产品服务、处理器和指令服务使用相同池名。只向执行子进程交付脚本，不给该子进程传服务密钥。
 
+### 6.13 P3 本地开发材料
+
+- `make env` 在 `deploy/compose/data/secrets/p3/` 一次性生成专属 PG、NATS、S3 口令，rule、alarm、notify 的 KEK，各服务分页密钥、通知目的指纹密钥以及来源代和证明代。服务签名按 `ruledev1`、`rulesinkdev1`、`alarmdev1`、`notifydev1`、`notifyegressdev1` 和 `scriptr0dev1` 分离。丢失或损坏时应恢复同一批材料，脚本拒绝在不完整的目录内换代。常驻业务进程仅挂载自身材料。禁止提交任何开发凭据。
+- `source_epoch` 绑定上行流、计划和回执，`proof_epoch` 绑定可信最新值。两者均为独立 UUIDv7。`nats-init` 在 `ingest-baseline` 命名卷中持久化 `/var/lib/starling/ingest/baseline.json`。processor 和 data-writer 只读挂载该卷。开发配置每块 4096 条，processor 固定验证槽 0。未完成旧代排空、授权切换与清单核验时不应更换任一代。
+- `make seed` 在原有 demo 外另建非生产租户 `p3subscriber`，保留 ID 为 `019ba570-0000-7000-8000-000000000001`。管理员和只读用户使用现有演示口令。只有 `IOT_P3_DELIVERY_TENANTS` 明列的租户获得转发和订阅发布许可。修改清单先排空相关动作和消息，再更新映射、NATS ACL 与流，核对真实租户 ID。默认单组 16 槽，可通过 `IOT_P3_SINK_SLOTS` 设置到 256，每租户至少一槽。
+- 五个服务的八个运行单元共用两份逗号分隔的租户清单。仅开发示例显式设置 `IOT_P3_ROLLOUT_INTERNAL=*` 开放内部新动作，并将 `IOT_P3_ROLLOUT_EXTERNAL` 限定为上述验收租户，供 WSS 签票、拉取与续租。外部清单必须是内部清单的子集。任一项值为空时，对应的新动作关闭。原有历史查询、停用、取消和结果核对仍可用。
+- 旧卷升级时 `make env` 会列出旧 `.env` 缺少的变量。保留全部原值，补齐新增项并先将两份放行清单都设为空。按[升级手册](p3-upgrade.md)核实基线和隔离后再按租户逐批放行。修改放行清单后重建 rule-eval、rule-sink-default、notify-api、notify-egress、alarm、command、data-api 和 data-writer，确认所有副本收敛。
+- 在独立的模拟设备验收项目中，可用 `IOT_P3_RULE_CONFIG`、`IOT_P3_COMMAND_CONFIG` 指定对应服务 YAML 的只读副本。仅为已核验的模拟器目标在两端配置相同的 `rule_command_targets` 和证据摘要。测试后移除临时路径并重建受影响单元。迁移作业继续使用原配置。
+- 日常环境不启用通知外部渠道或转发目标，notify-egress、rule-sink-default 和 script-r0 只接入对应的 Docker 内部网络。站内信可独立验证。rule 与 command 的设备指令证据清单默认均为空。正式启用前按[运行凭据与外发审批](../design/p3-operations.md#33-外部网络)配置并独立验收。
+
+### 6.14 离线补证与换代
+
+- 按[上行恢复方案](../design/p3-ingest-recovery.md)审批后，使用 `data ingest-recovery inspect` 核对证据。保存原文并收集独立审批签名，满足条件后再运行 `data ingest-recovery apply`。两步均在隔离的短期作业中运行，触及 PG 的操作按审批单复核范围。
+- 以[离线配置](../../configs/data-recovery.yaml)建立独立受控副本。示例的审批公钥表为空，默认拒绝。配置当前环境的主库、NATS 端点、分区数、脚本池、真实副本数和对应来源代的基线文件。按需只读挂载，使用 `IOT_DATA_MIGRATE__PASSWORD_FILE` 和 `IOT_DATA_RECOVERY__NATS__PASSWORD_FILE` 分别指向主库迁移口令与补证口令。禁止使用常驻 data-writer、维护连接或 iotctl 的 NATS 凭据。
+- 本地 `make env` 将独立随机口令保存至 `deploy/compose/data/secrets/p3/nats_ingest_recovery_password`，仅文件所有者可读写。`p3/nats-recovery.env` 只供 NATS 服务端验证。工具箱、迁移任务、业务进程和启动检查均不挂载。首次升级尚无此身份的旧版 P3 时，初始化脚本核对原单机及集群 ACL 后增发离线口令，保留其余口令和两种代次。已签发的口令遗失时从同一备份恢复。
+- 本地模板按第 8 节为八个分区、两个脚本池逐项授权。使用其他拓扑时同步调整实际分区、脚本池与 ACL。仅 NATS 连接为只读，PG 的补证或换代会改变持久状态。作业退出后撤回挂载及临时访问权限。
+
 ## 7. 可观测性
 
 | 用途 | 地址（默认端口） | 说明 |
@@ -469,7 +509,7 @@ count by (job) (up{job=~"tdengine-adapter|taoskeeper|otel-tdengine-reader"} == 1
 
 1. **账号与凭据**：NATS 运行在 operator（JWT）模式，账号与用户由 `nsc` 管理并纳入配置即代码（`deploy/nats/`，私钥不入库）；账号仍为 `SYS` + `IOT`，`IOT` 内**每个部署单元**一个用户（如 `connector-mqtt`、`data-writer`、`data-api`、`rule-eval`、`rule-sink`），用户凭据（`.creds`）经 ExternalSecrets 挂载，服务以 `nats.creds_path` 读取。connector 例外：挂载 scoped signing key 的种子（`nats_signing.seed`），由进程以节点 ID 为 name 自签用户 JWT，权限模板把订阅限定到自身节点（[connector 设计](../design/connector.md) 第 14 节）。
 2. **默认拒绝**：每个用户只授予 publish / subscribe 允许列表，禁止 `>` 全通配；JetStream API 只授予自己 durable 相关的 subject。
-3. **通用授权**（所有服务用户）：
+3. **通用授权**按每个用户的实际用途筛选。只访问元数据的账号不授予消息读取、发布或管理能力。
 
    | 方向 | subject | 用途 |
    |---|---|---|
@@ -484,31 +524,41 @@ count by (job) (up{job=~"tdengine-adapter|taoskeeper|otel-tdengine-reader"} == 1
    | subscribe | `_INBOX.>` | PubAck、JetStream API 应答、拉取与 watch 的投递（`pkg/mq` 未设置自定义 inbox 前缀；需要按服务隔离应答时先在 `pkg/mq` 支持 inbox 前缀，再收紧为 `_INBOX.<svc>.>`） |
 
    `<stream>` 与 `<durable>` 都必须写成具体名称，逐个列出：NATS 的 `*` 只匹配完整 token，`EVENTS_*`、`<svc>-*` 这类写法只是字面量，匹配不到任何 subject。分区流逐个展开（`EVENTS_0` … `EVENTS_7`），durable 取第 4 点表中「拉取的 durable」列的完整名称（如 `data-writer-tdengine`），两者的组合由生成脚本输出。
-4. **按服务追加**（subject 与 durable 见 messaging-nats.md 第 4、10 节）：
+4. **按服务追加**。表内“授权失效事件”指 `dom.iam.permission.changed`、`dom.iam.token.revoked`、`dom.iam.tenant.disabled`，APP 变更另列。按[上行授权](../design/p3-operations.md#76-上行处理计划和回执)逐分区、脚本池和槽位登记。用[开发权限模板](../../deploy/nats/nats-server.conf)核对具体 subject、拒绝表和消费者名称。生产使用当前来源代、独立处理槽、真实租户及分组。
 
    | 部署单元 | 追加的 publish | 追加的 subscribe | 拉取的 durable |
    |---|---|---|---|
    | connector-* | `iot.up.*`、`iot.trace.*`、`iot.node.*.ctl`（跨节点接管踢线与吊销踢线，节点控制只授予 connector）、`audit.connector.>`（踢线的同步审计，ADR-0043）；选主 key `reaper.connector`（节点宕机回收者） | `iot.down.<自身节点>`、`iot.node.<自身节点>.ctl`（只订阅本节点，allow_responses）、`dom.device.device.changed`、`dom.product.product.changed`、`dom.iam.permission.changed` | `connector-dom-device`、`connector-dom-pki`、`connector-dom-tenant`（DOMAIN） |
-   | processor | `iot.evt.*.prop.>`、`iot.evt.*.event.>`、`iot.evt.*.status.>`、`iot.evt.*.reply.>`、`iot.evt.*.raw.>`、`iot.evt.*.delivery.>`、`iot.scriptretry.>`（脚本池不可用或租户过载时转存信封）、`iot.trace.*`、`iot.down.*`（系统应答）、`rt.*.prop`、`rt.*.status`、`audit.processor.>`（脚本熔断人工干预的同步审计，ADR-0043） | `dom.product.product.changed` | `processor-uplink`（UPLINK）、`processor-timer`（TIMERS）、各池的 `processor-script-{pool}`（SCRIPT_RETRY，按池名逐个列出） |
-   | data-writer | `audit.data.>`（DDL 与重放审计）、`task.data.>`（批量重放任务步骤），经 data 唯一的 outbox relay；选主 key `outbox.data`、`schema.data`、`cmdlog.data` | `dom.product.product.changed` | `data-writer-tdengine`、`data-writer-cmdlog`、`data-writer-latest`（EVENTS）、`data-writer-trace`（TRACE）、`data-dom-tsl`、`data-dom-tenant`（DOMAIN） |
-   | data-api | DLQ 重放目标 subject：`dom.>`、`audit.>`、`iot.evt.>`、`iot.up.*`、`iot.up.*.sim`、`iot.scriptretry.>`、`timer.>`（拒绝四个 core 广播）；`rt.*.task`（批量重放任务）；`dlq.data.>`；选主 key `task-cleanup.data` | `dom.product.product.changed`、`dom.iam.permission.changed`；`data-task-dlq-replay` 的 MAX_DELIVERIES 通告 | `data-task-dlq-replay`（TASKS）。另授予 DLQ 的统计、读取与删除：`$JS.API.STREAM.INFO.DLQ`、`$JS.API.STREAM.MSG.GET.DLQ`、`$JS.API.STREAM.MSG.DELETE.DLQ` |
-   | command | `iot.down.*`、`iot.evt.*.cmd.>`（outbox relay）、`iot.rpc.reply.*`、`rt.*.cmd`、`audit.command.>`；选主 key `outbox.command`、`finalize.command`、`cq-rebuild.command` | `iot.rpc.reply.*`、`dom.product.product.changed`、`dom.iam.permission.changed` | `command-reply`、`command-delivery`、`command-status`（EVENTS）、`command-timer`（TIMERS） |
-   | scheduler | `timer.>`（只向 `timer.{owner}.{kind}` 发布）、`audit.scheduler.>`（outbox relay）；选主 key `shard-00.scheduler`～`shard-15.scheduler`（逐个列出）、`outbox.scheduler` | — | — |
-   | device | `task.device.>`、`dom.device.>`、`audit.device.>`、`dlq.device.>`；P2 增加 `iot.up.*.sim`（在线调试注入，不含真实上行 `iot.up.*`）、`rt.*.task`（`pkg/lro`） | `dom.iam.permission.changed`、`dom.product.product.changed` | `device-status`（各 EVENTS 分区）、`device-dom-product`（DOMAIN）、`device-task-import` 与 `device-task-export`（TASKS） |
-   | rule-eval | `sink.>`、`sub.>` | — | `rule-eval`（EVENTS） |
-   | rule-sink | — | — | `rule-sink-<分组>`（SINK_<分组>） |
+   | processor | `iot.evt.*.prop.>`、`iot.evt.*.event.>`、`iot.evt.*.status.>`、`iot.evt.*.reply.>`、`iot.evt.*.raw.>`、`iot.evt.*.delivery.>`、`iot.scriptretry.>`（脚本池不可用或租户过载时转存信封）、`iot.trace.*`、`iot.down.*`（系统应答）、`rt.*.prop`、`rt.*.status`、`audit.processor.>`（脚本熔断人工干预的同步审计，ADR-0043）。当前来源代本分区计划头、分片与本槽验证，`ingest.receipt.<分区>`、`ingest.receipt.script`。允许读取对应计划与控制流，禁止写 guard 和清理计划 | `dom.product.product.changed` | `processor-uplink`（UPLINK）、`processor-timer`（TIMERS）、各池的 `processor-script-{pool}`（SCRIPT_RETRY，按池名逐个列出） |
+   | data-writer | `audit.data.>`（DDL 与重放审计）、`task.data.>`（批量重放任务步骤），经 data 唯一的 outbox relay；选主 key `outbox.data`、`schema.data`、`cmdlog.data` | `dom.product.product.changed` | `data-writer-tdengine`、`data-writer-cmdlog`、`data-writer-latest`（EVENTS）、`data-writer-trace`（TRACE）、`data-dom-tsl`、`data-dom-tenant`（DOMAIN）、`data-ingest-receipt`（INGEST_RECEIPTS）、`data-rule-exec`（RULE_EXEC）。额外按上行授权检查 processor 的流和消费者元数据 |
+   | ingest-recovery | 按下文逐项授权 JetStream 查询 | 仅 `_INBOX.>` | 无，不授予拉取和确认 |
+   | ingest-plan-maintainer | 仅当前来源代已登记分区的 guard，精确授权计划与控制流 INFO、分区计划 PURGE | — | 无。不授予 MSG.GET、控制流 PURGE 或计划发布 |
+   | data-api | DLQ 重放目标按模板逐项校验，保留拒绝表。命中禁重放领域事件、孤儿巡检、通知、转发、订阅、归档、任务或上行凭证时不允许从此入口发布。另授予 `rt.*.task`、`dlq.data.>`、选主 `task-cleanup.data` | `dom.product.product.changed`、授权失效事件、`dom.iam.app.changed` | `data-task-dlq-replay`、`data-task-export`（TASKS）、`data-timer`（TIMERS）。DLQ 统计、读取与删除。按分区授予 UPLINK、PROC_PLAN 和 SCRIPT_RETRY 的流 INFO，不授予计划消息读取、写入或清理 |
+   | command | `iot.down.*`、`iot.evt.*.cmd.>`（outbox relay）、`iot.rpc.reply.*`、`rt.*.cmd`、`audit.command.>`；选主 key `outbox.command`、`finalize.command`、`cq-rebuild.command` | `iot.rpc.reply.*`、`dom.product.product.changed`、授权失效事件 | `command-reply`、`command-delivery`、`command-status`（EVENTS）、`command-timer`（TIMERS） |
+   | scheduler | 已登记的 `timer.{owner}.{kind}` 逐项授权，含四个 `orphan_check`、`audit.scheduler.>`（outbox relay）；选主 key `shard-00.scheduler`～`shard-15.scheduler`（逐个列出）、`outbox.scheduler` | — | — |
+   | device | `task.device.>`、`dom.device.>`、`audit.device.>`、`dlq.device.>`；P2 增加 `iot.up.*.sim`（在线调试注入，不含真实上行 `iot.up.*`）、`rt.*.task`（`pkg/lro`），选主增加 `security-sample.device` | `dom.iam.permission.changed`、`dom.product.product.changed` | `device-status`（各 EVENTS 分区）、`device-dom-product`（DOMAIN）、`device-task-import` 与 `device-task-export`（TASKS） |
+   | rule-eval | 已登记租户各自的 `sink.<租户>.*`、`sub.<租户>.*`，`rule.exec.*`、`notify.*.request`、`task.rule.publish`、`task.rule.recompute`、`rt.*.task`、`audit.rule.>`，选主 `outbox.rule`、`task-cleanup.rule` | 授权失效事件、`dom.iam.app.changed`、`dom.product.product.changed`、`dom.device.device.updated`、`dom.device.group.members_changed`、`dom.device.device.changed` | `rule-eval`（EVENTS）、`rule-timer`（TIMERS）、`rule-alarm`、`rule-notify`、`rule-security`（DOMAIN）、`rule-task-publish`、`rule-task-recompute`（TASKS）、`rule-sub-index`（SUB）。核销仅增加 RULE_EXEC 的 INFO、MSG.GET 与 `data-rule-exec` 的消费者 INFO，各组 SINK 仅 INFO |
+   | rule-sink-<组> | `dlq.rule.rule-sink-<组>` | — | `rule-sink-<组>`（SINK_<组>），不可访问其他组 |
    | ota | — | — | `ota-progress`（EVENTS） |
-   | notify | — | — | `notify-send`（NOTIFY） |
-   | iam | — | `dom.iam.permission.changed` | `iam-audit`（AUDIT） |
+   | alarm | `dom.alarm.instance.changed`、`notify.*.request`、`task.alarm.export`、`rt.*.alarm`、`rt.*.task`、`audit.alarm.>`，选主 `outbox.alarm`、`task-cleanup.alarm` | 授权失效事件、`dom.iam.app.changed`、`dom.product.product.changed`、`dom.device.device.updated`、`dom.device.group.members_changed` | `alarm-timer`（TIMERS）、`alarm-notify`（DOMAIN）、`alarm-task-export`（TASKS） |
+   | notify-api | `dom.notify.delivery.changed`、`rt.*.inbox`、`audit.notify.>`，选主 `outbox.notify` | 授权失效事件 | `notify-send`（NOTIFY）、`notify-timer`（TIMERS） |
+   | notify-egress | 无 NATS 账号 | — | — |
+   | iam | `dom.iam.>`、`audit.iam.>`，选主增加 `security-sample.iam` | `dom.iam.permission.changed` | `iam-audit`（AUDIT） |
    | apigw | — | `dom.iam.permission.changed`、`dom.iam.app.changed` | `apigw-dom-token`、`apigw-dom-tenant`（DOMAIN） |
    | product | — | `dom.iam.permission.changed` | —（只经 outbox 发布 `dom.product.>`、`audit.product.>`） |
-   | pki | `dom.pki.certificate.revoked`、[设计 §9](../design/pki.md#9-事件与审计) 列出的审计主题 | `dom.iam.permission.changed` | 无，选主使用 `outbox.pki`、`expiry.pki` |
+   | pki | `dom.pki.security.sampled`、`dom.pki.certificate.revoked`、[设计 §9](../design/pki.md#9-事件与审计) 列出的审计主题 | `dom.iam.permission.changed` | 无，选主使用 `outbox.pki`、`expiry.pki`、`security-sample.pki` |
    | push | — | `rt.>`（按有活动连接的租户订阅 `rt.{tenant}.>`）、`dom.iam.permission.changed`、`dom.iam.token.revoked`、`dom.iam.tenant.disabled` | — |
    | script-runner | 无 NATS 账号 | — | — |
    | video-sip | `iot.up.*` | — | 按 video 设计文档登记 |
    | 其余服务 | `notify.>`（需要发通知时）、`rt.<tenant>.>` 的发布方按设计文档登记 | — | 按设计文档登记的完整 durable 名（如 `<svc>-dom-<用途>`，DOMAIN） |
 
-5. **示例**（processor，operator 模式下由 `nsc edit user` 生成，以下为等价的服务端配置写法）：
+   `ingest-recovery` 的完整发布清单如下。将 `<p>` 和 `<pool>` 分别展开为实际分区号和已登记的产品脚本池名。只授予这些查询和应答，不允许管理流、清理计划、写 guard、读取计划正文或订阅任何业务主题。
+
+   - `$JS.API.INFO` 和 `$JS.API.STREAM.MSG.GET.PROC_GUARD`。
+   - `$JS.API.STREAM.INFO.` 依次接 `UPLINK_<p>`、`EVENTS_<p>`、`PROC_PLAN_<p>`、`SCRIPT_RETRY`、`INGEST_RECEIPTS`、`PROC_GUARD`。
+   - `$JS.API.CONSUMER.INFO.` 依次接 `UPLINK_<p>.processor-uplink`、`EVENTS_<p>.data-writer-tdengine`、`EVENTS_<p>.data-writer-latest`、`SCRIPT_RETRY.processor-script-<pool>`、`INGEST_RECEIPTS.data-ingest-receipt`。
+
+5. **示例**仅节选 processor 在分区 0 的基础权限。完整配置还须按第 4 点授权当前来源代与验证槽。下方采用与 `nsc edit user` 等价的服务端格式。
 
    ```text
    processor: {
@@ -561,27 +611,48 @@ count by (job) (up{job=~"tdengine-adapter|taoskeeper|otel-tdengine-reader"} == 1
 
 ## 9. demo profile 与关联验证
 
-`demo` 包含用于 OTLP 验证的 obsdemo、控制面、两台 MQTT 接入节点、两个脚本池及数据面服务。模拟器在宿主机运行。
+`demo` 包含用于 OTLP 验证的 obsdemo、控制面、两台 MQTT 接入节点、两个产品脚本池、一个规则脚本池、数据面与 P3 业务服务。模拟器在宿主机运行。
 
 ```mermaid
 flowchart LR
   N["nats-init"] --> W["data-writer"]
   T["tdengine-init"] --> D["tdengine-db-init"] --> W
   W --> C["data-consumers-ready"]
-  C --> P["processor"]
-  C --> M["command"]
+  N --> H["rule-eval / rule-sink-default"]
+  F["s3-init"] --> W & R["data-api"] & L["alarm"]
+  H & C & R & L & J["notify-api"] --> K["p3-consumers-ready"]
+  K --> P["processor"]
+  K --> M["command"]
   V["device"] --> M
   V & M --> P
   P --> B["connector-1 / connector-2"]
   B --> G["apigw"]
-  R["data-api"] --> G
+  R --> G
+  G --> X["本地 TLS 入口"]
   S["scheduler"] --> P & M
   A["script-p0 / script-p1"] --> P & M
 ```
 
-EVENTS 按兴趣保留消息。首次启动时，`data-consumers-ready` 通过 NATS 核对 `DOMAIN` 上的 `data-dom-tsl` 与每个 `EVENTS_0` 至 `EVENTS_7` 分区上的 `data-writer-tdengine`、`data-writer-latest`、`data-writer-cmdlog`。缺一项都会阻止 processor 和 command 启动。检查超时后，执行 `make logs S="data-consumers-ready data-writer nats"` 查看缺失的消费者及失败原因，修复后再执行 `make up`。不要仅以 writer 的 HTTP 就绪判定流已可写。
+EVENTS 按兴趣保留消息。首次启动时，`data-consumers-ready` 通过 NATS 核对 `DOMAIN` 上的 `data-dom-tsl` 与每个 `EVENTS_0` 至 `EVENTS_7` 分区上的 `data-writer-tdengine`、`data-writer-latest`、`data-writer-cmdlog`。缺一项都会阻止 processor 和 command 启动。两道放行检查都核实流名、持久名称、过滤集合、显式确认与拉取模式。写入端的旧过滤集合须经封流核实后由新服务更新为 `iot.evt.*.>`，避免沿用旧消费者配置遗漏来源。检查超时后，执行 `make logs S="data-consumers-ready data-writer nats"` 查看缺失的消费者及失败原因，修复后再执行 `make up`。不要仅以 writer 的 HTTP 就绪判定流已可写。
+
+`p3-consumers-ready` 以只读元数据身份核对各分区的 `rule-eval`，以及 DOMAIN、TIMERS、TASKS、INGEST_RECEIPTS、RULE_EXEC、SUB、NOTIFY 与 SINK_default 上的持久消费者。完整清单见[放行检查](../design/p3-operations.md#63-入口放行检查)。失败时执行 `make logs S="p3-consumers-ready nats-init"` 检查缺失项和授权，禁止直接删除 durable。全栈下 `s3-init` 是 device、alarm、data-api 和 data-writer 的前置作业。
 
 processor 在 device 和 command 就绪后启动，确保设备状态、指令应答及投递回执都有对应的持久消费者。两台 connector 在 processor 就绪后启动。apigw 等待所有业务后端就绪后再开放 REST 入口。这些顺序只用于首次启动。运行期间的故障由各服务按设计重试、暂停或降级。
+
+rule-eval 在日常环境将归档核对速率限制为每秒 4 次，按 20 GiB 声明规则库待核销载荷的预留容量。叠加 M1 配置时为每秒 4 次、512 GiB。这两个参数分别是 `workflow.archive_rpc_per_second` 和 `workflow.archive_reserved_bytes`。改变预留值前先核实实际余量，并另计行和索引开销、WAL、膨胀与备份。详见[归档核销预算](../design/p3-operations.md#55-可信样本与归档核销的增量)。
+
+停止容器时，Compose 的 `stop_grace_period` 必须覆盖先摘流、再停止组件的全过程。各业务单元按[发布与入口检查](../design/p3-operations.md#63-入口放行检查)和服务自己的退出约束分配时间。表中进程时限指 `app.shutdown.timeout`，不含 `app.shutdown.drain_delay`。
+
+| 业务单元 | 进程时限 | 容器宽限 |
+|---|---:|---:|
+| alarm、data-api | 120 秒 | 150 秒 |
+| data-writer、rule-eval、rule-sink-default、script-r0 | 45 秒 | 60 秒 |
+| notify-api、notify-egress | 30 秒 | 45 秒 |
+| connector 各节点 | 150 秒 | 180 秒 |
+| apigw、command、push | 40 秒 | 50 秒 |
+| 其他常驻业务进程 | 30 秒 | 45 秒 |
+
+alarm 和 data-api 为最长 90 秒的导出步骤及提交收尾预留时间。data-writer 与 data-api 共用配置文件，由 `IOT_DATA_APP__SHUTDOWN__TIMEOUT=45s` 单独设置写入单元。两个通知单元先预留 5 秒摘流，未核实的投递由重启后的对账流程处理。
 
 以下链路用于验证 obsdemo 的观测数据关联。
 
@@ -603,7 +674,7 @@ flowchart LR
 - 运行约束与生产 Pod 一致：`read_only: true`、`cap_drop: [ALL]`、`no-new-privileges`。distroless 镜像没有 shell 与 wget，healthcheck 使用 `pkg/app/cli` 内置的 `probe` 子命令（`["CMD", "/usr/local/bin/app", "probe"]`，参数见[容器镜像](container-images.md)第 2 节）。
 - 口令以 `_FILE` 形式注入（CFG-30）：compose `secrets` 的文件由 `make env` 根据 `.env` 生成到 `deploy/compose/data/secrets/`（只读根文件系统的服务只支持 `file` 来源的 secret）。
 - 追踪导出到 `otel-collector:4317`（`app.telemetry.sample_ratio=1`）；日志输出 slog JSON 到 stdout，由 Collector 采集；Prometheus 以 DNS 服务发现抓取管理端口（`iot-demo` 任务，`service` 标签取服务名），容器未运行时解析不到地址，不会产生 down 目标。
-- 依赖用 `depends_on` 声明。启动前必须完成的一次性步骤（迁移、引导、建流）写成一次性服务（如 `<svc>-migrate` 用同一镜像的 `migrate` 子命令，`restart: "no"`），常驻服务以 `condition: service_completed_successfully` 依赖它们：`make up` 的 `docker compose up --wait` 会按依赖顺序执行并等待它们成功退出，任一失败则常驻服务不启动、`make up` 失败。不被任何服务依赖的初始化服务才放进 Makefile 的 `COMPOSE_INIT_SERVICES`（`up --wait` 会把它们的退出视为失败，改为在常驻服务 healthy 之后用 `run --rm` 执行）。只供手工或 `make seed` 执行的一次性服务放进 `tools` profile（以 `extends` 复用其他服务时用 `profiles: !override [tools]` 覆盖继承来的 profile），`make up` 不会运行。
+- 依赖用 `depends_on` 声明。启动前必须完成的一次性步骤（迁移、引导、建流）写成一次性服务（如 `<svc>-migrate` 用同一镜像的 `migrate` 子命令，`restart: "no"`），常驻服务以 `condition: service_completed_successfully` 依赖它们：`make up` 的 `docker compose up --wait` 会按依赖顺序执行并等待它们成功退出，任一失败则常驻服务不启动、`make up` 失败。仅运行 infra 时，`compose_jobs` 单独列出 `s3-init` 和 `tdengine-init`（`up --wait` 会把它们的退出视为失败，改为在常驻服务 healthy 之后用 `run --rm` 执行）。只供手工或 `make seed` 执行的一次性服务放进 `tools` profile（以 `extends` 复用其他服务时用 `profiles: !override [tools]` 覆盖继承来的 profile），`make up` 不会运行。
 
 **obsdemo**
 
@@ -784,6 +855,8 @@ flowchart LR
 
 - `COMPOSE_PROJECT_NAME`：容器、网络、数据卷都以它为前缀，Collector 也只采集该项目的日志；
 - 全部宿主端口变量（含 `IOT_ZLM_RTP_PORT`、`IOT_ZLM_RTP_PORT_RANGE`）。
+- 独立的 `IOT_LOCAL_INGRESS_SUBNET`、`IOT_LOCAL_INGRESS_RANGE` 与 `IOT_LOCAL_INGRESS_IP`。例如先划一个空闲 /28，前半段 /29 用于动态地址，固定代理地址取末个可用主机地址。apigw 与 rule-eval 只信任此地址的 /32。
+- 采用独立的 Compose 目录和开发密钥目录。不同环境的来源代、证明代、签名密钥和卷互不复用。
 
 `make smoke` 读取同一份 `.env`，会自动使用修改后的端口。
 

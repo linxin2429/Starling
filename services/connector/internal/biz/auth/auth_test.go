@@ -197,3 +197,38 @@ func TestRecheckAndCorrection(t *testing.T) {
 		})
 	}
 }
+
+type failedTenants []uuid.UUID
+
+func (f *failedTenants) Reject(id uuid.UUID) { *f = append(*f, id) }
+
+func TestOnlyTrustedCredentialFailuresCount(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		mutate func(*scenario)
+		want   bool
+	}{
+		{"success", func(*scenario) {}, false},
+		{"unknown_device", func(s *scenario) { s.credential = biz.AuthFailed }, false},
+		{"dependency", func(s *scenario) { s.credential = biz.DependencyUnavailable }, false},
+		{"overload", func(s *scenario) { s.pre = biz.Overloaded }, false},
+		{"wrong_secret", func(s *scenario) { s.cached = true; s.records[0].Secret = nil }, true},
+		{"certificate", func(s *scenario) { s.spec.Identity.Fingerprint = "known"; s.cert = biz.AuthFailed }, true},
+		{"authorization", func(s *scenario) { s.records[0].Disabled = true }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := arrange(t)
+			tc.mutate(s)
+			var got failedTenants
+			s.svc.Security = &got
+			s.svc.Authenticate(t.Context(), &s.spec, s)
+			if tc.want {
+				require.Equal(t, failedTenants{s.records[0].Device.TenantID}, got)
+			} else {
+				require.Empty(t, got)
+			}
+		})
+	}
+}
