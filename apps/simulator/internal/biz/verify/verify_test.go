@@ -31,6 +31,7 @@ type fixture struct {
 	points                       []Point
 	traces                       []Trace
 	events                       map[string]int
+	eventTimes                   []int64
 	archive                      []Command
 	archiveCalls                 int
 	offline                      []Status
@@ -145,6 +146,11 @@ func (f *fixture) Traces(_ context.Context, _ Series, _, message string) ([]Trac
 
 func (f *fixture) Events(context.Context, Series, string, []string) (map[string]int, error) {
 	return f.events, f.errorTD
+}
+
+func (f *fixture) EventTimes(_ context.Context, s Series, _ string) ([]int64, error) {
+	outside := func(ms int64) bool { return ms < s.Start || ms >= s.End }
+	return slices.DeleteFunc(slices.Clone(f.eventTimes), outside), f.errorTD
 }
 
 func (f *fixture) Archive(context.Context, Series) ([]Command, error) {

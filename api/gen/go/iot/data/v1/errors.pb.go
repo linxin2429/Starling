@@ -46,7 +46,8 @@ const (
 	// 不分页的响应（最新值、窗口聚合）超过大小上限，不返回截断的结果；调用方应减少设备或属性，聚合还可以加大窗口。metadata：
 	// limit_bytes。
 	DataErrorReason_DATA_ERROR_REASON_DATA_RESPONSE_SIZE_EXCEEDED DataErrorReason = 6
-	// 按 mid 找不到记录：不存在、已过期、属于他租户或所属设备不可见，不区分。metadata：message_trace。
+	// 按 mid 找不到记录：不存在、已过期、属于他租户或所属设备不可见，不区分；产品没有开启调试时，成功的属性上报也没有记录。
+	// metadata：message_trace。
 	DataErrorReason_DATA_ERROR_REASON_MESSAGE_TRACE_NOT_FOUND DataErrorReason = 10
 	// 死信不存在：序号无效、已过期、已重放或已丢弃；创建批量重放任务时表示来源消费者没有死信。metadata：dlq_message 或
 	// dlq_consumer。

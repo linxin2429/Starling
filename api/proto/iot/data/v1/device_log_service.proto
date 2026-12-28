@@ -82,7 +82,9 @@ service DeviceLogService {
     };
   }
 
-  // ListMessageLogs 列出一台设备的上行报文处理记录，时间为平台接收时间。记录可能含报文原文（产品开启调试或处理出错时）。
+  // ListMessageLogs 列出一台设备的上行报文处理记录，时间为平台接收时间。默认只有处理异常与在线调试注入的报文，条件见 MessageLog；
+  // 成功的报文没有记录，属性与事件以属性历史、事件流水为准。自定义 Topic 的成功上行没有任何记录，确认是否收到须先开启产品的
+  // runtime.debug_enabled。记录可能含报文原文（产品开启调试或 code 不是 200 时）。
   // (-- api-linter: core::0132::method-signature=disabled
   //     aip.dev/not-precedent: 同 ListEventLogs。 --)
   rpc ListMessageLogs(ListMessageLogsRequest) returns (ListMessageLogsResponse) {
@@ -161,7 +163,8 @@ message StatusLog {
   string protocol = 6;
 }
 
-// MessageLog 是一条上行报文的处理记录。
+// MessageLog 是一条上行报文的处理记录。满足以下任一条件的报文才有记录：code 不是 200；reason 或 dropped 非空；duplicate 或
+// simulated 为 true；处理时产品已开启 runtime.debug_enabled。
 message MessageLog {
   // 报文 mid（UUID），可用于 GetMessageTrace。
   string mid = 1;
@@ -175,11 +178,11 @@ message MessageLog {
   string device_message_id = 5;
   // 处理结果码（设备协议 §4.4），200 为成功。
   int32 code = 6;
-  // 失败原因，成功时为空。
+  // 失败原因，成功时为空。code 为 200 而应答编码失败时为 reply_encode_failed：数据已落库，透传应答改用 JSON 发出。
   string reason = 7;
   // 报文原始字节数。
   int32 payload_size_bytes = 8;
-  // 报文原文，只在产品开启调试或处理出错时有值，超过 16 KiB 截断。
+  // 报文原文，只在产品开启调试或 code 不是 200 时有值，超过 16 KiB 截断。
   bytes payload = 9;
   // 产出的标准事件数。
   int32 event_count = 10;
@@ -193,7 +196,7 @@ message MessageLog {
   string protocol = 14;
   // 为 true 表示在线调试注入的模拟报文。
   bool simulated = 15;
-  // 为 true 表示命中去重窗口，本次未产出事件。
+  // 为 true 表示命中去重窗口，本次未产出事件，code 沿用首次处理的结果。
   bool duplicate = 16;
   // 被丢弃的数据点（宽松校验模式）：属性标识符或 {identifier}@{time}。
   repeated string dropped = 17;

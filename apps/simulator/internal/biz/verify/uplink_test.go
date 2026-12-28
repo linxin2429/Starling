@@ -118,59 +118,153 @@ func TestUplinkGapDiagnostics(t *testing.T) {
 		return nil, nil
 	}
 	opts := Options{Kind: "uplink"}
+	first, resent := idgen.NewString(), idgen.NewString()
 	for _, tc := range []struct {
-		code int
-		want string
+		traces    []Trace
+		mid, want string
 	}{
-		{0, "没有进入 processor"}, {400, "处理失败"}, {200, "没有写入"},
+		{nil, "", untraced},
+		{[]Trace{{Code: 400, Mid: first}}, first, "处理失败"},
+		{[]Trace{{Code: 200, Mid: first}}, first, "没有写入"},
+		{[]Trace{{Code: 200, Mid: first, Dropped: true}}, first, "部分丢弃"},
+		{[]Trace{{Code: 400, Mid: resent, Duplicate: true}, {Code: 400, Mid: first}}, first, "处理失败"},
+		{[]Trace{{Code: 200, Mid: resent, Duplicate: true}}, resent, "没有写入"},
 	} {
-		if tc.code != 0 {
-			f.traces = []Trace{{ID: "abc-4", Code: tc.code, Mid: idgen.NewString()}}
+		for i := range tc.traces {
+			tc.traces[i].ID = "abc-4"
 		}
-		issue := f.check(t, opts, 3).Issues[0]
-		require.EqualValues(t, 2, issue.Seq)
-		require.Equal(t, "abc-4", issue.ID)
-		require.Equal(t, tc.want, issue.Diagnosis)
+		f.traces = tc.traces
+		for _, scenario := range []string{"", "p2-tdengine-outage"} {
+			f.run.Scenario = scenario
+			f.initEngine(t)
+			issue := f.check(t, opts, 3).Issues[0]
+			require.EqualValues(t, 2, issue.Seq)
+			require.Equal(t, "abc-4", issue.ID)
+			require.Equal(t, tc.mid, issue.Mid)
+			require.Equal(t, tc.want, issue.Diagnosis)
+		}
 	}
-	u.Acked[0] = 1
+}
+
+func TestEventGapDiagnostics(t *testing.T) {
+	f := newFixture(t, 1)
+	u := &f.rows[0]
+	u.MaxSentSeq = 2
+	u.IDPrefix = "abc-"
+	u.IDSteps = []uint16{1, 3}
+	u.IDRows = []ledger.RowCount{1, 1}
 	f.rows[1].Acked[0] = 1
+	f.counts = func(Series, string) ([]Cell, error) { return nil, nil }
 	mid := idgen.New()
-	f.traces = []Trace{
-		{Method: "thing.property.post", ID: "abc-1", Code: 200, Events: 1},
-		{Method: "thing.event.sample.post", ID: "blk", Code: 200, Duplicate: true},
-		{Method: "thing.batch.post", ID: "abc-4", Code: 200, Events: 2, Mid: mid.String()},
+	missing := idgen.Derive(mid, 1).String()
+	batch := Trace{Method: "thing.batch.post", ID: "abc-4", Code: 200, Events: 2, Mid: mid.String()}
+	failed := Trace{Method: "thing.event.sample.post", ID: "abc-2", Code: 6106, Mid: idgen.NewString()}
+	dropped := batch
+	dropped.Events, dropped.Dropped = 1, true
+	for _, tc := range []struct {
+		name              string
+		traces            []Trace
+		stored            bool
+		id, mid, expected string
+	}{
+		{"default-product", nil, false, "", "", untraced},
+		{"unrelated", []Trace{
+			{Method: "thing.property.post", ID: "abc-1", Code: 400, Mid: idgen.NewString()},
+			{Method: "thing.event.sample.post", ID: "abc-2", Code: 200, Duplicate: true},
+		}, false, "", "", untraced},
+		{"failed", []Trace{failed, dropped}, false, failed.ID, failed.Mid, "处理失败"},
+		{"dropped", []Trace{dropped}, false, dropped.ID, dropped.Mid, "部分丢弃"},
+		{"not-written", []Trace{failed, batch}, false, batch.ID, missing, "事件没有写入"},
+		{"written-and-failed", []Trace{batch, failed}, true, failed.ID, failed.Mid, "处理失败"},
+		{"written", []Trace{batch}, true, "", "", untraced},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.traces, f.events = tc.traces, map[string]int{}
+			if tc.stored {
+				f.events[missing] = 1
+			}
+			issue := f.check(t, Options{Kind: "uplink"}, 3).Issues[0]
+			require.Equal(t, Issue{
+				Device: u.DeviceID, Kind: "event", At: u.BaseMS, Expected: 1,
+				ID: tc.id, Mid: tc.mid, Diagnosis: tc.expected,
+			}, issue)
+		})
 	}
-	issue := f.check(t, opts, 3).Issues[0]
-	require.Equal(t, idgen.Derive(mid, 1).String(), issue.Mid)
-	require.Equal(t, "abc-4", issue.ID)
 }
 
 func TestSamples(t *testing.T) {
-	f := newFixture(t, 1)
-	id := f.id(0)
-	ms := f.run.StartMS + 100
-	mid := idgen.New()
-	f.samples = []ledger.Sample{{DeviceID: id, ID: "a", SentMS: ms + 2, PropertyTimes: []int64{ms, ms + 1}, EventTimes: []int64{ms + 2}}}
-	opts := Options{Kind: "uplink"}
-	f.run.Samples = 1
-	f.initEngine(t)
-	f.check(t, opts, 3)
-	f.traces = []Trace{{ID: "a", Code: 200, Events: 3, Mid: mid.String()}}
-	result := f.check(t, opts, 3)
-	require.EqualValues(t, 3, result.Mismatch)
-	f.points = []Point{{ms, 1}, {ms + 1, 2}}
-	f.events[idgen.Derive(mid, 2).String()] = 1
-	require.Equal(t, 1, f.check(t, opts, 0).Samples)
-	f.run.Scenario = "p2-tdengine-outage"
-	f.rows[0].Acked[0], f.rows[1].Acked[0], f.rows[2].Acked[0] = 2, 1, 1
-	f.initEngine(t)
-	f.traces = nil
-	require.EqualValues(t, 1, f.check(t, opts, 0).Excluded)
+	const id = "a"
+	mid := idgen.NewString()
+	for _, tc := range []struct {
+		name     string
+		alter    func(f *fixture)
+		mismatch int64
+		retry    bool
+		want     string
+	}{
+		{"default-product", func(*fixture) {}, 0, false, ""},
+		{"debug-product", func(f *fixture) { f.traces = []Trace{{ID: id, Code: 200, Events: 4, Mid: mid}} }, 0, false, ""},
+		{"duplicate", func(f *fixture) { f.traces = []Trace{{ID: id, Code: 200, Duplicate: true, Mid: mid}} }, 0, false, ""},
+		{"duplicate-failed", func(f *fixture) { f.traces = []Trace{{ID: id, Code: 6106, Duplicate: true, Mid: mid}} }, 0, false, ""},
+		{"other-message-failed", func(f *fixture) { f.traces = []Trace{{ID: "b", Code: 400, Mid: mid}} }, 0, false, ""},
+		{"failed", func(f *fixture) { f.traces = []Trace{{ID: id, Code: 6106, Mid: mid}} }, 1, false, "样本有异常追踪：处理失败"},
+		{"dropped", func(f *fixture) { f.traces = []Trace{{ID: id, Code: 200, Dropped: true, Mid: mid}} }, 1, false, "样本有异常追踪：部分丢弃"},
+		{"missing-event", func(f *fixture) { f.eventTimes = f.eventTimes[:1] }, 1, true, "事件样本时间戳未命中"},
+		{"missing-events", func(f *fixture) { f.eventTimes = nil }, 2, true, "事件样本时间戳未命中"},
+		{"missing-property", func(f *fixture) { f.points = f.points[:1] }, 1, true, "属性样本时间戳未命中"},
+		{"resent", func(f *fixture) {
+			f.eventTimes = append(f.eventTimes, f.eventTimes[0])
+			f.rows[1].Resent[0] = 1
+		}, 0, false, ""},
+		{"replayed", func(f *fixture) {
+			f.eventTimes = append(f.eventTimes, f.eventTimes[0])
+			f.rows[1].Replayed[0] = 1
+		}, 1, false, "事件样本重复写入"},
+	} {
+		for _, scenario := range []string{"smoke", "p2-tdengine-outage"} {
+			t.Run(tc.name+"/"+scenario, func(t *testing.T) {
+				f := newSampleFixture(t, id, scenario)
+				tc.alter(f)
+				r := f.check(t, Options{Kind: "uplink"}, min(3, 3*int(tc.mismatch)))
+				require.Equal(t, tc.mismatch, r.Mismatch)
+				require.Equal(t, tc.retry, r.retry)
+				require.Equal(t, 1, r.Samples)
+				require.Zero(t, r.Excluded)
+				if tc.mismatch > 0 {
+					require.Equal(t, tc.want, r.Issues[0].Diagnosis)
+				}
+			})
+		}
+	}
+}
+
+func TestInvalidSamples(t *testing.T) {
+	f := newSampleFixture(t, "a", "smoke")
+	f.samples[0].EventTimes = []int64{f.run.EndMS + ledger.Window}
+	_, err := f.engine.Check(t.Context(), Options{Kind: "uplink"})
+	require.ErrorContains(t, err, "事件时间越界")
 	f.samples[0].ID = ""
-	_, err := f.engine.Check(t.Context(), opts)
-	require.Error(t, err)
+	_, err = f.engine.Check(t.Context(), Options{Kind: "uplink"})
+	require.ErrorContains(t, err, "非法上行样本")
 	_, err = derive("", 0, 0)
 	require.Error(t, err)
+}
+
+// 一条批量上报含两组属性与两个事件，全部落库且没有追踪，即默认产品处理成功的状态。
+func newSampleFixture(t *testing.T, id, scenario string) *fixture {
+	t.Helper()
+	f := newFixture(t, 1)
+	ms := f.run.StartMS + 100
+	f.samples = []ledger.Sample{{
+		DeviceID: f.id(0), ID: id, SentMS: ms + 4,
+		PropertyTimes: []int64{ms, ms + 1}, EventTimes: []int64{ms + 2, ms + 3},
+	}}
+	f.rows[0].Acked[0], f.rows[1].Acked[0], f.rows[2].Acked[0] = 2, 2, 1
+	f.points = []Point{{ms, 1}, {ms + 1, 2}}
+	f.eventTimes = []int64{ms + 2, ms + 3}
+	f.run.Samples, f.run.Scenario = 1, scenario
+	f.initEngine(t)
+	return f
 }
 
 func TestCorruptUplink(t *testing.T) {

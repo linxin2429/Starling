@@ -34,10 +34,15 @@ const (
 type MessageTraceServiceClient interface {
 	// GetMessageTrace 按 mid 查询。mid 可以是上行报文、连接事件、指令或派生事件的 mid。
 	// 属性数据不带 mid，不在结果中列出，只给出产出的事件数与被丢弃的数据点。
+	// 报文默认只有处理异常或由在线调试注入时才有处理记录，产品开启 runtime.debug_enabled 后全部都有（见 MessageLog）。没有处理
+	// 记录时：
+	// - 事件 mid 返回该事件本身，message_logs 为空，不列出同一报文的其他事件。事件时间须处于 mid 产生时刻之前 120 秒到之后
+	//   60 秒之间，超出时（如补传的历史事件）返回 MESSAGE_TRACE_NOT_FOUND，改用 ListEventLogs 按时间查询；
+	// - 指令 mid 返回指令流水，成功的应答不出现在 message_logs 中，应答码与输出见 command_log；
+	// - 成功的属性上报、自定义 Topic 上行与指令应答的 mid 没有可关联的记录，返回 MESSAGE_TRACE_NOT_FOUND。
 	// 数据异步写入，刚产生的消息可能需要几秒后才能查到；指令状态取自归档流水，可能落后于 command 服务的当前状态，TDengine
-	// 不可用期间落后更多。报文与连接日志保留 15 天；报文记录过期或缺失时仍可按 mid 查到上下线记录与指令，事件只有在设备时间
-	// 处于 mid 产生时刻之前 120 秒到之后 60 秒之间时才能查到。
-	// 错误：mid 不存在、已过期、属于他租户，或所属设备不在调用者的数据范围内，一律返回 MESSAGE_TRACE_NOT_FOUND。
+	// 不可用期间落后更多。报文与连接日志保留 15 天，过期后报文按没有处理记录返回，上下线记录仍可按 mid 查到。
+	// 错误：mid 不存在、没有可关联的记录、已过期、属于他租户，或所属设备不在调用者的数据范围内，一律返回 MESSAGE_TRACE_NOT_FOUND。
 	GetMessageTrace(ctx context.Context, in *GetMessageTraceRequest, opts ...grpc.CallOption) (*MessageTrace, error)
 }
 
@@ -71,10 +76,15 @@ func (c *messageTraceServiceClient) GetMessageTrace(ctx context.Context, in *Get
 type MessageTraceServiceServer interface {
 	// GetMessageTrace 按 mid 查询。mid 可以是上行报文、连接事件、指令或派生事件的 mid。
 	// 属性数据不带 mid，不在结果中列出，只给出产出的事件数与被丢弃的数据点。
+	// 报文默认只有处理异常或由在线调试注入时才有处理记录，产品开启 runtime.debug_enabled 后全部都有（见 MessageLog）。没有处理
+	// 记录时：
+	// - 事件 mid 返回该事件本身，message_logs 为空，不列出同一报文的其他事件。事件时间须处于 mid 产生时刻之前 120 秒到之后
+	//   60 秒之间，超出时（如补传的历史事件）返回 MESSAGE_TRACE_NOT_FOUND，改用 ListEventLogs 按时间查询；
+	// - 指令 mid 返回指令流水，成功的应答不出现在 message_logs 中，应答码与输出见 command_log；
+	// - 成功的属性上报、自定义 Topic 上行与指令应答的 mid 没有可关联的记录，返回 MESSAGE_TRACE_NOT_FOUND。
 	// 数据异步写入，刚产生的消息可能需要几秒后才能查到；指令状态取自归档流水，可能落后于 command 服务的当前状态，TDengine
-	// 不可用期间落后更多。报文与连接日志保留 15 天；报文记录过期或缺失时仍可按 mid 查到上下线记录与指令，事件只有在设备时间
-	// 处于 mid 产生时刻之前 120 秒到之后 60 秒之间时才能查到。
-	// 错误：mid 不存在、已过期、属于他租户，或所属设备不在调用者的数据范围内，一律返回 MESSAGE_TRACE_NOT_FOUND。
+	// 不可用期间落后更多。报文与连接日志保留 15 天，过期后报文按没有处理记录返回，上下线记录仍可按 mid 查到。
+	// 错误：mid 不存在、没有可关联的记录、已过期、属于他租户，或所属设备不在调用者的数据范围内，一律返回 MESSAGE_TRACE_NOT_FOUND。
 	GetMessageTrace(context.Context, *GetMessageTraceRequest) (*MessageTrace, error)
 	mustEmbedUnimplementedMessageTraceServiceServer()
 }

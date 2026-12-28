@@ -92,6 +92,7 @@ func TestEncodingFailures(t *testing.T) {
 	t.Parallel()
 	for _, err := range []error{nil, ErrScriptCorrupted, ErrTenantOverloaded, ErrPoolUnavailable} {
 		h := newFixture(t)
+		h.p.Config.Debug = true // 编码转存的信封结果为 200，开启调试才能核对重新处理不再产生追踪
 		e := rawEnvelope(h.p)
 		h.encodeErr, h.encoded.Code = err, 6802
 		first := h.run(t, e)[0]
@@ -118,6 +119,7 @@ func TestEncodingFailures(t *testing.T) {
 		}
 	}
 	h := newFixture(t)
+	h.p.Config.Debug = true
 	e := rawEnvelope(h.p)
 	h.pipe.Clock = clock.Real()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)

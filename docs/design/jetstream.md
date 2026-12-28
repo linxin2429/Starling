@@ -63,7 +63,7 @@ P2 验收在本机压测环境运行 10 万连接、1 万 msg/s，数据面流�
 |---|---|---|---|---|
 | UPLINK_0 至 UPLINK_7 | 1 万条/秒，约 10 MiB/s | 每分区 1.5 GiB，合计 12 GiB | processor 停顿约 20 分钟 | 拒绝新上行，connector 回 0x83 或断开 |
 | EVENTS_0 至 EVENTS_7 | 约 1.11 万条/秒，约 10.8 MiB/s（含 `batch/post` 按时间组与事件点拆出的事件） | 每分区 3.5 GiB，合计 28 GiB | TDengine 宕机约 44 分钟（验收要求 30 分钟，设计要求不少于 40 分钟） | 拒绝新设备事件，背压传到 processor 与设备 |
-| TRACE_0 至 TRACE_7 | 1 万条/秒，约 5 MiB/s | 每分区 512 MiB，合计 4 GiB | TDengine 熔断或 data-writer-trace 停顿时保留最近约 13 分钟 | 丢弃最旧追踪记录，不阻塞主链路；不纳入 TDengine 宕机「补写完整」的范围 |
+| TRACE_0 至 TRACE_7 | 默认负载下报文追踪接近零；上限 1 万条追踪/秒，约 5 MiB/s（全部报文异常或产品开启调试） | 每分区 512 MiB，合计 4 GiB，按上限设计（[ADR-0054](../adr/0054-exception-only-message-traces.md)） | TDengine 熔断或 data-writer-trace 停顿时，上限流量下保留最近约 13 分钟 | 丢弃最旧追踪记录，不阻塞主链路；不纳入 TDengine 宕机「补写完整」的范围 |
 | TIMERS | 稳态 < 100 条/秒，重连尖峰 1700 条/秒，约 1.5 MB/s | 1 GiB | 不分区；所属服务的消费者全部停止、持续以尖峰速率写入时约可缓冲 12 分钟，10 万设备的一次重连尖峰约 90 MB | 拒绝新到期消息，定时器留在 scheduler 的 PG 中，退避后重发 |
 | SCRIPT_RETRY | 平时为 0；一个 script-runner 池不可用时约 500 条/秒，约 0.5 MiB/s；租户过载时另有该租户的转存 | 2 GiB | 单池不可用 30 分钟约 1 GiB（含 1.2 倍余量）；没有租户过载时，两个池同时不可用也覆盖约 30 分钟；租户过载的转存不超过容量的一半（[processor 设计](processor.md) 第 6.8 节） | 拒绝新的转存，processor 按整体故障暂停拉取 UPLINK，全部租户停顿 |
 

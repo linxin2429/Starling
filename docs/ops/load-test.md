@@ -92,7 +92,7 @@ make load SCENARIO=p2-debounce-kill FAULT=valkey
 
 TDengine 故障先停止独立只读适配器，再暂停合并镜像中的写入适配器，保持 taosd 运行。自 `adapter_freeze` 观测写端，按两个适配器都已停机的 `adapter_stop` 至发起恢复的 `adapter_resume` 计足 30 分钟。发起恢复后的 15 分钟覆盖适配器就绪、8 个 UPLINK 分区确认、SCRIPT_RETRY 中已转存消息处理和各 EVENTS 分区的时序写入确认。每个写入消费者按过滤器取最后匹配的流序号，核对连续确认水位和未确认消息。重投不推进目标，终止和死信另行检查。补写耗时见 `catch_up_seconds`，排空后全量核对的 `verification_seconds` 单独列出。停机场景检查全部 45 个稳态分钟，多列集合场景分别检查 30 个稳态分钟、30 个停机分钟和 15 个恢复分钟，每分钟上行 60 万条，允许 ±1%。
 
-两种停机场景的 `writer-outage.json` 记录两个写入副本的熔断时间、25 个消费者在关键时刻的状态、JetStream 通告和 TRACE 各分区保留的首个序号。检查 `pipeline.json` 中的 `outage.nak`、`outage.redelivered` 和 `outage.trace_evicted`。
+两种停机场景的 `writer-outage.json` 记录两个写入副本的熔断时间、25 个消费者在关键时刻的状态、JetStream 通告和 TRACE 各分区保留的首个序号。检查 `pipeline.json` 中的 `outage.nak`、`outage.redelivered` 和 `outage.trace_evicted`。压测产品不开启调试，TRACE 只有异常报文与连接事件的追踪，`outage.trace_evicted` 为 0 属于正常结果，不影响判定。
 
 - 开路前已投递的失败批次允许首次投递后 NAK 一次。首分钟每秒采样，按两个副本开路后首个服务端快照确定上界。最迟在对应分区没有在途拉取时完成结算。核对开路采样误差不超过 2 秒、在途拉取最长 5 秒、另留 2 秒采样时间。
 - 停拉后至发起恢复，消费序号不得增长，消费者不得重建。恢复时按流、消费者和流序号配对每一条补投与第二次投递的 ACK，并核对确认进度和监控增量。未配对、重复、第三次投递、暂停期间重投均失败。

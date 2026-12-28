@@ -48,8 +48,8 @@ func TestLargeScriptOverload(t *testing.T) {
 	f.checkOtherTenant(t)
 	var failed int
 	for _, id := range ids {
-		trace := f.trace(t, id)
-		if trace.Code == 200 {
+		trace := f.rejected(t, id)
+		if trace == nil {
 			continue
 		}
 		require.EqualValues(t, 6801, trace.Code)
@@ -67,6 +67,24 @@ func TestLargeScriptOverload(t *testing.T) {
 	f.verifyEmptyDLQ(t)
 	t.Logf("SCRIPT_RETRY 采样 %d / %d 字节，累计转存正文 %d 字节，%d 条按租户配额降级",
 		used.Bytes, used.MaxBytes, transferred, failed)
+}
+
+// rejected 等待透传报文处理完毕。成功的产出属性事件，返回 nil；没有产出事件的必有追踪，返回该追踪。
+func (f *flow) rejected(t *testing.T, mid string) *eventv1.MessageTrace {
+	t.Helper()
+	part := mq.Partition(f.device, 2)
+	subject := mq.EventSubject(part, mq.EventTypeProp, f.tenant, f.product)
+	var tr *eventv1.MessageTrace
+	require.Eventually(t, func() bool {
+		if f.find(subject, mid, 1) != nil {
+			return true
+		}
+		if m := f.find(mq.TraceSubject(part), mid, 1); m != nil {
+			tr = traced(m, mid)
+		}
+		return tr != nil
+	}, 15*time.Second, 25*time.Millisecond, "%s 既没有事件也没有追踪", mid)
+	return tr
 }
 
 func (f *flow) transferred(pool string) int {

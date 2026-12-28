@@ -274,7 +274,7 @@ P2 数据面服务的业务指标（[P2 数据面共享契约](../design/data-pl
 | `iot_connector_crl_regressed_issuers` | gauge | — | CRL 编号倒退、正在拒绝新连接的签发者数 |
 | `iot_connector_config_reloads_total` | counter | `kind`（`tls` / `blocklist`）、`result` | 热更新结果 |
 | `iot_connector_trace_publish_failures_total` | counter | — | 连接日志发布失败次数 |
-| `iot_processor_process_duration_seconds` | histogram | `source`（`uplink` / `script_retry`） | `PUBLISH` 信封从 `receive_time` 到事件全部 PubAck 的耗时（含 UPLINK 排队，与 `MessageTrace.process_latency` 起点相同）；统计范围同 `MessageTrace`，不含 `CONNECT`、`DISCONNECT`、`SUB_LOGOUT` 等连接事件（含回收者补发的 `DISCONNECT`）；从 SCRIPT_RETRY 重新处理的信封按原 `receive_time` 起算、计为 `source="script_retry"`；样本在事件全部 PubAck 时记一次：在此之前转存的不记，应答编码阶段转存的在首次处理时已记；`receive_time` 晚于本机时钟时记 0；数据面端到端延迟 SLO（P99 < 1 s）的依据，1 s 附近加密桶（OBS-14、OBS-80） |
+| `iot_processor_process_duration_seconds` | histogram | `source`（`uplink` / `script_retry`） | `PUBLISH` 信封从 `receive_time` 到事件全部 PubAck 的耗时（含 UPLINK 排队，与 `MessageTrace.process_latency` 起点相同）；统计全部 `PUBLISH` 信封，与是否产生 `MessageTrace` 无关，不含 `CONNECT`、`DISCONNECT`、`SUB_LOGOUT` 等连接事件（含回收者补发的 `DISCONNECT`）；从 SCRIPT_RETRY 重新处理的信封按原 `receive_time` 起算、计为 `source="script_retry"`；样本在事件全部 PubAck 时记一次：在此之前转存的不记，应答编码阶段转存的在首次处理时已记；`receive_time` 晚于本机时钟时记 0；数据面端到端延迟 SLO（P99 < 1 s）的依据，1 s 附近加密桶（OBS-14、OBS-80） |
 | `iot_processor_messages_total` | counter | `result`（`ok` / `device_error` / `unsupported` / `duplicate` / `script_error` / `forbidden` / `deferred` / `retry` / `hold` / `invalid`） | 每条上行信封每处理一次计一次；`deferred` 为转存 SCRIPT_RETRY，`hold` 为熔断期间留在本地 |
 | `iot_processor_dedup_total` | counter | `result`（`hit` / `miss`） | 去重窗口查询结果 |
 | `iot_processor_dedup_errors_total` | counter | — | Valkey 不可用时跳过去重的次数 |
@@ -550,7 +550,7 @@ SLO 燃烧率告警（OBS-81），以及积压、outbox（MQ-73）、分区（PG
 - 批次越大，包含已采样消息的概率越高。评估 Collector 容量时要包含混合批次及其子调用。为覆盖 data-writer 单批最多 1,000 条消息，`otelx.Setup` 将每个 span 默认保留的链接上限从 SDK 的 128 调至 1,000，采样大批次时会增加内存与 OTLP 导出量。
 - 显式整数配置 `OTEL_SPAN_LINK_COUNT_LIMIT` 优先，`0` 表示不记录链接，负数沿用 SDK 的无限制语义。缺省、空值、非整数或溢出时使用 1,000。SDK 先检查完整输入并决定采样，再按上限保留链接。缩小上限会丢失部分关联。
 - 默认比例以压测结果校准，在配置中调整，不改代码。
-- 未被采样的设备消息仍可通过指标、日志和产品功能「按 mid 查全链路」（TDengine `msg_log`）排查。
+- 未被采样的设备消息仍可通过指标、日志和落库的数据排查。产品功能「按 mid 查全链路」（TDengine `msg_log`）默认只覆盖处理异常与模拟的报文，产品开启调试时覆盖全部报文（ADR-0054）。
 
 尾部采样策略示例（`deploy/observability/otel` 中 gateway 的配置，随可观测性部署改动记录落地）：
 

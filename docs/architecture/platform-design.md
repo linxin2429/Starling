@@ -348,7 +348,7 @@ TDengine 停机维护期间，EVENTS 起缓冲作用。有效缓冲时长取「M
   | `prop_ext` | `ts`、`mid` PK、`prop_id`、`value` VARCHAR | 超长或数组属性；共享表 |
   | `event` | `ts`、**`mid` 复合主键**、`event_id`、`event_type`、`params`（JSON 文本） | 共享表 |
   | `status_log` / `cmd_log` / `job_log` / `ota_log` | 均以 `(ts, mid)` 作复合主键 | 同一主键重写即更新状态 |
-  | `msg_log` / `conn_log`（在 `iot_trace`） | 默认只存元数据：topic、类型、码、大小、时延、节点 | 产品开启调试或出错时才存 payload（≤16KB） |
+  | `msg_log` / `conn_log`（在 `iot_trace`） | 默认只存元数据：topic、类型、码、大小、时延、节点 | `msg_log` 默认只记录失败、部分丢弃、重复等异常报文与模拟报文，产品开启调试时记录全部（ADR-0054）；产品开启调试或出错时才存 payload（≤16KB） |
   | `rule_exec`（在 `iot_ops`，P3） | `(ts,mid)` 是记录时间与记录 ID | 每规则一张子表，执行修订独立保存，按消息体摘要核销 |
   | `rollup_1h` / `rollup_1d`（在 `iot_rollup`，P3） | `(ts,mid)` 是窗口起点与批内派生 ID | 每设备分别一张子表，按 PG 已发布代读取 |
   | `usage`（在 `iot_ops`） | 每租户一张子表，以分钟为 `ts`，`writer_id` 作复合主键 | — |

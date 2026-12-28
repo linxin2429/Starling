@@ -23,7 +23,7 @@ func TestRecheckDeadline(t *testing.T) {
 	good := f.newMessage("property/post", postBody)
 	f.send(t, good, false)
 	require.EqualValues(t, 6101, f.trace(t, e.Mid).Code)
-	require.EqualValues(t, 200, f.trace(t, good.Mid).Code)
+	f.event(t, mq.EventTypeProp, good.Mid)
 	require.GreaterOrEqual(t, f.resolveCalls.Load(), int32(2))
 	require.Less(t, time.Since(start), 3*time.Second)
 	f.verifyEmptyDLQ(t)
@@ -50,7 +50,7 @@ func TestEncodingDeadline(t *testing.T) {
 	f.send(t, e, false)
 	good := f.newMessage("property/post", postBody)
 	f.send(t, good, false)
-	require.EqualValues(t, 200, f.trace(t, good.Mid).Code)
+	f.event(t, mq.EventTypeProp, good.Mid)
 	require.Equal(t, good.Topic+"_reply", f.downlink(t, 1).Topic)
 	f.wait(t, mq.ScriptRetrySubject("p0", false), e.Mid, 1)
 	require.Eventually(t, func() bool {

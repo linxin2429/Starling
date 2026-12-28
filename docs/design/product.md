@@ -190,7 +190,7 @@ product 不使用 Valkey（物模型与解析脚本操作的限流按副本在�
 | 校验模式 | `runtime.validation_mode` | `STRICT` | processor | P2 |
 | 迟到阈值 | `runtime.late_threshold` | 1h；1min～7d | processor | P2 |
 | 设备日志 | `runtime.device_log_enabled` | 关闭 | processor / data | P2 |
-| 调试 | `runtime.debug_enabled` | 关闭 | connector、processor、data | P2 |
+| 调试 | `runtime.debug_enabled` | 关闭；开启后 processor 记录该产品的全部上行报文并保存原文（≤ 16 KiB），关闭时只记录异常与模拟报文（[数据面契约](data-plane.md) D13）；connector 对设备消息强制采样 OpenTelemetry 追踪。只用于联调，不长期开启 | connector、processor、data | P2 |
 | 数字 ID 兼容 | `runtime.numeric_id_compat` | 关闭 | command | P2 |
 | 布尔按整数下发 | `runtime.bool_as_int` | 关闭 | command、processor | P2 |
 | 离线队列策略 | `runtime.offline_queue_policy` | `DROP_OLDEST` | command | P2 |

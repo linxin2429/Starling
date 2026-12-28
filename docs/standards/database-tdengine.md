@@ -72,7 +72,7 @@ CREATE DATABASE IF NOT EXISTS iot_trace
 | `cmd_log` | `iot_d*` | `cmd_` | 每设备 | `(ts, mid)` | 指令流水 |
 | `job_log` | `iot_d*` | `job_` | 每设备 | `(ts, mid)` | Job 执行流水 |
 | `ota_log` | `iot_d*` | `ota_` | 每设备 | `(ts, mid)` | OTA 流水 |
-| `msg_log` | `iot_trace` | `msg_` | 每设备 | `(ts, mid)` | 报文元数据；产品开启调试或出错时附 payload（不超过 16KB）；被丢弃数据点的 JSON 数组 `dropped VARCHAR(16000)`（规则见 `docs/design/data-plane.md` §10.2） |
+| `msg_log` | `iot_trace` | `msg_` | 每设备 | `(ts, mid)` | 报文元数据，默认只有异常与模拟报文，产品开启调试时为全部报文（ADR-0054）；产品开启调试或出错时附 payload（不超过 16KB）；被丢弃数据点的 JSON 数组 `dropped VARCHAR(16000)`（规则见 `docs/design/data-plane.md` §10.2） |
 | `conn_log` | `iot_trace` | `conn_` | 每设备 | `(ts, mid)` | 连接日志 |
 | `rule_exec` | `iot_ops` | `rx_` | 每规则 | `(ts, mid)` | 记录时间与记录 ID，标签 `tenant_id,rule_id`。不可变修订另存 `wire_digest` |
 | `rollup_1h` | `iot_rollup` | `rh_` | 每设备 | `(ts, mid)` | P3 小时窗口起点与批内确定 ID，设备三标签 |

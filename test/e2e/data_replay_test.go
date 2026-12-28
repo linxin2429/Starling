@@ -40,16 +40,33 @@ const (
 	commandDLQ    = "dlqConsumers/data." + commandWriter
 )
 
-// TestDataReplayOverGateway 用同一测试租户核对设备重发和旧指令事件重放后的实际写入。
-func TestDataReplayOverGateway(t *testing.T) {
-	g := newGateway(t)
-	tenant, owner := g.tenantAdmin(t)
-	s := sdkProduct(t, owner, false)
-	d, cfg := s.device(t, "data-replay")
-	bus := dataBus(t)
+// rawUplink 是一条自行编码的系统上行，可以用完全相同的字节重发，也可以携带 SDK 会在本地拒绝的内容。
+type rawUplink struct {
+	topic, id string
+	body      []byte
+}
+
+func newUplink(t *testing.T, d *devicev1.Device, kind topic.Kind, at time.Time, params string) rawUplink {
+	t.Helper()
+	id := idgen.NewString()
+	body, err := alink.EncodeRequest(alink.Request{ID: id, Timestamp: alink.NewTimestamp(at), Params: []byte(params)})
+	require.NoError(t, err)
+	return rawUplink{topic.Build(kind, d.GetProductKey(), d.GetDeviceName(), ""), id, body}
+}
+
+// batchUplink 编码一条批量上报，在同一时刻产出一条 PROPERTY 和一条 sample 事件。
+func batchUplink(t *testing.T, d *devicev1.Device, pt dataPoint, n int) rawUplink {
+	t.Helper()
+	params := fmt.Sprintf(`{"properties":{"seq":[{"value":%[2]d,"time":%[1]d}],"v1":[{"value":%[3]g,"time":%[1]d}]},
+        "events":{"sample":[{"value":{"n":%[4]d},"time":%[1]d}]}}`, pt.at.UnixMilli(), pt.seq, pt.v1, n)
+	return newUplink(t, d, topic.KindBatchPost, pt.at, params)
+}
+
+// uplinkReplies 取出 Publish 对应的系统应答。Publish 只等待 PUBACK，应答没有对应的 SDK 待办，从未匹配应答回调中单独确认。
+func uplinkReplies(t *testing.T) (<-chan device.Ignored, device.Option) {
+	t.Helper()
 	replies := make(chan device.Ignored, 4)
-	// Publish 只等待 PUBACK。系统应答没有对应的 SDK 待办，从未匹配应答回调中单独确认。
-	c, err := device.New(cfg, device.WithHooks(device.Hooks{DownlinkIgnored: func(msg device.Ignored) {
+	return replies, device.WithHooks(device.Hooks{DownlinkIgnored: func(msg device.Ignored) {
 		if msg.Reason == "unmatched_reply" {
 			select {
 			case replies <- msg:
@@ -57,7 +74,32 @@ func TestDataReplayOverGateway(t *testing.T) {
 				t.Error("收到意外的额外上行应答")
 			}
 		}
-	}}))
+	}})
+}
+
+// send 发布一次并等到平台以 code 应答。
+func (u rawUplink) send(t *testing.T, c *device.Client, replies <-chan device.Ignored, code alink.Code) {
+	t.Helper()
+	receipt, err := c.Publish(probeCtx(t), u.topic, u.body)
+	require.NoError(t, err)
+	require.True(t, receipt.Committed)
+	require.Equal(t, 1, receipt.Attempts)
+	reply := sdkNext(t, replies)
+	require.Equal(t, u.topic+"_reply", reply.Topic)
+	require.Equal(t, u.id, reply.ID)
+	require.EqualValues(t, code, reply.Code)
+}
+
+// TestDataReplayOverGateway 用同一测试租户核对设备重发和旧指令事件重放后的实际写入。
+// 产品开启调试，首次上报与指令应答都有处理记录，可以和重复报文的记录对照。
+func TestDataReplayOverGateway(t *testing.T) {
+	g := newGateway(t)
+	tenant, owner := g.tenantAdmin(t)
+	s := sdkDebugProduct(t, owner)
+	d, cfg := s.device(t, "data-replay")
+	bus := dataBus(t)
+	replies, hooks := uplinkReplies(t)
+	c, err := device.New(cfg, hooks)
 	require.NoError(t, err)
 	var executions atomic.Int32
 	require.NoError(t, c.HandleService("echo", func(_ context.Context, req device.ServiceCall) (any, error) {
@@ -79,24 +121,8 @@ func (s *sdkTestProduct) resendBatch(t *testing.T, d *devicev1.Device, c *device
 	t.Helper()
 	now := clock.Real().Now().Truncate(time.Millisecond)
 	sample := dataPoint{at: now, seq: 71, v1: 2.5}
-	id := idgen.NewString()
-	params := fmt.Sprintf(`{"properties":{"seq":[{"value":71,"time":%[1]d}],"v1":[{"value":2.5,"time":%[1]d}]},
-        "events":{"sample":[{"value":{"n":17},"time":%[1]d}]}}`, now.UnixMilli())
-	body, err := alink.EncodeRequest(alink.Request{ID: id, Timestamp: alink.NewTimestamp(now), Params: []byte(params)})
-	require.NoError(t, err)
-	name := topic.Build(topic.KindBatchPost, d.GetProductKey(), d.GetDeviceName(), "")
-	send := func() {
-		t.Helper()
-		receipt, err := c.Publish(probeCtx(t), name, body)
-		require.NoError(t, err)
-		require.True(t, receipt.Committed)
-		require.Equal(t, 1, receipt.Attempts)
-		reply := sdkNext(t, replies)
-		require.Equal(t, name+"_reply", reply.Topic)
-		require.Equal(t, id, reply.ID)
-		require.Equal(t, 200, reply.Code)
-	}
-	send()
+	up := batchUplink(t, d, sample, 17)
+	up.send(t, c, replies, alink.CodeOK)
 	s.checkDataLatest(t, d, sample)
 	s.events(t, d, now.Add(-time.Second), "17")
 	// 原消息已收到业务应答并落库，更换连接后使用完全相同的字节重发。
@@ -105,7 +131,7 @@ func (s *sdkTestProduct) resendBatch(t *testing.T, d *devicev1.Device, c *device
 	sdkRun(t, c)
 	s.state(t, d, devicev1.Device_STATE_ONLINE)
 	require.Less(t, clock.Real().Since(now), 10*time.Minute)
-	send()
+	up.send(t, c, replies, alink.CodeOK)
 	q := dataRange(now.Add(-time.Second), clock.Real().Now().Add(time.Minute))
 	q.Set("sortDirection", datav1.SortDirection_SORT_DIRECTION_ASCENDING.String())
 	var messages datav1.ListMessageLogsResponse
@@ -115,9 +141,10 @@ func (s *sdkTestProduct) resendBatch(t *testing.T, d *devicev1.Device, c *device
 	require.Len(t, rows, 2)
 	require.NotEqual(t, rows[0].GetMid(), rows[1].GetMid())
 	for i, msg := range rows {
-		require.Equal(t, id, msg.GetDeviceMessageId())
-		require.Equal(t, name, msg.GetTopic())
-		require.EqualValues(t, len(body), msg.GetPayloadSizeBytes())
+		require.Equal(t, up.id, msg.GetDeviceMessageId())
+		require.Equal(t, up.topic, msg.GetTopic())
+		require.EqualValues(t, len(up.body), msg.GetPayloadSizeBytes())
+		require.Equal(t, up.body, msg.GetPayload())
 		require.EqualValues(t, 200, msg.GetCode())
 		require.Equal(t, i == 1, msg.GetDuplicate())
 		require.EqualValues(t, []int{2, 0}[i], msg.GetEventCount())

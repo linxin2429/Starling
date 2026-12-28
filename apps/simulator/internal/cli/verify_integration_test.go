@@ -17,6 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go/network"
 
+	"github.com/linxin2429/Starling/apps/simulator/internal/biz/ledger"
+	"github.com/linxin2429/Starling/apps/simulator/internal/biz/load"
+	"github.com/linxin2429/Starling/apps/simulator/internal/biz/scenario"
 	"github.com/linxin2429/Starling/apps/simulator/internal/biz/verify"
 	"github.com/linxin2429/Starling/apps/simulator/internal/data/recordfile"
 	"github.com/linxin2429/Starling/apps/simulator/internal/data/tdengine"
@@ -102,6 +105,16 @@ func (d *seedData) write(t *testing.T, name, prefix string, fields []tdx.Column,
 	require.Equal(t, len(rows), res.Affected)
 }
 
+// 让命令使用测试数据库，返回写入后的完整配置。
+func (f *fixture) connect(t *testing.T, cfg tdx.Config) []byte {
+	t.Helper()
+	b, err := os.ReadFile(f.config)
+	require.NoError(t, err)
+	b = fmt.Appendf(b, "\ntdengine: {endpoints: [%q], user: %q, password: %q}\n", cfg.Endpoints[0], cfg.User, cfg.Password)
+	require.NoError(t, os.WriteFile(f.config, b, 0o600))
+	return b
+}
+
 func TestVerifyTDengine(t *testing.T) {
 	writer, cfg := startDatabase(t)
 	ctx := t.Context()
@@ -116,12 +129,11 @@ func TestVerifyTDengine(t *testing.T) {
 	require.NoError(t, err)
 	stable := "prop_" + compact(s.Product)
 	cols := []tdx.Column{{Name: field, Type: tdx.TypeBigInt}}
-	b, err := os.ReadFile(f.config)
-	require.NoError(t, err)
-	b = fmt.Appendf(b, "\ntdengine: {endpoints: [%q], user: %q, password: %q}\n", cfg.Endpoints[0], cfg.User, cfg.Password)
-	require.NoError(t, os.WriteFile(f.config, b, 0o600))
+	b := f.connect(t, cfg)
 	args := []string{"verify", "uplink", "--run", path, "--wait", "0s", "--config", f.config}
-	require.Contains(t, f.execute(t, 3, args...), `"missing":1`)
+	out := f.execute(t, 3, args...)
+	require.Contains(t, out, `"missing":1`)
+	require.Contains(t, out, "没有可关联的追踪")
 	require.NoError(t, os.Remove(filepath.Join(path, "verify-uplink.json")))
 	d.write(t, stable, "p", cols, [][]any{{d.stamp, int64(1)}})
 	for _, other := range []string{"iot_d30", "iot_d365"} {
@@ -151,6 +163,12 @@ func TestVerifyTDengine(t *testing.T) {
 	events, err := r.Events(ctx, s, d.device, []string{mid, idgen.NewString()})
 	require.NoError(t, err)
 	require.Equal(t, map[string]int{mid: 1}, events)
+	times, err := r.EventTimes(ctx, s, d.device)
+	require.NoError(t, err)
+	require.Equal(t, []int64{d.stamp.UnixMilli()}, times)
+	times, err = r.EventTimes(ctx, other, d.device)
+	require.NoError(t, err)
+	require.Empty(t, times)
 	d.write(t, "prop_ext", "px", []tdx.Column{{Name: "prop_id", Type: tdx.Varchar(64)}}, [][]any{{d.stamp, compact(mid), "extra"}})
 	cells, err = r.Counts(ctx, s, "ext")
 	require.NoError(t, err)
@@ -159,9 +177,11 @@ func TestVerifyTDengine(t *testing.T) {
 	d.checkArchive(t, r, mid)
 	d.checkPagination(t, r, stable, cols)
 	d.checkCounts(t, r)
+	checkSamples(t, writer, cfg)
 }
 
-func (d *seedData) checkTrace(t *testing.T, r *tdengine.Reader, mid string) {
+// 写入一条报文追踪，dropped 为空表示没有丢弃数据点。
+func (d *seedData) trace(t *testing.T, mid, id string, code int, duplicate bool, dropped any) {
 	t.Helper()
 	d.write(t, "msg_log", "msg", []tdx.Column{
 		{Name: "device_message_id", Type: tdx.Varchar(64)},
@@ -169,10 +189,21 @@ func (d *seedData) checkTrace(t *testing.T, r *tdengine.Reader, mid string) {
 		{Name: "code", Type: tdx.TypeInt},
 		{Name: "event_count", Type: tdx.TypeInt},
 		{Name: "duplicate", Type: tdx.TypeBool},
-	}, [][]any{{d.stamp, compact(mid), "TEST-1", "thing.property.post", 200, 1, false}})
+		{Name: "dropped", Type: tdx.Varchar(16000)},
+	}, [][]any{{d.stamp, compact(mid), id, "thing.property.post", code, 1, duplicate, dropped}})
+}
+
+func (d *seedData) checkTrace(t *testing.T, r *tdengine.Reader, mid string) {
+	t.Helper()
+	d.trace(t, mid, "TEST-1", 200, false, nil)
 	trace, err := r.Traces(t.Context(), d.series, d.device, "TEST-1")
 	require.NoError(t, err)
 	require.Equal(t, []verify.Trace{{ID: "TEST-1", Mid: mid, Method: "thing.property.post", Code: 200, Events: 1}}, trace)
+	partial := idgen.NewString()
+	d.trace(t, partial, "TEST-3", 200, false, `["v1"]`)
+	trace, err = r.Traces(t.Context(), d.series, d.device, "TEST-3")
+	require.NoError(t, err)
+	require.Equal(t, []verify.Trace{{ID: "TEST-3", Mid: partial, Method: "thing.property.post", Code: 200, Events: 1, Dropped: true}}, trace)
 	trace, err = r.Traces(t.Context(), d.series, d.device, "TEST-2")
 	require.NoError(t, err)
 	require.Empty(t, trace)
@@ -192,6 +223,84 @@ func (d *seedData) checkTrace(t *testing.T, r *tdengine.Reader, mid string) {
 	points, err = r.Points(t.Context(), d.series, idgen.NewString())
 	require.NoError(t, err)
 	require.Empty(t, points)
+}
+
+// 记录一次只发出一条批量上报的运行，它含两组属性、一条超长属性与一个事件，并被抽为样本。
+func (f *fixture) sampled(t *testing.T, id, name string, start int64, attempts int) string {
+	t.Helper()
+	p, device := f.product, f.device.DeviceID
+	run := &ledger.Run{
+		ID: id, Scenario: name, Shard: "0/1", Version: "dev", Digest: "sha", Devices: 1,
+		StartMS: start, EndMS: start + 60000, Phases: []scenario.Period{{Name: "steady", StartMS: start, EndMS: start + 60000, Measure: true}},
+		Products: []ledger.Product{{ProductID: p.ProductID, ProductKey: p.ProductKey, TenantID: p.TenantID, DebounceMS: p.DebounceMS, NeedsExt: true, Devices: []string{device}}},
+	}
+	files, err := recordfile.Begin(f.dir, run, clock.Real())
+	require.NoError(t, err)
+	book := ledger.NewDevice(device, p.TenantID, p.ProductID, run.StartMS, run.EndMS, true)
+	stats := ledger.NewStats(run, []string{"main"})
+	for _, check := range []string{"online", "clock"} {
+		stats.Check(check, true)
+	}
+	message := load.Message{Kind: load.Batch, Seq: 1, Properties: 2, Events: 1, Extra: true, Timestamp: start + 1500}
+	book.Enqueued(message, "TEST-1")
+	stats.Complete(0, book, &ledger.Flight{Message: message, Sampled: true, Outcome: ledger.Outcome{
+		ID: "TEST-1", Result: "ok", Code: 200, Committed: true, Attempts: attempts, SentMS: start + 1500,
+	}})
+	report := stats.Close()
+	require.NoError(t, files.Finish(run, &report, stats, []*ledger.Device{book}))
+	require.NoError(t, files.Close())
+	return filepath.Join(f.dir, id)
+}
+
+// 依次写入同一条报文的落库结果与追踪，核对默认产品、开启调试的产品与停机场景的抽样结论。
+func checkSamples(t *testing.T, writer *tdx.Client, cfg tdx.Config) {
+	t.Helper()
+	f := newFixture(t, "127.0.0.1:1883")
+	f.connect(t, cfg)
+	start := clock.Real().Now().UTC().Truncate(time.Minute).Add(-2 * time.Minute).UnixMilli()
+	normal := f.sampled(t, "normal", "smoke", start, 1)
+	outage := f.sampled(t, "outage", "p2-tdengine-outage", start, 1)
+	resent := f.sampled(t, "resent", "smoke", start, 2)
+	expect := func(path string, code int, texts ...string) {
+		t.Helper()
+		out := f.execute(t, code, "verify", "uplink", "--run", path, "--wait", "0s", "--config", f.config)
+		for _, text := range append(texts, `"samples":1`, `"excluded":0`) {
+			require.Contains(t, out, text)
+		}
+	}
+	d := &seedData{
+		writer: writer, device: f.device.DeviceID, stamp: time.UnixMilli(start + 1500).UTC(),
+		series: verify.Series{DB: "iot_d90", Tenant: f.product.TenantID, Product: f.product.ProductID},
+	}
+	field, err := tsl.ColumnName("seq", "")
+	require.NoError(t, err)
+	property := func(i int) {
+		d.write(t, "prop_"+compact(d.series.Product), "p", []tdx.Column{{Name: field, Type: tdx.TypeBigInt}},
+			[][]any{{d.stamp.Add(time.Duration(i) * time.Millisecond), int64(i + 1)}})
+	}
+	event := func() {
+		d.write(t, "event", "ev", []tdx.Column{{Name: "event_id", Type: tdx.Varchar(64)}},
+			[][]any{{d.stamp.Add(2 * time.Millisecond), compact(idgen.NewString()), "sample"}})
+	}
+	property(0)
+	d.write(t, "prop_ext", "px", []tdx.Column{{Name: "prop_id", Type: tdx.Varchar(64)}}, [][]any{{d.stamp, compact(idgen.NewString()), "extra"}})
+	expect(normal, 3, `"missing":2`, `"mismatch":2`, "属性样本时间戳未命中", "事件样本时间戳未命中")
+	event()
+	expect(normal, 3, `"missing":1`, `"mismatch":1`, "属性样本时间戳未命中")
+	property(1)
+	expect(normal, ok, `"mismatch":0`)
+	expect(outage, ok, `"mismatch":0`)
+	event()
+	expect(normal, 3, `"extra":1`, `"mismatch":1`, "事件样本重复写入")
+	expect(resent, ok, `"mismatch":0`)
+	d.trace(t, idgen.NewString(), "TEST-1", 200, false, nil)
+	d.trace(t, idgen.NewString(), "TEST-1", 200, true, nil)
+	expect(resent, ok, `"mismatch":0`)
+	abnormal := idgen.NewString()
+	d.trace(t, abnormal, "TEST-1", 200, false, `["v1@1"]`)
+	expect(resent, 3, `"mismatch":1`, "样本有异常追踪：部分丢弃")
+	d.trace(t, abnormal, "TEST-1", 6106, false, nil)
+	expect(resent, 3, `"mismatch":1`, "样本有异常追踪：处理失败", abnormal)
 }
 
 func (d *seedData) checkArchive(t *testing.T, r *tdengine.Reader, mid string) {

@@ -27,7 +27,7 @@ func TestEnvelopeTrace(t *testing.T) {
 		traceID := idgen.Compact(idgen.New())
 		h := nats.Header{mq.HeaderTraceparent: {"00-" + traceID + "-4ba0f067aa0ba902-01"}}
 		ctx := mq.ExtractTrace(t.Context(), h)
-		e := f.newMessage("property/post", fmt.Sprintf(`{"id":%q,"params":{"power":1}}`, id))
+		e := f.debugMessage("property/post", fmt.Sprintf(`{"id":%q,"params":{"power":1}}`, id))
 		byID[id], byMID[e.Mid] = traceID, traceID
 		_, err := f.pub.Publish(ctx, mq.Event{
 			ID: uuid.MustParse(e.Mid), Tenant: f.tenant, Time: e.ReceiveTime.AsTime(),

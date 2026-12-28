@@ -151,6 +151,7 @@ func TestQueryReader(t *testing.T) {
 	t.Run("property", f.rawQueries)
 	t.Run("aggregate", f.aggregateQueries)
 	t.Run("trace", f.traceQueries)
+	t.Run("trace-without-messages", f.traceWithoutMessages)
 	t.Run("commands", f.traceCommands)
 	t.Run("connection", f.traceConnections)
 	t.Run("multi-database", f.mergeQueries)

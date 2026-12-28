@@ -39,6 +39,9 @@ import (
 
 const modelDoc = `{"schema":"starling.tsl/v1","properties":[{"identifier":"power","name":"电量","accessMode":"r","dataType":{"type":"int","specs":{"min":0,"max":100}}}]}`
 
+// debugKey 是开启调试的产品，成功的报文也留下追踪。其余产品除 ReplayModel 外都为默认配置。
+const debugKey = "DebugProduct"
+
 type peers struct {
 	tenant, product           uuid.UUID
 	otherTenant, otherProduct uuid.UUID
@@ -106,13 +109,15 @@ func (p *products) configuration(key string) (*productv1.ProductConfig, error) {
 			"cause", "data_corrupted"), "product.iot", nil, nil).Err()
 	}
 	tenant, product := p.tenant, p.product
-	modelVersion := int64(1)
+	modelVersion, debug := int64(1), false
 	switch {
 	case strings.HasPrefix(key, "BadModel"):
 		product = idgen.Derive(product, uint32(key[len(key)-1]-'0')+1)
 		modelVersion = 10
 	case key == "ReplayModel":
-		modelVersion = 11
+		modelVersion, debug = 11, true
+	case key == debugKey:
+		debug = true
 	case key == "OtherProduct":
 		tenant, product = p.otherTenant, p.otherProduct
 	}
@@ -120,6 +125,7 @@ func (p *products) configuration(key string) (*productv1.ProductConfig, error) {
 		TenantId: tenant.String(), ProductId: product.String(), ProductKey: key,
 		ThingModelVersion: modelVersion, Revision: 1, ScriptVersion: 3, Runtime: &productv1.RuntimeConfig{
 			OfflineDebounce: durationpb.New(5 * time.Second), LateThreshold: durationpb.New(time.Hour),
+			DebugEnabled: debug,
 		}, TopicClasses: []*productv1.TopicClass{
 			{Path: "temp", Access: productv1.TopicClass_ACCESS_PUB, ScriptEnabled: true},
 		},

@@ -50,10 +50,21 @@ type sdkTestProduct struct {
 
 func sdkProduct(t *testing.T, owner tenantAPI, raw bool) *sdkTestProduct {
 	t.Helper()
-	return sdkProductWithDebounce(t, owner, raw, time.Second)
+	return sdkProductWithRuntime(t, owner, raw, &productv1.RuntimeConfig{OfflineDebounce: durationpb.New(time.Second)})
 }
 
-func sdkProductWithDebounce(t *testing.T, owner tenantAPI, raw bool, debounce time.Duration) *sdkTestProduct {
+// sdkDebugProduct 只供需要核对成功报文处理记录的用例使用，其他产品只记录异常与模拟报文。
+// 调试在创建产品时开启，processor 首次加载该产品就是开启状态，不必等待配置缓存失效。
+func sdkDebugProduct(t *testing.T, owner tenantAPI) *sdkTestProduct {
+	t.Helper()
+	s := sdkProductWithRuntime(t, owner, false, &productv1.RuntimeConfig{
+		OfflineDebounce: durationpb.New(time.Second), DebugEnabled: true,
+	})
+	require.True(t, s.product.GetRuntime().GetDebugEnabled())
+	return s
+}
+
+func sdkProductWithRuntime(t *testing.T, owner tenantAPI, raw bool, runtime *productv1.RuntimeConfig) *sdkTestProduct {
 	t.Helper()
 	env := requireEnv(t, "HOST", "CONNECTOR1_MQTT_PORT")
 	profile := "json4"
@@ -67,7 +78,7 @@ func sdkProductWithDebounce(t *testing.T, owner tenantAPI, raw bool, debounce ti
 		Access: &productv1.AccessConfig{AuthTypes: []productv1.AuthType{
 			productv1.AuthType_AUTH_TYPE_DEVICE_SECRET, productv1.AuthType_AUTH_TYPE_X509,
 		}},
-		Runtime: &productv1.RuntimeConfig{OfflineDebounce: durationpb.New(debounce)},
+		Runtime: runtime,
 	})
 	src, err := assets.Model(profile)
 	require.NoError(t, err)

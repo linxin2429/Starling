@@ -104,7 +104,7 @@ func (f *flow) checkSchedulerFaults(t *testing.T) {
 func (f *flow) checkInternalFailure(t *testing.T) {
 	ok := f.newMessage("property/post", postBody)
 	f.send(t, ok, false)
-	require.EqualValues(t, 200, f.trace(t, ok.Mid).Code)
+	f.event(t, mq.EventTypeProp, ok.Mid)
 	e := f.disconnect(0)
 	e.ProductKey = "InternalConfig"
 	f.send(t, e, false)

@@ -70,7 +70,9 @@ func TestVerifySampleAccounting(t *testing.T) {
 	f.samples = []ledger.Sample{{DeviceID: f.id(0), ID: "x", SentMS: at, PropertyTimes: []int64{at}}}
 	f.rows[0].Acked[0] = 1
 	f.points = []Point{{MS: at, Seq: 1}}
-	require.EqualValues(t, 1, f.check(t, o, 0).Excluded)
+	result := f.check(t, o, 0)
+	require.Equal(t, 1, result.Samples)
+	require.Zero(t, result.Excluded)
 	f.points = nil
 	f.check(t, o, 3)
 }

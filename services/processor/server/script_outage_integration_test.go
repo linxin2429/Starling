@@ -28,7 +28,7 @@ func TestLongScriptOutage(t *testing.T) {
 	retry, err := js.Consumer(t.Context(), mq.StreamScriptRetry, "processor-script-p0")
 	require.NoError(t, err)
 	f.encodeDown.Store(true)
-	e := f.newMessage("model/up_raw", "long-outage")
+	e := f.debugMessage("model/up_raw", "long-outage")
 	f.send(t, e, false)
 	f.wait(t, mq.ScriptRetrySubject("p0", false), e.Mid, 1)
 	require.EqualValues(t, 200, f.trace(t, e.Mid).Code)

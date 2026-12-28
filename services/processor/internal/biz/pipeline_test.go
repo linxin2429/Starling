@@ -109,27 +109,140 @@ func TestDedupAndConfirmation(t *testing.T) {
 	require.Len(t, h.replies, 2)
 	require.Equal(t, copyEnv.ConnectionID, h.replies[1].ConnectionID)
 	require.Equal(t, alink.CodeOK, decodeReply(h.replies[0]).Code)
-	require.Len(t, h.traces, 2)
-	require.True(t, h.traces[1].Duplicate)
+	require.Len(t, h.traces, 1)
+	require.Equal(t, copyEnv.MID, h.traces[0].MID)
+	require.True(t, h.traces[0].Duplicate)
 	require.Equal(t, time.Second, h.traces[0].Latency)
+	require.Equal(t, []time.Duration{time.Second, time.Second}, h.sample)
 	require.Equal(t, 1, h.reads)
 	require.Equal(t, 1, h.writes)
 	require.Equal(t, 1, h.points["property.accepted"])
 	require.Equal(t, "ok", h.run(t, e)[0].Label)
-	require.Len(t, h.traces, 2)
+	require.Len(t, h.traces, 1)
 	require.Len(t, h.sample, 2)
 	require.Equal(t, "duplicate", h.run(t, copyEnv)[0].Label)
 	require.Len(t, h.replies, 4)
-	require.Len(t, h.traces, 3)
+	require.Len(t, h.traces, 2)
 	require.Len(t, h.events, 1)
-	require.True(t, h.traces[2].Duplicate)
+	require.True(t, h.traces[1].Duplicate)
 	require.Equal(t, 3, h.hits)
+}
+
+// TestTraceRetention 逐项覆盖 ADR-0054 的保留条件。每行至多成立一个条件，want 为空时不能留下追踪。
+func TestTraceRetention(t *testing.T) {
+	t.Parallel()
+	const rejected = `{"id":"7","params":{"power":120}}`
+	custom := func(_ *fixture, e *Envelope) { e.Topic = "/Product1/meter1/user/temp" }
+	for _, tc := range []struct {
+		name, path, body string
+		setup            func(*fixture, *Envelope)
+		want             *MessageTrace
+	}{
+		{name: "属性上报成功", path: "thing/property/post", body: postBody},
+		{name: "指令应答成功", path: "thing/property/get_reply", body: `{"id":"7","code":200,"data":{"power":1}}`},
+		{name: "透传成功", path: "thing/model/up_raw", body: "raw"},
+		{name: "自定义主题成功", body: "payload", setup: custom},
+		{
+			name: "校验失败", path: "thing/property/post", body: rejected,
+			want: &MessageTrace{Code: alink.CodePropertyRange, Reason: "tsl_rejected", Payload: []byte(rejected)},
+		},
+		{
+			name: "只有错误码", body: "payload",
+			setup: func(h *fixture, e *Envelope) {
+				custom(h, e)
+				h.p.Config.Publishers = map[string]bool{"temp": true}
+				h.transformed = ScriptOutput{Code: alink.CodeScriptFailed}
+			},
+			want: &MessageTrace{Code: alink.CodeScriptFailed, EventCount: 1, Payload: []byte("payload")},
+		},
+		{
+			name: "应答编码失败", path: "thing/model/up_raw", body: "raw",
+			setup: func(h *fixture, _ *Envelope) { h.encoded.Code = alink.CodeScriptTimeout },
+			want:  &MessageTrace{Code: alink.CodeOK, Reason: "reply_encode_failed", EventCount: 1},
+		},
+		{
+			name: "部分丢弃", path: "thing/property/post", body: `{"id":"7","params":{"power":9,"other":2}}`,
+			setup: func(h *fixture, _ *Envelope) { h.p.Config.Lenient = true },
+			want:  &MessageTrace{Code: alink.CodeOK, Dropped: []string{"other"}, EventCount: 1},
+		},
+		{
+			name: "设备重发", path: "thing/property/post", body: postBody,
+			setup: func(h *fixture, e *Envelope) {
+				first := *e
+				first.MID = idgen.New()
+				first.MID[15] = e.MID[15] ^ 1
+				h.pipe.HandleBatch(context.Background(), []Envelope{first})
+			},
+			want: &MessageTrace{Code: alink.CodeOK, Duplicate: true},
+		},
+		{
+			name: "模拟报文", path: "thing/property/post", body: postBody,
+			setup: func(_ *fixture, e *Envelope) { e.Simulated = true },
+			want:  &MessageTrace{Code: alink.CodeOK, Simulated: true, EventCount: 1},
+		},
+		{
+			name: "产品开启调试", path: "thing/property/post", body: postBody,
+			setup: func(h *fixture, _ *Envelope) { h.p.Config.Debug = true },
+			want:  &MessageTrace{Code: alink.CodeOK, EventCount: 1, Payload: []byte(postBody)},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newFixture(t)
+			e := sampleEnv(h.p, tc.path, tc.body)
+			if tc.setup != nil {
+				tc.setup(h, &e)
+			}
+			require.NoError(t, h.run(t, e)[0].Err)
+			if tc.want == nil {
+				require.NotEmpty(t, h.events)
+				require.Empty(t, h.traces)
+				return
+			}
+			require.Len(t, h.traces, 1)
+			got := h.traces[0]
+			require.Equal(t, e.MID, got.MID)
+			require.Equal(t, *tc.want, MessageTrace{
+				Code: got.Code, Reason: got.Reason, Dropped: got.Dropped, Duplicate: got.Duplicate,
+				Simulated: got.Simulated, EventCount: got.EventCount, Payload: got.Payload,
+			})
+		})
+	}
+}
+
+// TestRedeliveryLeavesNoTrace 首次处理时已经判定是否追踪，命中自身去重记录的重投不补记，期间开启调试也不例外。
+func TestRedeliveryLeavesNoTrace(t *testing.T) {
+	t.Parallel()
+	const rejected = `{"id":"7","params":{"power":120}}`
+	for _, tc := range []struct {
+		name, body    string
+		before, after bool
+		want          int
+	}{
+		{"成功后开启调试", postBody, false, true, 0},
+		{"始终开启调试", postBody, true, true, 1},
+		{"处理失败", rejected, false, false, 1},
+		{"处理失败后开启调试", rejected, false, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newFixture(t)
+			e := sampleEnv(h.p, "thing/property/post", tc.body)
+			h.p.Config.Debug = tc.before
+			h.run(t, e, e) // 同一批内的重复投递
+			h.p.Config.Debug = tc.after
+			require.Equal(t, "ok", h.run(t, e)[0].Label)
+			require.Len(t, h.replies, 3)
+			require.Len(t, h.traces, tc.want)
+		})
+	}
 }
 
 func TestPartialFailure(t *testing.T) {
 	t.Parallel()
 	for _, err := range []error{ErrProcessing, ErrEventInvalid} {
 		h := newFixture(t)
+		h.p.Config.Debug = true // 已提交的信封都留下追踪，才能看出未提交的没有
 		first := sampleEnv(h.p, "thing/property/post", postBody)
 		e := sampleEnv(h.p, "thing/batch/post", batchPayload(3))
 		second := e
@@ -156,6 +269,7 @@ func TestProducts(t *testing.T) {
 	t.Parallel()
 	for _, err := range []error{ErrProductUnavailable, ErrProductCorrupted} {
 		h := newFixture(t)
+		h.p.Config.Debug = true
 		e := sampleEnv(h.p, "thing/property/get_reply", `{"id":"123","code":200,"data":{"power":1}}`)
 		h.productErr = err
 		require.ErrorIs(t, h.run(t, e)[0].Err, err)
@@ -171,6 +285,7 @@ func TestProducts(t *testing.T) {
 		require.NoError(t, h.run(t, e)[0].Err)
 		require.Len(t, h.events, 3)
 		require.Equal(t, h.events[0], h.events[1])
+		require.Len(t, h.traces, 1)
 	}
 	h := newFixture(t)
 	e := sampleEnv(h.p, "thing/property/post", postBody)

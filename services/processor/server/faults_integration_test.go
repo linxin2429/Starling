@@ -29,7 +29,7 @@ func (f *flow) checkModelRecovery(t *testing.T) {
 	f.modelDown.Store(true)
 	defer f.modelDown.Store(false)
 	cmd := idgen.Compact(idgen.New())
-	e := f.newMessage("property/get_reply", `{"id":"`+cmd+`","code":200,"data":{"power":55}}`)
+	e := f.debugMessage("property/get_reply", `{"id":"`+cmd+`","code":200,"data":{"power":55}}`)
 	f.send(t, e, false)
 	f.circuit(t, "product", true)
 	require.Equal(t, cmd, f.event(t, mq.EventTypeReply, e.Mid).GetReply().CommandMid)
@@ -138,7 +138,7 @@ func (f *flow) checkPermanent(t *testing.T) {
 	require.Empty(t, f.schedule)
 	e = f.newMessage("property/post", postBody)
 	f.send(t, e, false)
-	require.EqualValues(t, 200, f.trace(t, e.Mid).Code)
+	f.event(t, mq.EventTypeProp, e.Mid)
 }
 
 func (f *flow) checkProductFallback(t *testing.T) {

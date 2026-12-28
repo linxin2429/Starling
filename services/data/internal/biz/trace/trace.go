@@ -33,6 +33,7 @@ func notFound(mid uuid.UUID) error {
 }
 
 // Get 只在指定租户定位 mid。消息不存在、已过期或设备不可见时返回相同的错误和元数据。
+// 成功的报文默认没有处理记录，此时事件与指令只返回自身的流水，属性行不带 mid，属性报文按不存在处理。
 func Get(ctx context.Context, data *query.Service, actor query.Actor, mid uuid.UUID) (Result, error) {
 	t, ok := idgen.Timestamp(mid)
 	if !ok {

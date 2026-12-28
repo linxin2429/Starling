@@ -5,8 +5,8 @@ syntax = "proto3";
 // msg_log、conn_log 超级表（按设备建子表），按主键覆盖写，因此重投保持幂等（data-plane.md §7.5、§10.2，决策 D13）。
 // 只记录已识别的设备（tenant_id 与 device_id 都已确定）；身份未知的失败无处落库，只计指标。
 // 生产方发布失败只计指标，不重试、不阻塞主链路（MQ-08）。ce-tenant 等于消息体的 tenant_id。
-// TDengine 不可用时 data-writer-trace 与设备库写入共用熔断、暂停拉取，TRACE 只保留最近约 13 分钟，更早的记录被丢弃；
-// 追踪表不在「恢复后补写完整」的范围内（data-plane.md §5.14）。
+// TDengine 不可用时 data-writer-trace 与设备库写入共用熔断、暂停拉取，写满后更早的记录被丢弃：每条上行都产生报文追踪时约
+// 保留最近 13 分钟。追踪表不在「恢复后补写完整」的范围内（data-plane.md §5.14）。
 package iot.event.v1;
 
 import "buf/validate/validate.proto";
@@ -25,8 +25,9 @@ message MessageTraceBatch {
   }];
 }
 
-// MessageTrace 是一条 PUBLISH 上行信封的处理记录，写入 msg_log，供「按 mid 查全链路」使用。
-// 每条 UPLINK_KIND_PUBLISH 信封处理结束时产生一条，包括校验失败、去重命中与模拟注入的信封，随 MessageTraceBatch 发布。
+// MessageTrace 是一条 PUBLISH 上行信封的处理记录，写入 msg_log，供「按 mid 查全链路」使用，随 MessageTraceBatch 发布。
+// UPLINK_KIND_PUBLISH 信封处理结束时满足以下任一条件才产生（ADR-0054）：code 不是 200；reason 或 dropped 非空；duplicate 或
+// simulated 为 true；产品开启 runtime.debug_enabled。其他信封处理成功，不产生追踪；重新处理已记入去重窗口的同一信封也不产生。
 // msg_log 主键为 (ts = receive_time, mid)，同一信封重投时整行覆盖。
 message MessageTrace {
   // 被追踪信封的 mid（UUIDv7），与 ce-id 相同。
@@ -56,13 +57,14 @@ message MessageTrace {
   string device_message_id = 9 [(buf.validate.field).string.max_bytes = 64];
   // 处理结果，取设备协议的结果码，200 表示成功；不需要应答的报文也填写。透传信封取全部元素按次序第一个不是 200 的值。
   int32 code = 10 [(buf.validate.field).int32.gt = 0];
-  // 失败原因：errorx reason 或简短说明；成功时为空。
+  // 失败原因：errorx reason 或简短说明；成功时为空。code 为 200 而应答编码失败时为 reply_encode_failed：数据已落库，透传应答改用 JSON 发出。
   string reason = 11 [(buf.validate.field).string.max_bytes = 64];
   // 原始报文的字节数（截断前）。
   int32 payload_size = 12 [(buf.validate.field).int32.gte = 0];
-  // 原始报文，只在产品开启 runtime.debug_enabled 或处理出错时填写，超过 16 KiB 截断（LOG-53）；其他情况为空。
+  // 原始报文，只在产品开启 runtime.debug_enabled 或 code 不是 200 时填写，超过 16 KiB 截断（LOG-53）；其他情况为空。
   bytes payload = 13 [(buf.validate.field).bytes.max_len = 16384];
-  // 该信封产出的 DeviceEvent 数量，处理失败、去重命中或不产出事件的 Topic 为 0。
+  // 该信封产出的 DeviceEvent 数量，整条报文被拒绝、去重命中或不产出事件的 Topic 为 0。code 不是 200 时也可能大于 0：透传信封
+  // 只有部分元素失败，或自定义 Topic 的转换脚本失败。
   int32 event_count = 14 [(buf.validate.field).int32.gte = 0];
   // 从 receive_time 到 processor 处理完成的耗时（含 UPLINK 排队），与 iot_processor_process_duration_seconds 口径相同。
   // receive_time 晚于 processor 的时钟时为 0。
@@ -87,10 +89,10 @@ message MessageTrace {
   }];
   // 为 true 表示在线调试注入的模拟消息（只写 msg_log 与实时推送，不写设备时序库，D14）。
   bool simulated = 19;
-  // 为 true 表示命中 10 分钟去重窗口，本次未产出事件。
+  // 为 true 表示命中 10 分钟去重窗口，本次未产出事件，code 沿用首次处理的结果。
   bool duplicate = 20;
   // 被丢弃的数据点：宽松模式下因校验失败（含时间戳非法）丢弃的属性标识符（batch/post 为 {identifier}@{time}），以及
-  // get_reply 中未通过物模型校验的标识符；不论该信封是否产出 PROPERTY 都写入（data-plane.md §5.4、§5.6、§7.5）。
+  // get_reply 中未通过物模型校验的标识符。只要有丢弃就产生追踪，不论该信封是否产出 PROPERTY（data-plane.md §5.4、§5.6、§7.5）。
   // 严格模式与没有丢弃时为空。最多 500 条（设备协议 §4.7），超出的省略，只有未知标识符过多的 get_reply 会超出；单条不超过
   // 97 字节：标识符部分不超过物模型标识符上限 64 字节，{time} 部分为报文 time 取值的 JSON 文本、不超过 32 字节，超长部分由
   // processor 在 UTF-8 字符边界截断。空字符串键写作 (empty)。

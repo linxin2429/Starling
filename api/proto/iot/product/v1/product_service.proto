@@ -416,7 +416,8 @@ message RuntimeConfig {
   ];
   // 是否接收设备日志上报（关闭）；关闭时 thing/log/post 返回 412（设备协议 §7.4）。
   bool device_log_enabled = 5 [(google.api.field_behavior) = OPTIONAL];
-  // 是否开启调试（关闭）：开启后报文日志 msg_log 保存 payload（不超过 16KB）。
+  // 是否开启调试（关闭），只用于联调，不要长期开启。开启后报文日志 msg_log 记录全部上行报文并保存原文（不超过 16 KiB），上行的
+  // 链路追踪全部采样；关闭时只记录处理异常与在线调试注入的报文，其中处理失败的保存原文。
   bool debug_enabled = 6 [(google.api.field_behavior) = OPTIONAL];
   // 数字 ID 兼容（关闭）：平台下行 id 改为 1～4294967295 的十进制字符串（设备协议 §4.3）。
   bool numeric_id_compat = 7 [(google.api.field_behavior) = OPTIONAL];

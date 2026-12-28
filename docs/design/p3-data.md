@@ -253,7 +253,7 @@ ORDER BY ts ASC, mid ASC LIMIT 1000
 
 ### 5.3 执行与告警证据
 
-rule 在决定落库的事务中登记待发布摘要，执行终结时一条，未知、部分成功及后续结果更正由同一 execution 的单调 revision 表示，修订产生新的记录。高频无关过滤和只推进等待状态的输入没有逐条归档。按 mid 排障时，实时等待、静默原因、分支状态和临时诊断由 rule 保留，未采集的证据标为未采集。TRACE 只辅助定位报文。
+rule 在决定落库的事务中登记待发布摘要，执行终结时一条，未知、部分成功及后续结果更正由同一 execution 的单调 revision 表示，修订产生新的记录。高频无关过滤和只推进等待状态的输入没有逐条归档。按 mid 排障时，实时等待、静默原因、分支状态和临时诊断由 rule 保留，未采集的证据标为未采集。TRACE 只辅助定位报文，默认只有异常与模拟报文有记录（[数据面契约](data-plane.md) D13）。
 
 | `iot.event.v1.RuleExecutionRecorded` 字段组 | 约束及映射 |
 |---|---|
@@ -266,7 +266,7 @@ rule 在决定落库的事务中登记待发布摘要，执行终结时一条，
 `iot_ops.rule_exec` 的子表为 `rx_{rule32}`，标签按序 `tenant_id,rule_id`（均 VARCHAR(32)）。`ts TIMESTAMP` 为 record_time 毫秒值，`mid VARCHAR(32) PRIMARY KEY` 为 record_id。后续列为 execution_id、binding_id、version_id、input_mid、root_mid、causation_mid、device_id、action_id（以上均 VARCHAR(32)），revision BIGINT、hop INT、state 与 source_kind VARCHAR(32)、duration_ms、action_count 和 failed_count BIGINT、restricted BOOL、node_id 与 reason VARCHAR(64)，末列 `wire_digest VARCHAR(64)`。`input_mid` 与存储主键分开。每次重投同一完整行，修订之间不覆盖。rule 在分配 record_id 的事务中只保留一份确定的发送内容，重发按原字节和摘要核对。writer 对同批同主键不同内容按永久冲突隔离。跨批、跨副本的内容不变依赖生产者不可变记录、ACL 和重放禁令。TDengine 的覆盖写无法防止持有合法发布权的恶意生产者改写同键，事后以原始执行记录对账。各 ID 由 `pkg/idgen` 在 TDengine 用小写紧凑形式，其他边界用标准 UUID。reader 只查匹配租户、已授权 rule_id、时间窗和过滤项的行，使用复合游标，禁止按输入 mid 的时间前缀推算归档时间。
 
 - 公开的执行查询由 rule 先验 `rule:execution:read`、规则及托管绑定权限。data 对每批至多 100 条候选摘要按当前 scope 核验设备，不可见记录跳过，标记 restricted 的摘要要求 ALL 且由 rule 再验原对象和安全权限。对设备已删除或无法证实归属的记录拒绝披露。一次最多扫描 10 批，游标落在最后检查过的行，允许有下一页的空页。无权限的记录不能贡献总数，页令牌绑定授权上下文，不暴露未授权 ID。
-- `GetMessageTrace` 保留 P2 的设备权限与返回体。排查按同一输入 mid、根 mid 和时间窗调用 rule 的执行查询，再调 [alarm](alarm.md) 的 `ListAlarmRecords`（`GET /api/v1/alarmRecords`，`alarm:alarm:read`），以 `mid/root_mid/action_id/alarm_id` 之一定位，核对 policy、binding 和版本。平台安全另需 ALL 与 `alarm:security:read`。告警状态、流水、统计及导出只由 alarm 的 PG 和任务提供。data 无权跨库，也不把执行成功解释成告警已送达。
+- `GetMessageTrace` 保留 P2 的设备权限与返回体。处理成功的属性上报与自定义 Topic 上行默认没有报文记录，返回 `MESSAGE_TRACE_NOT_FOUND`（[data 设计](data.md) §6.8），这不表示规则没有收到输入，仍继续下面的查询。排查按同一输入 mid、根 mid 和时间窗调用 rule 的执行查询，再调 [alarm](alarm.md) 的 `ListAlarmRecords`（`GET /api/v1/alarmRecords`，`alarm:alarm:read`），以 `mid/root_mid/action_id/alarm_id` 之一定位，核对 policy、binding 和版本。平台安全另需 ALL 与 `alarm:security:read`。告警状态、流水、统计及导出只由 alarm 的 PG 和任务提供。data 无权跨库，也不把执行成功解释成告警已送达。
 
 ### 5.4 合格数值从哪里来
 

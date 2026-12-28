@@ -67,6 +67,7 @@ func (*fuzzPorts) Latency(context.Context, string, *trace.SpanContext, time.Dura
 func (*fuzzPorts) Points(string, string, int)                                         {}
 func (*fuzzPorts) Dedup(bool)                                                         {}
 
+// fuzzProduct 开启调试，使成功的报文也留下追踪，每个输入都能核对追踪的内容与序列化。
 func fuzzProduct(t testing.TB) biz.Product {
 	t.Helper()
 	v, err := tsl.Compile(&tsl.Model{Properties: []tsl.Property{
@@ -76,7 +77,7 @@ func fuzzProduct(t testing.TB) biz.Product {
 	}})
 	require.NoError(t, err)
 	return biz.Product{Config: biz.ProductConfig{
-		TenantID: idgen.New(), ProductID: idgen.New(), ModelVersion: 1, ScriptVersion: 1,
+		TenantID: idgen.New(), ProductID: idgen.New(), ModelVersion: 1, ScriptVersion: 1, Debug: true,
 	}, Model: biz.Model{Validator: v}}
 }
 

@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -150,6 +151,14 @@ func (f *flow) newMessage(path, body string) *eventv1.UplinkEnvelope {
 	}
 }
 
+// debugMessage 属于开启调试的产品，用来核对成功报文的追踪。
+func (f *flow) debugMessage(path, body string) *eventv1.UplinkEnvelope {
+	e := f.newMessage(path, body)
+	e.ProductKey = debugKey
+	e.Topic = strings.Replace(e.Topic, "Product1", e.ProductKey, 1)
+	return e
+}
+
 func (f *flow) send(t *testing.T, m *eventv1.UplinkEnvelope, sim bool) {
 	t.Helper()
 	subj := mq.UplinkSubject(mq.Partition(f.device, 2))
@@ -179,6 +188,25 @@ func (f *flow) trace(t *testing.T, mid string) *eventv1.MessageTrace {
 	tr := traced(f.wait(t, mq.TraceSubject(mq.Partition(f.device, 2)), mid, 1), mid)
 	require.NotNil(t, tr)
 	return tr
+}
+
+// untraced 断言已处理的报文没有进入 TRACE。上行确认时，所在批次的追踪已经交给 processor 的连接，
+// 因此先等已发送的上行全部确认，再以一条被拒绝的报文作为屏障：它的追踪到达时，更早的追踪都已到达。
+func (f *flow) untraced(t *testing.T, mid string) {
+	t.Helper()
+	part := mq.Partition(f.device, 2)
+	name := mq.PartitionStreamName(mq.StreamUplink, part)
+	stream, err := f.conn.JetStream().Stream(t.Context(), name)
+	require.NoError(t, err)
+	last := stream.CachedInfo().State.LastSeq
+	require.Eventually(t, func() bool {
+		n, err := f.conn.ConsumerAckFloor(t.Context(), name, "processor-uplink")
+		return err == nil && n >= last
+	}, 10*time.Second, 25*time.Millisecond, "上行没有全部确认")
+	barrier := f.newMessage("property/set", "{}")
+	f.send(t, barrier, false)
+	require.EqualValues(t, 403, f.trace(t, barrier.Mid).Code)
+	require.Nil(t, f.find(mq.TraceSubject(part), mid, 1), "成功的报文不应留下追踪")
 }
 
 func (f *flow) event(t *testing.T, kind, id string) *eventv1.DeviceEvent {
@@ -215,25 +243,35 @@ func (f *flow) checkProperty(t *testing.T) {
 	b, err := proto.Marshal(ev)
 	require.NoError(t, err)
 	require.Equal(t, b, realtime.Data)
-	tr := f.trace(t, e.Mid)
-	require.EqualValues(t, 200, tr.Code)
-	require.EqualValues(t, 1, tr.EventCount)
-	require.Empty(t, tr.Payload)
 	ack := f.downlink(t, 1)
 	require.Equal(t, e.Topic+"_reply", ack.Topic)
 	require.JSONEq(t, `{"id":"7","code":200,"msg":"success","data":{}}`, string(ack.Payload))
+	f.untraced(t, e.Mid)
 
 	dup := f.newMessage("property/post", postBody)
 	f.send(t, dup, false)
-	tr = f.trace(t, dup.Mid)
+	tr := f.trace(t, dup.Mid)
+	require.EqualValues(t, 200, tr.Code)
 	require.True(t, tr.Duplicate)
 	require.Zero(t, tr.EventCount)
+	require.Empty(t, tr.Payload)
 	require.Equal(t, ack.Payload, f.downlink(t, 2).Payload)
 	require.Nil(t, f.find(mq.EventSubject(mq.Partition(f.device, 2), mq.EventTypeProp, f.tenant, f.product), dup.Mid, 1))
 
 	f.sendTo(t, e, mq.ScriptRetrySubject("old", false))
 	require.Equal(t, ack.Payload, f.downlink(t, 3).Payload)
 	require.Nil(t, f.find(mq.EventSubject(mq.Partition(f.device, 2), mq.EventTypeProp, f.tenant, f.product), e.Mid, 2))
+}
+
+func (f *flow) checkDebug(t *testing.T) {
+	e := f.debugMessage("property/post", `{"id":"debug","params":{"power":42}}`)
+	f.send(t, e, false)
+	f.event(t, mq.EventTypeProp, e.Mid)
+	tr := f.trace(t, e.Mid)
+	require.EqualValues(t, 200, tr.Code)
+	require.EqualValues(t, 1, tr.EventCount)
+	require.False(t, tr.Duplicate)
+	require.Equal(t, e.Payload, tr.Payload)
 }
 
 func (f *flow) checkOther(t *testing.T) {
@@ -334,7 +372,7 @@ func (f *flow) checkRetry(t *testing.T) {
 	for f.find(mq.DownSubject("connector-1"), "", n) != nil {
 		n++
 	}
-	e := f.newMessage("model/up_raw", "0xf1")
+	e := f.debugMessage("model/up_raw", "0xf1") // 核对转存时没有追踪，由补处理的那一次产生
 	f.down.Store(true)
 	defer f.down.Store(false)
 	f.send(t, e, false)
@@ -396,12 +434,13 @@ func (f *flow) checkAuth(t *testing.T) {
 	}, 10*time.Second, 50*time.Millisecond)
 	resumed := f.newMessage("model/up_raw", "manually-reset")
 	f.send(t, resumed, false)
-	require.EqualValues(t, 200, f.trace(t, resumed.Mid).Code)
+	f.event(t, mq.EventTypeProp, resumed.Mid)
 }
 
 func TestProcessorFlow(t *testing.T) {
 	f := newFlow(t)
 	t.Run("属性去重与原连接应答", f.checkProperty)
+	t.Run("产品开启调试时记录成功报文", f.checkDebug)
 	t.Run("模拟与应答及脚本转换", f.checkOther)
 	t.Run("防抖与会话核对", f.checkStatus)
 	t.Run("脚本池隔离与重投", f.checkRetry)

@@ -574,7 +574,8 @@ type RuntimeConfig struct {
 	LateThreshold *durationpb.Duration `protobuf:"bytes,4,opt,name=late_threshold,json=lateThreshold,proto3" json:"late_threshold,omitempty"`
 	// 是否接收设备日志上报（关闭）；关闭时 thing/log/post 返回 412（设备协议 §7.4）。
 	DeviceLogEnabled bool `protobuf:"varint,5,opt,name=device_log_enabled,json=deviceLogEnabled,proto3" json:"device_log_enabled,omitempty"`
-	// 是否开启调试（关闭）：开启后报文日志 msg_log 保存 payload（不超过 16KB）。
+	// 是否开启调试（关闭），只用于联调，不要长期开启。开启后报文日志 msg_log 记录全部上行报文并保存原文（不超过 16 KiB），上行的
+	// 链路追踪全部采样；关闭时只记录处理异常与在线调试注入的报文，其中处理失败的保存原文。
 	DebugEnabled bool `protobuf:"varint,6,opt,name=debug_enabled,json=debugEnabled,proto3" json:"debug_enabled,omitempty"`
 	// 数字 ID 兼容（关闭）：平台下行 id 改为 1～4294967295 的十进制字符串（设备协议 §4.3）。
 	NumericIdCompat bool `protobuf:"varint,7,opt,name=numeric_id_compat,json=numericIdCompat,proto3" json:"numeric_id_compat,omitempty"`

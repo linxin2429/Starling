@@ -126,7 +126,7 @@
 | `DATA_QUERY_RANGE_EXCEEDED` | `OUT_OF_RANGE` | 400 | 起始时间早于租户档位（报文与连接日志为 15 天）的保留期。metadata：earliest\_time（RFC 3339）。 |
 | `DATA_QUERY_POINTS_EXCEEDED` | `RESOURCE_EXHAUSTED` | 429 | 单条序列的窗口数或整个响应的点数超过上限。metadata：limit、requested。 |
 | `DATA_RESPONSE_SIZE_EXCEEDED` | `RESOURCE_EXHAUSTED` | 429 | 不分页的响应（最新值、窗口聚合）超过大小上限，不返回截断的结果；调用方应减少设备或属性，聚合还可以加大窗口。metadata：limit\_bytes。 |
-| `MESSAGE_TRACE_NOT_FOUND` | `NOT_FOUND` | 404 | 按 mid 找不到记录：不存在、已过期、属于他租户或所属设备不可见，不区分。metadata：message\_trace。 |
+| `MESSAGE_TRACE_NOT_FOUND` | `NOT_FOUND` | 404 | 按 mid 找不到记录：不存在、已过期、属于他租户或所属设备不可见，不区分；产品没有开启调试时，成功的属性上报也没有记录。metadata：message\_trace。 |
 | `DLQ_MESSAGE_NOT_FOUND` | `NOT_FOUND` | 404 | 死信不存在：序号无效、已过期、已重放或已丢弃；创建批量重放任务时表示来源消费者没有死信。metadata：dlq\_message 或dlq\_consumer。 |
 | `DLQ_MESSAGE_NOT_REPLAYABLE` | `FAILED_PRECONDITION` | 400 | 死信不允许重放。metadata：rule：consumer\_unregistered（来源消费者不在重放登记表中）、subject\_mismatch（原 subject 不在该消费者的过滤范围内）、subject\_denied（原 subject 不可重放，如 task.> 与 core 广播）、headers\_invalid（ce-id、ce-type、ce-source、Iot-Dlq-Subject、Iot-Dlq-Consumer 缺失或格式非法，或 Iot-Dlq-Consumer 与来源消费者不符）。 |
 | `DLQ_REPLAY_TASK_NOT_FOUND` | `NOT_FOUND` | 404 | 批量重放任务不存在。metadata：dlq\_replay\_task。 |

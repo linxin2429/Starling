@@ -93,6 +93,7 @@
 - **REST PATCH 清空字段需要显式掩码。** 省略查询参数 `updateMask` 时，网关不再从请求体推断掩码，空字符串、`false` 等零值不会覆盖原值。清空产品描述应同时传 `?updateMask=description` 和 `{"description":""}`。详见 [0121](docs/0121-patch-update-mask.md)。
 - **IAM 目录升级至 7。** 内置模板加入会话、指令和数据查询权限。缺少新增权限的自定义管理角色无法继续分配相应的 `tenant_admin` 或 `tenant_viewer`，也可能无法编辑持有这些角色的用户。租户管理员应按[模板差异](docs/ops/p2-upgrade.md#2-租户管理员核对角色)逐资源复核。
 - PKI 将证书查询就绪与签发可用性分开。KMS 故障时查询仍可用，签发监控改看逐副本的 `iot_pki_signer_ready`。网关对 command 后端默认等待 33 秒，超时后应先查询指令记录。
+- **报文日志默认只记录异常报文。** `GET /api/v1/devices/{id}/messageLogs` 只返回处理失败、应答编码失败、部分数据点被丢弃、重复和在线调试注入的报文，不再返回处理成功的报文。`GET /api/v1/messageTraces/{mid}` 查询成功的属性上报、自定义 Topic 上行或指令应答时返回 `MESSAGE_TRACE_NOT_FOUND`；查询指令时成功的应答不出现在 `messageLogs` 中，应答码与输出见 `commandLog`。确认数据是否处理成功应查属性历史或事件记录；联调需要逐条查看时，开启产品的 `runtime.debugEnabled`，生效后处理的报文全部记录并保存原文，联调结束后关闭。详见 [ADR-0054](docs/adr/0054-exception-only-message-traces.md)。
 
 - `make ci` 并行执行互不依赖的检查；golangci-lint 与单元测试一次覆盖工作区全部模块，单元测试覆盖率输出到 `.cache/cover/workspace.out`；Mermaid 校验在同一浏览器页面内连续渲染，并拒绝空图与未闭合的围栏（0188）。
 - 提交信息规则：header 只用英文，正文必须用中文写明背景、改动与验证，脚注必须用 `Refs:` 引用改动记录；由 `scripts/check-commit-msg.sh` 在提交钩子和 CI 中校验（0186）。

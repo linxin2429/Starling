@@ -30,7 +30,8 @@ enum DataErrorReason {
   // limit_bytes。
   DATA_ERROR_REASON_DATA_RESPONSE_SIZE_EXCEEDED = 6 [(iot.common.v1.error_code) = RESOURCE_EXHAUSTED];
 
-  // 按 mid 找不到记录：不存在、已过期、属于他租户或所属设备不可见，不区分。metadata：message_trace。
+  // 按 mid 找不到记录：不存在、已过期、属于他租户或所属设备不可见，不区分；产品没有开启调试时，成功的属性上报也没有记录。
+  // metadata：message_trace。
   DATA_ERROR_REASON_MESSAGE_TRACE_NOT_FOUND = 10 [(iot.common.v1.error_code) = NOT_FOUND];
 
   // 死信不存在：序号无效、已过期、已重放或已丢弃；创建批量重放任务时表示来源消费者没有死信。metadata：dlq_message 或

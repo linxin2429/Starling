@@ -232,9 +232,10 @@ type MessageTrace struct {
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	// 所属设备，格式 devices/{device}。
 	Device string `protobuf:"bytes,2,opt,name=device,proto3" json:"device,omitempty"`
-	// 上行报文的处理记录：查上行 mid 或派生事件 mid 时为该报文，查指令时为设备的应答报文（可能多条，设备重复应答）。
+	// 上行报文的处理记录：查上行 mid 或派生事件 mid 时为该报文，查指令时为设备的应答报文（可能多条，设备重复应答）。只含有处理记录的
+	// 报文，都没有时为空。
 	MessageLogs []*MessageLog `protobuf:"bytes,3,rep,name=message_logs,json=messageLogs,proto3" json:"message_logs,omitempty"`
-	// 报文产出的设备事件；在线调试注入的模拟报文不写入事件，列表为空。
+	// 报文产出的设备事件，报文没有处理记录时只含所查的事件；在线调试注入的模拟报文不写入事件，列表为空。
 	EventLogs []*EventLog `protobuf:"bytes,4,rep,name=event_logs,json=eventLogs,proto3" json:"event_logs,omitempty"`
 	// 连接事件（mid 为连接事件时）。
 	ConnectionLog *ConnectionLog `protobuf:"bytes,5,opt,name=connection_log,json=connectionLog,proto3" json:"connection_log,omitempty"`

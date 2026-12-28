@@ -349,7 +349,8 @@ func (x *StatusLog) GetProtocol() string {
 	return ""
 }
 
-// MessageLog 是一条上行报文的处理记录。
+// MessageLog 是一条上行报文的处理记录。满足以下任一条件的报文才有记录：code 不是 200；reason 或 dropped 非空；duplicate 或
+// simulated 为 true；处理时产品已开启 runtime.debug_enabled。
 type MessageLog struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 报文 mid（UUID），可用于 GetMessageTrace。
@@ -364,11 +365,11 @@ type MessageLog struct {
 	DeviceMessageId string `protobuf:"bytes,5,opt,name=device_message_id,json=deviceMessageId,proto3" json:"device_message_id,omitempty"`
 	// 处理结果码（设备协议 §4.4），200 为成功。
 	Code int32 `protobuf:"varint,6,opt,name=code,proto3" json:"code,omitempty"`
-	// 失败原因，成功时为空。
+	// 失败原因，成功时为空。code 为 200 而应答编码失败时为 reply_encode_failed：数据已落库，透传应答改用 JSON 发出。
 	Reason string `protobuf:"bytes,7,opt,name=reason,proto3" json:"reason,omitempty"`
 	// 报文原始字节数。
 	PayloadSizeBytes int32 `protobuf:"varint,8,opt,name=payload_size_bytes,json=payloadSizeBytes,proto3" json:"payload_size_bytes,omitempty"`
-	// 报文原文，只在产品开启调试或处理出错时有值，超过 16 KiB 截断。
+	// 报文原文，只在产品开启调试或 code 不是 200 时有值，超过 16 KiB 截断。
 	Payload []byte `protobuf:"bytes,9,opt,name=payload,proto3" json:"payload,omitempty"`
 	// 产出的标准事件数。
 	EventCount int32 `protobuf:"varint,10,opt,name=event_count,json=eventCount,proto3" json:"event_count,omitempty"`
@@ -382,7 +383,7 @@ type MessageLog struct {
 	Protocol string `protobuf:"bytes,14,opt,name=protocol,proto3" json:"protocol,omitempty"`
 	// 为 true 表示在线调试注入的模拟报文。
 	Simulated bool `protobuf:"varint,15,opt,name=simulated,proto3" json:"simulated,omitempty"`
-	// 为 true 表示命中去重窗口，本次未产出事件。
+	// 为 true 表示命中去重窗口，本次未产出事件，code 沿用首次处理的结果。
 	Duplicate bool `protobuf:"varint,16,opt,name=duplicate,proto3" json:"duplicate,omitempty"`
 	// 被丢弃的数据点（宽松校验模式）：属性标识符或 {identifier}@{time}。
 	Dropped []string `protobuf:"bytes,17,rep,name=dropped,proto3" json:"dropped,omitempty"`

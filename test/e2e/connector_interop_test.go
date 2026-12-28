@@ -34,7 +34,8 @@ func TestConnectorInterop(t *testing.T) {
 		Trust: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
 	}
 	_, owner := newGateway(t).tenantAdmin(t)
-	product := sdkProduct(t, owner, false)
+	// 自定义 Topic 的成功上行不落库，只有开启调试的产品才能从处理记录核对各 QoS 是否收到。
+	product := sdkDebugProduct(t, owner)
 	interop.Run(t, ep, func(t *testing.T, name string) interop.Device {
 		created := owner.createDevice(t, product.product.GetName(), name)
 		d := created.GetDevice()

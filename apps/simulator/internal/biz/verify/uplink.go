@@ -94,7 +94,7 @@ func (e *Engine) uplink(rows []ledger.Uplink) (checker, error) {
 		}
 		e.checkSent(r)
 		for i := range samples {
-			if err := e.sample(ctx, r, &samples[i]); err != nil {
+			if err := e.sample(ctx, r, &samples[i], all); err != nil {
 				return err
 			}
 		}

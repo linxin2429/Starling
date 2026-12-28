@@ -135,6 +135,47 @@ func (f queryFixture) traceVisibility(t *testing.T, s *query.Service, a query.Ac
 	}
 }
 
+// traceWithoutMessages 使用从未产生报文记录的设备，它在 msg_log 中没有子表。
+func (f queryFixture) traceWithoutMessages(t *testing.T) {
+	f.device = idgen.New()
+	s, a := f.service(t)
+	report, command := idgen.NewV7At(f.now), idgen.NewV7At(f.now)
+	first, second := idgen.Derive(report, 1), idgen.Derive(report, 2)
+	f.logRows(t, f.db.Name, schema.Events, "ev",
+		[]any{f.now, idgen.Compact(first), "first", "info", `{}`, f.now, false, false},
+		[]any{f.now, idgen.Compact(second), "second", "info", `{}`, f.now, false, false})
+	f.logRows(t, f.db.Name, schema.Commands, "cmd",
+		traceCommand(f.now, f.now.Add(time.Second), command, 4, "thing.service.set", command.String()))
+	for _, id := range []uuid.UUID{first, second} {
+		got, err := trace.Get(t.Context(), s, a, id)
+		require.NoError(t, err)
+		require.Equal(t, f.device, got.DeviceID)
+		require.Empty(t, got.Messages)
+		require.Len(t, got.Events, 1)
+		require.Equal(t, id, got.Events[0].MID)
+	}
+	got, err := trace.Get(t.Context(), s, a, command)
+	require.NoError(t, err)
+	require.Empty(t, got.Messages)
+	require.EqualValues(t, 200, got.Command.Command.ReplyCode)
+	_, err = trace.Get(t.Context(), s, a, report)
+	require.ErrorIs(t, err, biz.ErrMessageTraceNotFound)
+	rows, more, err := s.Logs(t.Context(), query.LogRequest{
+		Actor: a, DeviceID: f.device, Filter: query.Filter{Kind: query.MessageLog},
+		Page: query.Page{Range: query.Range{Start: f.now.Add(-time.Hour), End: f.now.Add(time.Hour)}, Limit: 10},
+	})
+	require.NoError(t, err)
+	require.False(t, more)
+	require.Empty(t, rows)
+}
+
+func traceCommand(created, reply time.Time, mid uuid.UUID, rev int64, method, id string) []any {
+	return []any{
+		created, idgen.Compact(mid), rev, "SERVICE_INVOKE", "ASYNC", "SUCCEEDED", method, "/cmd", 1, id,
+		"{}", "{}", 200, "ok", "", "user", 1, created, nil, reply, nil, reply,
+	}
+}
+
 func (f queryFixture) traceCommands(t *testing.T) {
 	s, a := f.service(t)
 	const method = "thing.service.set"
@@ -147,14 +188,8 @@ func (f queryFixture) traceCommands(t *testing.T) {
 		replyTime := created.Add(20 * time.Second)
 		reply := idgen.NewV7At(replyTime)
 		active := idgen.NewV7At(replyTime)
-		fn := func(rev int64) []any {
-			return []any{
-				created, idgen.Compact(mid), rev, "SERVICE_INVOKE", "ASYNC", "SUCCEEDED", method, "/cmd", 1, id,
-				"{}", "{}", 200, "ok", "", "user", 1, created, nil, replyTime, nil, replyTime,
-			}
-		}
-		f.logRows(t, f.db.Name, schema.Commands, "cmd", fn(3))
-		f.logRows(t, "iot_d90", schema.Commands, "cmd", fn(1))
+		f.logRows(t, f.db.Name, schema.Commands, "cmd", traceCommand(created, replyTime, mid, 3, method, id))
+		f.logRows(t, "iot_d90", schema.Commands, "cmd", traceCommand(created, replyTime, mid, 1, method, id))
 		f.logRows(t, schema.TraceDatabase, schema.Messages, "msg",
 			traceMessage(replyTime, reply, method, id, 0, false), traceMessage(replyTime, active, "thing.property.post", id, 0, false))
 		for _, key := range []uuid.UUID{mid, reply} {

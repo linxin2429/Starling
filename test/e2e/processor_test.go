@@ -15,10 +15,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	datav1 "github.com/linxin2429/Starling/api/gen/go/iot/data/v1"
 	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	processorv1 "github.com/linxin2429/Starling/api/gen/go/iot/processor/v1"
+	productv1 "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	device "github.com/linxin2429/Starling/sdk/device-go"
 )
@@ -27,7 +29,7 @@ import (
 func TestProcessorDebounce(t *testing.T) {
 	const debounce = 5 * time.Second
 	_, owner := newGateway(t).tenantAdmin(t)
-	s := sdkProductWithDebounce(t, owner, false, debounce)
+	s := sdkProductWithRuntime(t, owner, false, &productv1.RuntimeConfig{OfflineDebounce: durationpb.New(debounce)})
 	require.Equal(t, debounce, s.product.GetRuntime().GetOfflineDebounce().AsDuration())
 	d, cfg := s.device(t, "processor-lost")
 	conn := make(chan net.Conn, 2)

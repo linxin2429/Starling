@@ -599,7 +599,13 @@ sequenceDiagram
     V->>T: COUNT 按设备与 1 分钟窗口分组（prop_pid、event）
   end
   V->>V: 逐格比较
-  V->>T: 抽样按 id 查 msg_log，再按 mid 查事件
+  loop 每个抽样报文
+    V->>T: 按 id 查 msg_log，确认没有异常追踪
+    V->>T: 按行时间查 prop_pid 与 event
+  end
+  opt 有缺失的窗口
+    V->>T: 查 msg_log 定位原因
+  end
   V-->>L: verify-uplink.json 与退出码
 ```
 
@@ -630,10 +636,13 @@ sequenceDiagram
   产品 ID 与租户 ID 用 32 位紧凑形式。子表名为 `{前缀}_{device32}`，去掉前缀即设备 ID。`LIMIT` 取（该租户该产品的设备数 + 1）× 窗口数，返回的子表数超过设备数时报错。每台设备在一个窗口最多一行，因此结果被截断时也一定包含多余的子表。按 `tbname` 与截断后的时间分组，TDengine 按文件顺序扫描一次；`PARTITION BY tbname INTERVAL` 会逐张子表扫描，1.25 万张子表、每张几行时要 70 秒以上（TD-44）。
 - 数据是异步写入的，核对前等待积压清空：有缺失时每 15 秒重查一次，最长等待时间由 `--wait` 给出（基线 5 分钟，TDengine 停机场景 15 分钟）。
 - 有缺失时输出定位信息：
-  - 属性：由 `seq` 的缺口得到缺少的行，按 `uplink.jsonl` 的 `id_steps`、`id_rows` 推出所在报文的 `id`，再以（设备，运行区间，`device_message_id`）查 `msg_log`。没有记录为「没有进入 processor」，`code` 不是 200 为「处理失败」，`code` 为 200 为「没有写入」。
-  - 事件：没有 `seq`。取该设备在该窗口前后接收的 `msg_log`，由 mid 与 `event_count` 推出应有的事件，列出 `event` 中缺少的 mid。
-  - `msg_log` 不承诺完整（TDengine 停机期间会丢弃较早的追踪），受影响的时段只输出 `seq` 与 `id`。
-- 抽样：每 1 万条上行记录 1 条的 `id` 与时刻。以（设备，接收时间范围，`device_message_id`）查 `msg_log` 得到 mid 与 `event_count`，事件再按 mid 查 `event`，属性按时间戳查 `prop_{pid}`，全部命中为通过。
+  - 属性：由 `seq` 的缺口得到缺少的行，按 `uplink.jsonl` 的 `id_steps`、`id_rows` 推出所在报文的 `id`，再以（设备，运行区间，`device_message_id`）查 `msg_log`，有记录时给出 mid 与结论：`code` 不是 200 为「处理失败」，`dropped` 非空为「部分丢弃」，其余为「没有写入」。首次处理没有留下记录、只有重复记录时，重复记录沿用首次处理的 `code`，按同样的规则判定。
+  - 事件：没有 `seq`。取该设备在该窗口前后接收的事件与批量上报的 `msg_log`，成功记录（只在产品开启调试时存在）由 mid 与 `event_count` 推出应有的事件，给出 `event` 中缺少的 mid，结论为「事件没有写入」；没有缺少的 mid 时给出首条处理失败或部分丢弃的记录，它与缺少的事件在同一时段，不保证是同一条报文。
+  - 没有可关联的记录时，不能区分报文没有进入 processor、数据没有写入与追踪丢失：默认只有异常报文留下追踪（[ADR-0054](../adr/0054-exception-only-message-traces.md)），TRACE 又是辅助数据，发布失败与 TDengine 停机期间的淘汰都会丢失记录。透传报文解码失败的记录不含 `id`，也属于这种情况。此时结论为「没有可关联的追踪」，属性另给出 `seq` 与 `id`，进一步定位须对照 processor 指标与 UPLINK、EVENTS 的消费进度，或开启产品调试后重现。
+- 抽样：每 1 万条上行取 1 条，只取结果为成功的，记录 `id` 与各行的时间。核对不要求存在成功追踪，默认产品与开启调试的产品使用同一规则：
+  - 属性：每组的采样时间在 `prop_{pid}` 中有对应的行。
+  - 事件：每个事件时间在 `event` 中至少有一行，至多 1 + 该设备该窗口的 `resent` 行。同一设备的行时间严格递增，一个时刻只对应一个事件。SDK 重发与首次处理并发时可能多留一行，因此按 `resent` 放宽上限；场景重发发生在收到应答之后，必须被去重，不放宽。
+  - 追踪：以（设备，运行区间，`device_message_id`）查 `msg_log`，不得有 `duplicate` 为 false 且 `code` 不是 200 或 `dropped` 非空的记录。查不到记录不算失败，因此追踪丢失时，只有数据核对能发现问题。
 - 时延：处理时延 P99 < 1 秒以 `iot_processor_process_duration_seconds` 为准，由 `test/load` 查询 Prometheus；simulator 的「写出到应答」时延作为独立对照写入报告。
 
 ### 6.12 在线状态核对
@@ -1147,7 +1156,7 @@ SDK 与 simulator 不发布、不订阅 NATS，不定义事件。核对所依赖
 | 设备事件（`DEVICE_EVENT_TYPE_EVENT`） | `event` | `verify uplink` 事件行 |
 | 状态事件（`iot.device.status.changed.v1`） | `status_log`、device 在线状态 | `verify offline`、`verify presence` |
 | 指令事件（`DEVICE_EVENT_TYPE_COMMAND`） | `cmd_log` | `verify downlink` |
-| 报文追踪（`MessageTrace`） | `msg_log` | 按 `id` 抽样查全链路 |
+| 报文追踪（`MessageTrace`） | `msg_log` | `verify uplink` 检查抽样报文没有异常追踪，并定位缺失原因 |
 
 ## 11. 配置
 

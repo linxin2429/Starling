@@ -26,11 +26,12 @@ import (
 )
 
 // TestDataQueriesOverGateway 只使用设备 SDK 与北向 REST，核对同一台设备的历史、聚合、上行和指令追踪。
+// 产品开启调试，成功的上行与指令应答都有处理记录。没有开启调试的产品见 TestAbnormalMessageLogsOverGateway。
 func TestDataQueriesOverGateway(t *testing.T) {
 	g := newGateway(t)
 	_, owner := g.tenantAdmin(t)
 	_, outsider := g.tenantAdmin(t)
-	s := sdkProduct(t, owner, false)
+	s := sdkDebugProduct(t, owner)
 	d, cfg := s.device(t, "data-query")
 	c, err := device.New(cfg)
 	require.NoError(t, err)
@@ -180,6 +181,7 @@ func (s *sdkTestProduct) checkDataUplink(t *testing.T, c *device.Client, d *devi
 	return trace.GetName()
 }
 
+// checkDataMessage 核对开启调试的产品留下的成功记录，原文未超过 16 KiB 时完整保存。
 func checkDataMessage(t *testing.T, msg *datav1.MessageLog) {
 	t.Helper()
 	require.NotEmpty(t, msg.GetMid())
@@ -189,6 +191,7 @@ func checkDataMessage(t *testing.T, msg *datav1.MessageLog) {
 	require.NotNil(t, msg.GetReceiveTime())
 	require.NotNil(t, msg.GetProcessLatency())
 	require.Positive(t, msg.GetPayloadSizeBytes())
+	require.Len(t, msg.GetPayload(), int(msg.GetPayloadSizeBytes()))
 	require.False(t, msg.GetSimulated())
 	require.False(t, msg.GetDuplicate())
 	require.Zero(t, msg.GetDroppedCount())

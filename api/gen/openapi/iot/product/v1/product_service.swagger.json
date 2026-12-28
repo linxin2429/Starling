@@ -772,7 +772,7 @@
         },
         "debugEnabled": {
           "type": "boolean",
-          "title": "是否开启调试（关闭）：开启后报文日志 msg_log 保存 payload（不超过 16KB）。"
+          "title": "是否开启调试（关闭），只用于联调，不要长期开启。开启后报文日志 msg_log 记录全部上行报文并保存原文（不超过 16 KiB），上行的\n链路追踪全部采样；关闭时只记录处理异常与在线调试注入的报文，其中处理失败的保存原文。"
         },
         "numericIdCompat": {
           "type": "boolean",

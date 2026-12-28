@@ -8,7 +8,7 @@
 | 状态 | **待评审** |
 | 日期 | 2026-12-22 |
 | 实施阶段 | P2「data（writer + api）」；第 3 节逐项标注 P2 实现与后移到 P3、P4、P5、P7 的部分 |
-| 关联 ADR | [ADR-0005 TDengine 时序存储](../adr/0005-tdengine-time-series-storage.md)、[ADR-0008 提交点与幂等](../adr/0008-storage-commit-points-and-idempotency.md)、ADR-0010（UUIDv7）、ADR-0018（API 约定）、[ADR-0019 STMT2 写入验证](../adr/0019-tdengine-stmt2-verification.md)、ADR-0027（服务身份）、ADR-0028（审计管道）、ADR-0033（产品配置的下游缓存）、[ADR-0036 长任务框架](../adr/0036-long-running-task-framework.md)、ADR-0041（消费者幂等）、[ADR-0046 data-api 查询通道的写入风险](../adr/0046-tdengine-reader-write-risk-acceptance.md)，均已接受；ADR-0046 的补偿措施是 data-api 生产上线的条件（第 14 节）。索引见 [ADR 索引](../adr/README.md) |
+| 关联 ADR | [ADR-0005 TDengine 时序存储](../adr/0005-tdengine-time-series-storage.md)、[ADR-0008 提交点与幂等](../adr/0008-storage-commit-points-and-idempotency.md)、ADR-0010（UUIDv7）、ADR-0018（API 约定）、[ADR-0019 STMT2 写入验证](../adr/0019-tdengine-stmt2-verification.md)、ADR-0027（服务身份）、ADR-0028（审计管道）、ADR-0033（产品配置的下游缓存）、[ADR-0036 长任务框架](../adr/0036-long-running-task-framework.md)、ADR-0041（消费者幂等）、[ADR-0046 data-api 查询通道的写入风险](../adr/0046-tdengine-reader-write-risk-acceptance.md)、[ADR-0047 报文追踪合并](../adr/0047-batched-message-traces.md)、[ADR-0054 报文追踪的记录条件](../adr/0054-exception-only-message-traces.md)，均已接受；ADR-0046 的补偿措施是 data-api 生产上线的条件（第 14 节）。索引见 [ADR 索引](../adr/README.md) |
 | 关联改动记录 | [0103 P2 data 设计与契约](../0103-data-design.md)；实现见第 19 节 |
 | 上游设计 | [总体设计](../architecture/platform-design.md) §2、§5.5、§6「data」、§10 P2；[P2 数据面共享契约](data-plane.md)（下文简称「数据面契约」）；[TDengine 规范](../standards/database-tdengine.md)；[设备协议](../protocol/device-protocol-v1.md) §4、§5；[product 设计](product.md) §5.4；[device 设计](device.md) §6.11 |
 
@@ -16,8 +16,8 @@
 
 ## 1. 背景
 
-- **业务场景**：设备上报的属性、事件、上下线、指令与报文追踪要长期保存并可查询。控制台需要最新值、历史曲线、窗口聚合与「一条消息去了哪里」；运维需要查看、重放或丢弃进入死信的消息。
-- **输入**：processor 把上行转换为 `DeviceEvent` 写入 EVENTS，把处理记录写入 TRACE；command 把指令状态写入 EVENTS 的 `cmd` 事件；product 发布物模型时给出累积存储 schema。这些契约由数据面契约 §6、§7、§10 定义，本文只引用。
+- **业务场景**：设备上报的属性、事件、上下线、指令与报文追踪要长期保存并可查询。控制台需要最新值、历史曲线、窗口聚合，以及对异常报文、指令与调试期间的报文回答「这条消息去了哪里」；运维需要查看、重放或丢弃进入死信的消息。
+- **输入**：processor 把上行转换为 `DeviceEvent` 写入 EVENTS，把需要留存的处理记录写入 TRACE（数据面契约 D13：默认只有异常与模拟报文，产品开启调试时为全部报文）；command 把指令状态写入 EVENTS 的 `cmd` 事件；product 发布物模型时给出累积存储 schema。这些契约由数据面契约 §6、§7、§10 定义，本文只引用。
 - **与其他服务的关系**：
 
 | 对方 | 关系 |
@@ -41,7 +41,7 @@
 | G6 | 查询时延 | 最新值 P99 < 100 ms；单设备 24 小时内一页原始数据 P99 < 500 ms；1 台设备 7 天按 1 小时聚合 P99 < 2 s | 压测（10 万设备、写入负载不停） |
 | G7 | 查询隔离 | 一个租户以最多的属性路径并发聚合、持续超时并占满自己的名额时，其他租户的查询 P99 增量 < 20%，没有 `UNAVAILABLE` | 压测；尚未达标，见 [0243](../0243-p2-merge-open-verification.md) A1 |
 | G8 | 越权为零 | 他租户、数据范围外、无权限码、应用主体访问死信接口全部被拒 | 越权矩阵（TEST-49） |
-| G9 | 全链路可查 | 任一上行 mid 在处理完成 5 s 内能查到处理记录及其事件；指令 mid 能查到指令流水与设备应答报文 | e2e |
+| G9 | 全链路可查 | 有报文记录的上行（数据面契约 D13）按 mid 在处理完成 5 s 内能查到处理记录及其事件；指令 mid 能查到指令流水，含设备应答的结果码与输出；没有报文记录时按第 6.8 节的规则返回 | e2e，分别使用默认产品与开启调试的产品 |
 | G10 | 死信处置可追溯 | 每次重放与丢弃都先有审计；1 万条死信批量重放在 5 分钟内完成；执行者被 kill -9 后没有遗漏，重复发布由去重窗口与消费者幂等吸收，存储结果不重复 | 集成测试 |
 
 ## 3. 范围与非目标
@@ -72,7 +72,7 @@
 ### 3.2 非目标
 
 - 不做通用 SQL 查询接口，不接受客户端传入的表名、列名或条件表达式。
-- 不承诺 `msg_log`、`conn_log` 完整：TRACE 是辅助数据，TDengine 停机超过约 13 分钟时会丢弃较早的追踪。
+- 不承诺 `msg_log`、`conn_log` 完整：TRACE 是辅助数据，TDengine 停机期间写满后丢弃较早的追踪，按上限流量约保留最近 13 分钟（数据面契约 §13.2）。`msg_log` 默认也不含成功报文（D13），因此不能用它统计租户的消息数，按租户的用量由 P4 的计量提供。
 - 指令的当前状态以 command 的 PostgreSQL 为准；`cmd_log` 是归档流水，可能落后。
 - 不提供死信的批量丢弃：未处理的死信 14 天后过期。
 - 不修正设备时间：超前或过旧的判定由 processor 完成（TD-39），writer 只丢弃早于 KEEP 的数据。
@@ -591,16 +591,25 @@ flowchart TB
 | 关联 | 条件 | 时间范围 |
 |---|---|---|
 | 上行报文 → 事件 | mid 属于按 `event_count` 计算的派生 mid 集合 | 从租户的最早可查时刻到 `receive_time` + 5 分钟，因为补报的事件时间可以早很多 |
-| 事件 → 上行报文 | ts 等于事件的 `receive_time`，且 mid 等于事件 mid 或可由它派生 | 事件的 `receive_time`；报文已过期或被丢弃时只返回事件 |
+| 事件 → 上行报文 | ts 等于事件的 `receive_time`，且 mid 等于事件 mid 或可由它派生 | 事件的 `receive_time`；没有报文记录时只返回该事件，不列出同一报文的其他事件 |
 | 应答报文 → 指令 | `method` 相同；报文 `id` 为 UUID 时，它就是指令 mid | 按 mid 时刻 ± 1 s |
 | 应答报文 → 指令（数字 ID 兼容） | `method` 与 `device_message_id` 都相同，取创建时间最晚的一条 | 应答时刻之前 7 天（指令最长有效期）内 |
-| 指令 → 应答报文 | `method` 与 `device_message_id` 都相同，按时间取最早 10 条 | 从创建时间到创建时间 + 7 天 10 分钟，不超过当前时间 |
+| 指令 → 应答报文 | `method` 与 `device_message_id` 都相同，按时间取最早 10 条；只含有报文记录的应答，处理成功的应答默认没有 | 从创建时间到创建时间 + 7 天 10 分钟，不超过当前时间 |
 | 连接事件 ↔ 上下线记录 | mid 相同 | 已在首轮窗口内查到 |
 
 - **应答的判定**：应答报文的 `method` 取它对应的下行请求（协议 §14.5，透传取解码结果），设备主动上行的 `method`（如 `thing.property.post`）不会与下行请求相同，也就不关联指令。只比较 `id` 不够：主动上行的 `id` 由设备自选，用秒级时间戳时容易与指令的数字 ID 相同。
 - 属性行不带 mid（`prop_{pid}` 主键只有 ts），因此结果中列出报文与它的处理结果，不列出写入的属性值；控制台用报文时间跳转到原始数据查询。模拟报文的事件不入库，只有报文记录。
 - mid 全局唯一，窗口查询不会命中多个设备；`cmd_log` 取 `revision` 最大的一行。离线排队的指令以创建时间为 ts，与 mid 时刻一致，仍在首轮窗口内。
-- **可查范围**：`iot_trace` 只保留 15 天，TDengine 停机超过约 13 分钟时还会缺少较早的报文记录。报文记录不存在时，仍能查到状态与指令；事件只有在设备时间落在第二轮窗口内时才能按 mid 查到。不按 `receive_time` 在租户范围内扫描，因为它不是主键列。
+- **可查范围**：`msg_log` 默认只有异常与模拟报文，产品开启 `runtime.debug_enabled` 期间处理的报文才全部有记录，开启之前的成功报文无法补查（数据面契约 D13、ADR-0054）。`iot_trace` 只保留 15 天，TDengine 停机期间 TRACE 写满时还会缺少较早的记录（第 3.2 节）。没有报文记录时，上下线记录仍可按 mid 查到，其他 mid 的结果如下：
+
+  | 查询的 mid | 没有报文记录时的返回 |
+  |---|---|
+  | 事件 mid | 该事件本身，`message_logs` 为空。设备时间须落在第二轮窗口内，否则（如补报的历史事件）返回 `MESSAGE_TRACE_NOT_FOUND`，改用 `ListEventLogs` 按时间查询 |
+  | 指令 mid | 指令流水，`message_logs` 为空；应答码与输出见 `command_log` |
+  | 成功的属性上报、自定义 Topic 上行与指令应答的 mid | 没有可关联的记录，返回 `MESSAGE_TRACE_NOT_FOUND` |
+
+  不按 `receive_time` 在租户范围内扫描，因为它不是主键列。
+- **排查判断**：属性或事件已经落库，说明报文处理成功；有报文记录，说明结果异常、是模拟报文或产品开启了调试；两者都没有时有三种可能：报文没有进入 processor；报文不含数据点（processor 设计 §6.6），按成功处理但没有可落库的内容；追踪因 TRACE 是辅助数据而丢失。处理成功的自定义 Topic 上行在 P2 不落库，确认是否收到需要开启产品调试。
 - 各语句按第 6.6 节的规则占用租户名额，共用 4 s 截止时间。
 - 指令流水经 `cmd` 事件异步写入，展示的状态可能落后于 command；响应的 `command_log.update_time` 是该状态的变化时间，供界面标注。
 
@@ -800,6 +809,8 @@ stateDiagram-v2
 | `simulated` / `duplicate` | `BOOL` | 调试注入 / 重复报文 |
 | `dropped` | `VARCHAR(16000)` | 被丢弃数据点的 JSON 数组，没有时为 NULL |
 
+只有符合数据面契约 D13 条件的报文才有一行；没有记录不表示报文没有收到（第 6.8 节）。
+
 **`conn_log`**（`iot_trace`，子表 `conn_`，主键 `(ts, mid)`）
 
 | 列 | 类型 | 说明 |
@@ -955,6 +966,7 @@ proto 位于 `api/proto/iot/data/v1/`，字段与校验以 proto 为准。
 | `DlqReplayTaskService.CancelDlqReplayTask` | `POST /api/v1/dlqReplayTasks/{id}:cancel` | `data:dlqReplayTask:cancel` | 平台 USER |
 
 - 调用方只有 apigw。P2 没有供其他服务调用的内部接口（数据面契约 §8.6）。
+- `ListMessageLogs` 与 `GetMessageTrace` 默认查不到成功的属性上报、自定义 Topic 上行与指令应答；记录范围与没有报文记录时的返回见第 6.8 节。
 - `ListStatusLogs` 不返回接入节点与设备来源地址。这两项属于连接日志，由 `ListConnectionLogs` 返回，需要 `data:connectionLog:read`。
 - push 引用的权限码：`rt.*.prop` 用 `data:property:read`，`rt.*.status` 用 `data:statusLog:read`，批量重放任务的 `rt.*.task` 用 `data:dlqReplayTask:read`。
 
@@ -1073,11 +1085,11 @@ proto 位于 `api/proto/iot/data/v1/`，字段与校验以 proto 为准。
 
 | 对象 | 估算 | 结论 |
 |---|---|---|
-| TDengine 行写入 | 属性 9600、事件 900、报文 1 万、指令 300～400 行/s；重连尖峰另加状态与连接各 1700 行/s | 属性之外的写入都是固定列，每批只有一条语句，按 ADR-0019 实测的 36 万行/s 以上计，不构成瓶颈 |
+| TDengine 行写入 | 属性 9600、事件 900、指令 300～400 行/s；报文记录默认负载下接近零，上限 1 万行/s（全部报文异常或产品开启调试）；重连尖峰另加状态与连接各 1700 行/s | 属性之外的写入都是固定列，每批只有一条语句，按 ADR-0019 实测的 36 万行/s 以上计，不构成瓶颈 |
 | 停机恢复 | 30 分钟积压约 1900 万行；不利形态 5.1 万行/s，减去实时流入 1.05 万行/s | 约 8 分钟，另计拉取、解码与 TRACE 同时补写的开销，G3 取 15 分钟 |
 | 4 副本 | 写会话每库 4 × 16，语句 4 × 1000 条，PG 连接 4 × 10 | taosAdapter 约 4000 个线程、1.6 GB，分到 2 个以上实例 |
 | EVENTS 缓冲 | 28 GiB ÷ 10.8 MiB/s | 约 44 分钟 |
-| 子表 | 10 万 ×（`p_`、`ev_`、`st_`、`msg_`、`conn_`） | 约 50 万张 |
+| 子表 | 10 万 ×（`p_`、`ev_`、`st_`、`msg_`、`conn_`）；`msg_` 在设备首次产生报文记录时才创建 | 上限约 50 万张 |
 | Valkey 最新值 | 10 万 × 10 属性 | 约 50 MB |
 | data-writer PG 连接 | 对账、补偿轮询、outbox | 每副本 < 5 |
 | 查询 | 按 50 次/s 估算，平均 100 ms，约 5 个并发 | 专用 taosAdapter 2 实例；每副本查询连接 32，每租户至多占 8 |
@@ -1330,7 +1342,7 @@ services/data/
 | `cmd_log` 集成 | 乱序 `revision`、死信重放；旧 leader 在预读之后、写入之前失去租约，新 leader 写入的较新 `revision` 不被覆盖 |
 | 最新值集成 | 各属性采样时间不同；FLUSHALL 后回填结果与之前一致，产品含大写标识符、模块属性、struct、扩展属性与已废弃的属性，换档之后、TDengine 补写期间各重复一次；采样时间超前 4 分钟的取值也能回填；取不到物模型时不写标记；TDengine 不可用时返回 `incomplete` |
 | 故障集成 | 停止与冻结 adapter（含 `data-writer-cmdlog` 与探测）、把 TDengine 数据目录占到低于 `minimalDataDirGB` 10 分钟后释放（期间查询照常，回填持续成功）、停止 Valkey、写满 Valkey 5 分钟后释放内存、停止 PG 5 分钟并触发补偿、停止 product 5 分钟并重启 writer：检查熔断、NumDelivered 不增长、DLQ 为空、恢复后行数一致；查询 4 s 内返回 |
-| 查询集成 | 多个属性以不同列集合交错上报：翻页没有空记录，一页即取完稀疏属性；各聚合函数的结果等于单独上报该属性时的结果；函数与属性类型的每种组合都断言结果字段（第 6.7 节），含合计溢出 int64 的 long 属性；已废弃的 array 与 struct 属性的历史；换档前后的写入与查询，含换档后产品还没有写入新库；新属性的 DDL 未完成时返回其余属性；RLS；按 mid 查全链路：报文记录已过期、批量报文拆出多个事件、事件时间早于接收时间数小时、数字 ID 应答（含透传）、满 60 s 窗口才写出的 `PUBLISH_REJECTED` 记录；设备以与指令相同的数字 `id` 上报属性时，查指令只返回应答报文，查该属性报文不返回指令；device 的每租户名额为 2 时，同一租户同时查询 10 台不同的设备全部成功；设备移出调用者的数据范围之后到达的查询返回 `DATA_DEVICE_NOT_FOUND` |
+| 查询集成 | 多个属性以不同列集合交错上报：翻页没有空记录，一页即取完稀疏属性；各聚合函数的结果等于单独上报该属性时的结果；函数与属性类型的每种组合都断言结果字段（第 6.7 节），含合计溢出 int64 的 long 属性；已废弃的 array 与 struct 属性的历史；换档前后的写入与查询，含换档后产品还没有写入新库；新属性的 DDL 未完成时返回其余属性；RLS；按 mid 查全链路：没有报文记录（成功报文默认没有，或已过期）、批量报文拆出多个事件、事件时间早于接收时间数小时、数字 ID 应答（含透传）、满 60 s 窗口才写出的 `PUBLISH_REJECTED` 记录；设备以与指令相同的数字 `id` 上报属性时，查指令只返回应答报文，查该属性报文不返回指令；device 的每租户名额为 2 时，同一租户同时查询 10 台不同的设备全部成功；设备移出调用者的数据范围之后到达的查询返回 `DATA_DEVICE_NOT_FOUND` |
 | 多库查询集成 | 同一组数据分写两个库与只写一个库，全部聚合函数 × 五种 `FillMode` 的结果相同（TWA 不比较上述有误差的窗口，第 6.7 节）；用例含换档窗口在一侧为空、换档时刻两侧都有连续空窗口、换档后没有上报的设备、换档后补报换档前的数据；一个副本停止刷新路由，跨过换档时刻 10 分钟后再写入，原始数据、聚合与全链路都能查到 |
 | 租户隔离集成 | 一个租户以 10 个属性路径的慢聚合并发占满名额并连续超时：它占用的连接不超过 8 个，其他租户的查询照常，查询熔断不打开；查询池占满时探测仍然成功 |
 | 读写隔离（ADR-0046 确认方式） | 对专用 adapter 逐项执行第 14 节表中的语句与接口，结果写成断言：DDL 与删除必须被拒绝；写入接口的现状也写成断言，升级 TDengine 或 taosAdapter 后行为变化时测试失败以便重新评估；执行 INSERT 与 STMT 写入后 `IotDataReaderAdapterWrite` 触发；经 schemaless 新建超级表、加列、加标签、加宽后，四类差异都被核对发现并触发 `IotDataSchemaDrift`；NetworkPolicy 双向：data-api 不能连接写入用实例，其他服务不能连接专用实例 |
@@ -1338,7 +1350,7 @@ services/data/
 | 越权矩阵 | 每个方法 ×（无权限、他租户、范围外、应用、代租户、平台用户、服务主体）（TEST-49）；设备查询另含「本部门及下级」且下级部门超过 50 个、「仅本人」、数据范围未指定；`tenant_viewer` 调用它能访问的全部方法，响应中不出现接入节点与设备来源地址 |
 | 死信与批量重放 | 空库上第一次创建任务成功；每步之间与发布后提交前 kill 执行者，结果不重不漏；在 `Prepare` 之前、发布之后 `Apply` 之前取消，未计数的死信都保留；上界之外的新死信不处理；并发创建任务不超过 3 个；失败审计的结果与原因；`device-status`、`iam-audit` 与 `processor-script-{pool}` 的死信可以单条与批量重放；装配测试断言 `dlq_replay` 的 `TaskUpdate.name` 为 `dlqReplayTasks/{id}`，与 `GetDlqReplayTask` 的资源名相同（契约第 16.9 节） |
 | 告警规则 | `promtool`：一条属性重放（两个消费者）、一条状态重放（三个消费者）、一条透传上行重放后转存 SCRIPT_RETRY、SCRIPT_RETRY 死信重放、批量重放、熔断后延迟消费、启动后第一次重放、PubAck 超时都不触发 `IotDataReplayUnaccounted`；绕过 data-api 发布到上行、脚本池或未登记消费者的重放消息触发 |
-| e2e | 真机模拟器上报 → 最新值、原始数据、聚合、全链路；下发指令 → 按指令 mid 查全链路；制造非法事件 → 查看、重放、丢弃 |
+| e2e | 真机模拟器上报 → 最新值、原始数据、聚合；开启调试的产品按 mid 查全链路，默认产品只有异常报文有记录；下发指令 → 按指令 mid 查全链路；制造非法事件 → 查看、重放、丢弃 |
 | 压测 | 1 万 msg/s 30 分钟与行计数（G1）；停机 30 分钟（G3）；写入负载下的查询时延与租户隔离（G6、G7）；200 产品 × 5 列集合的稳态与补写 |
 
 ## 18. 发布与回滚

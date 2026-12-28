@@ -42,7 +42,9 @@ type DeviceLogServiceClient interface {
 	// (-- api-linter: core::0132::method-signature=disabled
 	//     aip.dev/not-precedent: 同 ListEventLogs。 --)
 	ListStatusLogs(ctx context.Context, in *ListStatusLogsRequest, opts ...grpc.CallOption) (*ListStatusLogsResponse, error)
-	// ListMessageLogs 列出一台设备的上行报文处理记录，时间为平台接收时间。记录可能含报文原文（产品开启调试或处理出错时）。
+	// ListMessageLogs 列出一台设备的上行报文处理记录，时间为平台接收时间。默认只有处理异常与在线调试注入的报文，条件见 MessageLog；
+	// 成功的报文没有记录，属性与事件以属性历史、事件流水为准。自定义 Topic 的成功上行没有任何记录，确认是否收到须先开启产品的
+	// runtime.debug_enabled。记录可能含报文原文（产品开启调试或 code 不是 200 时）。
 	// (-- api-linter: core::0132::method-signature=disabled
 	//     aip.dev/not-precedent: 同 ListEventLogs。 --)
 	ListMessageLogs(ctx context.Context, in *ListMessageLogsRequest, opts ...grpc.CallOption) (*ListMessageLogsResponse, error)
@@ -117,7 +119,9 @@ type DeviceLogServiceServer interface {
 	// (-- api-linter: core::0132::method-signature=disabled
 	//     aip.dev/not-precedent: 同 ListEventLogs。 --)
 	ListStatusLogs(context.Context, *ListStatusLogsRequest) (*ListStatusLogsResponse, error)
-	// ListMessageLogs 列出一台设备的上行报文处理记录，时间为平台接收时间。记录可能含报文原文（产品开启调试或处理出错时）。
+	// ListMessageLogs 列出一台设备的上行报文处理记录，时间为平台接收时间。默认只有处理异常与在线调试注入的报文，条件见 MessageLog；
+	// 成功的报文没有记录，属性与事件以属性历史、事件流水为准。自定义 Topic 的成功上行没有任何记录，确认是否收到须先开启产品的
+	// runtime.debug_enabled。记录可能含报文原文（产品开启调试或 code 不是 200 时）。
 	// (-- api-linter: core::0132::method-signature=disabled
 	//     aip.dev/not-precedent: 同 ListEventLogs。 --)
 	ListMessageLogs(context.Context, *ListMessageLogsRequest) (*ListMessageLogsResponse, error)

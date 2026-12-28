@@ -8,7 +8,7 @@
 | 状态 | 草稿（待评审） |
 | 日期 | 2026-12-19 |
 | 实施阶段 | P2「核心数据链路」；第 3 节逐项标注后移项的承接阶段 |
-| 关联 ADR | 新增：[ADR-0040 定时器经 scheduler 内部接口登记、到期经 TIMERS 流投递](../adr/0040-scheduler-timers-grpc-and-timers-stream.md)、[ADR-0041 消费者以状态条件更新或下游幂等代替 inbox](../adr/0041-state-conditional-update-idempotency.md)（部分取代 ADR-0008「幂等」第 3 条）。硬约束：ADR-0019（TDengine STMT2）、ADR-0020（mochi 提交点、会话接管、下行回执）、ADR-0033（产品配置分发）、ADR-0034（全局业务键路由表）、ADR-0035（设备认证上下文与吊销）。依据：ADR-0004、0005、0007、0008、0010、0012、0014、0016、0017、0018、0023、0036、0039、0042、0043、0044、0045、0046（索引见 [ADR 索引](../adr/README.md)） |
+| 关联 ADR | 新增：[ADR-0040 定时器经 scheduler 内部接口登记、到期经 TIMERS 流投递](../adr/0040-scheduler-timers-grpc-and-timers-stream.md)、[ADR-0041 消费者以状态条件更新或下游幂等代替 inbox](../adr/0041-state-conditional-update-idempotency.md)（部分取代 ADR-0008「幂等」第 3 条）。硬约束：ADR-0019（TDengine STMT2）、ADR-0020（mochi 提交点、会话接管、下行回执）、ADR-0033（产品配置分发）、ADR-0034（全局业务键路由表）、ADR-0035（设备认证上下文与吊销）。依据：ADR-0004、0005、0007、0008、0010、0012、0014、0016、0017、0018、0023、0036、0039、0042、0043、0044、0045、0046、0047、0054（索引见 [ADR 索引](../adr/README.md)） |
 | 关联改动记录 | [0100 P2 数据面共享契约冻结](../0100-p2-data-plane-contracts.md)、[0116 按八份服务设计修订 P2 共享契约与规范](../0116-p2-contract-revision.md)；各服务设计从 0101 起 |
 | 上游设计 | [总体设计](../architecture/platform-design.md) §2、§5、§6、§10；[设备协议](../protocol/device-protocol-v1.md) §2～§5、§10、§11、§14；[NATS 规范](../standards/messaging-nats.md)；[TDengine 规范](../standards/database-tdengine.md)；[device 设计](device.md)、[product 设计](product.md)、[pki 设计](pki.md)、[iam 设计](iam.md)、[JetStream 容量](jetstream.md) |
 
@@ -24,10 +24,10 @@
 
 | 编号 | 目标 | 验收标准（总体设计 §10、TEST-43、TEST-44） |
 |---|---|---|
-| G1 | 上行在 1 万 msg/s 下零丢失、低时延 | 本机 10 万 MQTT 连接、1 万 msg/s 持续 30 分钟；按「设备 × 时间窗口」核对发送计数与 TDengine 落库计数一致；处理时延 P99 < 1 s（从信封 `receive_time` 起算，含 UPLINK 排队）；抽样按 mid 查全链路 |
+| G1 | 上行在 1 万 msg/s 下零丢失、低时延 | 本机 10 万 MQTT 连接、1 万 msg/s 持续 30 分钟；按「设备 × 时间窗口」核对发送计数与 TDengine 落库计数一致；处理时延 P99 < 1 s（从信封 `receive_time` 起算，含 UPLINK 排队）；抽样按时间戳核对属性与事件，样本没有异常追踪 |
 | G2 | 进程崩溃后没有幽灵在线 | kill -9 任一 connector 节点后，从该节点租约到期时刻起 60 s 内，没有在其他节点重连的设备全部为离线（压测产品使用默认离线防抖 5 s，时限构成见第 12.5 节）；在防抖进行中 kill -9 processor 或 scheduler 后，`status_log` 中的 OFFLINE 条数满足第 12.7 节的口径（含防抖降级的区间）且同一 mid 不重复，最终没有幽灵在线（回收进行中 kill processor 只检查没有幽灵在线与 mid 不重复），时限为第 12.5 节的构成加 processor 的 AckWait 30 s 或 scheduler 的接管时间 22 s（第 12.7 节） |
 | G3 | 重投保持幂等 | 消费者重投与 DLQ 重放的存储与状态结果，与只处理一次相同。设备在去重窗口内重发、且原消息已处理完成（已写入去重记录）时，结果同样相同；在途期间的重发按尽力去重处理（第 12.2 节） |
-| G4 | TDengine 宕机不阻塞链路 | TDengine 全部 taosAdapter 停止 30 分钟期间，上行、状态、指令、实时推送照常；恢复后设备库超级表（`prop_{pid}`、`prop_ext`、`event`、`status_log`、`cmd_log`）补写完整，DLQ 为空；`iot_trace` 的 `msg_log`、`conn_log` 不在补写完整的范围内（宕机期间只保留最近约 13 分钟，第 5.14 节） |
+| G4 | TDengine 宕机不阻塞链路 | TDengine 全部 taosAdapter 停止 30 分钟期间，上行、状态、指令、实时推送照常；恢复后设备库超级表（`prop_{pid}`、`prop_ext`、`event`、`status_log`、`cmd_log`）补写完整，DLQ 为空；`iot_trace` 的 `msg_log`、`conn_log` 不在补写完整的范围内（宕机期间按追踪的上限流量只保证最近约 13 分钟，第 5.14 节） |
 | G5 | 脚本资源耗尽时被隔离 | 一个租户的脚本死循环、调用不可中断的原生函数或超大分配时，同池其他租户的解码成功率与 P99 时延不受影响，池进程不退出；服务进程崩溃时，其他池不受影响，同池其他租户的消息经 SCRIPT_RETRY 重新处理后恢复（时限见第 12.7 节）；该租户的消息得到 6801 / 6802 应答，不在 UPLINK 积压 |
 | G6 | 契约完整 | 协议规范中 P2 范围的每一种设备报文都映射到确定的信封类别、事件类型、消费者与应答方式（第 7.1 节）；P4 及以后的报文在 P2 有确定的拒绝行为 |
 
@@ -178,7 +178,7 @@ P1 服务在 P2 的角色：device 消费 `status` 事件落库（`device-status
 | D10 | 实时推送由事件的生产者发布 core `rt.{tenant}.{type}`：processor 发布 `prop`、`status`，command 发布 `cmd`，`pkg/lro` 发布 `task`；push 只按有活动连接的租户订阅，不建 EVENTS durable | EVENTS 是 Interest 流，push 的 durable 落后会占住缓冲并把背压传到设备；core 推送本就是至多一次（MQ-19） |
 | D11 | EVENTS 新增事件类型 `raw`（P2 产出，P3 rule 消费）、`delivery`、`cmd`；`PropertyReport` 携带校验所用的物模型版本 | MQ-21、MQ-71；物模型版本供 data-writer 判断 schema 缓存是否过旧（product Q8） |
 | D12 | 一条上行拆出多条消息时，派生 mid 由 `pkg/idgen.Derive(源 mid, 序号)` 生成（保留源 mid 的时间前缀，仍是合法 UUIDv7）；一对一沿用源 mid | MQ-28；订正 `DeviceEvent.mid` 注释中「追加序号后缀」的写法（与 ce-id 必须为 UUID 冲突） |
-| D13 | 追踪：processor 对每条 `PUBLISH` 信封产生一条 `MessageTrace`（写 `msg_log`），同一处理批次内分区与租户都相同的合并为一条 `MessageTraceBatch` 发布（ADR-0047），connector 对已识别设备的连接事件发 `ConnectionTrace`（写 `conn_log`）；身份未知的失败只计指标 | 按 mid 查全链路需要逐条元数据；TDengine 子表按设备建，未知设备无处落库 |
+| D13 | 追踪：`PUBLISH` 信封处理结束时，满足任一条件的由 processor 产生一条 `MessageTrace`（写 `msg_log`）：`code` 不是 200、`reason` 非空、`dropped` 非空、`duplicate` 为 true、`simulated` 为 true，或产品开启 `runtime.debug_enabled`；其余成功报文不产生（ADR-0054）。同一处理批次内分区与租户都相同的追踪合并为一条 `MessageTraceBatch` 发布（ADR-0047）。connector 对已识别设备的连接事件发 `ConnectionTrace`（写 `conn_log`）；身份未知的失败只计指标 | 失败、部分丢弃与重复必须逐条可查；成功的属性与事件已经落库，只在联调时需要逐条元数据；TDengine 子表按设备建，未知设备无处落库 |
 | D14 | 在线调试注入的模拟消息（`simulated=true`）照常校验与标准化，但不写设备时序库与最新值，只进 `msg_log` 与实时推送，不发系统应答 | D-N-2 验收要求不触发实时规则；模拟数据不能污染真实历史 |
 | D15 | processor 去重窗口存在 Valkey `iot:proc:dd:*`（每设备按 5 分钟分桶的哈希），只对带报文 `id` 的系统 Topic 请求与应答去重（第 9.1 节），Valkey 不可用时放行并计数 | 协议 §4.9 是尽力去重；存储层另有 (ts) / (ts, mid) 覆盖兜底（ADR-0020 约定 3） |
 | D16 | command、connector、data-api、push 经 device `ResolveDeviceTargets` 做设备对象级授权；`DeviceTarget` 增加 `device_name` | 设备的部门归属只在 device；command 组装下行 Topic 需要 `deviceName` |
@@ -384,10 +384,12 @@ sequenceDiagram
   else 未命中
     P->>P: 时间戳校验，物模型校验，标准化
     P->>E: DeviceEvent PROPERTY 或 EVENT（批量异步，等全部 PubAck）
-    P->>T: MessageTraceBatch（按批合并，失败只计指标）
     P->>V: 记录去重窗口（code）
     P-)P: core 发布 rt.tenant.prop
     P-)C: iot.down.node（SYSTEM_REPLY post_reply，sys.ack = 1 时）
+  end
+  opt 本批有符合 D13 条件的报文
+    P->>T: MessageTraceBatch（按批合并，失败只计指标）
   end
   P->>U: ack
   E->>W: data-writer-tdengine 写 prop_pid 或 event
@@ -720,18 +722,18 @@ sequenceDiagram
   - 一条 `up_raw` 报文最多回一个 `up_raw_reply`，只在含需要应答的请求元素时发送（是否需要应答按各元素的 `sys.ack`，与对应 JSON Topic 相同）。code 取需要应答的元素中第一个非 200 的 code，全部为 200 时为 200；应答的 `id` 与 `method` 取第一个带 `id` 的请求元素。需要应答的元素都不带 `id` 时，应答的 `id` 填空字符串 `""`（协议 §4.2）。应答元素的处理结果不参与聚合，错误只写 `MessageTrace`。
   - `DecodeRaw` 阶段失败时没有解码出的元素：`SCRIPT_NOT_FOUND` 为 6800，逐条 `TIMEOUT` 为 6802，其他逐条失败、`SCRIPT_COMPILE_FAILED`、`SCRIPT_CIRCUIT_OPEN`、调用方侧租户熔断打开，以及不再延后的租户过载（上文「租户过载」）为 6801。应答固定为 JSON `{"id":"","code":<6800 / 6801 / 6802>,"msg":"…"}`（协议 §4.2、§10.3），不填 `method`，不经脚本编码，不受 `sys.ack` 影响一律发送；`DownlinkMessage.connection_id` 取原信封的值；不查也不写去重窗口（没有 `id`，与第 9.1 节一致）。
   - `EncodeRaw` 对应答逐条返回非 OK 状态，或返回租户侧整批错误（`SCRIPT_NOT_FOUND`、`SCRIPT_COMPILE_FAILED`、`SCRIPT_CIRCUIT_OPEN`、调用方侧租户熔断打开），或租户过载，或得到重试不会成功的错误（第 8.3 节）时：已发布的事件不回滚；改用 JSON 应答发往 `up_raw_reply`，`code` 与 `id` 保留原处理结果（例如 200），不改成 6801，以免设备误判为数据未写入；记 `MessageTrace`，计入脚本失败指标；去重窗口记录原处理结果的 code。
-  - `EncodeRaw` 遇到平台侧故障时，与 `DecodeRaw` 走同一路径（上文的 SCRIPT_RETRY 转存）。重新处理时命中已写入的去重记录（尚未写入时按 ADR-0020 约定 3 幂等重放），只重新执行编码与发送，不重复产出事件。首次处理时已经发布 `MessageTrace`，重新处理时不再发布。
+  - `EncodeRaw` 遇到平台侧故障时，与 `DecodeRaw` 走同一路径（上文的 SCRIPT_RETRY 转存）。重新处理时命中已写入的去重记录（尚未写入时按 ADR-0020 约定 3 幂等重放），只重新执行编码与发送，不重复产出事件。`MessageTrace` 只在首次处理时按 D13 判定，重新处理时不再产生。
 - 去重（第 9.1 节）在 `DecodeRaw` 之后进行，不按二进制报文本身去重：输出含多个元素时，以第一个带 `id` 的元素的 `method` 与 `id` 作为整个信封的去重键；没有任何元素带 `id` 时不去重。命中时不产出事件，只按首次 code 重新编码并发送应答。
 
 ### 5.10 自定义 Topic
 
 - 上行 `/{pk}/{dn}/user/{path}`：connector 按 Topic 类做 ACL（`pub` / `all`）；processor 不做物模型校验，产出 `DeviceEvent(RAW)`，携带 Topic 与原始报文。Topic 类 `script_enabled = true` 时先调 `TransformPayload`，结果放 `RawMessage.content_json`，失败时 `script_code` 为 6801 / 6802（没有已发布脚本时为 6800）并保留原文。自定义 Topic 不应答（协议 §3.3），也不去重（协议 §3.3 不要求报文带 `id`，第 9.1 节）：设备在 10 分钟内两次发送相同内容会产出两条 RAW 事件。
-- P2 没有 `raw` 事件的消费者（rule 在 P3），EVENTS 是 Interest 流，无匹配消费者的消息不保留；`MessageTrace` 照常记录。
+- P2 没有 `raw` 事件的消费者（rule 在 P3），EVENTS 是 Interest 流，无匹配消费者的消息不保留。因此处理成功的自定义 Topic 上行默认没有任何落库记录，确认平台是否收到需要开启产品调试（D13）；脚本转换失败的照常记 `MessageTrace`。
 - 下行由 command 以 `DOWNLINK_KIND_CUSTOM` 发起，Topic 必须是设备有 `sub` 权限的 Topic 类实例，connector 再按 ACL 核对（越权回执 `ERROR`，`detail = topic_not_allowed`）。
 
 ### 5.11 NTP（P4 实现，应答路径在本文冻结）
 
-设备在 `/ext/ntp/{pk}/{dn}/request` 发 `{"deviceSendTime":…}`；processor 以信封 `receive_time` 为 `serverRecvTime`、发出时刻为 `serverSendTime`，直接以 `DOWNLINK_KIND_SYSTEM_REPLY`（QoS0，`connection_id` 为原连接）发往 `/ext/ntp/{pk}/{dn}/response`，不产出 `DeviceEvent`，只记 `MessageTrace`（协议 §7.2、§14.6）。P2 的 processor 对该 Topic 不应答，只计数与记录追踪。
+设备在 `/ext/ntp/{pk}/{dn}/request` 发 `{"deviceSendTime":…}`；processor 以信封 `receive_time` 为 `serverRecvTime`、发出时刻为 `serverSendTime`，直接以 `DOWNLINK_KIND_SYSTEM_REPLY`（QoS0，`connection_id` 为原连接）发往 `/ext/ntp/{pk}/{dn}/response`，不产出 `DeviceEvent`，`MessageTrace` 按 D13 记录（协议 §7.2、§14.6）。P2 的 processor 对该 Topic 不应答，只计数与记录追踪（501）。
 
 ### 5.12 网关子设备（P4 实现，契约在本文冻结）
 
@@ -810,7 +812,7 @@ sequenceDiagram
 ```
 
 - 暂停拉取由 `pkg/mq` 的暂停机制提供（T2-1），熔断阈值、探测方式与间隔由 data 设计确定（ADR-0019 约定 11）；本文约束：暂停期间 EVENTS 是唯一缓冲，`EVENTS_p` 的 MaxBytes 按第 13 节取值，使 1 万 msg/s 下有效缓冲时长不少于 40 分钟（验收停机 30 分钟）；`data-dom-tsl` 共用同一熔断，TDengine 不可用期间不得因退避进 DLQ。
-- `data-writer-trace` 与 `data-writer-tdengine`、`data-writer-cmdlog` 共用同一个 TDengine 熔断：熔断期间暂停拉取，不消耗投递次数，它的 MaxDeliver 5 加 Term 只用于隔离毒消息。暂停期间 TRACE 按 `Discard: old` 只保留最近约 13 分钟（4 GiB ÷ 5 MiB/s），更早的追踪记录被丢弃，不阻塞主链路（MQ-08）；因此 `msg_log`、`conn_log` 不在 G4「补写完整」的范围内。
+- `data-writer-trace` 与 `data-writer-tdengine`、`data-writer-cmdlog` 共用同一个 TDengine 熔断：熔断期间暂停拉取，不消耗投递次数，它的 MaxDeliver 5 加 Term 只用于隔离毒消息。暂停期间 TRACE 按 `Discard: old` 保留最近的追踪，写满后丢弃更早的记录，不阻塞主链路（MQ-08）：每条上行都产生追踪的上限流量下约为 13 分钟（4 GiB ÷ 5 MiB/s，第 13.2 节），默认负载下保留得更久；因此 `msg_log`、`conn_log` 不在 G4「补写完整」的范围内。
 - EVENTS 写满后 processor 发布失败，`processor-uplink` 熔断并暂停拉取（第 6.4 节），积压留在 UPLINK；UPLINK 写满后设备收到 0x83（MQ-08、MQ-54）。超过 MaxAge 24 h 的消息被流删除，无法补写。
 
 ### 5.15 实时推送
@@ -1140,7 +1142,7 @@ command 的契约测试覆盖：二进制 `CUSTOM` 下行、超过 16000 字节�
 | 消息（文件） | 用途 | 主要字段 |
 |---|---|---|
 | `MessageTraceBatch`（`trace.proto`） | 同一处理批次中分区与租户都相同的一组报文追踪（ADR-0047） | `traces`：1～1024 条 `MessageTrace`，按处理次序；编码后超过 64 KiB 时拆成多条消息 |
-| `MessageTrace`（`trace.proto`） | 每条 `PUBLISH` 信封的处理记录，写 `msg_log`；`node` 沿用信封，在线调试注入为空 | `mid`、租户 / 产品 / 设备 / 网关 ID、`receive_time`、`topic`、`method`、`device_message_id`、`code`、`reason`、`payload_size`、`payload`（产品开调试或出错时，≤ 16 KiB）、`event_count`、`process_latency`、`node`、`qos`、`protocol`、`simulated`、`duplicate`、`dropped`（宽松模式丢弃的数据点与 `get_reply` 未通过校验的标识符，不论是否有 PROPERTY 产出都写入；最多 500 条，超出的省略（只有未知标识符过多的 `get_reply` 会超出）；单条 ≤ 97 字节，标识符部分超过 64 字节、`{time}` 部分超过 32 字节时由 processor 截断；空字符串键写作 `(empty)`；应答的 `data.dropped` 与 `PropertyReport.dropped` 使用相同的规则）。透传信封解码后含多个元素时，`code` 取全部元素按次序第一个不是 200 的值（模拟信封丢弃了应答元素时固定为 403），`method` 与 `device_message_id` 取作为去重键的元素 |
+| `MessageTrace`（`trace.proto`） | 一条 `PUBLISH` 信封的处理记录，符合 D13 的条件时产生，写 `msg_log`；`node` 沿用信封，在线调试注入为空 | `mid`、租户 / 产品 / 设备 / 网关 ID、`receive_time`、`topic`、`method`、`device_message_id`、`code`、`reason`、`payload_size`、`payload`（产品开调试或出错时，≤ 16 KiB）、`event_count`、`process_latency`、`node`、`qos`、`protocol`、`simulated`、`duplicate`、`dropped`（宽松模式丢弃的数据点与 `get_reply` 未通过校验的标识符，不论是否有 PROPERTY 产出都写入；最多 500 条，超出的省略（只有未知标识符过多的 `get_reply` 会超出）；单条 ≤ 97 字节，标识符部分超过 64 字节、`{time}` 部分超过 32 字节时由 processor 截断；空字符串键写作 `(empty)`；应答的 `data.dropped` 与 `PropertyReport.dropped` 使用相同的规则）。透传信封解码后含多个元素时，`code` 取全部元素按次序第一个不是 200 的值（模拟信封丢弃了应答元素时固定为 403），`method` 与 `device_message_id` 取作为去重键的元素 |
 | `ConnectionTrace`（`trace.proto`） | 已识别设备的连接事件，写 `conn_log` | `id`、`kind`（CONNECTED / CONNECT_REJECTED / DISCONNECTED / PUBLISH_REJECTED / SUBSCRIBE_REJECTED）、租户 / 产品 / 设备 ID、`occur_time`、`node`、`epoch`、`remote_addr`、`protocol`、`mqtt_version`、`reason_code`、`reason`、`detail`、`count`（窗口内聚合次数）、`auth_method`、`keepalive` |
 | `TimerFired`（`timer.proto`） | 定时器到期 | `fire_id`、`tenant_id`、`owner`、`kind`、`key`、`version`、`fire_time`、`schedule_time`、`payload`（≤ 4 KiB，登记方自定义） |
 | `NodeControl` / `NodeControlResult`（`node_control.proto`） | 节点控制请求与结果 | `id`、`action`（KICK_SESSION / KICK_DEVICE / KICK_TENANT / DRAIN / KICK_CERTIFICATE）、`client_id`、`epoch`、`tenant_id`、`device_id`、`revision`、`reason`、`from_node`、`fingerprint_sha256`（KICK_CERTIFICATE 专用）；结果 `id`、`outcome`、`node`、`affected` |
@@ -1354,7 +1356,7 @@ command 的定时器都由意图表保证最终登记：`rrpc`、`retry`、`expi
   - 范围：只对带报文 `id` 的系统 Topic 上的设备上行请求与应答去重，即属性、事件、批量上报，各 `*_reply` Topic，以及 `DecodeRaw` 从 `up_raw`、`down_raw_reply` 解码出的元素。自定义 Topic `/{pk}/{dn}/user/{path}` 一律不去重（协议 §3.3 不要求报文带 `id`）；模拟信封不去重（第 5.13 节）；无法解析或没有 `id` 的报文不去重。
   - 透传：`up_raw` 与 `down_raw_reply` 在 `DecodeRaw` 之后查询与记录，不按二进制报文本身去重；method 取解码元素的 `method`，`id` 取该元素的 `id`，输出有多个元素时以第一个带 `id` 的元素作为整个信封的去重键，没有元素带 `id` 时不去重（第 5.9 节）。
   - 哈希字段为 `SHA-256(method ‖ 0x00 ‖ id ‖ 0x00 ‖ 原始报文字节)` 的前 8 字节，与协议 §4.9 的（deviceId、method、`id`、报文摘要）一致：deviceId 由键中的设备段区分；method 是平台从 Topic 推导的 method（透传为 `DecodeRaw` 输出的 method），不是报文里可选的 `method` 字段。
-- processor 去重的读写：设信封接收时间在分桶 b，查询 b − 2 到 min(处理时刻所在分桶, b + 2) 的各分桶。命中其他信封写入的记录是设备重发，返回首次 code；命中本信封写入的记录（mid 末 2 字节一致）说明事件与追踪都已发布，只重新编码并应答。事件全部收到 PubAck 之后、编码与发出应答之前写入分桶 b（`HSETNX`）。去重记录在处理完成后才写入，所以只覆盖「首次处理已完成后」到达的重发（第 12.2 节）。Valkey 不可用时跳过去重并计 `iot_processor_dedup_errors_total`，不 NAK。
+- processor 去重的读写：设信封接收时间在分桶 b，查询 b − 2 到 min(处理时刻所在分桶, b + 2) 的各分桶。命中其他信封写入的记录是设备重发，返回首次 code；命中本信封写入的记录（mid 末 2 字节一致）说明事件已发布、追踪已按 D13 处理，只重新编码并应答。事件全部收到 PubAck 之后、编码与发出应答之前写入分桶 b（`HSETNX`）。去重记录在处理完成后才写入，所以只覆盖「首次处理已完成后」到达的重发（第 12.2 节）。Valkey 不可用时跳过去重并计 `iot_processor_dedup_errors_total`，不 NAK。
 - 最新值写入用 Lua：逐属性比较毫秒前缀，新值的 `sample_time` 大于或等于已存值才覆盖（D17）；`backfill = true` 的点同样参与比较（旧数据不覆盖新值）；`simulated` 事件不写。
 
 ### 9.2 `pkg/session` 只读契约
@@ -1436,7 +1438,7 @@ erDiagram
   prop_pid ||--o{ prop_ext : "同一设备的超长属性，逻辑关联 device_id"
   event }o--|| status_log : "同一设备，逻辑关联 device_id"
   cmd_log }o--|| status_log : "同一设备，逻辑关联 device_id"
-  msg_log ||--o{ event : "上行 mid 派生事件 mid"
+  msg_log |o--o{ event : "上行 mid 派生事件 mid"
   conn_log }o--|| status_log : "连接事件对应状态变化，逻辑关联 mid"
 ```
 
@@ -1447,7 +1449,7 @@ erDiagram
 | `event` | `iot_d*` | `ev_` | `(ts, mid)` | EVENT | 同上 | `params` ≤ 16000 字节 |
 | `status_log` | `iot_d*` | `st_` | `(ts, mid)` | STATUS | 同上 | 记录 state、epoch、reason、node、protocol |
 | `cmd_log` | `iot_d*` | `cmd_` | `(ts, mid)` | COMMAND | `data-writer-cmdlog` | ts = 指令创建时间，mid = `command_mid`；`revision BIGINT` 列；每次状态变化携带全部列整行重写（TD-25）：先在批内按 `command_mid` 取 `revision` 最大的一条，再按 (ts, mid) 查出已存的 `revision`，只写入更大的；旧 revision（跨批重投、DLQ 重放）跳过写入并 ack，计入指标。同一 `command_mid` 的先读后写由选主运行、每分区一批在途的独立 durable 保证串行（data 设计第 6.3 节）；输入与输出各 `VARCHAR(16000)`（P-N-17） |
-| `msg_log` | `iot_trace` | `msg_` | `(ts, mid)` | `MessageTrace` | `data-writer-trace` | payload 为 VARBINARY ≤ 16 KiB（TD-20），只在产品开调试或出错时有值；`dropped` 为 `VARCHAR(16000)`（TD-18），存 `MessageTrace.dropped` 的紧凑 JSON 数组，没有丢弃时为 NULL。按 500 条 × 单条 97 字节核算，JSON 数组最多约 50000 字节，超过 TD 行长预算（payload 16 KiB 加 dropped 须在 40 KB 之内，口径同 TD-50），因此列宽取 16000 字节：数组超过 16000 字节时 data-writer 改写为 `{"truncated":true,"count":<总条数>,"items":[<放得下的前若干条>]}`，与第 7.4 节的超长处理一样不截断 JSON 文本 |
+| `msg_log` | `iot_trace` | `msg_` | `(ts, mid)` | `MessageTrace` | `data-writer-trace` | 只含符合 D13 条件的报文；payload 为 VARBINARY ≤ 16 KiB（TD-20），只在产品开调试或出错时有值；`dropped` 为 `VARCHAR(16000)`（TD-18），存 `MessageTrace.dropped` 的紧凑 JSON 数组，没有丢弃时为 NULL。按 500 条 × 单条 97 字节核算，JSON 数组最多约 50000 字节，超过 TD 行长预算（payload 16 KiB 加 dropped 须在 40 KB 之内，口径同 TD-50），因此列宽取 16000 字节：数组超过 16000 字节时 data-writer 改写为 `{"truncated":true,"count":<总条数>,"items":[<放得下的前若干条>]}`，与第 7.4 节的超长处理一样不截断 JSON 文本 |
 | `conn_log` | `iot_trace` | `conn_` | `(ts, mid)` | `ConnectionTrace` | `data-writer-trace` | mid 列为记录 ID |
 
 - 标签固定为 `tenant_id`、`product_id`、`device_id`（VARCHAR(32)，紧凑形式，TD-21）；子表名 `{前缀}_{device32}`，首次写入经 `USING … TAGS` 自动建表（TD-14）。
@@ -1580,7 +1582,7 @@ flowchart LR
 | NATS 单节点故障（R3） | leader 在该节点上的流分区约 4～8 s 不可写，这些分区延后处理；其他分区无感，消息不丢失、不进 DLQ | 流 leader 切换；停顿超过 5 s 的 UPLINK 分区按第 5.1 节拒绝新连接 | 自动 | TEST-44 |
 | NATS 整体不可用 | 上行无法提交 | QoS1 回 0x83 或断开；connector 判为全部分区停顿后（约 6 s），新连接在生成 epoch、登记注册表之前被拒绝（CONNACK 0x88，3.1.1 为 0x03），不产生连接事件信封；已产生的 `CONNECT`、`DISCONNECT` 信封按连接顺序持续重试、不丢弃，节点待发数不超过「节点连接数 × 2」（第 5.1 节）；processor、writer 停止拉取；同步调用不下发或超时；异步指令按结果未知进入队列重试，超过 10 分钟仍未确认时置 FAILED（第 5.5 节） | 恢复后积压的连接事件与新连接合计按上线、下线各约 1700 条/秒的上限发布（第 13.1 节重连尖峰口径），各分区提交成功且待发数降到阈值以下后重新准入；设备重发 | — |
 | Valkey 主节点故障或数据丢失 | 新上线失败；去重窗口、最新值、离线队列丢失 | 上线回 0x88，已建连接不受影响；epoch 时间下限保证单调；对账按约定 4 补登记会话条目，并重新登记节点会话索引，续约重新登记节点索引（第 5.3 节）；去重放行；`data-writer-latest` 熔断并暂停拉取，积压留在 EVENTS，恢复后按采样时间合并；Valkey 不可读时 data-api 的最新值查询改从 TDengine 读取，只是不可写时返回暂停之前的取值；最新值数据丢失后逐列取 `LAST` 与它的采样时间回填（TD-59），回填完成前 data-api 从 TDengine 补齐，TDengine 也不可用时响应标注 `incomplete`；离线队列由 command 检测并重建：与 `iot:cq` 同 slot 的代标记（第 9.1 节，做法同 ADR-0035 的代标记）失效即表示该 slot 的队列可能丢失，`command-status` 收到 ONLINE 时遇到代标记失效照常登记 resend，resend 到期时该设备的队列尚未重建的，`command-timer` 先按 PG 中该设备的 QUEUED 记录重建该设备的队列再补发（重建按 mid 幂等）；command 经 `pkg/leader` 选主的重建者（选主键 `cq-rebuild.command`）从 PG 的 QUEUED 记录按设备限速重建，跳过已 FAILED（`COMMAND_QUEUE_EVICTED`）或已终结的记录，重建完成后写入新的代标记；processor-timer 到期复核读会话失败时降级为立即产出 OFFLINE（第 5.2 节，计 `cause="session_read"`），不进 DLQ；`command-timer` 的 resend 读会话或读队列失败时按 MQ-49 退避，MaxDeliver 5（约 15 s）后进 DLQ，按 runbook 重放，在此之前该设备的 QUEUED 指令由下一次 ONLINE 触发的 resend 或 command 的周期核对（每 10 分钟）恢复，到有效期仍未完成的由终结扫描置 EXPIRED | 秒级切换；队列重建按设备限速完成 | TEST-44、G2 |
-| TDengine 不可用，或磁盘空间不足（能读不能写） | 写入停止 | `data-writer-tdengine`、`data-writer-cmdlog`、`data-dom-tsl`、`data-writer-trace` 共用熔断暂停拉取，EVENTS 缓冲（第 13 节 ≥ 40 分钟）；TRACE 只保留最近约 13 分钟；其他消费者与实时推送照常；停机超过 EVENTS 有效缓冲、EVENTS 写满后，processor 的 EVENTS 整体故障熔断打开，`processor-uplink`、`processor-script-{pool}` 与 `processor-timer` 暂停拉取，防抖到期的 OFFLINE 在恢复后补出 | 恢复后补写设备库超级表，DLQ 为空 | G4 |
+| TDengine 不可用，或磁盘空间不足（能读不能写） | 写入停止 | `data-writer-tdengine`、`data-writer-cmdlog`、`data-dom-tsl`、`data-writer-trace` 共用熔断暂停拉取，EVENTS 缓冲（第 13 节 ≥ 40 分钟）；TRACE 按上限流量只保证最近约 13 分钟；其他消费者与实时推送照常；停机超过 EVENTS 有效缓冲、EVENTS 写满后，processor 的 EVENTS 整体故障熔断打开，`processor-uplink`、`processor-script-{pool}` 与 `processor-timer` 暂停拉取，防抖到期的 OFFLINE 在恢复后补出 | 恢复后补写设备库超级表，DLQ 为空 | G4 |
 | script-runner 资源耗尽 | 该池时延升高 | 单次 50 ms 中断，原生函数或编译不返回时在 100 ms 终止执行子进程，内存超限时子进程退出，整批 1.5 s 预算；租户并发上限（超出时该租户的消息延后处理，超过转存上限的部分 6801，第 5.9 节）；服务端熔断后该租户（该产品该版本）快速失败 6801；服务进程自身崩溃只影响该池，被中断的请求转存 SCRIPT_RETRY，按（租户, 产品, 版本）的调用方侧熔断（疑似键单条隔离调用、连续 3 次隔离中断才打开）限制重复崩溃 | 服务端熔断半开探测；服务进程崩溃或容器内存耗尽后重启；调用方侧租户熔断按指数退避单条探测半开（5 min 起，上限 1 h），脚本版本变化或手动重置时立即关闭（第 8.3 节） | G5 |
 | script-runner 整池不可用（滚动发布、整池重启、进程反复退出或 CrashLoopBackOff） | 该池租户的透传与脚本 Topic 流量延后处理 | 连接被拒绝、没有可用副本等平台侧故障打开该池的调用方熔断，不打开任何租户的调用方侧熔断（第 8.3 节）；`processor-uplink` 把该池租户的脚本消息转存 SCRIPT_RETRY 后 ack，不占用其在途名额，其他租户与其他池不受影响；`processor-script-{pool}` 在池熔断打开期间暂停拉取 | 健康检查连续成功、池熔断关闭后恢复拉取，自动补处理，不进 DLQ；SCRIPT_RETRY 写满（单池不可用不少于约 30 分钟）后转为整体故障，`processor-uplink` 暂停拉取，全部租户停顿（第 5.9 节） | G1、G5 |
 | product 或 device 不可用 | 冷缓存的设备无法上线；product 不可用后 `pkg/productclient` 的条目在 TTL 5 分钟 ± 10% 内陆续过期、回源失败。按单条 NAK 处理会占满 `processor-uplink` 每分区 256 条的 NAK 余量，使该分区所有租户停顿，约 127 s 后消息进入 DLQ（设备已收到 PUBACK），需要防抖的 `DISCONNECT` 进入 DLQ 后留下幽灵在线 | 缓存命中照常；connector 对冷设备回 0x88；processor 对 `ResolveProductConfig`、`ResolveThingModel` 设调用方熔断，熔断打开时 `processor-uplink` 与 `processor-script-{pool}` 暂停拉取（不消耗投递次数，积压留在 UPLINK，再由 connector 回 0x83），只有熔断关闭时的单条回源失败才 NAK 退避；单个产品的数据损坏不计入熔断，需要它的消息进 DLQ；需要防抖的 `DISCONNECT` 取不到产品配置时降级为立即 OFFLINE（第 6.4 节）；data-writer 已缓存全部产品时照常写入，需要回源时 product 熔断打开，`data-writer-tdengine` 暂停拉取，积压留在 EVENTS | 半开探测成功后恢复拉取，恢复后回源 | 让 processor 侧 product 熔断与 EVENTS 整体故障熔断各反复开合 N 次（N ≥ 10，每次打开期间都有已拉取与处理中的消息）：`processor-uplink` 上的 `DISCONNECT` 与 `processor-timer` 上的 `TimerFired` 没有一条进入 DLQ，最大 NumDelivered 不随开合次数增长，最终没有幽灵在线 |
@@ -1603,7 +1605,7 @@ P2 接受上述窗口，不承诺掉电零丢失（TD-08、ADR-0019 约定 7）�
 
 | 验收 | 依赖的契约 | 验证方法 |
 |---|---|---|
-| 10 万连接 + 1 万 msg/s 30 分钟零丢失 | QoS1 提交点、背压、EVENTS 容量、writer 吞吐 | 发送侧按「落库行」计数：属性行数 = 属性上报条数 + 每条批量报文的属性时间组数，窗口按行时间归属（属性上报取报文 `ts`，批量组取 `sample_time`）；事件行数 = 事件上报条数 + 批量拆出的事件点数，窗口按事件 `time` 归属。按「设备 × 1 分钟窗口」分别与 `prop_{pid}`、`event` 的 `COUNT(*)` 比较。simulator 每台设备的属性 `seq` 递增且时间戳互不相同，避免 `prop_{pid}` 按时间戳覆盖；`event` 主键为 (ts, mid)，同一时间戳不会互相覆盖，事件不需要 `seq`。负载保持第 13.1 节的组成（含事件与批量），不改为只发属性；处理时延 P99 < 1 s 按 `iot_processor_process_duration_seconds`（从信封 `receive_time` 起算）计算；压测期间 `processor-uplink` 的 `iot_mq_consumer_pending_messages` 不持续增长，稳态不超过 1 万条（约 1 s 的流量）；抽样按 mid 查 `msg_log`；三副本 UPLINK 上执行（ADR-0020 约定 7）；跨节点的 `receive_time` 时钟偏差由 NTP 控制在远小于 1 s |
+| 10 万连接 + 1 万 msg/s 30 分钟零丢失 | QoS1 提交点、背压、EVENTS 容量、writer 吞吐 | 发送侧按「落库行」计数：属性行数 = 属性上报条数 + 每条批量报文的属性时间组数，窗口按行时间归属（属性上报取报文 `ts`，批量组取 `sample_time`）；事件行数 = 事件上报条数 + 批量拆出的事件点数，窗口按事件 `time` 归属。按「设备 × 1 分钟窗口」分别与 `prop_{pid}`、`event` 的 `COUNT(*)` 比较。simulator 每台设备的属性 `seq` 递增且时间戳互不相同，避免 `prop_{pid}` 按时间戳覆盖；`event` 主键为 (ts, mid)，同一时间戳不会互相覆盖，事件不需要 `seq`。负载保持第 13.1 节的组成（含事件与批量），不改为只发属性；处理时延 P99 < 1 s 按 `iot_processor_process_duration_seconds`（从信封 `receive_time` 起算）计算；压测期间 `processor-uplink` 的 `iot_mq_consumer_pending_messages` 不持续增长，稳态不超过 1 万条（约 1 s 的流量）；抽样按时间戳核对属性与事件，并确认样本在 `msg_log` 中没有异常追踪；三副本 UPLINK 上执行（ADR-0020 约定 7）；跨节点的 `receive_time` 时钟偏差由 NTP 控制在远小于 1 s |
 | kill -9 后无幽灵在线 | 第 5.2、5.3 节；注册表条目删除顺序与节点会话索引的登记顺序 | 压测产品使用默认离线防抖 5 s，分两项执行：(a) 单独 kill -9 一个 connector 节点，从其租约到期时刻起 60 s 检查，device 的在线数等于各节点实际连接数；(b) 在防抖进行中单独 kill -9 processor 或 scheduler：防抖中的断开只由 simulator 主动制造（主动断开、停止发送使 keepalive 超时等），simulator 记录的断开时间就是平台信封的 `receive_time`；kill connector 产生的 `node_down` 只在 (a) 中验证，因为回收者是否发出信封取决于它的读取时刻，无法从 simulator 记录推算。恢复后按以下口径检查 `status_log` 中的 OFFLINE 条数：kill processor 时，OFFLINE 条数等于预期断开数，并要求同期 `iot_processor_debounce_degraded_total{cause="scheduler"}` 的增量为 0；kill scheduler 时，先读取 kill 前到检查时刻 `iot_processor_debounce_degraded_total{cause="scheduler"}` 的增量 Δd，Δd = 0 时 OFFLINE 条数等于预期断开数，Δd > 0 时满足「预期断开数 ≤ OFFLINE 条数 ≤ 预期断开数 + Δd」（降级只会为防抖期内重连的断开多产出一行，计入 Δd 的其余断开本来就在预期数里）。两种情况都要求同一 mid 不重复，且最终没有幽灵在线。「预期断开数」以 simulator 记录的断开为准：需要防抖的断开中，满足「重连时间 − 断开时间 > 防抖时长」或在检查时刻仍未重连的次数，加上不防抖的断开次数；间隔在防抖时长减 1 s 到加 2 s 之间的断开不参与比较（两侧各留 1 s 的时钟偏差，上沿另加第 5.2 节 `fire_time` + 1 s 的判定容差），在检查时刻仍未重连的，断开也须已超过防抖时长加 2 s 才计入；设备在防抖期内重连后又断开、之后才发生 TimerFired 重投，或断开信封才被重投、从积压中处理的情形，按第 5.2 节的已知偏差排除，注入用例尽量避开。时限为第 12.5 节 connector 行的构成加 processor 的 AckWait 30 s，或加 scheduler 接管时间 22 s。同一次测试中一并 kill 多个组件时，时限按第 12.5 节各行的叠加项重新计算，不沿用 60 s。如需覆盖「回收进行中 kill -9 processor」，只检查最终没有幽灵在线、同一 mid 不重复，不比较 OFFLINE 条数。(c) Valkey 故障注入：在防抖进行中使 processor 读会话失败（停止 Valkey 或打开 processor 侧 Valkey 熔断）超过 MaxDeliver 8 的退避总时长（约 127 s），以同一时段 `iot_processor_debounce_degraded_total{cause="session_read"}` 的增量为 Δd(session_read)，检查「预期断开数 ≤ OFFLINE 条数 ≤ 预期断开数 + Δd(session_read)」，同一 mid 不重复，`processor-timer` 的 DLQ 为空，且最终没有幽灵在线 |
 | 重投保持幂等 | 第 12.2 节 | 对每个 durable 注入重复投递与 DLQ 重放，比较 TDengine 计数、最新值、设备状态与指令状态；设备重发只在收到首次应答之后注入；另注入 rev N+1 先于 rev N 写入、从 DLQ 重放旧的 `cmd` 事件两种情况，检查 `cmd_log` 最终的 `revision` 与 PG 一致；端到端注入 command 请求超时后用同一 mid 重试，检查 simulator 的执行计数为 1，指令状态与 `cmd_log` 一致 |
 | TDengine 宕机不阻塞，恢复后补写完整 | 第 5.14 节、第 13 节 | 停全部 taosAdapter 30 分钟，期间上行、状态、指令、推送正常；恢复后设备库超级表（`prop_{pid}`、`prop_ext`、`event`、`status_log`、`cmd_log`）的 `COUNT(*)` 与发送量一致，DLQ 为空，回放不因 AckWait 或单批超时进 DLQ；`iot_trace` 不在判定范围内 |
@@ -1629,10 +1631,10 @@ P2 接受上述窗口，不承诺掉电零丢失（TD-08、ADR-0019 约定 7）�
 |---|---|---|---|
 | UPLINK（8 分区） | 1 万/s，尖峰另加 3400/s | 10 MiB/s | MaxBytes 12 GiB：processor 停顿约 20 分钟 |
 | EVENTS（8 分区） | 约 1.11 万/s（属性 9000、事件 500、批量 200 条 × 5 = 1000、应答 300，加状态与 `cmd` 约 300） | 约 10.8 MiB/s | MaxBytes 28 GiB：TDengine 停机有效缓冲约 44 分钟（验收 30 分钟，第 5.14 节要求不少于 40 分钟）；有效缓冲时长告警阈值 30 分钟 |
-| TRACE（8 分区） | 1 万/s | 5 MiB/s | MaxBytes 4 GiB：TDengine 熔断或 writer 停顿时保留最近约 13 分钟，超出丢最旧；不纳入 G4 补写完整的范围 |
+| TRACE（8 分区） | 默认负载下报文追踪接近零；上限 1 万/s（按追踪条数，全部报文异常或产品开启调试） | 上限 5 MiB/s | MaxBytes 4 GiB，按上限取值，不随默认负载下调（ADR-0054）：TDengine 熔断或 writer 停顿时，上限流量下保留最近约 13 分钟，超出丢最旧；不纳入 G4 补写完整的范围 |
 | TIMERS | 稳态 < 100/s，尖峰 1700/s | 尖峰约 1.5 MB/s | MaxBytes 1 GiB |
 | SCRIPT_RETRY | 平时为 0；一个池不可用时约 500/s（透传信封 1000 条/秒分 2 个池，按信封计） | 约 0.5 MiB/s | MaxBytes 2 GiB：单池 500 条/秒 × 30 分钟 × 1 KiB × 1.2 ≈ 1 GiB，没有租户过载时两个池同时不可用也覆盖约 30 分钟；写满后转为整体故障，`processor-uplink` 暂停拉取（第 5.9 节）；租户过载的转存以每个租户约 15 分钟的补处理量、全部过载租户合计不超过 MaxBytes 的一半为限（processor 设计第 6.8 节），另一半留给平台侧故障 |
-| 本机 JetStream 合计 | — | 单副本写入约 27 MiB/s | 业务流约 52.5 GiB，压测环境 `max_file_store` 至少 64 GB；三副本按 MQ-07 每个副本同样预留 |
+| 本机 JetStream 合计 | — | 单副本写入约 27 MiB/s（含 TRACE 的上限 5 MiB/s） | 业务流约 52.5 GiB，压测环境 `max_file_store` 至少 64 GB；三副本按 MQ-07 每个副本同样预留 |
 | `processor-uplink` | 1 万/s | — | 批量模式：MaxAckPending 1024 ≥ 4 副本 × (BatchSize 64 + 并发 2 批 × MaxBatch 64) = 768，余 256 条按「单条 NAK 速率 × 最长停留约 127 s」核算，约每分区 2 条/秒；整体故障、脚本池不可用与租户过载不占这项余量（第 6.4 节） |
 | `data-writer-tdengine` | 约 1.05 万/s（prop、event、status） | — | 批量模式，每批 ≤ 1000 条（约 1000 行）或 100 ms；2 副本（MaxAckPending 按 4 副本核算）；恢复补写约 5.1 万行/秒（200 产品 × 5 列集合实测，data 设计第 12 节），扣除实时流入后约 8 分钟清空 30 分钟积压，验收取 15 分钟 |
 | `data-writer-cmdlog` | 约 300～400/s | — | 批量模式，单个活动实例 |
@@ -1643,8 +1645,8 @@ P2 接受上述窗口，不承诺掉电零丢失（TD-08、ADR-0019 约定 7）�
 
 | 对象 | 估算 |
 |---|---|
-| TDengine 写入 | `prop_{pid}` 约 9600 行/秒（含批量的 600 个时间组），`event` 约 900 行/秒（含批量的 400 个事件点），`msg_log` 1 万行/秒，`status_log` / `conn_log` 尖峰各 1700 行/秒；合计稳态约 2 万行/秒，低于单节点实测 36～53 万行/秒（ADR-0019） |
-| TDengine 子表 | 10 万设备 × （`p_`、`ev_`、`st_`、`msg_`、`conn_`）约 50 万，首次自动建表约 8700 表/秒，冷启动约 1 分钟 |
+| TDengine 写入 | `prop_{pid}` 约 9600 行/秒（含批量的 600 个时间组），`event` 约 900 行/秒（含批量的 400 个事件点），`msg_log` 默认负载下接近零、上限 1 万行/秒（全部报文异常或产品开启调试），`status_log` / `conn_log` 尖峰各 1700 行/秒；合计稳态约 1.05 万行/秒，上限约 2 万行/秒（由前述各项相加推算），低于单节点实测 36～53 万行/秒（ADR-0019） |
+| TDengine 子表 | 上限为 10 万设备 × （`p_`、`ev_`、`st_`、`msg_`、`conn_`）约 50 万，首次自动建表约 8700 表/秒，冷启动约 1 分钟；`msg_` 子表在设备首次产生报文追踪时创建，没有异常报文且不开启调试时约 40 万（推算） |
 | Valkey | 约 290 MB（第 9.1 节）；命令速率：上线 Lua 尖峰 1700/s，去重 1 万/s × 5（查询 3 个分桶、写入与续期，经 pipeline），最新值 1 万/s，会话查询（command）< 200/s |
 | scheduler | P2 压测部署至少 2 个副本，分片按 `pkg/leader` 租约分配（单副本被 kill 时其他副本接管分片）；尖峰登记与取消各 1700/s；processor 批量模式下每批至多一次登记与一次取消调用，尖峰时 UPLINK 约 1.34 万条/秒 ÷ 每批 64 条 ≈ 210 批/秒，即登记、取消各不超过约 210 次调用/秒（每次约 8 条）；PG 行操作约 3400/s。长期挂起的定时器存量：异步指令的 `expire` 在指令终态时取消（第 5.5 节），存量约等于未终结的异步指令数；没有取消时存量为「稳态异步下行速率 × 默认有效期」，按第 13.1 节 100 条/秒 × 24 h 约 864 万行，PG 存储按每行 474 字节（表 260、索引 214，[scheduler 设计](scheduler.md)第 12 节实测）估约 4.1 GB。`iot_scheduler_timers_pending` 按总存量告警（例如超过压测基线的 2 倍，指标不带租户标签，OBS-11），单租户超配额由调用方的 `QUOTA_EXCEEDED` 计数告警（第 5.5 节）；具体阈值由 scheduler 设计给出 |
 | script-runner | 约 2000 次/秒，单次典型 < 1 ms，2 个池 × 2 副本 |
@@ -1658,7 +1660,7 @@ P2 接受上述窗口，不承诺掉电零丢失（TD-08、ADR-0019 约定 7）�
 
 - 指标沿用 OBS 规范，新增业务指标由各服务设计登记：`iot_connector_connections`、`iot_connector_connects_total{result}`、`iot_connector_uplink_commit_duration_seconds`、`iot_connector_downlink_results_total{result}`、`iot_connector_reaped_sessions_total`、`iot_connector_revocation_watermark_regressions_total`、`iot_connector_downlink_session_mismatch_total`、`iot_connector_conn_events_pending`（连接事件待发数，第 5.1 节）；`iot_processor_process_duration_seconds{source}`（`source` 为 `uplink` 或 `script_retry`）、`iot_processor_messages_total{result}`、`iot_processor_dedup_total{result}`、`iot_processor_dedup_errors_total`、`iot_processor_debounce_degraded_total{cause}`（`cause` 见第 5.2 节）、`iot_processor_timer_cancel_failures_total`、`iot_processor_script_retry_total{pool,reason}`（转存 SCRIPT_RETRY 的条数，`reason` 为 `platform` 或 `tenant_overload`）；`pkg/scriptclient` 指标（子系统 `scriptclient`，由使用它的 processor、command、product 注册，script-runner 自身不注册）：`iot_scriptclient_pool_circuit_open{pool}`（按池的调用方熔断状态）、`iot_scriptclient_suspect_total{pool}`（调用方侧疑似标记，第 8.3 节）、`iot_scriptclient_tenant_circuit_open_total{pool}`（调用方侧租户熔断打开的次数）；`iot_mq_consumer_paused{consumer}`（`pkg/mq` 暂停拉取状态）；`iot_command_rtt_seconds`、`iot_command_results_total{result}`、`iot_command_queue_length`、`iot_command_reply_unmatched_total`、`iot_command_status_resend_degraded_total`（`command-status` 改写 resend 意图的次数）、`iot_command_timer_quota_exceeded_total`（登记者收到 `QUOTA_EXCEEDED` 的条目数）、`iot_command_rrpc_timeout_write_failures_total`（同步调用超时写入失败，第 5.6 节）；`iot_scheduler_timers_pending`、`iot_scheduler_fire_delay_seconds`、`iot_scheduler_internal_calls_total{caller,method,result}`；`iot_processor_product_circuit_open`（processor 侧 product 熔断状态）；`iot_script_exec_duration_seconds{pool}`、`iot_script_exec_failures_total{pool,reason}`、`iot_script_circuit_open_total{pool}`；`iot_push_connections`、`iot_push_dropped_total{reason}`。标签不含租户与设备（OBS-11）。
 - 数据面 SLO：上行端到端处理时延 P99 < 1 s（OBS-80），按 `iot_processor_process_duration_seconds` 计算，口径为从信封 `receive_time` 到事件全部 PubAck（含 UPLINK 排队，与 `MessageTrace.process_latency` 的起点相同）；定时器到期时延 P99 < 1 s。
-- `iot_processor_process_duration_seconds` 的统计范围与 `MessageTrace` 相同，只含 `PUBLISH` 信封；连接事件（`CONNECT`、`DISCONNECT`、`SUB_LOGOUT`，含回收者补发的 `DISCONNECT`）不计入，它们的时延由防抖与定时器指标覆盖。从 SCRIPT_RETRY 重新处理的信封仍计入，按原 `receive_time` 起算，因为这段延迟是 SLO 应当反映的真实端到端时延；标签 `source` 区分 `uplink` 与 `script_retry`，供看板与验收分开查看。样本在事件全部 PubAck 时记一次：在此之前转存 SCRIPT_RETRY 的不记，重新处理时才记；应答编码阶段转存的在首次处理时已记，重新处理时不再记。取值为 max(0, 当前时间 − `receive_time`)，`MessageTrace.process_latency` 相同：两个时间来自不同节点的时钟。
+- `iot_processor_process_duration_seconds` 统计全部 `PUBLISH` 信封，与是否产生 `MessageTrace`（D13）无关；连接事件（`CONNECT`、`DISCONNECT`、`SUB_LOGOUT`，含回收者补发的 `DISCONNECT`）不计入，它们的时延由防抖与定时器指标覆盖。从 SCRIPT_RETRY 重新处理的信封仍计入，按原 `receive_time` 起算，因为这段延迟是 SLO 应当反映的真实端到端时延；标签 `source` 区分 `uplink` 与 `script_retry`，供看板与验收分开查看。样本在事件全部 PubAck 时记一次：在此之前转存 SCRIPT_RETRY 的不记，重新处理时才记；应答编码阶段转存的在首次处理时已记，重新处理时不再记。取值为 max(0, 当前时间 − `receive_time`)，`MessageTrace.process_latency` 相同：两个时间来自不同节点的时钟。
 - 告警至少覆盖：EVENTS 有效缓冲时长 < 30 分钟、`data-writer-tdengine` 熔断超过 5 分钟、`processor-uplink` 因 EVENTS 或 SCRIPT_RETRY 整体故障暂停拉取、防抖降级（`iot_processor_debounce_degraded_total` 增长；`cause="session_read"` 另由 `IotProcessorTimerSessionDegraded` 告警）、processor 侧 scheduler 熔断打开（`IotProcessorSchedulerCircuitOpen`）、processor 侧 product 熔断打开或因 product 不可用暂停拉取、`command-status` 降级写 resend 意图与定时器登记者积压、定时器配额超限（`QUOTA_EXCEEDED`）、scheduler 内部调用被拒绝与调用量突增（SEC-120 例外的条件）、script-runner 不可用（任一调用方 processor、command 的 `iot_scriptclient_pool_circuit_open` 为 1，或平台侧原因的 SCRIPT_RETRY 转存持续增长）、SCRIPT_RETRY 有效缓冲时长不足且剩余容量低于 45%、租户过载持续转存（`IotProcessorScriptTenantOverloaded`）、DLQ 新增（MQ-61）、`connector-dom-device` 进 DLQ（critical，ADR-0035）、回收者积压、脚本熔断打开（含全部调用方的调用方侧熔断：按退避半开，持续打开超过一个半开周期时告警；疑似标记 `iot_scriptclient_suspect_total` 持续增长时告警）、定时器到期时延超标、connector 拒绝准入（`iot_connector_connects_total{result="uplink_unavailable"}` 增长）与连接事件待发数（`iot_connector_conn_events_pending`）超过阈值、同步调用超时写入失败（`iot_command_rrpc_timeout_write_failures_total` 增长）。processor 因 EVENTS 整体故障暂停拉取的告警覆盖 `processor-uplink`、`processor-script-{pool}` 与 `processor-timer`。
 - 安全：设备身份只来自认证上下文，processor 信任信封身份，因此真实上行 `iot.up.*` 的发布权只授予 connector 与 data-api（重放），device 只能发布模拟信封 `iot.up.*.sim`，processor 按 subject 强制模拟语义（第 5.13 节）；脚本只在 script-runner 执行（SEC-03）；各服务设计按 SEC-130 给出 STRIDE，P2 重点是伪造上行、跨租户推送、脚本逃逸与资源耗尽。
 
@@ -1710,7 +1712,7 @@ P2 接受上述窗口，不承诺掉电零丢失（TD-08、ADR-0019 约定 7）�
 | 0099：编译后校验器缓存组件与上限 | T2-6 `productclient.CompiledCache`（processor 与 command 共用） | 容量由两服务设计给出 |
 | product Q8 | 本文已决定 | `PropertyReport.thing_model_version`（D11） |
 | productclient 按失败复核 | T2-6 | 6101、6105、宽松模式与 `get_reply` 中丢弃的未知属性、自定义 Topic 没有匹配的 Topic 类时触发（后者依据 ADR-0033「确认方式」的 P2 接入项）；processor 不校验服务输出，不产生 6107 |
-| 产品配置字段（`data_format`、`offline_debounce`、`validation_mode`、`late_threshold`、`device_log_enabled`、`debug_enabled`、`bool_as_int`） | processor | `debug_enabled` 决定 `MessageTrace.payload` |
+| 产品配置字段（`data_format`、`offline_debounce`、`validation_mode`、`late_threshold`、`device_log_enabled`、`debug_enabled`、`bool_as_int`） | processor | `debug_enabled` 决定成功报文是否产生 `MessageTrace`，并使全部追踪保存 `payload`（D13、第 7.5 节） |
 | D-N-2 | device 实现，processor 处理 | 第 5.13 节 |
 | L-04 | 本文已决定 | `iot:proc:*`（第 9.1 节） |
 | L-01 | 本文已决定 | 第 7.6 节 |
@@ -2358,8 +2360,8 @@ var (
 | 服务设计 | 必须给出的内容 |
 |---|---|
 | connector | mochi 适配层；epoch、CAS、吊销水位与代标记的 Lua 与键布局；对账与上线复核（ADR-0020 约定 4）；节点租约、节点索引与回收者；对账重新登记节点会话索引、续约以 `ZADD` 重新登记节点索引（第 5.3 节），集成测试覆盖 FLUSHALL 后经过一个对账周期再 kill -9 节点、以及只丢失索引分片写入时，回收者仍能回收全部会话；`connector-dom-device`、`connector-dom-pki`、`connector-dom-tenant`；Topic 类 ACL；限流与连接频率；`DELIVERED` 与下行在途预检；下行按会话 `tenant_id`、`device_id` 核对（第 7.3 节）；MQTT 5 用户属性的键名映射与契约测试（第 7.2 节）；`ConnectionTrace` 的聚合窗口；每节点 NATS 凭据；北向管理 API（单设备的会话查询与踢线，第 8.5 节）及其审计；指标、告警、压测规模证据；P4 接手：子设备登录先 `SADD` 节点会话索引、对账重新登记子设备会话、回收者为子设备会话发 `SUB_LOGOUT(gateway_offline)`（第 5.3、5.12 节），集成测试覆盖「网关所在节点被 kill -9、网关在防抖期外未重连」时子设备按 `gateway_offline` 防抖后离线，「网关在防抖期内重连并重新 `combine/login`」时不产出子设备离线事件；经网关下发的会话核对（第 7.3 节）与 `DELIVERED` 的子设备身份（第 7.2 节）；按 UPLINK 分区的准入、连接事件积压阈值与恢复速率（第 5.1 节）；证书吊销的踢线（第 8.5 节）：`KICK_CERTIFICATE` 的扇出与等待时限、本地连接状态中保存认证所用叶证书指纹、绑定缓存时长、CRL 拉取周期、复核本地 X.509 会话与绑定缓存的周期、吊销生效时限（规则见 ADR-0039） |
-| processor | 处理流水线与并发（批量模式的 MaxBatch、MaxWait 与并发批数）；编译校验器缓存容量；去重窗口实现；防抖定时器登记与到期复核（含计划到期时刻已过时的直接判定，`QUOTA_EXCEEDED` 与取不到产品配置时的降级）；product 调用方熔断的阈值与探测、熔断打开时暂停拉取（第 6.4 节）；`get_reply` 派生 PROPERTY 的产出条件（第 5.6 节）；脚本调用与错误映射；租户过载的判定、旁路与转存上限（第 5.9 节）；按池熔断的参数、SCRIPT_RETRY 转存与 `processor-script-{pool}`；模拟 `up_raw` 丢弃应答元素的反例测试（第 5.13 节）；501 / 412 应答表；`MessageTrace` 的 payload 取舍；`rt` 发布；数字 ID 兼容与 `bool_as_int` 的上行处理；processor 侧 Valkey 熔断的阈值、防抖到期复核读会话失败时的降级与告警 `IotProcessorTimerSessionDegraded`（第 5.2 节）；池熔断、product 熔断与 EVENTS 熔断半开关闭的滞回次数（第 6.4 节）；`processor-script-{pool}` 的 MaxDeliver 与 NAK 余量核算（第 6.4 节）；调用方侧脚本熔断（第 8.3 节）的管理入口：按（租户, 产品, 脚本版本）手动重置与手动打开，经 `pkg/scriptclient` 的 `ResetCircuit` / `OpenCircuit` 作用到全部 processor 副本（熔断状态按调用方副本保存），并给出权限码与审计；`iot_scriptclient_suspect_total` 告警的处置指向该入口 |
-| data | writer 熔断（阈值与探测，经 `pkg/mq` 暂停拉取，`data-writer-trace` 与 `data-writer-cmdlog` 共用）与 `data-dom-tsl` MaxDeliver；DDL 执行方（受 ADR-0005 约定 5 约束，第 10.2 节）；`prop_ext` 的 mid 派生；`cmd_log` 的 `revision` 写入与同一 `command_mid` 的串行方式（第 10.2 节）；schema 缓存；档位路由；最新值；data-api 查询、按 mid 查全链路（`msg_log` → 事件表 → `cmd_log`；指令状态取 `cmd_log` 中同一 `command_mid` 的 `revision` 最大的一行；`cmd_log` 经 `cmd` 事件异步写入，展示的状态可能落后于 command 的 PG，TDengine 不可用期间落后更多，恢复后补齐（第 10.2 节、G4））、DLQ 接口、批量重放任务（`data-task-dlq-replay` 的参数取值与每步条数，授权以第 11.1 节为准）、访问控制与告警；data 的读权限码（供 push 引用）；专用 taosAdapter 验证 |
+| processor | 处理流水线与并发（批量模式的 MaxBatch、MaxWait 与并发批数）；编译校验器缓存容量；去重窗口实现；防抖定时器登记与到期复核（含计划到期时刻已过时的直接判定，`QUOTA_EXCEEDED` 与取不到产品配置时的降级）；product 调用方熔断的阈值与探测、熔断打开时暂停拉取（第 6.4 节）；`get_reply` 派生 PROPERTY 的产出条件（第 5.6 节）；脚本调用与错误映射；租户过载的判定、旁路与转存上限（第 5.9 节）；按池熔断的参数、SCRIPT_RETRY 转存与 `processor-script-{pool}`；模拟 `up_raw` 丢弃应答元素的反例测试（第 5.13 节）；501 / 412 应答表；`MessageTrace` 的记录条件（D13）与 payload 取舍；`rt` 发布；数字 ID 兼容与 `bool_as_int` 的上行处理；processor 侧 Valkey 熔断的阈值、防抖到期复核读会话失败时的降级与告警 `IotProcessorTimerSessionDegraded`（第 5.2 节）；池熔断、product 熔断与 EVENTS 熔断半开关闭的滞回次数（第 6.4 节）；`processor-script-{pool}` 的 MaxDeliver 与 NAK 余量核算（第 6.4 节）；调用方侧脚本熔断（第 8.3 节）的管理入口：按（租户, 产品, 脚本版本）手动重置与手动打开，经 `pkg/scriptclient` 的 `ResetCircuit` / `OpenCircuit` 作用到全部 processor 副本（熔断状态按调用方副本保存），并给出权限码与审计；`iot_scriptclient_suspect_total` 告警的处置指向该入口 |
+| data | writer 熔断（阈值与探测，经 `pkg/mq` 暂停拉取，`data-writer-trace` 与 `data-writer-cmdlog` 共用）与 `data-dom-tsl` MaxDeliver；DDL 执行方（受 ADR-0005 约定 5 约束，第 10.2 节）；`prop_ext` 的 mid 派生；`cmd_log` 的 `revision` 写入与同一 `command_mid` 的串行方式（第 10.2 节）；schema 缓存；档位路由；最新值；data-api 查询、按 mid 查全链路（`msg_log` → 事件表 → `cmd_log`；`msg_log` 只含符合 D13 条件的报文，没有报文记录时的返回见 data 设计第 6.8 节；指令状态取 `cmd_log` 中同一 `command_mid` 的 `revision` 最大的一行；`cmd_log` 经 `cmd` 事件异步写入，展示的状态可能落后于 command 的 PG，TDengine 不可用期间落后更多，恢复后补齐（第 10.2 节、G4））、DLQ 接口、批量重放任务（`data-task-dlq-replay` 的参数取值与每步条数，授权以第 11.1 节为准）、访问控制与告警；data 的读权限码（供 push 引用）；专用 taosAdapter 验证 |
 | command | PG 指令表与状态机（含第 5.7 节离线队列溢出、补发失败与结果未知的转移）；离线队列与数字 ID 映射的键布局；补发与重试（含结果未知的首次下发时间与设备去重窗口检查）；同一设备 `PROPERTY_SET` 后写者生效的做法（第 5.5 节，写出前复核）；同步等待；广播（权限码登记、第 5.8 节的租户归属与 ALL 范围校验、审计；SEC-56 越权矩阵用例：非 ALL 范围的用户、他租户的 productKey、没有广播权限码的用户各发起广播，都被拒且不向任何节点发布 `iot.down.*`）；透传编码；服务间 `request_id`；北向 API 与审计；outbox；定时器登记意图表（`rrpc`、`expire`、`retry` 的写入时机与同一事务的状态变化，`expire` 终态取消意图，`resend` 降级意图的唯一键）、登记者（选主键、按条目完成、`QUOTA_EXCEEDED` 按租户隔离与告警）、`command-status` 降级的指标与告警；入队后复核会话（第 5.5 节：无会话、`NO_SESSION`、`node_draining` 入队后再读一次会话，按该节的条件以会话 epoch 登记 resend；集成测试使新会话的 ONLINE 先于旧节点的 `NO_SESSION` / `node_draining` 回执被处理，断言指令在当前会话内被补发）；同步调用超时由等待副本条件更新置 TIMEOUT、落空时返回已记录结果（第 5.6 节）；Valkey 离线队列丢失的检测与重建（与 `iot:cq` 同 slot 的代标记或复用 ADR-0035 的代标记机制，经 `pkg/leader`（选主键 `cq-rebuild.command`）选主从 PG 的 QUEUED 记录按设备限速重建，跳过已 FAILED（`COMMAND_QUEUE_EVICTED`）或已终结的记录；集成测试覆盖 FLUSHALL 之后，以及只丢失部分队列条目之后，设备上线仍能补发全部有效的 QUEUED 指令，第 12.5 节）；终结扫描的周期、宽限与 (state, deadline) 索引；指令读取权限码（供 push 引用）；`error_reason` 中 `COMMAND_QUEUE_EVICTED`、`COMMAND_QUEUE_FULL`、`COMMAND_DELIVERY_UNKNOWN` 与 `COMMAND_SUPERSEDED` 等平台侧原因的错误码登记；`CommandRecord` 内容规则的契约测试（第 7.4 节）；调用方侧脚本熔断的手动重置与手动打开入口（作用到全部 command 副本，权限码与审计同 processor）；command 侧 `iot_scriptclient_*` 指标纳入看板与 `IotScriptRunnerUnavailable`、`IotScriptCircuitOpen` 告警（第 14 节） |
 | scheduler | PG 定时器表、分片与租约（P2 压测至少 2 个副本）、到期扫描、Valkey 近端索引、逐条配额判定（近似计数，ADR-0044）与 `high_version` 保留；已过到期时刻的定时器被取消或取代时的补投递（第 8.2 节）；长期挂起定时器的存量、PG 容量与 `iot_scheduler_timers_pending` 告警阈值（第 13.3 节）；SEC-120 内部变更例外的条件落实（调用计数与拒绝、突增告警）；指标与 SLO |
 | script-runner | 执行子进程的结构、时限、内存上限与更换（ADR-0042），内建函数白名单、池划分、并发与熔断参数、整批时间预算、草稿运行限制；`SCRIPT_*` reason 的英文模板在服务装配时注册（ERR-41） |

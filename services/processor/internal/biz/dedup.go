@@ -111,7 +111,7 @@ func (p *Pipeline) observe(ctx context.Context, w *work) {
 	p.Metrics.Points("event", "dropped", w.out.droppedEvents)
 }
 
-// replies 只处理已经提交的信封。重试编码前已产生追踪，命中自身记录时不再产生。
+// replies 只处理已经提交的信封。重试编码前已判定是否追踪，命中自身记录时不再产生。
 func (p *Pipeline) replies(ctx context.Context, jobs []*work, scripted bool) {
 	var committed []*work
 	for _, w := range jobs {
@@ -161,7 +161,7 @@ func (p *Pipeline) notify(ctx context.Context, w *work) {
 			p.Notify.Reply(ctx, w.reply)
 		}
 	}
-	if !w.out.own {
+	if w.out.needsTrace(w.e, w.p) {
 		tr := w.ms.trace(w.e, w.p, w.out)
 		w.trace = &tr
 	}
@@ -169,7 +169,7 @@ func (p *Pipeline) notify(ctx context.Context, w *work) {
 
 // trace 在全部分组处理完成后一次发布本批的追踪。
 func (p *Pipeline) trace(ctx context.Context, jobs []work) {
-	traces := make([]MessageTrace, 0, len(jobs))
+	var traces []MessageTrace
 	for i := range jobs {
 		if tr := jobs[i].trace; tr != nil {
 			traces = append(traces, *tr)

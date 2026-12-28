@@ -133,7 +133,8 @@ func (f *flow) checkFull(t *testing.T) {
 		full.MaxBytes = int64(state.State.Bytes) + 1
 		_, err = js.UpdateStream(t.Context(), full)
 		require.NoError(t, err)
-		e := f.newMessage("property/post", fmt.Sprintf(`{"id":"trip%d","params":{"power":10}}`, i))
+		// 流写满时 core 订阅仍能看到被拒绝的事件，以开启调试的产品的追踪确认事件得到 PubAck。
+		e := f.debugMessage("property/post", fmt.Sprintf(`{"id":"trip%d","params":{"power":10}}`, i))
 		f.send(t, e, false)
 		f.circuit(t, "events", true)
 		expired := f.dueTimer(t)
@@ -163,7 +164,7 @@ func (f *flow) checkUnavailable(t *testing.T) {
 		f.circuit(t, "product", true)
 		f.productDown.Store(false)
 		f.circuit(t, "product", false)
-		require.EqualValues(t, 200, f.trace(t, e.Mid).Code)
+		f.event(t, mq.EventTypeProp, e.Mid)
 		uplink()
 	}
 	f.verifyEmptyDLQ(t)
@@ -177,7 +178,7 @@ func (f *flow) checkPool(t *testing.T) {
 		f.send(t, e, false)
 		f.wait(t, mq.ScriptRetrySubject("p0", false), e.Mid, 1)
 		f.down.Store(false)
-		require.EqualValues(t, 200, f.trace(t, e.Mid).Code)
+		f.event(t, mq.EventTypeProp, e.Mid)
 		uplink()
 		retry()
 	}

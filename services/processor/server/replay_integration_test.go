@@ -67,13 +67,14 @@ func TestResendBeforeOriginal(t *testing.T) {
 	}
 	first.ReceiveTime = timestamppb.New(resent.ReceiveTime.AsTime().Truncate(5 * time.Minute).Add(-time.Second))
 	f.send(t, resent, false)
-	require.EqualValues(t, 1, f.trace(t, resent.Mid).EventCount)
+	require.Len(t, f.event(t, mq.EventTypeProp, resent.Mid).GetProperty().GetPoints(), 1)
+	reply := f.downlink(t, 1) // 去重记录在应答之前写入
 	f.send(t, first, false)
 	tr := f.trace(t, first.Mid)
 	require.EqualValues(t, 200, tr.Code)
 	require.True(t, tr.Duplicate)
 	require.Zero(t, tr.EventCount)
-	require.Equal(t, f.downlink(t, 1).Payload, f.downlink(t, 2).Payload)
+	require.Equal(t, reply.Payload, f.downlink(t, 2).Payload)
 	subj := mq.EventSubject(mq.Partition(f.device, 2), mq.EventTypeProp, f.tenant, f.product)
 	require.Nil(t, f.find(subj, first.Mid, 1))
 	f.verifyEmptyDLQ(t)
@@ -99,7 +100,7 @@ func TestInterruptedCommit(t *testing.T) {
 	events, err := f.conn.JetStream().CreateOrUpdateConsumer(t.Context(), mq.PartitionStreamName(mq.StreamEvents, part),
 		jetstream.ConsumerConfig{Durable: "verify-commit", AckPolicy: jetstream.AckExplicitPolicy})
 	require.NoError(t, err)
-	e := f.newMessage("property/post", postBody)
+	e := f.debugMessage("property/post", postBody)
 	subj := mq.EventSubject(part, mq.EventTypeProp, f.tenant, f.product)
 	seed := &eventv1.DeviceEvent{
 		Mid: e.Mid, TenantId: e.TenantId, ProductId: e.ProductId, DeviceId: e.DeviceId,

@@ -19,7 +19,7 @@
   "paths": {
     "/api/v1/messageTraces/{messageTrace}": {
       "get": {
-        "summary": "GetMessageTrace 按 mid 查询。mid 可以是上行报文、连接事件、指令或派生事件的 mid。\n属性数据不带 mid，不在结果中列出，只给出产出的事件数与被丢弃的数据点。\n数据异步写入，刚产生的消息可能需要几秒后才能查到；指令状态取自归档流水，可能落后于 command 服务的当前状态，TDengine\n不可用期间落后更多。报文与连接日志保留 15 天；报文记录过期或缺失时仍可按 mid 查到上下线记录与指令，事件只有在设备时间\n处于 mid 产生时刻之前 120 秒到之后 60 秒之间时才能查到。\n错误：mid 不存在、已过期、属于他租户，或所属设备不在调用者的数据范围内，一律返回 MESSAGE_TRACE_NOT_FOUND。",
+        "summary": "GetMessageTrace 按 mid 查询。mid 可以是上行报文、连接事件、指令或派生事件的 mid。\n属性数据不带 mid，不在结果中列出，只给出产出的事件数与被丢弃的数据点。\n报文默认只有处理异常或由在线调试注入时才有处理记录，产品开启 runtime.debug_enabled 后全部都有（见 MessageLog）。没有处理\n记录时：\n- 事件 mid 返回该事件本身，message_logs 为空，不列出同一报文的其他事件。事件时间须处于 mid 产生时刻之前 120 秒到之后\n  60 秒之间，超出时（如补传的历史事件）返回 MESSAGE_TRACE_NOT_FOUND，改用 ListEventLogs 按时间查询；\n- 指令 mid 返回指令流水，成功的应答不出现在 message_logs 中，应答码与输出见 command_log；\n- 成功的属性上报、自定义 Topic 上行与指令应答的 mid 没有可关联的记录，返回 MESSAGE_TRACE_NOT_FOUND。\n数据异步写入，刚产生的消息可能需要几秒后才能查到；指令状态取自归档流水，可能落后于 command 服务的当前状态，TDengine\n不可用期间落后更多。报文与连接日志保留 15 天，过期后报文按没有处理记录返回，上下线记录仍可按 mid 查到。\n错误：mid 不存在、没有可关联的记录、已过期、属于他租户，或所属设备不在调用者的数据范围内，一律返回 MESSAGE_TRACE_NOT_FOUND。",
         "operationId": "MessageTraceService_GetMessageTrace",
         "responses": {
           "200": {
@@ -343,7 +343,7 @@
         },
         "reason": {
           "type": "string",
-          "title": "失败原因，成功时为空。"
+          "title": "失败原因，成功时为空。code 为 200 而应答编码失败时为 reply_encode_failed：数据已落库，透传应答改用 JSON 发出。"
         },
         "payloadSizeBytes": {
           "type": "integer",
@@ -353,7 +353,7 @@
         "payload": {
           "type": "string",
           "format": "byte",
-          "title": "报文原文，只在产品开启调试或处理出错时有值，超过 16 KiB 截断。"
+          "title": "报文原文，只在产品开启调试或 code 不是 200 时有值，超过 16 KiB 截断。"
         },
         "eventCount": {
           "type": "integer",
@@ -383,7 +383,7 @@
         },
         "duplicate": {
           "type": "boolean",
-          "title": "为 true 表示命中去重窗口，本次未产出事件。"
+          "title": "为 true 表示命中去重窗口，本次未产出事件，code 沿用首次处理的结果。"
         },
         "dropped": {
           "type": "array",
@@ -398,7 +398,7 @@
           "title": "被丢弃的数据点总数；大于 dropped 的条数时表示列表因存储上限而截断。"
         }
       },
-      "title": "MessageLog 是一条上行报文的处理记录。"
+      "title": "MessageLog 是一条上行报文的处理记录。满足以下任一条件的报文才有记录：code 不是 200；reason 或 dropped 非空；duplicate 或\nsimulated 为 true；处理时产品已开启 runtime.debug_enabled。"
     },
     "iot.data.v1.MessageTrace": {
       "type": "object",
@@ -418,7 +418,7 @@
             "type": "object",
             "$ref": "#/definitions/iot.data.v1.MessageLog"
           },
-          "title": "上行报文的处理记录：查上行 mid 或派生事件 mid 时为该报文，查指令时为设备的应答报文（可能多条，设备重复应答）。",
+          "title": "上行报文的处理记录：查上行 mid 或派生事件 mid 时为该报文，查指令时为设备的应答报文（可能多条，设备重复应答）。只含有处理记录的\n报文，都没有时为空。",
           "readOnly": true
         },
         "eventLogs": {
@@ -427,7 +427,7 @@
             "type": "object",
             "$ref": "#/definitions/iot.data.v1.EventLog"
           },
-          "title": "报文产出的设备事件；在线调试注入的模拟报文不写入事件，列表为空。",
+          "title": "报文产出的设备事件，报文没有处理记录时只含所查的事件；在线调试注入的模拟报文不写入事件，列表为空。",
           "readOnly": true
         },
         "connectionLog": {

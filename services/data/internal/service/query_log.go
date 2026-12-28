@@ -56,7 +56,7 @@ func (s *QueryService) ListStatusLogs(ctx context.Context, r *datav1.ListStatusL
 	})
 }
 
-// ListMessageLogs 列出设备报文与处理结果。
+// ListMessageLogs 列出设备报文的处理记录。成功的报文只有在产品开启调试时才有记录。
 func (s *QueryService) ListMessageLogs(ctx context.Context, r *datav1.ListMessageLogsRequest) (
 	*datav1.ListMessageLogsResponse, error,
 ) {

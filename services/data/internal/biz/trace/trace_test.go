@@ -152,6 +152,42 @@ func TestMessageAndDerivedEvents(t *testing.T) {
 	require.ErrorIs(t, err, biz.ErrMessageTraceNotFound)
 }
 
+// 成功报文默认没有处理记录，事件与指令只能返回自身的流水，其余 mid 按不存在处理。
+func TestTraceWithoutMessageLog(t *testing.T) {
+	f := newJournal(t)
+	// 一条 batch/post 依次产出一条属性与两条事件。属性行不带 mid，因此报文自身的 mid 没有任何流水。
+	report := idgen.NewV7At(f.now)
+	first, second := idgen.Derive(report, 1), idgen.Derive(report, 2)
+	command, reply := idgen.NewV7At(f.now), idgen.NewV7At(f.now.Add(time.Second))
+	event := func(mid uuid.UUID) query.Entry {
+		return query.Entry{
+			Kind: query.EventLog, DeviceID: f.device, Cursor: query.Cursor{MID: mid, TS: f.now},
+			Event: &query.Event{ReceiveTime: f.now},
+		}
+	}
+	f.rows = []query.Entry{
+		event(first), event(second),
+		{
+			Kind: query.CommandLog, DeviceID: f.device, Cursor: query.Cursor{MID: command, TS: f.now},
+			Command: &query.Command{Method: "thing.service.ring", MessageID: command.String(), ReplyCode: 200, Output: `{"n":1}`},
+		},
+		// 同一毫秒收到的部分丢弃报文有记录，但上面的事件不是由它产出的。
+		{
+			Kind: query.MessageLog, DeviceID: f.device, Cursor: query.Cursor{MID: idgen.NewV7At(f.now), TS: f.now},
+			Message: &query.Message{Method: "thing.batch.post", EventCount: 3, Dropped: []string{"v1"}},
+		},
+	}
+	for _, mid := range []uuid.UUID{first, second} {
+		require.Equal(t, Result{DeviceID: f.device, Events: []query.Entry{event(mid)}}, f.read(t, mid))
+	}
+	require.Equal(t, Result{DeviceID: f.device, Command: &f.rows[2]}, f.read(t, command))
+	for _, mid := range []uuid.UUID{report, reply} {
+		_, err := Get(t.Context(), f.svc, f.actor, mid)
+		require.ErrorIs(t, err, biz.ErrMessageTraceNotFound)
+	}
+	require.Zero(t, f.unsafeReads.Load())
+}
+
 func TestCommandTraceMatchesMethodAndTime(t *testing.T) {
 	for _, numeric := range []bool{true, false} {
 		f := newJournal(t)

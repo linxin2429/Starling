@@ -27,7 +27,7 @@ func TestEventsPartitionLoss(t *testing.T) {
 		cfg := mq.EventsStream(part, mq.StreamOptions{})
 		require.NoError(t, js.DeleteStream(t.Context(), cfg.Name))
 		until := time.NewTimer(outage)
-		e := f.newMessage("property/post", fmt.Sprintf(`{"id":"outage%d","params":{"power":8}}`, i))
+		e := f.debugMessage("property/post", fmt.Sprintf(`{"id":"outage%d","params":{"power":8}}`, i))
 		f.send(t, e, false)
 		f.checkOtherPartition(t, part)
 		<-until.C
@@ -80,8 +80,9 @@ func (f *flow) checkOtherPartition(t *testing.T, part int) {
 	e := f.newMessage("property/post", postBody)
 	e.DeviceId, e.Node, e.ConnectionId = other.String(), "", ""
 	f.sendTo(t, e, mq.UplinkSubject(1-part))
+	// 实时推送在事件得到 PubAck 之后发出。
 	require.Eventually(t, func() bool {
-		return f.find(mq.TraceSubject(1-part), e.Mid, 1) != nil
+		return f.find(mq.RealtimeSubject(f.tenant, mq.EventTypeProp), e.Mid, 1) != nil
 	}, 3*time.Second, 25*time.Millisecond)
 	f.circuit(t, "events", false)
 }
@@ -109,12 +110,12 @@ func TestScriptRetryFull(t *testing.T) {
 	}, 5*time.Second, 25*time.Millisecond)
 	_, err = js.UpdateStream(t.Context(), full)
 	require.NoError(t, err)
-	second := f.newMessage("model/up_raw", "overflow")
+	second := f.debugMessage("model/up_raw", "overflow")
 	f.send(t, second, false)
 	f.circuit(t, "script_retry", true)
 	require.Nil(t, f.find(mq.TraceSubject(mq.Partition(f.device, 2)), second.Mid, 1))
 	f.down.Store(false)
-	require.EqualValues(t, 200, f.trace(t, first.Mid).Code)
+	f.event(t, mq.EventTypeProp, first.Mid)
 	f.circuit(t, "script_retry", false)
 	require.EqualValues(t, 200, f.trace(t, second.Mid).Code)
 	info, err := retry.Info(t.Context())

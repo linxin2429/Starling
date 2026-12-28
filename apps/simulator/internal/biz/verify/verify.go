@@ -54,11 +54,11 @@ type Cell struct {
 // Point 是用于还原属性缺口的时序采样。
 type Point struct{ MS, Seq int64 }
 
-// Trace 通过设备消息 ID 关联处理记录与事件。
+// Trace 通过设备消息 ID 关联处理记录与事件。Dropped 表示报文成功但有数据点被丢弃。
 type Trace struct {
-	ID, Mid, Method string
-	Code, Events    int
-	Duplicate       bool
+	ID, Mid, Method    string
+	Code, Events       int
+	Duplicate, Dropped bool
 }
 
 // Store 的查询只在核对时执行，不能落库或执行 DDL。
@@ -68,6 +68,7 @@ type Store interface {
 	Points(ctx context.Context, s Series, id string) ([]Point, error)
 	Traces(ctx context.Context, s Series, id, message string) ([]Trace, error)
 	Events(ctx context.Context, s Series, id string, mids []string) (map[string]int, error)
+	EventTimes(ctx context.Context, s Series, id string) ([]int64, error)
 	Archive(ctx context.Context, s Series) ([]Command, error)
 	Statuses(ctx context.Context, s Series, includeOnline bool) ([]Status, error)
 }

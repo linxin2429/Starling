@@ -51,6 +51,17 @@ func replyMessage(v verdict) string {
 	return msg
 }
 
+// needsTrace 判定处理结果是否留下追踪（ADR-0054）。成功报文产出的事件已经说明结果，默认不再记录。
+// 失败、部分丢弃、重复与应答编码失败逐条保留。模拟报文以追踪返回处理结果，产品开启调试时记录全部。
+// 命中自身去重记录的信封在首次处理时已经判定，不再产生。
+func (out *outcome) needsTrace(e Envelope, p Product) bool {
+	if out.own {
+		return false
+	}
+	abnormal := out.code != alink.CodeOK || out.reason != "" || len(out.dropped) > 0 || out.duplicate
+	return abnormal || e.Simulated || p.Config.Debug
+}
+
 func (ms *messageSet) trace(e Envelope, p Product, out outcome) MessageTrace {
 	tr := MessageTrace{
 		Identity: e.Identity, MID: e.MID, ReceiveTime: e.ReceiveTime, Topic: e.Topic, Node: e.Node,

@@ -164,7 +164,7 @@ func (r *Reader) Points(ctx context.Context, s verify.Series, id string) ([]veri
 func (r *Reader) Traces(ctx context.Context, s verify.Series, id, message string) ([]verify.Trace, error) {
 	s.DB = "iot_trace"
 	q := deviceQuery(s, "msg", id).Select(tdx.Col("device_message_id"), tdx.Col("mid"),
-		tdx.Col("method"), tdx.Col("code"), tdx.Col("event_count"), tdx.Col("duplicate")).
+		tdx.Col("method"), tdx.Col("code"), tdx.Col("event_count"), tdx.Col("duplicate"), tdx.Col("dropped")).
 		OrderByKey(tdx.OrderAsc, "mid").Limit(65536)
 	if message != "" {
 		q.Where("device_message_id", tdx.OpEq, message)
@@ -172,14 +172,15 @@ func (r *Reader) Traces(ctx context.Context, s verify.Series, id, message string
 	return read(ctx, r, q, func(row *sql.Rows) (verify.Trace, error) {
 		var v verify.Trace
 		var mid string
-		var method, key sql.NullString
-		if err := row.Scan(&key, &mid, &method, &v.Code, &v.Events, &v.Duplicate); err != nil {
+		var method, key, dropped sql.NullString
+		if err := row.Scan(&key, &mid, &method, &v.Code, &v.Events, &v.Duplicate, &dropped); err != nil {
 			return v, err
 		}
 		m, err := idgen.FromCompact(mid)
 		v.ID = key.String
 		v.Mid = m.String()
 		v.Method = method.String
+		v.Dropped = dropped.String != ""
 		return v, err
 	})
 }
@@ -203,6 +204,16 @@ func (r *Reader) Events(ctx context.Context, s verify.Series, id string, mids []
 		values[mid]++
 	}
 	return values, nil
+}
+
+// EventTimes 读取一台设备在报文时间范围内的全部事件时刻，同一时刻有几行就返回几次。
+func (r *Reader) EventTimes(ctx context.Context, s verify.Series, id string) ([]int64, error) {
+	q := deviceQuery(s, "ev", id).Select(tdx.Col("ts")).OrderByKey(tdx.OrderAsc, "mid").Limit(segmentLimit)
+	return read(ctx, r, q, func(row *sql.Rows) (int64, error) {
+		var ts time.Time
+		err := row.Scan(&ts)
+		return ts.UnixMilli(), err
+	})
 }
 
 // Archive 按产品和短时间段枚举归档，独立于 ListCommands 的分页和 mid 集合。
