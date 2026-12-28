@@ -129,7 +129,7 @@ sequenceDiagram
 |---|---|---|---|
 | `apigw` | 1 | REST↔gRPC 转码；JWT/AK-SK 认证；会话吊销、用户授权版本与租户封禁检查（权限版本由各服务 authz 判定）；限流、幂等；访问日志；OpenAPI | Valkey |
 | `push` | 1 | WebSocket/SSE 实时订阅：属性、状态、指令结果、任务状态；告警与站内信（P3） | — |
-| `iam` | 主单元 / egress（P4） | 租户/套餐/配额；用户/部门/客户；角色权限菜单、数据权限、资源授权；MFA/SSO/LDAP；应用 AK/SK；审计/登录日志；系统配置（P4 设计建议移出，待所有者确认，见 §6）；租户生命周期与注销。**egress** 只访问企业身份源（P4，[设计](../design/p4-iam.md)） | PG（日志表按月分区）、S3（P4：导入导出、归档、审计封口） |
+| `iam` | 主单元 / egress（P4） | 租户/套餐/配额；用户/部门/客户；角色权限菜单、数据权限、资源授权；MFA/SSO/LDAP；应用 AK/SK；审计/登录日志；租户生命周期与注销。**egress** 只访问企业身份源（P4，[设计](../design/p4-iam.md)） | PG（日志表按月分区）、S3（P4：导入导出、归档、审计封口） |
 | `product` | 1 | 品类与模板、产品、物模型（版本化）、Topic 类、解析脚本、LwM2M 映射、网络组件 | PG |
 | `device` | 1 | 设备注册与凭证、生命周期、标签、分组、检索 DSL、拓扑、影子、远程配置、设备文件（含配置的 MQTT 分片下载）、在线调试、状态落库 | PG、S3、Valkey（P4） |
 | `pki` | 1 | 平台 CA/中间 CA；签发、吊销/CRL、轮换；租户 CA 注册与 JITP 校验。私钥不出服务 | PG（密文） |
@@ -597,7 +597,7 @@ P3 分工见[详细设计](../design/p3.md)、[运行时](../design/rule-runtime
 
 ## 6. 功能清单（同时作为验收清单）
 
-本节覆盖全部阶段。P3 的范围、依赖和逐项验收见[需求追溯](../design/p3.md#4-需求追溯)。后续阶段的动作在 P3 发布时显式拒绝。P4 的范围、不做的事与去向见 [P4 需求追溯](../design/p4.md#4-需求追溯)，该设计待评审、尚未实施。
+本节覆盖全部阶段。P3 的范围、依赖和逐项验收见[需求追溯](../design/p3.md#4-需求追溯)。后续阶段的动作在 P3 发布时显式拒绝。P4 的范围、不做的事与去向见 [P4 需求追溯](../design/p4.md#4-需求追溯)，设计已确定，尚未实施。
 
 **iam**
 
@@ -621,7 +621,7 @@ P3 分工见[详细设计](../design/p3.md)、[运行时](../design/rule-runtime
 - 日志：审计日志（变更前后值）、登录日志，保留 ≥ 180 天，可查询；导出、归档、防篡改与失败操作审计随 P4
 - 平台运营总览（P4）
 - P4 部分的详细设计：`docs/design/p4-iam.md`
-- 系统配置、字典，以及菜单与套餐的在线编辑：没有使用方，P4 设计建议移出，待所有者确认（[P4 契约](../design/p4-contracts.md) §13 Q8，理由见 [P4 IAM 设计](../design/p4-iam.md) §3）
+- 系统配置、字典，以及菜单与套餐的在线编辑：没有使用方，不提供（[P4 契约](../design/p4-contracts.md) §13 Q8，理由见 [P4 IAM 设计](../design/p4-iam.md) §3）
 
 **product**
 
@@ -1143,7 +1143,7 @@ Starling/
 | **P1 身份与模型** | iam 核心；apigw；product；device 核心；pki 基础 | e2e：登录、RBAC、数据权限、BOLA、AK/SK、限流；物模型发布、兼容性与行长预算检查；导入任务；证书签发与吊销 |
 | **P2 核心数据链路** | connector-mqtt、processor、data（writer + api）、command 基础、scheduler、script-runner、push、Go SDK + simulator | **本机 10 万连接 + 1 万 msg/s 持续 30 分钟零丢失**；kill -9 后无幽灵在线；重投保持幂等；TDengine 宕机期间链路不阻塞，恢复后补写完整；脚本资源耗尽时被隔离 |
 | **P3 规则 / 告警 / 通知** | [rule、alarm、notify](../design/p3.md) 及 data、scheduler、push、授权、指令与隔离接入。含 eval、sink、egress 和托管订阅 | sink 故障只影响对应租户；告警风暴演练通过；SSRF / DNS rebinding 被拦截；通知实际送达。见[验收证据](../design/p3-acceptance.md) |
-| **P4 设备运维能力** | [设计](../design/p4.md)待评审：[网关子设备](../design/p4-gateway.md)、[证书轮换 / JITP / CA 注册、动态注册](../design/p4-credentials.md)、[影子、远程配置、文件、上报标签](../design/p4-device-ops.md)、[NTP、设备日志、历史补传、报文重算](../design/p4-dataplane.md)、[Jobs](../design/p4-jobs.md)、[OTA](../design/ota.md)、[IAM 全量](../design/p4-iam.md)、[配额、计量、统计与仪表盘](../design/p4-quota.md)、[设备与产品清理、租户注销](../design/p4-purge.md) | 越权矩阵、ZAP、OTA 失败率熔断演练、注销级联清理（含 TDengine 子表）。见[验收设计](../design/p4-acceptance.md) |
+| **P4 设备运维能力** | [设计](../design/p4.md)已确定，尚未实施：[网关子设备](../design/p4-gateway.md)、[证书轮换 / JITP / CA 注册、动态注册](../design/p4-credentials.md)、[影子、远程配置、文件、上报标签](../design/p4-device-ops.md)、[NTP、设备日志、历史补传、报文重算](../design/p4-dataplane.md)、[Jobs](../design/p4-jobs.md)、[OTA](../design/ota.md)、[IAM 全量](../design/p4-iam.md)、[配额、计量、统计与仪表盘](../design/p4-quota.md)、[设备与产品清理、租户注销](../design/p4-purge.md) | 越权矩阵、ZAP、OTA 失败率熔断演练、注销级联清理（含 TDengine 子表）。见[验收设计](../design/p4-acceptance.md) |
 | **P5 生产化** | Helm 全量与依赖 values、HA 部署、备份恢复、升级回滚、看板 / 告警 / SLO / runbook、混沌测试、百万级压测方案与本机基线报告、安全评审 | 演练报告：故障注入零丢失、恢复时间达标；无高危漏洞；升级回滚通过 |
 | **P6 多协议扩展** | connector-http；connector-coap + LwM2M 全功能；connector-tcp；云云对接 | Leshan / Anjay 互通；各协议上下行；休眠态正确 |
 | **P7 资产与空间** | asset、告警资产传播、资产维度数据权限 | 子树统计；围栏触发场景；计算指标写入 TDengine |

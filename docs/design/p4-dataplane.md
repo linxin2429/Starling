@@ -3,9 +3,9 @@
 | 项目 | 内容 |
 |---|---|
 | 服务 | `services/processor`、`services/data`（data-writer、data-api），`services/rule` 的一处前置修改，`pkg/mq` |
-| 状态 | 待评审，2026-12-27。尚未实施 |
+| 状态 | 设计已确定，2026-12-28。尚未实施 |
 | 实施阶段 | P4 |
-| 基线 | `feat/p3` 的 `8f8fe32c` |
+| 基线 | `main` 的 `62fcc7b9` |
 | 关联 ADR | [0056 设备请求事件](../adr/0056-device-request-events.md)、[0057 多身份计划与报文重算](../adr/0057-multi-subject-plan-and-recompute.md)、[0053 上行完整性](../adr/0053-p3-ingest-evidence.md)、[0036 长任务](../adr/0036-long-running-task-framework.md)、[0047 追踪合并](../adr/0047-batched-message-traces.md) |
 | 上游设计 | [P4 跨服务契约](p4-contracts.md)、[P2 数据面](data-plane.md)、[processor](processor.md)、[data](data.md)、[P3 上行](p3-ingest.md)、[P3 数据](p3-data.md)、[设备接入协议](../protocol/device-protocol-v1.md) |
 | 相邻专题 | [网关](p4-gateway.md)、[设备数据与文件](p4-device-ops.md)、[Jobs](p4-jobs.md)、[OTA](ota.md)、[配额与计量](p4-quota.md)、[清理与注销](p4-purge.md)、[部署与运维](p4-operations.md) |
@@ -19,7 +19,7 @@ P2 与 P3 的上行只覆盖属性、事件、批量、指令应答、透传和�
 
 1. **冻结计划只认一台设备。** [`plan_output.go`](../../services/processor/internal/data/plan_output.go) 恢复输出时要求事件的产品、设备、网关与信封完全一致，迟到阈值和物模型版本也只有一份。网关报文拆出的子设备事件在重投时会被判为损坏，进入死信。
 2. **data-writer 把不认识的类型当成缺口。** [`ingest_decode.go`](../../services/data/internal/service/ingest_decode.go) 只认八种 ce-type。未知类型登记覆盖缺口，[`ingest_progress.go`](../../services/data/internal/service/ingest_progress.go) 的 `gapScope` 又要求 subject 恰好六段，而 `req.<name>` 有七段。解析失败会冻结整个分区的来源证明，影响全部租户的周期规则。
-3. **rule-eval 拒绝重复的属性标识符。** 一条 PROPERTY 内同一标识符出现两次即按永久错误进入死信，并把该 EVENTS 分区的来源进度登记为丢失。分区内此前已生效的窗口规则全部冻结，不区分租户。历史补传正是同一属性的多个采样时间。`batch/post` 现在也会触发：[`normalize.go`](../../services/processor/internal/biz/normalize.go) 的 `addProperty` 不合并重复点，时钟快 5 分钟以上的设备上报同一属性的两个点时，两点都改用接收时间，进入同一条 PROPERTY。
+3. **rule-eval 拒绝重复的属性标识符。** 一条 PROPERTY 内同一标识符出现两次即按永久错误进入死信，并把该 EVENTS 分区的来源进度登记为丢失。分区内此前已生效的窗口规则全部冻结，不区分租户。历史补传正是同一属性的多个采样时间。`batch/post` 已在 [`normalize.go`](../../services/processor/internal/biz/normalize.go) 中合并时间相同的点（[0270](../0270-merge-duplicate-batch-points.md)），拆分类报文须遵守同一规则。
 4. **一个采样点过期会丢掉整条上报，还会停住来源证明。** data-writer 发现任一点早于写入界限时整条不写，登记缺口且不确认序号，该分区的连续前缀停在此处，全部租户的周期规则随之停止。[协议 4.6 节](../protocol/device-protocol-v1.md)规定只丢弃该数据点。实时上报几乎不会触发，历史补传会经常触发。
 
 ### 1.2 目标
@@ -103,7 +103,7 @@ flowchart LR
 | 位置 | 改动 |
 |---|---|
 | `pkg/mq` | 四个 ce-type 常量、`EventTypeLog`、`ParseEventSubject` |
-| processor `biz` | 路由增加 `request`、`split`、`logs`、`clock` 四种处理，并标明各类报文能否因日配额被拒绝；拆分、丢弃清单、限速；合并时间修正后重复的属性点，`batch/post` 一并生效 |
+| processor `biz` | 路由增加 `request`、`split`、`logs`、`clock` 四种处理，并标明各类报文能否因日配额被拒绝；拆分、丢弃清单、限速；复用 `batch/post` 的重复点合并 |
 | processor `data` | 计划格式 2 的编码与校验；接入子设备缓存；会话读取增加网关字段；限速器 |
 | processor `service` | 新增内部 gRPC `InternalService.RenderUplink` |
 | data-writer | 识别新类型、进度登记规则、过期点过滤与过期日志的时间修正、三张超级表写入、重算任务执行。与 data-api 共用的 `route.Storage.Bounds` 按来源区分写入余量 |
@@ -179,7 +179,7 @@ processor 产出 `DeviceEvent{type=REQUEST}`，subject 为 `iot.evt.{p}.req.<nam
 - `file/download` 只读取 `params.fileId` 的前缀：以 `fw-` 开头时名称取 `firmware`，其他情况（含缺失、类型不对）取 `file`，由 device 返回具体错误。它的应答是二进制帧，processor 自己拒绝该 Topic 时（400、413、429、501、503）用 `protocol/chunk.EncodeError` 编码，不使用 JSON 应答，否则设备会把 JSON 的前两个字节当作头长，只能等到超时。
 - `cert/renew` 把信封属性 `auth.certificate` 写入 `certificate_fingerprint`。[`envelope.go`](../../services/processor/internal/service/envelope.go) 现在只保留 `mqtt.will`，解码时须一并保留该属性。值不是 64 位小写十六进制时按空值转发，由 pki 拒绝。
 - 计划为格式 1，一个输出。`restorePayload` 增加 REQUEST 与 LOG，恢复时核对 topic、method、`id` 与信封一致。
-- 选定计划并取得 PubAck 后 processor 的工作结束。追踪记录 `code=200`、`event_count=1`，业务结果由属主记录。`topo/add`、`sub/register`、`cert/renew` 的正文含签名或证书请求，任何情况下都不写入 `MessageTrace.payload`，只保留 `payload_size`。
+- 选定计划并取得 PubAck 后 processor 的工作结束。转发成功默认不产生追踪，产品开启调试时记录 `code=200`、`event_count=1`（[数据面契约](data-plane.md) D13）。业务结果由属主记录。`topo/add`、`sub/register`、`cert/renew` 的正文含签名或证书请求，任何情况下都不写入 `MessageTrace.payload`，只保留 `payload_size`。
 
 ### 4.2 NTP
 
@@ -681,15 +681,15 @@ TD-25 现在要求 `job_log`、`ota_log` 在状态推进时重写整行，随 DP
 
 - 分页、时间范围、排序方向、每页 2 MiB 提前结束和可见性检查与 `ListEventLogs` 完全相同：`start_time`、`end_time` 必填，`page_size` 默认 20、上限 200，游标为 `(ts, mid)`。
 - 错误沿用 `DATA_DEVICE_NOT_FOUND`、`DATA_QUERY_RANGE_EXCEEDED` 与公共参数错误，不新增 reason。
-- `DeviceLog` 返回 `mid`、`time`、`time_corrected`、`receive_time`、`level`、`module`、`code`、`trace_id`、`content`。`mid` 是单条日志的标识，不是报文 mid，不能用于 `GetMessageTrace`。排查上报报文时按 `receive_time` 查询报文日志。
+- `DeviceLog` 返回 `mid`、`time`、`time_corrected`、`receive_time`、`level`、`module`、`code`、`trace_id`、`content`。`mid` 是单条日志的标识，不是报文 mid，不能用于 `GetMessageTrace`。排查上报报文时按 `receive_time` 查询报文日志，处理成功的报文只在产品开启调试时有记录。
 - 设备日志由设备编写，平台不解析其中的内容，也不识别其中的敏感信息。权限码与事件查询分开，角色模板中只有 `tenant_admin` 默认授予 `data:deviceLog:read`，`tenant_viewer` 不授予。`data:jobLog:read` 与 `data:otaLog:read` 两个模板都授予。
 
 ### 9.4 按 mid 查全链路
 
-现有 `GetMessageTrace` 假定报文与事件属于同一台设备。拆分类报文的事件属于子设备，需要两处修改：
+现有 `GetMessageTrace` 假定报文与事件属于同一台设备。拆分类报文的事件属于子设备，需要下面两处修改。报文日志默认只有异常与模拟报文（[数据面契约](data-plane.md) D13），拆分类报文按网关产品的调试开关判定，因此整条成功的报文默认没有记录：
 
 1. **从报文找事件。** `thing.pack.post` 的派生 mid 先在 `[receive_time − 120 s, receive_time + 5 min]` 内按租户与 mid 只读键列，得到子设备 ID，再逐台核对可见性，只返回调用者可见设备的事件。`thing.history.post` 的事件时间可以早很多天，跨子表按时间全范围查找代价过高，只列出发布者自己的事件。两种情况都返回 `event_count`，调用者可以看出是否有未列出的事件。
-2. **从事件找报文。** 子设备事件在本设备的 `msg_log` 中找不到原报文时，按同一毫秒前缀在租户内再查一次。找到的报文属于网关，调用者看不到该网关时只返回事件本身。补传事件的时间可能比 mid 早很多天，超出定位窗口时只能由网关的报文验算出来：调用者看不到网关时返回未找到，看得到时只返回网关的报文。
+2. **从事件找报文。** 子设备事件在本设备的 `msg_log` 中找不到原报文时，按同一毫秒前缀在租户内再查一次。找到的报文属于网关。没有报文记录，或调用者看不到该网关时，只返回事件本身。补传事件的时间可能比 mid 早很多天，超出定位窗口时只能由网关的报文验算出来：没有报文记录或调用者看不到网关时返回 `MESSAGE_TRACE_NOT_FOUND`，改用 `ListEventLogs` 按时间查询。看得到时只返回网关的报文。
 
 ## 10. 原始报文重算
 
@@ -1063,7 +1063,7 @@ M1 为 10 万设备、每秒 1 万条设备事件。以下为推算，未压测�
 | DP-4 | rule-eval 接受多采样补传 | DP-1 | 第 8.5 节单测；单采样事件的 MID 与 P3 样例一致 |
 | DP-5 | processor：请求转发、NTP、设备日志、`control`、`version`、`transfer`、`log` 限速与 `features.device_requests`；NATS 账号 `processor` 发布 `iot.evt.*.req.>`、`iot.evt.*.log.>` 的授权 | DP-2、DP-3，各属主 durable 就绪后打开 | 路由与限速单测；全栈中除 Job、OTA 外的设备请求得到属主应答，`req.job`、`req.ota` 与固件分片由 Jobs、OTA 的任务验收；关闭开关后恢复 501 |
 | DP-6 | processor：计划格式 2 的编码、校验与恢复 | DP-1 | V1～V12；崩溃与版本混合集成测试；P3 计划测试无回归 |
-| DP-7 | processor：第 5.4 节的重复点合并、身份解析、登录核对、拆分、`history`、`pack` 限速与 `features.split_uplink`；修改 layering.md 的 LAY-43。`batch/post` 的合并修正的是现有实现的缺陷，不依赖其他任务，先单独提交 | DP-4、DP-6，[网关](p4-gateway.md)的 GW-8 | 合并重复点的单测；集成测试 1、2、4、6；G2 |
+| DP-7 | processor：第 5.4 节的重复点合并、身份解析、登录核对、拆分、`history`、`pack` 限速与 `features.split_uplink`；修改 layering.md 的 LAY-43。重复点合并复用 `batch/post` 已有的实现（[0270](../0270-merge-duplicate-batch-points.md)） | DP-4、DP-6，[网关](p4-gateway.md)的 GW-8 | 合并重复点的单测；集成测试 1、2、4、6；G2 |
 | DP-8 | 重算：`RenderUplink`、任务接口、步骤执行、降采样修复、权限与审计；`data-task-message-replay` 的五处登记与消费授权，data-writer 调用 processor 的方向与验签公钥，`data_writer_app` 的列授权（第 10.6 节） | DP-3 | 集成测试 7、8；G6；登记表测试通过 |
 | DP-9 | 部署与观测：本专题授权、调用方向与 durable 登记的 Helm 渲染、授权反例与汇总核对，指标、六条告警、runbook、看板 | DP-5、DP-7、DP-8 | `make lint-helm` 与告警规则测试通过；第 11 节各账号越权发布、订阅与调用均被拒绝；每条告警有 runbook |
 | DP-10 | 全栈与 M1 压测，回填第 12 节实测值 | DP-9 | G3、G4 达到，报告记录三类流的写满时间 |
@@ -1107,4 +1107,4 @@ M1 为 10 万设备、每秒 1 万条设备事件。以下为推算，未压测�
 
 | 日期 | 评审人 | 结论 | 备注 |
 |---|---|---|---|
-| — | — | 待评审 | — |
+| 2026-12-28 | 仓库所有者授权设计者确定 | 通过 | 见 [0269](../0269-p4-design-decisions.md) |

@@ -2277,7 +2277,7 @@ flowchart LR
 | Q1 | MQ-19 新增第四项受控例外 `dom.device.device.changed`；认证上下文把明文 `deviceSecret` 交给 connector | 按 ADR-0035 采纳：connector 必须持有密钥才能校验 HMAC 与派生 PSK（协议 §2.4、§2.9），热路径不能同步调用 device；广播只用于失效，踢线走 durable | 已决定：采用 ADR-0035（2026-12-19 接受） | 仓库所有者 |
 | Q2 | 长任务框架 `pkg/lro`、平台通用的 `TaskStep` 与 `iot-exports` 的键布局 | 按 ADR-0036 采纳，iam 用户导入（P4）、data 的 DLQ 批量重放（P2）与异步导出（后续阶段）复用 | 已决定：采用 ADR-0036（2026-12-22 接受） | 仓库所有者 |
 | Q3 | `deviceSecret` 在创建响应中返回明文（`CreateDevice` 因此不可回放），与 product「创建不返回、只经查看获取」不同 | 建议采纳：协议 §2.1 与 SEC-25 要求创建时返回一次；产线自动化（APP 主体）需要在创建时拿到密钥；只有返回明文密钥或预签名 URL 的 8 个方法不可回放，资源本身不含密钥与 URL。代价是 `CreateDevice` 需要 api-linter 豁免 | 待评审 | 仓库所有者 |
-| Q4 | 规则写入影子期望值依赖 P4 的影子 | 采用完整影子随 P4 交付的方案。P3 目录不含该动作，发布时按未知动作拒绝，不提前提供孤立的 desired 写接口，见 [P3 设计](p3.md)。P4 的动作 `write_shadow` 见[设备数据与文件](p4-device-ops.md)第 5.8 节 | P4 设计已给出，随设计评审 | device、rule |
+| Q4 | 规则写入影子期望值依赖 P4 的影子 | 采用完整影子随 P4 交付的方案。P3 目录不含该动作，发布时按未知动作拒绝，不提前提供孤立的 desired 写接口，见 [P3 设计](p3.md)。P4 的动作 `write_shadow` 见[设备数据与文件](p4-device-ops.md)第 5.8 节 | 已定：随 P4 交付 | device、rule |
 | Q5 | `deviceName` 删除后可复用，与 ADR-0034「业务键删除后不复用」的原则不同 | 建议采纳：`deviceName` 不用于定位租户（路由键是 `productKey`），凭证、令牌与证书都绑定 `deviceId`，旧设备的凭据不能冒充新设备（D2）；客户的常见操作是「删除后重建同名设备」 | 待评审 | device 设计者 |
 | Q6 | 只用 X.509 认证的产品下的设备是否生成 `deviceSecret` | 建议统一生成：PSK 由它派生，产品以后增加认证方式时不必补发 | 待评审 | device 设计者 |
 | Q7 | 设备证书指纹的归属与 pki 签发时的设备校验 | 已定：指纹由 pki 存储并绑定 `deviceId`（不在 device）；pki 签发前经 0057 冻结的 `ResolveDeviceIdentity` 核对设备并取得 `deviceId`（第 6.12 节），落地与验收见 D-N-19 | 已定（契约在 0057 冻结，pki 设计据此实现） | device 设计者、pki 设计者 |

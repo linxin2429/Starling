@@ -1297,7 +1297,7 @@ C3、C4、C5、C7 可以并行；C6 依赖 C3 的下发流程与 C5 的意图仓
 
 | 编号 | 事项 | 接口与约束 | 承接 |
 |---|---|---|---|
-| C-N-1 | 通用 Jobs 引擎 | 见 [Jobs 设计](p4-jobs.md)、[ADR-0061](../adr/0061-command-jobs-engine.md)。每台设备的执行由执行行的唯一约束保证不重复，不派生 `request_id`，`command` 表增加可空列 `job_id` | P4，设计待评审 |
+| C-N-1 | 通用 Jobs 引擎 | 见 [Jobs 设计](p4-jobs.md)、[ADR-0061](../adr/0061-command-jobs-engine.md)。每台设备的执行由执行行的唯一约束保证不重复，不派生 `request_id`，`command` 表增加可空列 `job_id` | P4 |
 | C-N-2 | 规则动作下发 | 第 9.7 节和 [0249](../0249-p3-actions.md) | P3 已接入 |
 | C-N-3 | 网关子设备 | 会话条目 `gw` 非空时填写 `DownlinkMessage.gateway_id`；补发触发与归属校验不变。见[网关与子设备](p4-gateway.md)第 5.14 节，任务 GW-9 | P4 |
 | C-N-4 | HTTP 长轮询 `PullPendingDownlinks` 与 LwM2M 唤醒 | 拉取按创建顺序占用并置 SENT；LwM2M 的 `resend.delay` 为 0，按协议判断 | P6 |

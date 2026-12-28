@@ -1,6 +1,6 @@
 ---
-status: 提议
-date: 2026-12-27
+status: 已接受
+date: 2026-12-28
 decision-makers: 仓库所有者 + 架构组
 ---
 
@@ -148,5 +148,5 @@ decision-makers: 仓库所有者 + 架构组
 
 - 设计文档：[P4 IAM 设计](../design/p4-iam.md)、[IAM 设计](../design/iam.md)、[设备设计](../design/device.md)、[P4 契约](../design/p4-contracts.md)
 - 规范：[安全规范](../standards/security.md)、[数据库规范](../standards/database-postgresql.md)
-- 相关 ADR：[0052](0052-p3-access-and-isolation.md)（提议）、[0063](0063-mfa-and-external-identity.md)
+- 相关 ADR：[0052](0052-p3-access-and-isolation.md)、[0063](0063-mfa-and-external-identity.md)
 - 改动记录：[0265](../0265-p4-detailed-design.md)

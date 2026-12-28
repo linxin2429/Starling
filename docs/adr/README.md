@@ -58,25 +58,25 @@
 | ADR-0046 | [data-api 的 TDengine 查询通道不能阻止写入，接受剩余风险并以补偿措施上线](0046-tdengine-reader-write-risk-acceptance.md) | 已接受 | 2026-12-24 | — |
 | ADR-0047 | [同一处理批次的报文追踪按租户合并为一条消息，减少 NATS 的消息量](0047-batched-message-traces.md) | 已接受 | 2026-12-26 | — |
 | ADR-0048 | [同批的后续脚本输入提前送入执行子进程，减少父子进程间的往返](0048-pipelined-script-inputs.md) | 已接受 | 2026-12-26 | 部分取代 ADR-0042（约定 4 的「一问一答」，逐条执行与归因不变） |
-| ADR-0049 | [规则按接收时间选版，持久化决定与动作后再确认输入](0049-p3-rule-execution.md) | 提议 | 2026-12-27 | 补充 ADR-0016 |
-| ADR-0050 | [告警按有序信号推进，外部交付按目标独立追踪和补偿](0050-p3-signals-and-delivery.md) | 提议 | 2026-12-27 | 补充 ADR-0008、0041 |
-| ADR-0051 | [以计划时刻驱动周期任务，数据计算由 data 执行并按整窗发布](0051-p3-scheduling-and-analytics.md) | 提议 | 2026-12-27 | 补充 ADR-0040、0016 |
-| ADR-0052 | [按长期授权与当前权限的交集执行，隔离外部连接和凭据](0052-p3-access-and-isolation.md) | 提议 | 2026-12-27 | 拟部分取代 ADR-0036 约定 8、10（rule 发布与更正的可见性） |
-| ADR-0053 | [上行先固定规范化结果，再用连续处理凭证确定周期窗口](0053-p3-ingest-evidence.md) | 提议 | 2026-12-27 | 补充 ADR-0008、0041、0051 |
+| ADR-0049 | [规则按接收时间选版，持久化决定与动作后再确认输入](0049-p3-rule-execution.md) | 已接受 | 2026-12-28 | 补充 ADR-0016 |
+| ADR-0050 | [告警按有序信号推进，外部交付按目标独立追踪和补偿](0050-p3-signals-and-delivery.md) | 已接受 | 2026-12-28 | 补充 ADR-0008、0041 |
+| ADR-0051 | [以计划时刻驱动周期任务，数据计算由 data 执行并按整窗发布](0051-p3-scheduling-and-analytics.md) | 已接受 | 2026-12-28 | 补充 ADR-0040、0016 |
+| ADR-0052 | [按长期授权与当前权限的交集执行，隔离外部连接和凭据](0052-p3-access-and-isolation.md) | 已接受 | 2026-12-28 | 部分取代 ADR-0036 约定 8、10（rule 发布与更正的可见性） |
+| ADR-0053 | [上行先固定规范化结果，再用连续处理凭证确定周期窗口](0053-p3-ingest-evidence.md) | 已接受 | 2026-12-28 | 补充 ADR-0008、0041、0051 |
 | ADR-0054 | [报文追踪默认只记录异常结果，成功报文在产品开启调试时记录](0054-exception-only-message-traces.md) | 已接受 | 2026-12-28 | 部分取代 ADR-0047（每条上行都有追踪记录的要求） |
-| ADR-0055 | [网关归属存子设备行，子设备会话沿用设备注册表](0055-gateway-topology-and-sub-sessions.md) | 提议 | 2026-12-27 | 补充 ADR-0035、0040、0041 |
-| ADR-0056 | [设备请求以 `req.<name>` 事件转发给属主服务，归档记录使用独立类型](0056-device-request-events.md) | 提议 | 2026-12-27 | — |
-| ADR-0057 | [冻结计划按身份保存判定依据，历史重算不经过上行与事件流](0057-multi-subject-plan-and-recompute.md) | 提议 | 2026-12-27 | 补充 ADR-0053 |
-| ADR-0058 | [注册规则集中在 device，租户 CA 按产品逐连接选择信任](0058-device-registration-and-tenant-ca.md) | 提议 | 2026-12-27 | 补充 ADR-0039（约定 3 的证书信任来源增加租户 CA） |
-| ADR-0059 | [证书轮换以原证书身份为准，吊销列表只收人工吊销，全部证书会话按批复核绑定](0059-certificate-renewal-and-crl-scope.md) | 提议 | 2026-12-27 | 拟部分取代 ADR-0039（约定 5 的会话周期复核方式、约定 6 的吊销列表范围） |
-| ADR-0060 | [设备影子存 PostgreSQL 单行文档，由 device 按最新内容直接下发](0060-device-shadow-storage-and-delivery.md) | 提议 | 2026-12-27 | — |
-| ADR-0061 | [批量任务由 command 内的 PostgreSQL 引擎执行，一次展开、两步放行、按设备计失败率](0061-command-jobs-engine.md) | 提议 | 2026-12-27 | — |
-| ADR-0062 | [升级包、版本与判定归 ota，执行状态归 command，平台签名绑定升级包的完整标识](0062-ota-ownership-and-signing.md) | 提议 | 2026-12-27 | — |
-| ADR-0063 | [登录分两步完成多因素认证，外部身份源由独立出站单元访问](0063-mfa-and-external-identity.md) | 提议 | 2026-12-27 | 补充 ADR-0025、0026、0027（iam 持有一把只供调用 `iam-egress` 的内部主体令牌密钥） |
-| ADR-0064 | [三员按权限集合互斥并由安全管理员任免，资源授权只放宽设备数据范围](0064-officers-and-resource-grants.md) | 提议 | 2026-12-27 | — |
-| ADR-0065 | [审计按小时生成摘要清单写入锁定存储，失败操作由公共拦截点异步记录](0065-audit-integrity-and-failure-audit.md) | 提议 | 2026-12-27 | 补充 ADR-0028 |
-| ADR-0066 | [限额由 iam 统一给出、计数留在资源所在的服务，用量由 data 定时读取绝对值](0066-tenant-quota-and-usage.md) | 提议 | 2026-12-27 | — |
-| ADR-0067 | [三级清理由归属服务编排，参与方核实后以只删角色分批清除并回执](0067-cascading-purge.md) | 提议 | 2026-12-27 | 拟部分取代 ADR-0006（「账号分离」中以平台账号执行租户注销清理的条款） |
+| ADR-0055 | [网关归属存子设备行，子设备会话沿用设备注册表](0055-gateway-topology-and-sub-sessions.md) | 已接受 | 2026-12-28 | 补充 ADR-0035、0040、0041 |
+| ADR-0056 | [设备请求以 `req.<name>` 事件转发给属主服务，归档记录使用独立类型](0056-device-request-events.md) | 已接受 | 2026-12-28 | — |
+| ADR-0057 | [冻结计划按身份保存判定依据，历史重算不经过上行与事件流](0057-multi-subject-plan-and-recompute.md) | 已接受 | 2026-12-28 | 补充 ADR-0053 |
+| ADR-0058 | [注册规则集中在 device，租户 CA 按产品逐连接选择信任](0058-device-registration-and-tenant-ca.md) | 已接受 | 2026-12-28 | 补充 ADR-0039（约定 3 的证书信任来源增加租户 CA） |
+| ADR-0059 | [证书轮换以原证书身份为准，吊销列表只收人工吊销，全部证书会话按批复核绑定](0059-certificate-renewal-and-crl-scope.md) | 已接受 | 2026-12-28 | 部分取代 ADR-0039（约定 5 的会话周期复核方式、约定 6 的吊销列表范围） |
+| ADR-0060 | [设备影子存 PostgreSQL 单行文档，由 device 按最新内容直接下发](0060-device-shadow-storage-and-delivery.md) | 已接受 | 2026-12-28 | — |
+| ADR-0061 | [批量任务由 command 内的 PostgreSQL 引擎执行，一次展开、两步放行、按设备计失败率](0061-command-jobs-engine.md) | 已接受 | 2026-12-28 | — |
+| ADR-0062 | [升级包、版本与判定归 ota，执行状态归 command，平台签名绑定升级包的完整标识](0062-ota-ownership-and-signing.md) | 已接受 | 2026-12-28 | — |
+| ADR-0063 | [登录分两步完成多因素认证，外部身份源由独立出站单元访问](0063-mfa-and-external-identity.md) | 已接受 | 2026-12-28 | 补充 ADR-0025、0026、0027（iam 持有一把只供调用 `iam-egress` 的内部主体令牌密钥） |
+| ADR-0064 | [三员按权限集合互斥并由安全管理员任免，资源授权只放宽设备数据范围](0064-officers-and-resource-grants.md) | 已接受 | 2026-12-28 | — |
+| ADR-0065 | [审计按小时生成摘要清单写入锁定存储，失败操作由公共拦截点异步记录](0065-audit-integrity-and-failure-audit.md) | 已接受 | 2026-12-28 | 补充 ADR-0028 |
+| ADR-0066 | [限额由 iam 统一给出、计数留在资源所在的服务，用量由 data 定时读取绝对值](0066-tenant-quota-and-usage.md) | 已接受 | 2026-12-28 | — |
+| ADR-0067 | [三级清理由归属服务编排，参与方核实后以只删角色分批清除并回执](0067-cascading-purge.md) | 已接受 | 2026-12-28 | 部分取代 ADR-0006（「账号分离」中以平台账号执行租户注销清理的条款） |
 
 下一个可用编号为 **0068**，当前没有预留编号。
 

@@ -3,8 +3,8 @@
 | 项目 | 内容 |
 |---|---|
 | 服务与阶段 | `services/command` 的 P4 增量，沿用单个部署单元。实施目标，表、proto 与代码尚未变更 |
-| 负责人及评审 | 指令与批量任务维护团队，待架构组与 ota、device、data、iam 维护者评审 |
-| 日期与状态 | 2026-12-27，待评审 |
+| 负责人及评审 | 指令与批量任务维护团队 / 架构组与 ota、device、data、iam 维护者 |
+| 日期与状态 | 2026-12-28，设计已确定 |
 | 设计依据 | [总体设计](../architecture/platform-design.md) §6「command」、[P4 共享契约](p4-contracts.md) §3、§4.3、§6、§7、§9、§11，[设备协议](../protocol/device-protocol-v1.md) §8.6，[command 设计](command.md) |
 | 决策与记录 | [ADR-0061](../adr/0061-command-jobs-engine.md)、[ADR-0056](../adr/0056-device-request-events.md)、[ADR-0062](../adr/0062-ota-ownership-and-signing.md)、[0265](../0265-p4-detailed-design.md) |
 
@@ -1110,11 +1110,11 @@ command 作为调用方新增 `ota.GetUpgradePackage`、`ota.PrepareUpgrades`、
 
 | 编号 | 问题 | 处理 |
 |---|---|---|
-| JQ-1 | 动态分组冒名的剩余风险 | 契约 Q9，待所有者确认。改为限制分组权限时只影响 device |
+| JQ-1 | 动态分组冒名的剩余风险 | 已定：接受（契约 Q9）。以后改为限制分组权限时只影响 device |
 | JQ-2 | 100 万台展开的端到端时间、放行事务含指令行时的吞吐、J7 的干扰幅度 | JB-4、JB-13 实测后回填第 11 节，不达标时先调小 `batch_size` 与平台速率 |
 
 ## 20. 评审记录
 
 | 日期 | 评审人 | 结论 | 主要意见 |
 |---|---|---|---|
-| 2026-12-27 | — | 待评审 | — |
+| 2026-12-28 | 仓库所有者授权设计者确定 | 通过 | 见 [0269](../0269-p4-design-decisions.md) |

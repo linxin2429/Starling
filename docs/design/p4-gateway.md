@@ -4,8 +4,8 @@
 |---|---|
 | 范围 | `services/connector`、`services/device`、`services/processor`（子设备身份与登录核实）、`services/command`、`services/alarm`，共享库 `pkg/session`、`pkg/downlink`、`pkg/deviceclient`，`sdk/device-go`、`apps/simulator` |
 | 负责人 / 评审人 | 接入组 / 架构组 |
-| 状态与日期 | 待评审，2026-12-27，实施阶段 P4 |
-| 代码基线 | `feat/p3` 的 `8f8fe32c`。标明「新增」的表、列、方法、配置、指标尚未实现 |
+| 状态与日期 | 设计已确定，2026-12-28，实施阶段 P4 |
+| 代码基线 | `main` 的 `62fcc7b9`。标明「新增」的表、列、方法、配置、指标尚未实现 |
 | 决策 | [ADR-0055](../adr/0055-gateway-topology-and-sub-sessions.md)，设备请求走事件见 [ADR-0056](../adr/0056-device-request-events.md) |
 | 上游 | [共享契约](p4-contracts.md)、[设备接入协议](../protocol/device-protocol-v1.md) §3.4、§5.7、§9，[P2 数据面契约](data-plane.md) §5.12、§7.2、§7.3 |
 | 改动记录 | [0265](../0265-p4-detailed-design.md) |
@@ -1047,11 +1047,11 @@ NATS 与 Valkey 授权、调用方向与验签公钥、durable 登记随首次�
 
 | 编号 | 问题 | 建议 | 影响 |
 |---|---|---|---|
-| GQ1 | 签名有效的 `topo/add` 是否允许直接改挂，即[契约第 13 节](p4-contracts.md)的 Q13。协议没有「已挂载到其他网关」的错误码 | 允许，并通知旧网关 | 不同意时第 5.1 节判定表第 6 项改为拒绝，协议新增一个 62xx 码 |
+| GQ1 | 签名有效的 `topo/add` 是否允许直接改挂，即[契约第 13 节](p4-contracts.md)的 Q13 | 已定：允许，并通知旧网关 | 协议不需要「已挂载到其他网关」的错误码 |
 | GQ2 | 子设备多的网关需要更长的离线防抖。是否由平台在创建子设备产品时给出 30 s 建议值 | 只在文档与控制台提示，不改默认 5 s | 默认值改变会推迟所有新产品的离线判定 |
 
 ## 20. 评审记录
 
 | 日期 | 评审人 | 结论 | 备注 |
 |---|---|---|---|
-| 2026-12-27 | — | 待评审 | 初稿 |
+| 2026-12-28 | 仓库所有者授权设计者确定 | 通过 | 见 [0269](../0269-p4-design-decisions.md) |

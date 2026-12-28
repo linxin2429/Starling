@@ -8,7 +8,7 @@
 | 状态 | 评审中 |
 | 日期 | 2026-12-27 |
 | 实施阶段 | P4 |
-| 关联 ADR | [0063](../adr/0063-mfa-and-external-identity.md) 多因素认证与外部身份、[0064](../adr/0064-officers-and-resource-grants.md) 三员与资源授权、[0065](../adr/0065-audit-integrity-and-failure-audit.md) 审计完整性，另引用 [0025](../adr/0025-iam-login-identity-and-tenant-routing.md)～[0028](../adr/0028-business-audit-pipeline.md)、[0036](../adr/0036-long-running-task-framework.md)、[0052](../adr/0052-p3-access-and-isolation.md)（状态仍为「提议」） |
+| 关联 ADR | [0063](../adr/0063-mfa-and-external-identity.md) 多因素认证与外部身份、[0064](../adr/0064-officers-and-resource-grants.md) 三员与资源授权、[0065](../adr/0065-audit-integrity-and-failure-audit.md) 审计完整性，另引用 [0025](../adr/0025-iam-login-identity-and-tenant-routing.md)～[0028](../adr/0028-business-audit-pipeline.md)、[0036](../adr/0036-long-running-task-framework.md)、[0052](../adr/0052-p3-access-and-isolation.md) |
 | 关联改动记录 | [0265](../0265-p4-detailed-design.md) |
 | 上游设计 | [总体设计](../architecture/platform-design.md) §6、§10，[IAM 设计](iam.md)，[P4 契约](p4-contracts.md)，[P4 总览](p4.md) |
 
@@ -54,7 +54,7 @@ P1 的 iam 已经提供租户、组织、角色、会话、AK/SK、审计与登�
 | 单台设备、产品等其他资源的授权 | 为一台设备建一个静态分组即可，product 不受数据范围约束 |
 | 应用负责人调部门时复核应用权限（docs/0033） | `UserUsecase.lockTargetDepartment` 已要求目标部门对操作者可见，操作者也得不到应用凭据 |
 
-前三行改变总体设计 §6 的验收清单，对应[契约](p4-contracts.md)第 13 节 Q8，需要所有者确认。租户注销的跨服务流程（含 e2e 租户清理）见[清理与注销](p4-purge.md)，套餐数值见[配额与计量](p4-quota.md)，客户层级在 P7。
+前三行改变总体设计 §6 的验收清单，依据为[契约](p4-contracts.md)第 13 节 Q8。租户注销的跨服务流程（含 e2e 租户清理）见[清理与注销](p4-purge.md)，套餐数值见[配额与计量](p4-quota.md)，客户层级在 P7。
 
 ## 4. 架构
 
@@ -859,7 +859,7 @@ erDiagram
 | 封口扫描 | 1 小时窗口单次查询 0.05～0.08 ms。1000 租户 × 2 类约 2000 次短事务，约 5 秒/小时，另需读取该小时约 49 万行、0.48 GB 审计计算摘要 | 查询实测，其余推算 |
 | 新索引 | 约 +99 B/行（+7%）。135 条/秒、365 天约 +421 GB，写入耗时约 +11% | 本机实测与推算 |
 | 每日复核 | 24 小时约 1170 万行加历史 1/90 约 4730 万行，约读取 58 GB，限速 20 MB/s，约 48 分钟 | 推算 |
-| 分区归档 | 每月一个 `audit_log` 分区约 3.5 亿行、345 GB，按 20 MB/s 约 4.8 小时。分区提前 3 个月预建，归档期间不影响写入。每年约 4.2 TB，保留 3 年约 12.6 TB，均为压缩前 | 推算，压缩率与速率未测 |
+| 分区归档 | 每月一个 `audit_log` 分区约 3.5 亿行、345 GB，按 20 MB/s 约 4.8 小时。分区提前 3 个月预建，归档期间不影响写入。归档保留 1 年，约 4.2 TB，为压缩前 | 推算，压缩率与速率未测 |
 | 清单 | 1000 租户约 300 KB/小时、2.6 GB/年，1 万租户约 26 GB/年 | 推算 |
 | 失败审计 | 装配的副本数 × 5 条/秒。生产全部扩到最大副本时为 75 个（rule-eval 16，alarm、notify-api 各 8，iam、product、device、pki 各 6，connector 5，processor、command、data-api 各 4，ota 2），上限 375 条/秒。与平时的 135 条/秒合计 510 条/秒，低于 `iam-audit` 实测的 1000 条/秒。`AUDIT` 流的写满时间见[部署与运维](p4-operations.md)第 4.2 节 | 上限推算 |
 | 资源授权解析 | 仅范围受限的主体，5 万会话 ÷ 300 秒，最多约 170 次/秒 | 推算 |
@@ -991,12 +991,12 @@ erDiagram
 | `oss.*`、`lro.*` | 必填 | 结构同 device |
 | `import.max_bytes`、`import.max_rows` | 5 MiB、10000 | 上限等于默认值 |
 | `export.max_rows`、`export.max_range` | 1000000、`744h` | 可下调 |
-| `audit.archive_retention` | `26280h`（3 年，从归档完成起算） | 0 表示不归档，其他值 180 天～10 年 |
+| `audit.archive_retention` | `8760h`（1 年，从归档完成起算） | 0 表示不归档，其他值 180 天～10 年 |
 | `audit.seal_enabled` | `true` | 生产只能为 `true` |
 | `resource_grant.sweep_interval` | `5m` | 1～60 分钟 |
 | `features.tenant_purge`、`purge.*` | 见[清理与注销](p4-purge.md)第 13 节 | 同左 |
 
-桶默认保留天数由部署参数 `AUDIT_SEAL_RETENTION_DAYS` 给出，默认 1530 天，须不小于 `audit.retention`（365 天）+ `audit.archive_retention`（1095 天）+ 60 天。iam 读不到桶的默认规则，因此每次写清单后用 HEAD 返回的到期日核对，不足即告警。COMPLIANCE 模式的保留期不能缩短，开发环境设为 1 天。
+桶默认保留天数由部署参数 `AUDIT_SEAL_RETENTION_DAYS` 给出，默认 790 天，须不小于 `audit.retention`（365 天）+ `audit.archive_retention`（365 天）+ 60 天。需要更长留存时先调大桶的默认保留，已写入的清单由运维身份逐个延长到期日，再调大 `audit.archive_retention`，并且要在第一批归档到期之前完成。iam 读不到桶的默认规则，因此每次写清单后用 HEAD 返回的到期日核对，不足即告警。COMPLIANCE 模式的保留期不能缩短，开发环境设为 1 天。
 
 **上线顺序**
 
@@ -1059,16 +1059,17 @@ durable 的五处登记见[契约](p4-contracts.md)第 7.3 节。NATS 授权随�
 
 未验证：Keycloak、OpenLDAP、AD 的真实互通（IA-06、IA-07）；旧版本二进制遇到空口令哈希的行为，按代码推断为内部错误（IA-04）；失败审计的限量参数与额外时延（IA-17）；100 万行导出的时长（IA-14）；生产部署中 filer 端口的隔离（IA-05）。
 
-## 17. 开放问题
+## 17. 已确定的问题
 
-| 编号 | 问题 | 建议 | 决定人 |
+| 编号 | 问题 | 决定 | 依据 |
 |---|---|---|---|
-| Q1 | 字典、系统配置、菜单与套餐在线编辑移出验收清单 | 同意，见第 3 节 | 仓库所有者 |
-| Q2 | 所有管理员升级后立即强制绑定，不设宽限期 | 同意。需要宽限期时须在 SEC-43 登记新的偏差与截止日期 | 仓库所有者 |
-| Q3 | 审计日志归档保留 3 年，M1 每秒 135 条时约 12.6 TB（压缩前） | 按合规要求调整，影响锁桶保留天数，只能在建桶前或向更长方向修改 | 仓库所有者 |
+| Q1 | 字典、系统配置、菜单与套餐在线编辑是否移出验收清单 | 移出，见第 3 节 | 契约 Q8 |
+| Q2 | 管理员升级后是否设绑定宽限期 | 不设。需要宽限期时须在 SEC-43 登记新的偏差与截止日期 | 契约 Q11 |
+| Q3 | 审计与登录日志的归档年限 | 1 年，M1 每秒 135 条时约 4.2 TB（压缩前）。锁桶保留 790 天，只能延长 | 契约 Q12 |
 
 ## 18. 评审记录
 
 | 日期 | 评审人 | 结论 | 备注 |
 |---|---|---|---|
-| 2026-12-27 | 作者自检 | 待评审 | 按移交项、契约字段、重投与崩溃、跨租户输入逐项核对 |
+| 2026-12-27 | 作者自检 | 提交评审 | 按移交项、契约字段、重投与崩溃、跨租户输入逐项核对 |
+| 2026-12-28 | 仓库所有者授权设计者确定 | 通过 | 归档年限改为 1 年，见 [0269](../0269-p4-design-decisions.md) |

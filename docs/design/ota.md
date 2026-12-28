@@ -4,8 +4,8 @@
 |---|---|
 | 服务 | `services/ota`（新增），单一部署单元，含 gRPC、消费者、长任务执行者与后台循环 |
 | 负责人 | OTA 服务维护团队 |
-| 评审人 | 架构组及 command、device、processor、connector、data、product、iam 维护者，待评审 |
-| 状态 | 待评审。本文规定 P4 实施方案，服务代码、proto 与迁移尚未编写 |
+| 评审人 | 架构组及 command、device、processor、connector、data、product、iam 维护者 |
+| 状态 | 设计已确定，2026-12-28。本文规定 P4 实施方案，服务代码、proto 与迁移尚未编写 |
 | 日期 | 2026-12-27 |
 | 实施阶段 | P4 |
 | 关联 ADR | [0062 归属与签名](../adr/0062-ota-ownership-and-signing.md)、[0056 设备请求事件](../adr/0056-device-request-events.md)、[0061 Jobs 引擎](../adr/0061-command-jobs-engine.md)、[0066 配额与用量](../adr/0066-tenant-quota-and-usage.md)、[0067 级联清理](../adr/0067-cascading-purge.md)、[0036 长任务](../adr/0036-long-running-task-framework.md)、[0041 幂等](../adr/0041-state-conditional-update-idempotency.md)、[0037 对象存储](../adr/0037-self-hosted-object-storage.md) |
@@ -1106,7 +1106,7 @@ SDK 不实现烧写与重启，由应用在处理函数中完成。验签使用�
 
 | 编号 | 问题 | 负责人 | 结论 |
 |---|---|---|---|
-| Q1 | 平台签名的内容会改变已公开的协议第 8 章，即共享契约 §13 的 Q1，本文按其建议值编写 | 仓库所有者 | 待确认。不同意时影响第 5.3、5.4 节与协议 §8.2 |
+| Q1 | 平台签名的内容会改变已公开的协议第 8 章，即共享契约 §13 的 Q1 | 仓库所有者 | 已定：签名绑定升级包的完整标识，见第 5.3、5.4 节与协议 §8.2 |
 | Q2 | 分片流量对指令时延的影响与真实 CDN 行为未实测 | ota 与接入维护者 | 随 OT-16 验证。不达标时先降低 `firmware.bytes_per_second` |
 | Q3 | 1 GiB、16 MiB、1000 个升级包、分片速率没有真实业务数据支撑 | 产品与运维 | 上线后按用量调整，前两项是常量，修改需要发布 |
 
@@ -1114,7 +1114,7 @@ SDK 不实现烧写与重启，由应用在处理函数中完成。验签使用�
 
 | 日期 | 评审人 | 结论 | 备注 |
 |---|---|---|---|
-| 2026-12-27 | — | 待评审 | 首稿 |
+| 2026-12-28 | 仓库所有者授权设计者确定 | 通过 | 见 [0269](../0269-p4-design-decisions.md) |
 
 ## 附录 A 移交项的归宿
 

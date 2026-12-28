@@ -4,8 +4,8 @@
 |---|---|
 | 范围 | `services/connector`、`services/device`、`services/pki`，共享库 `protocol/devicesign`、`pkg/crypto`、`pkg/ratelimit`，`sdk/device-go`、`apps/simulator`。rule 与 alarm 只增加两类安全样本 |
 | 负责人 / 评审人 | 接入组 / 架构组 |
-| 状态与日期 | 待评审，2026-12-27，实施阶段 P4 |
-| 代码基线 | `feat/p3` 的 `8f8fe32c`。标明「新增」的表、列、方法、配置、指标尚未实现 |
+| 状态与日期 | 设计已确定，2026-12-28，实施阶段 P4 |
+| 代码基线 | `main` 的 `62fcc7b9`。标明「新增」的表、列、方法、配置、指标尚未实现 |
 | 决策 | [ADR-0058](../adr/0058-device-registration-and-tenant-ca.md)、[ADR-0059](../adr/0059-certificate-renewal-and-crl-scope.md)，设备请求走事件见 [ADR-0056](../adr/0056-device-request-events.md) |
 | 上游 | [共享契约](p4-contracts.md)、[设备接入协议](../protocol/device-protocol-v1.md) §2.6、§2.7、§7.6、§9.3，[connector 设计](connector.md)、[device 设计](device.md)、[PKI 设计](pki.md) |
 | 改动记录 | [0265](../0265-p4-detailed-design.md) |
@@ -467,7 +467,7 @@ sequenceDiagram
 
 ### 7.3 设备已存在时的规则
 
-共享契约 Q2 的建议值：JITP 遇到同名设备已存在，且该证书没有绑定时，把证书绑定到这台设备。已绑定或已吊销的指纹不改绑。本设计按建议值写成。
+共享契约 Q2 的决定：JITP 遇到同名设备已存在，且该证书没有绑定时，把证书绑定到这台设备。已绑定或已吊销的指纹不改绑。
 
 这样做的原因：
 
@@ -479,7 +479,7 @@ sequenceDiagram
 
 限制措施：产品必须同时开启 X.509 与 JITP；CA 只对列出的产品有效；每次绑定写审计 `audit.pki.certificate.bound`，含设备、CA、来源 IP 与「设备是否原已存在」；停用 CA 立即阻止新绑定，删除 CA、移除产品或导入 CRL 使已绑定证书失效。
 
-**不同意时的改法**：只允许绑定到 `create_source='jitp'` 且没有任何证书记录的设备，其余回 0x87。改动集中在 `ProvisionDevice` 的一个条件和 `BindDeviceCertificate` 的一次查询。代价是自有 CA 的客户换证必须经平台逐台放行。确认位置为[共享契约](p4-contracts.md)第 13 节 Q2。
+**没有采用的做法**：只允许绑定到 `create_source='jitp'` 且没有任何证书记录的设备，其余回 0x87。它能把 CA 泄露的影响限制在新设备上，代价是自有 CA 的客户换证必须经平台逐台放行，更换 CA 时全部设备都要如此。
 
 删除设备后，它的证书绑定仍然保留，同一张证书不能再次自动注册，设备需要新证书。这与协议 §2.7.1「同名重建时旧证书不能连接」一致。
 
@@ -1347,11 +1347,11 @@ NATS 与 Valkey 授权、调用方向与验签公钥、durable 登记随首次�
 
 | 编号 | 问题 | 建议 | 影响 |
 |---|---|---|---|
-| CQ1 | JITP 遇到已存在设备时是否绑定（共享契约 Q2） | 绑定，见第 7.3 节 | `ProvisionDevice`、`BindDeviceCertificate` 与协议 §2.7.2 |
+| CQ1 | JITP 遇到已存在设备时是否绑定（共享契约 Q2） | 已定：绑定，见第 7.3 节 | `ProvisionDevice`、`BindDeviceCertificate` 与协议 §2.7.2 |
 | CQ2 | 注册异常的阈值 5 与 3 个窗口 | 先按此值上线，试点两周后按误报率调整 | 只改 `securityThreshold` 与模拟窗口 |
 
 ## 25. 评审记录
 
 | 日期 | 评审人 | 结论 | 备注 |
 |---|---|---|---|
-| 2026-12-27 | — | 待评审 | 初稿 |
+| 2026-12-28 | 仓库所有者授权设计者确定 | 通过 | 见 [0269](../0269-p4-design-decisions.md) |

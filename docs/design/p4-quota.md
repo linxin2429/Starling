@@ -3,8 +3,8 @@
 | 项目 | 内容 |
 |---|---|
 | 服务 | `services/iam`（限额来源）、`services/data`（用量与统计），执行配额的 device、product、rule、command、ota、pki、connector、processor，共享库 `pkg/quota`、`pkg/usage`、`pkg/iamclient` |
-| 负责人与评审人 | 配额专题设计者，待架构组、iam、data、connector、processor、运维评审 |
-| 状态与日期 | 待评审，2026-12-27 |
+| 负责人与评审人 | 配额专题设计者 / 架构组、iam、data、connector、processor、运维 |
+| 状态与日期 | 设计已确定，2026-12-28 |
 | 实施阶段 | P4 |
 | 关联决策 | [ADR-0066](../adr/0066-tenant-quota-and-usage.md)、[ADR-0044](../adr/0044-scheduler-timer-quota-approximation.md)、[ADR-0026](../adr/0026-session-refresh-family-and-revocation-fanout.md) |
 | 契约 | [P4 跨服务契约](p4-contracts.md)第 4.4、8.1、9、10 节。配额键、权限码、内部方法、Valkey 键、开关与上线顺序以它为准 |
@@ -13,7 +13,7 @@
 
 ## 1. 背景
 
-一个试用租户把 10 万台测试设备接到平台上。所有租户的上限相同，平台无法按付费档位区分，也没有办法阻止它占满连接。另一个租户问「我这个月用了多少条消息」，运维人员只能到时序库里手工统计报文日志，而那张表只保留 15 天。
+一个试用租户把 10 万台测试设备接到平台上。所有租户的上限相同，平台无法按付费档位区分，也没有办法阻止它占满连接。另一个租户问「我这个月用了多少条消息」，平台无法回答：处理量指标不区分租户，报文日志默认只记录异常报文，并且只保留 15 天。
 
 - **现状**：限额写在各服务的部署配置里，所有租户相同。`devices_per_tenant` 10 万，`products_per_tenant` 1000，`tsl_bytes_per_tenant` 1 GiB，应用数固定 1000。日消息数、在线连接数、规则数、用户数都没有上限。套餐只决定数据保留时间与功能开关。用量没有历史，也没有统计接口。
 - **上下游**：文件、升级包、子设备、任务、租户 CA 的配额由各自专题实现，本文规定它们共用的写法、限额来源与初值。
@@ -41,7 +41,7 @@
 | 超出限额后自动停用租户或删除数据 | 降级后只拒绝新增，已有资源由租户自行处理 |
 | 分区内按租户的公平调度（processor Q3、MQ-57） | P4 不做，理由与剩余风险见[数据面](p4-dataplane.md)第 7.5 节 |
 | apigw 执行租户配额 | 请求速率限制已有，资源配额由资源所属服务判断，apigw 只透传错误 |
-| 按 `msg_log` 统计用量 | 追踪允许丢弃，只保留 15 天，不能作为用量依据。只用于第 13.3 节的设备排行 |
+| 按 `msg_log` 统计用量 | 默认只记录异常报文，允许丢弃，只保留 15 天，不能作为用量依据。只用于第 13.3 节的异常报文排行 |
 
 ## 4. 架构
 
@@ -196,7 +196,7 @@ func (c *QuotaCache) Peek(tenant uuid.UUID) (Quotas, bool)
 
 ### 5.4 三档初值
 
-以下为建议值，由所有者确认（契约 Q3）。修改只涉及 `plans.yaml`。
+以下数值已确定（契约 Q3）。以后调整只涉及 `plans.yaml`。
 
 | 键 | basic | standard | enterprise | platform |
 |---|---:|---:|---:|---:|
@@ -734,7 +734,7 @@ erDiagram
 | `UsageService.ListTenantUsage` | `GET /api/v1/tenantUsages` | `data:tenantUsage:read` | 平台级，全部租户的用量 |
 | `StatisticsService.GetOverview` | `GET /api/v1/statistics:overview` | `data:statistics:read` | 首页概览 |
 | `StatisticsService.ListProductStatistics` | `GET /api/v1/productStatistics` | `data:statistics:read` | 按产品统计设备 |
-| `StatisticsService.ListTopDevices` | `GET /api/v1/deviceStatistics:top` | `data:statistics:read` | 消息量最多的设备 |
+| `StatisticsService.ListTopDevices` | `GET /api/v1/deviceStatistics:top` | `data:statistics:read` | 属性行数或异常报文最多的设备 |
 | `DashboardService.CreateDashboard` | `POST /api/v1/dashboards` | `data:dashboard:create` | |
 | `DashboardService.GetDashboard`、`ListDashboards` | `GET /api/v1/dashboards/{id}`、`GET /api/v1/dashboards` | `data:dashboard:read` | 列表不返回 `layout` |
 | `DashboardService.UpdateDashboard` | `PATCH /api/v1/dashboards/{id}` | `data:dashboard:update` | `update_mask` 与 etag |
@@ -857,11 +857,18 @@ message TenantUsage {
 
 返回产品 ID 与设备总数、激活、禁用、在线数，按设备总数降序翻页，每页 ≤ 100，最多 1000 个产品，超出时响应标明 `truncated=true` 并要求传入 `product_ids`。缓存规则同上。
 
-### 13.3 设备消息量排行
+### 13.3 设备排行
 
-从 `iot_trace.msg_log` 按设备聚合 `COUNT(*)` 或 `SUM(payload_size)`。参数为 `metric`（`MESSAGE_COUNT`、`MESSAGE_BYTES`）、`product_id`（可选）、时间范围（≤ 24 小时，默认最近 1 小时）、`top_n`（1～100，默认 20）。
+找出上报最多与出错最多的设备。参数为 `metric`、`product_id`、时间范围（≤ 24 小时，默认最近 1 小时）、`top_n`（1～100，默认 20）。
 
-- 追踪数据允许丢弃，也包含在线调试的报文。查询排除 `simulated=true` 的行，响应固定带 `best_effort=true`，不用于核对用量。
+| `metric` | 来源与口径 | `product_id` | 用途 |
+|---|---|---|---|
+| `PROPERTY_ROWS` | `prop_{pid}` 按设备 `COUNT(*)`，时间为采样时间。换过档位的租户逐库统计后按设备相加 | 必填 | 找出上报最多的设备 |
+| `ABNORMAL_MESSAGES` | `iot_trace.msg_log` 按设备 `COUNT(*)`，时间为接收时间。只计处理失败、有附加原因、部分丢弃与重复的报文，排除 `simulated=true` 与开启调试而记录的成功报文 | 可选 | 找出持续出错、重复发送或因日配额被拒绝（6900）的设备 |
+
+- 成功报文默认没有报文日志（[ADR-0054](../adr/0054-exception-only-message-traces.md)），因此不按报文条数或字节数排行。属性行数不等于报文数：一条批量上报可以写入多行，采样时间相同的上报只有一行，事件与自定义 Topic 不计入。
+- 补传的数据计入采样时间所在的时段，报文日志允许丢弃，因此响应固定带 `best_effort=true`，不用于核对用量。
+- 按 TD-44 使用 `GROUP BY tbname`，不使用 `PARTITION BY tbname`，后者的耗时随子表数量增长。
 - 只允许数据范围为「全部」的调用者使用。对部分范围的用户，先聚合再过滤会漏掉名次，先取设备清单再聚合在大范围下超过查询上限。
 
 ### 13.4 仪表盘
@@ -939,8 +946,9 @@ message TenantUsage {
 | 10 万租户最近值取前 20 | 0.30～0.34 s |
 | 单租户 270 天按日汇总、31 天按小时 | 9～15 ms、5～10 ms |
 | 单租户 18 列最近非空值与时间 | 9～12 ms |
-| 设备排行：10 万台设备、1 小时 600 万行 | 按条数 0.33～0.37 s，按字节 0.40～0.43 s |
-| 设备排行：1 万台设备、24 小时 2880 万行 | 按条数 0.10～0.12 s，按字节 0.36～0.41 s |
+| 属性行数排行（10 列）：10 万台设备、1 小时 600 万行 | 0.13～0.19 s |
+| 属性行数排行（10 列）：1 万台设备、24 小时 2880 万行 | 0.04～0.06 s |
+| 报文表按设备计数，每条报文一行：10 万台设备、1 小时 600 万行 | 0.33～0.37 s，读取一列时 0.40～0.43 s。异常报文只占其中一部分 |
 | `usage` 磁盘 | 576 万行带波动的数据约 58.5 MB，10.4 B/行 |
 
 ### 16.2 推算
@@ -1010,7 +1018,7 @@ processor 用本机时间判断 UTC 日。副本之间相差 1 秒时，零点�
 | 信息泄露 | 部门用户从概览或用量接口推断全租户规模 | 租户级数值只返回给数据范围为全部的调用者，用量接口对其他调用者返回 403 |
 | 信息泄露 | 错误信息暴露当前用量 | 只返回配额键与限额 |
 | 拒绝服务 | 单个租户用大量连接或报文占满平台 | 连接与日消息配额，加上既有的单设备、来源 IP 与租户速率限制。日配额耗尽前的集中发送仍会影响同一分区，见[数据面](p4-dataplane.md)第 7.5 节 |
-| 拒绝服务 | 泄露的设备密钥被用来耗尽租户日配额 | 单设备 30 条/秒的限速下，一台设备一天最多约 260 万条，超过 `basic` 的四分之一。逼近告警与设备排行用于定位，处理方式是禁用设备 |
+| 拒绝服务 | 泄露的设备密钥被用来耗尽租户日配额 | 单设备 30 条/秒的限速下，一台设备一天最多约 260 万条，超过 `basic` 的四分之一。逼近告警与设备排行用于定位，只发送自定义 Topic 的设备不在排行中，须开启产品调试后从报文日志中找出。处理方式是禁用设备 |
 | 拒绝服务 | 反复打开统计接口拖慢数据库 | 60 秒缓存、请求合并、语句超时与租户并发上限 |
 | 权限提升 | 借共享仪表盘查看无权数据 | 仪表盘只保存布局，数据查询使用查看者自己的权限 |
 
@@ -1164,8 +1172,8 @@ notify 的联系人、模板数量上限目前为先查后插，并发时可能�
 
 | 编号 | 问题 | 建议 | 决定方与时间 |
 |---|---|---|---|
-| Q1 | 第 5.4 节的数值没有真实客户数据支撑 | 按表中数值实施，P5 用压测与试用数据调整，只改 `plans.yaml` | 仓库所有者，QT-3 开始前（契约 Q3） |
-| Q2 | 日配额按 UTC 重置，北京时间为 08:00 | 保持 UTC。接口返回 `reset_time`，界面按用户时区显示 | 仓库所有者（契约 Q4） |
+| Q1 | 第 5.4 节的数值没有真实客户数据支撑 | 已定：按表中数值实施，P5 用压测与试用数据调整，只改 `plans.yaml` | 契约 Q3，P5 复核 |
+| Q2 | 日配额按 UTC 重置，北京时间为 08:00 | 已定：使用 UTC。接口返回 `reset_time`，界面按用户时区显示 | 契约 Q4 |
 | Q3 | 日消息用尽后只拒绝，不提供临时加量 | 由平台管理员调整覆盖值 | 产品，P10 商业化时复审 |
 | Q4 | 设备排行在百万设备、24 小时范围内的耗时未测 | 超时返回错误，要求缩短时间范围。P5 压测后再决定是否预聚合 | data 负责人，P5 |
 
@@ -1173,4 +1181,4 @@ notify 的联系人、模板数量上限目前为先查后插，并发时可能�
 
 | 日期 | 评审人 | 结论与意见 | 处理结果 |
 |---|---|---|---|
-| 2026-12-27 | — | 初稿，待评审 | — |
+| 2026-12-28 | 仓库所有者授权设计者确定 | 通过 | 见 [0269](../0269-p4-design-decisions.md) |

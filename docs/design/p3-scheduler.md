@@ -6,7 +6,7 @@
 | 负责人及评审 | 调度与数据面维护团队，待架构组与 rule、alarm、data 维护者评审 |
 | 日期与状态 | 2026-12-27，待评审。调度器已实现并完成模块级功能验证，尚未开展压测 |
 | 设计依据 | [总体设计](../architecture/platform-design.md) §5、§6、§10，[P2 共享契约](data-plane.md) §8.2，[scheduler](scheduler.md) §5.6、附录 A，[P3 总览](p3.md) |
-| 决策与记录 | [ADR-0040](../adr/0040-scheduler-timers-grpc-and-timers-stream.md)、[ADR-0044](../adr/0044-scheduler-timer-quota-approximation.md)、[ADR-0051 提议](../adr/0051-p3-scheduling-and-analytics.md)、[0239](../0239-p3-detailed-design.md)、[0244](../0244-p3-contracts.md)、[0246](../0246-p3-scheduler.md) |
+| 决策与记录 | [ADR-0040](../adr/0040-scheduler-timers-grpc-and-timers-stream.md)、[ADR-0044](../adr/0044-scheduler-timer-quota-approximation.md)、[ADR-0051](../adr/0051-p3-scheduling-and-analytics.md)、[0239](../0239-p3-detailed-design.md)、[0244](../0244-p3-contracts.md)、[0246](../0246-p3-scheduler.md) |
 
 ## 1. 背景与交付边界
 

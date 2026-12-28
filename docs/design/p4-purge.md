@@ -4,8 +4,8 @@
 |---|---|
 | 范围 | 新增共享库 `pkg/purge`。编排服务 `device`、`product`、`iam`，参与服务 `data`、`command`、`alarm`、`rule`、`pki`、`ota`、`notify`、`scheduler`。`processor` 增加一项核对，`pkg/oss`、`pkg/tdx` 增加按前缀与按标签删除 |
 | 负责人 / 评审人 | 平台组 / 架构组 |
-| 状态与日期 | 待评审，2026-12-27，实施阶段 P4 |
-| 代码基线 | `feat/p3` 的 `8f8fe32c`。标明「新增」的表、列、方法、配置、指标尚未实现 |
+| 状态与日期 | 设计已确定，2026-12-28，实施阶段 P4 |
+| 代码基线 | `main` 的 `62fcc7b9`。标明「新增」的表、列、方法、配置、指标尚未实现 |
 | 决策 | [ADR-0067](../adr/0067-cascading-purge.md)，部分取代 [ADR-0006](../adr/0006-postgresql-per-service-with-rls.md) |
 | 上游 | [共享契约](p4-contracts.md)、[总体设计](../architecture/platform-design.md) §5.1、§5.5 与 §6、[PostgreSQL 规范](../standards/database-postgresql.md)、[TDengine 规范](../standards/database-tdengine.md) |
 | 相邻专题 | [设备数据与文件](p4-device-ops.md)、[Jobs](p4-jobs.md)、[OTA](ota.md)、[设备凭据](p4-credentials.md)、[IAM](p4-iam.md)、[配额与计量](p4-quota.md)、[数据面](p4-dataplane.md)、[部署与运维](p4-operations.md)、[验收](p4-acceptance.md) |
@@ -987,9 +987,9 @@ message ReportPurgeResponse {}
 | 数据 | 保留期 | 依据 |
 |---|---|---|
 | `audit_log`、`login_log` | 在线分区 365 天、180 天 | SEC-120，《网络安全法》要求日志留存不少于六个月 |
-| 上述两表的归档对象与登记表 `log_archive` | 归档完成后 3 年 | 契约 Q12，见 [IAM](p4-iam.md) |
+| 上述两表的归档对象与登记表 `log_archive` | 归档完成后 1 年 | 契约 Q12，见 [IAM](p4-iam.md) |
 | `log_seal` | 365 天 | 只有行数与摘要 |
-| `iot-audit-seal` 中的清单与平台级表 `seal_manifest` | 清单默认锁定 1530 天，`seal_manifest` 永久 | 只有租户 ID、行数与摘要，不含业务内容。对象锁使清单无法提前删除 |
+| `iot-audit-seal` 中的清单与平台级表 `seal_manifest` | 清单默认锁定 790 天，`seal_manifest` 永久 | 只有租户 ID、行数与摘要，不含业务内容。对象锁使清单无法提前删除 |
 | `tenant` 行 | 永久 | 租户编码不可复用。显示名已去标识 |
 | `product_key_route` 墓碑 | 永久 | 设备侧业务键不可复用（ADR-0034） |
 | `tenant_deletion` 与证明对象 | 永久 | 证明本身。每次注销约 20 KB |
@@ -1020,7 +1020,7 @@ iam 在最后一步生成 JSON，先写对象 `iot-archive/{平台租户 ID}/iam
   ],
   "retained": [
     {"category": "audit_log", "until": "2028-03-01T00:00:00Z"},
-    {"category": "audit_archive", "until": "2031-03-01T00:00:00Z"}
+    {"category": "audit_archive", "until": "2029-03-01T00:00:00Z"}
   ],
   "residual": {
     "timeSeriesFilesUntil": "2037-05-03T00:00:00Z",
@@ -1030,7 +1030,7 @@ iam 在最后一步生成 JSON，先写对象 `iot-archive/{平台租户 ID}/iam
 }
 ```
 
-- `rounds` 是完成时的轮次编号。`retained` 的日期按整月分区推算：在线日志随所在月的分区到期，归档从分区归档完成起再留 3 年。
+- `rounds` 是完成时的轮次编号。`retained` 的日期按整月分区推算：在线日志随所在月的分区到期，归档从分区归档完成起再留 1 年。
 - `timeSeriesFilesUntil` 取删除时刻加各库「`KEEP` 加单个文件覆盖的天数」的最大值，因为数据文件要等其中最晚的数据也过期才会删除。汇总库为 3650 + 90 天，约 10 年零 3 个月，见第 21 节。
 - `backupsUntil` 取完成时刻加 `backup_retention`。这个配置在打开注销功能时必填，值由部署的备份策略决定，iam 无法自行核实。
 - 平台账号的审计中另有一条 `TenantPurged`，带证明摘要。审计日志每小时封口，所以证明事后被改能够发现。
@@ -1334,8 +1334,8 @@ gantt
 
 | 编号 | 内容 | 处理 |
 |---|---|---|
-| 1 | 冷静期 30 天、生产下限 15 天 | 契约 Q6，待所有者确认 |
-| 2 | 证明只承诺在线系统的逻辑清除 | 契约 Q7，待所有者与法务确认证明文案 |
+| 1 | 冷静期 30 天、生产下限 15 天 | 已定，契约 Q6 |
+| 2 | 证明只承诺在线系统的逻辑清除 | 范围已定，契约 Q7。对外文案在生产打开 `features.tenant_purge` 之前须经法务审核 |
 | 3 | 汇总库 `KEEP` 为 3650 天，社区版不能主动压实，已删设备的汇总数据可能在数据文件中残留约 10 年零 3 个月。文件不能经任何查询接口读到，只有拿到磁盘的人才能解析 | 证明如实写明。可行的缩短办法是缩短汇总库保留期或重建该库，都影响现有功能，不在 P4 处理 |
 | 4 | 备份保留期由部署决定，平台无法核实 | `backup_retention` 由部署方对真实性负责。P5 建立平台备份后改为读取备份配置 |
 | 5 | 恢复 device 或 product 自己的库后，恢复点之后的删除操作要按审计日志重做 | 写入恢复手册，P5 灾备演练覆盖 |
@@ -1346,7 +1346,7 @@ gantt
 
 | 日期 | 评审人 | 结论与修改 |
 |---|---|---|
-| 待定 | 架构组 | 待评审 |
+| 2026-12-28 | 仓库所有者授权设计者确定 | 通过。归档改为 1 年，见 [0269](../0269-p4-design-decisions.md) |
 
 ## 附录 A 清单文件格式
 
@@ -1484,9 +1484,9 @@ connector 的 `iot:sess:*`、`iot:node:*`、`iot:rl:connector:*`，processor 的
 | `iot-files` | `{t}/device/files/`（新） | 按行删 | 随设备 | 删 `{t}/device/` | device |
 | `iot-files` | `{t}/device/configs/`（新） | — | 按行删 | 同上 | device |
 | `iot-firmware` | `{t}/ota/`（新） | — | 按行删 | 先按行删，再删前缀下的剩余对象 | ota |
-| `iot-archive` | `{t}/iam/`（新） | — | — | 归档完成后 3 年 | iam 归档任务 |
+| `iot-archive` | `{t}/iam/`（新） | — | — | 归档完成后 1 年 | iam 归档任务 |
 | `iot-archive` | `{平台租户}/iam/purge/`（新） | — | — | 永久 | — |
-| `iot-audit-seal` | `audit-seal/`（新） | — | — | 对象锁，默认 1530 天 | — |
+| `iot-audit-seal` | `audit-seal/`（新） | — | — | 对象锁，默认 790 天 | — |
 | `iot-video`、`iot-edge` | 当前没有业务代码写入 | — | — | P7、P8 上线时登记 | — |
 
 ### B.5 NATS、观测与备份
