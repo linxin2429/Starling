@@ -67,7 +67,7 @@
 | `gcr.io/distroless/static-debian13:nonroot` | 构建项目 [Apache-2.0](https://github.com/GoogleContainerTools/distroless/blob/main/LICENSE) | 运行阶段，另核对 [Debian 数据、证书和时区包](https://github.com/GoogleContainerTools/distroless/blob/main/base/README.md) |
 | `postgres:17.11` | [PostgreSQL](https://raw.githubusercontent.com/postgres/postgres/REL_17_11/COPYRIGHT) | 元数据与集成测试 |
 | `valkey/valkey:8.1.11` | [BSD-3-Clause](https://raw.githubusercontent.com/valkey-io/valkey/8.1.11/COPYING) | 缓存与集成测试，保留 Valkey 与 Redis 两份声明。Go 客户端 [go-redis](https://raw.githubusercontent.com/redis/go-redis/v9.23.0/LICENSE) 为 BSD-2-Clause |
-| `nats:2.15.2-alpine`、`nats:2.15.2` | [Apache-2.0](https://raw.githubusercontent.com/nats-io/nats-server/v2.15.2/LICENSE) | Compose 使用 Alpine 变体，测试使用后者 |
+| `nats:2.15.4-alpine`、`nats:2.15.4` | [Apache-2.0](https://raw.githubusercontent.com/nats-io/nats-server/v2.15.4/LICENSE) | Compose 使用 Alpine 变体，测试使用后者 |
 | `tdengine/tsdb:3.4.3.9` | [AGPLv3](https://raw.githubusercontent.com/taosdata/TDengine/ver-3.4.3.9/LICENSE) | 时序服务、初始化、测试。`data`、`iotctl`、`simulator` 使用独立授权的 [MIT 驱动](https://raw.githubusercontent.com/taosdata/driver-go/v3.8.2/LICENSE) v3.8.2 |
 | `chrislusf/seaweedfs:4.52` | [Apache-2.0](https://raw.githubusercontent.com/seaweedfs/seaweedfs/4.52/LICENSE) | S3 对象存储与测试 |
 | `zlmediakit/zlmediakit`，摘要以 `96182a1d07ce` 开头 | [MIT](https://raw.githubusercontent.com/ZLMediaKit/ZLMediaKit/fb3265725f0880da1f52a3cc6e6eb04bbc327fa3/LICENSE) | 媒体服务及 [GB28181 验证](../../test/spike/gb28181/compose/compose.yaml)，镜像还带有 GPL 版 FFmpeg |
@@ -78,13 +78,13 @@
 | `grafana/loki:3.6.20` | [AGPLv3](https://raw.githubusercontent.com/grafana/loki/v3.6.20/LICENSE) | 日志，加 BusyBox |
 | `grafana/tempo:2.10.10` | [AGPLv3](https://raw.githubusercontent.com/grafana/tempo/v2.10.10/LICENSE) | 追踪，加 BusyBox |
 | `busybox:1.38.0-musl` | [GPL-2.0-only](https://busybox.net/license.html) | 为上述三个本地镜像提供健康探针，另用于 [DA-9 网络隔离测试](../../test/integration/data/README.md) |
-| `axllent/mailpit:v1.33.1` | [MIT](https://raw.githubusercontent.com/axllent/mailpit/v1.33.1/LICENSE) | 本地告警邮件 |
-| `prometheuscommunity/postgres-exporter:v0.20.1` | [Apache-2.0](https://raw.githubusercontent.com/prometheus-community/postgres_exporter/v0.20.1/LICENSE) | PostgreSQL 指标 |
-| `oliver006/redis_exporter:v1.97.0-alpine` | [MIT](https://raw.githubusercontent.com/oliver006/redis_exporter/v1.97.0/LICENSE) | Valkey 指标 |
+| `axllent/mailpit:v1.34.0` | [MIT](https://raw.githubusercontent.com/axllent/mailpit/v1.34.0/LICENSE) | 本地告警邮件 |
+| `prometheuscommunity/postgres-exporter:v0.21.1` | [Apache-2.0](https://raw.githubusercontent.com/prometheus-community/postgres_exporter/v0.21.1/LICENSE) | PostgreSQL 指标 |
+| `oliver006/redis_exporter:v1.99.0-alpine` | [MIT](https://raw.githubusercontent.com/oliver006/redis_exporter/v1.99.0/LICENSE) | Valkey 指标 |
 | `natsio/prometheus-nats-exporter:0.20.3` | [Apache-2.0](https://raw.githubusercontent.com/nats-io/prometheus-nats-exporter/v0.20.3/LICENSE) | NATS 指标 |
 | `natsio/nats-box:0.20.2` | [Apache-2.0](https://raw.githubusercontent.com/nats-io/nats-box/v0.20.2/LICENSE) | 本地 NATS 工具箱，随附程序见下文 |
 | `amazon/aws-cli:2.39.6` | [Apache-2.0](https://raw.githubusercontent.com/aws/aws-cli/2.39.6/LICENSE.txt) | 建桶和 S3 验证 |
-| `ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.165.0` | [Apache-2.0](https://raw.githubusercontent.com/open-telemetry/opentelemetry-collector-contrib/v0.165.0/LICENSE) | 遥测冒烟工具 |
+| `ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.166.0` | [Apache-2.0](https://raw.githubusercontent.com/open-telemetry/opentelemetry-collector-contrib/v0.166.0/LICENSE) | 遥测冒烟工具 |
 | `openbao/openbao:2.7.2` | [MPL-2.0](https://raw.githubusercontent.com/openbao/openbao/v2.7.2/LICENSE) | 仅集成测试使用的独立 KMS |
 | `ghcr.io/shopify/toxiproxy:2.9.0` | [MIT](https://raw.githubusercontent.com/Shopify/toxiproxy/v2.9.0/LICENSE) | 仅在 PU-8 的 `blackhole` 场景启动，由[故障测试客户端](../../test/chaos/push/fault.go)通过回环 HTTP 接口控制单条 TCP 连接 |
 

@@ -506,7 +506,7 @@ spike-gb28181: ## 技术验证③：GB28181 信令 + ZLMediaKit 点播端到端�
 	@./test/spike/gb28181/run.sh
 
 # 技术验证①：mochi-mqtt v2.7.9 在 JetStream PubAck 之后回 PUBACK、跨节点踢线与 QoS1 下行回执（ADR-0020）。
-# 容器（nats:2.15.2、valkey/valkey:8.1.11）带 project 标签 iot-spike-mqtt，由 testcontainers 删除，退出时再按标签兜底清理。
+# 容器（nats:2.15.4、valkey/valkey:8.1.11）带 project 标签 iot-spike-mqtt，由 testcontainers 删除，退出时再按标签兜底清理。
 # 先以 -race 运行全部验证用例，再以非 -race 单独运行基准矩阵（-race 会扭曲吞吐）；结果表汇总到 tmp/ 后输出并删除。
 SPIKE_MQTT_DIR   := $(ROOT)/tmp/spike-mqtt
 SPIKE_MQTT_PROJ  := iot-spike-mqtt

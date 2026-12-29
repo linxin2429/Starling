@@ -14,7 +14,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
-// TestIntegrationElection 在真实的 nats:2.15.2（-js）上验证选主互斥、接任、fencing 单调递增与断网失主。
+// TestIntegrationElection 在真实的 nats:2.15.4（-js）上验证选主互斥、接任、fencing 单调递增与断网失主。
 func TestIntegrationElection(t *testing.T) {
 	url := mqtest.StartNATS(t)
 	proxy := mqtest.NewProxy(t, strings.TrimPrefix(url, "nats://"))
