@@ -270,22 +270,27 @@ func TestWriterTraceEviction(t *testing.T) {
 	require.NoError(t, err)
 	c, err := s.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: traceWriter, MaxDeliver: 5, AckPolicy: jetstream.AckExplicitPolicy})
 	require.NoError(t, err)
-	publish := func() {
+	publish := func(size int) {
 		t.Helper()
-		_, err := b.js.Publish(ctx, mq.TraceSubject(0), make([]byte, 1100))
+		_, err := b.js.Publish(ctx, mq.TraceSubject(0), make([]byte, size))
 		require.NoError(t, err)
 	}
-	publish()
+	publish(1100)
 	require.NoError(t, nextWriterMsg(t, c).NakWithDelay(time.Minute))
+	// 延迟 NAK 会让服务端在 10 ms 后检查待确认消息。检查与淘汰同时发生时，服务端直接删除待确认记录，不发终止通告。
+	// 重投由同一次检查触发，收到第二条的重投后再淘汰第一条。
+	publish(1)
+	require.NoError(t, nextWriterMsg(t, c).NakWithDelay(time.Millisecond))
+	require.NoError(t, nextWriterMsg(t, c).DoubleAck(ctx))
 	require.Eventually(t, func() bool {
 		events, err := w.collect(ctx, b.conn)
-		return err == nil && len(events.NAK) == 1
+		return err == nil && len(events.NAK) == 2
 	}, 2*time.Second, 10*time.Millisecond)
-	publish()
+	publish(1100)
 	checkTraceEviction(t, w, b, 1)
 	info, err := s.Info(ctx)
 	require.NoError(t, err)
-	require.EqualValues(t, 2, info.State.FirstSeq)
+	require.EqualValues(t, 3, info.State.FirstSeq)
 	require.NoError(t, nextWriterMsg(t, c).TermWithReason("permanent"))
 	require.Eventually(t, func() bool {
 		_, err := w.collect(ctx, b.conn)

@@ -267,18 +267,19 @@ func writerObservation(t *testing.T, b bus, endpoint, password string) {
 	w, err := b.watchWriters(clock.Real())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, unsubscribe(w.subs)) })
-	publish := func() {
+	publish := func(size int) {
 		t.Helper()
-		_, err := b.js.Publish(ctx, mq.TraceSubject(0), make([]byte, 1100))
+		_, err := b.js.Publish(ctx, mq.TraceSubject(0), make([]byte, size))
 		require.NoError(t, err)
 	}
-	publish()
+	publish(1100)
 	require.NoError(t, nextWriterMsg(t, c).DoubleAck(ctx))
-	publish()
+	publish(1100)
+	require.NoError(t, nextWriterMsg(t, c).NakWithDelay(time.Minute))
+	// 收到第 3 条的重投，说明延迟 NAK 触发的检查已经结束，原因见 TestWriterTraceEviction。
+	publish(1)
 	require.NoError(t, nextWriterMsg(t, c).NakWithDelay(time.Millisecond))
 	require.NoError(t, nextWriterMsg(t, c).DoubleAck(ctx))
-	publish()
-	require.NoError(t, nextWriterMsg(t, c).NakWithDelay(time.Minute))
 	require.EventuallyWithT(t, func(tt *assert.CollectT) {
 		events, err := w.collect(ctx, b.conn)
 		nak, ack := events.NAK, events.ACK
@@ -286,14 +287,14 @@ func writerObservation(t *testing.T, b bus, endpoint, password string) {
 		require.Len(tt, nak, 2)
 		require.Len(tt, ack, 1)
 		require.EqualValues(tt, 2, nak[0].Sequence)
-		require.EqualValues(tt, 2, ack[0].Sequence)
-		require.EqualValues(tt, 3, ack[0].Delivered)
+		require.EqualValues(tt, 3, ack[0].Sequence)
+		require.EqualValues(tt, 4, ack[0].Delivered)
 		require.EqualValues(tt, 3, nak[1].Sequence)
 	}, 5*time.Second, 20*time.Millisecond)
-	publish()
+	publish(1100)
 	info, err := stream.Info(ctx)
 	require.NoError(t, err)
-	require.EqualValues(t, 4, info.State.FirstSeq, "未确认的第 3 条 TRACE 被 MaxBytes 淘汰")
-	checkTraceEviction(t, w, b, 3)
+	require.EqualValues(t, 4, info.State.FirstSeq, "未确认的第 2 条 TRACE 被 MaxBytes 淘汰")
+	checkTraceEviction(t, w, b, 2)
 	require.NoError(t, nextWriterMsg(t, c).DoubleAck(ctx))
 }
