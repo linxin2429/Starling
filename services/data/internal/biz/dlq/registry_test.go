@@ -109,13 +109,18 @@ func TestP3Policy(t *testing.T) {
 		require.True(t, unknown.Restricted())
 		require.ErrorIs(t, unknown.CheckReplay(), biz.ErrDLQMessageNotReplayable)
 	}
-	for _, kind := range []string{"prop", "event", "status", "raw", "cmd", "delivery", "reply", "ota", "unknown"} {
+	for _, kind := range []string{"prop", "event", "status", "raw", "cmd", "delivery", "reply", "ota", "log", "job", "req.job", "unknown"} {
 		m := &Message{Metadata: Metadata{Consumer: "rule.rule-eval", Subject: "iot.evt.0." + kind + ".t.p"}}
 		require.ErrorIs(t, m.CheckReplay(), biz.ErrDLQMessageNotReplayable)
 		m.Verified = true
-		require.Equal(t, kind != "ota" && kind != "unknown", m.CheckReplay() == nil, kind)
+		archive := kind == "ota" || kind == "log" || kind == "job"
+		require.Equal(t, !archive && kind != "unknown" && kind != "req.job", m.CheckReplay() == nil, kind)
 		m.Consumer = "data.data-writer-tdengine"
-		require.Equal(t, kind == "prop" || kind == "event" || kind == "status", m.CheckReplay() == nil, kind)
+		require.Equal(t, kind == "prop" || kind == "event" || kind == "status" || archive, m.CheckReplay() == nil, kind)
+		if archive {
+			m.Verified = false
+			require.ErrorIs(t, m.CheckReplay(), biz.ErrDLQMessageNotReplayable)
+		}
 	}
 	for c, kinds := range map[Consumer][]string{
 		"rule.rule-timer": {"wait", "delay", "cron"}, "alarm.alarm-timer": {"escalation", "storm"}, "data.data-timer": {"cron"},
@@ -159,6 +164,12 @@ func TestReplayPolicy(t *testing.T) {
 		{"apigw.apigw-dom-token", "dom.iam.app.changed", "subject_denied"},
 		{"data.data-dom-tsl", "dom.product.product.changed", "subject_denied"},
 		{"connector.connector-dom-device", "dom.device.device.changed", "subject_denied"},
+		{"connector.connector-dom-pki", "dom.pki.tenant_ca.changed", "subject_denied"},
+		{"data.data-dom-tsl", "dom.device.device.purge_requested", "subject_denied"},
+		{"data.data-dom-tsl", "dom.product.product.purge_requested", "subject_denied"},
+		{"data.data-dom-tenant", "dom.iam.tenant.purge_requested", "subject_denied"},
+		{"apigw.apigw-dom-token", "dom.iam.user.credential_changed", "subject_denied"},
+		{"data.data-dom-tenant", "dom.data.security.sampled", "subject_denied"},
 	} {
 		t.Run(string(tt.c)+"/"+tt.subject, func(t *testing.T) {
 			m := &Message{Metadata: Metadata{Consumer: tt.c, Subject: tt.subject}}

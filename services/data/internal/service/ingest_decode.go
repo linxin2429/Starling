@@ -85,6 +85,12 @@ func eventType(t eventv1.DeviceEventType) (token, name string) {
 		return mq.EventTypeRaw, mq.CETypeRawReported
 	case eventv1.DeviceEventType_DEVICE_EVENT_TYPE_COMMAND:
 		return mq.EventTypeCmd, mq.CETypeCommandStateChanged
+	case eventv1.DeviceEventType_DEVICE_EVENT_TYPE_LOG:
+		return mq.EventTypeLog, mq.CETypeLogReported
+	case eventv1.DeviceEventType_DEVICE_EVENT_TYPE_JOB_EXECUTION:
+		return mq.EventTypeJob, mq.CETypeJobExecutionRecorded
+	case eventv1.DeviceEventType_DEVICE_EVENT_TYPE_OTA_MODULE:
+		return mq.EventTypeOTA, mq.CETypeOTAModuleRecorded
 	default:
 		return "", ""
 	}
@@ -112,7 +118,8 @@ func recognized(kind, durable string) bool {
 	switch kind {
 	case mq.CETypePropertyReported, mq.CETypeEventReported, mq.CETypeStatusChanged,
 		mq.CETypeServiceReplied, mq.CETypeCommandDelivered, mq.CETypeRawReported,
-		mq.CETypeCommandStateChanged, mq.CETypeRuleExecutionRecorded:
+		mq.CETypeCommandStateChanged, mq.CETypeRuleExecutionRecorded, mq.CETypeRequestReceived,
+		mq.CETypeLogReported, mq.CETypeJobExecutionRecorded, mq.CETypeOTAModuleRecorded:
 		return true
 	default:
 		return false
@@ -143,6 +150,9 @@ func (c Decoder) decodeDevice(d *mq.Message, e *eventv1.DeviceEvent, durable str
 		return ingest.Message{}, err
 	}
 	token, ceType := eventType(e.GetType())
+	if e.GetType() == eventv1.DeviceEventType_DEVICE_EVENT_TYPE_REQUEST {
+		token, ceType = requestToken(e.GetRequest()), mq.CETypeRequestReceived
+	}
 	expected := mq.EventSubject(mq.Partition(m.DeviceID, c.Partitions), token, m.TenantID, m.ProductID)
 	if token == "" || ceType != d.Type() || d.Subject != expected || !c.accepts(token, durable) {
 		return m, errEnvelope
@@ -186,8 +196,11 @@ func trustedDevice(d *mq.Message, e *eventv1.DeviceEvent, m *ingest.Message, tok
 		return false
 	}
 	src := "processor"
-	if token == mq.EventTypeCmd {
+	switch token {
+	case mq.EventTypeCmd, mq.EventTypeJob:
 		src = "command"
+	case mq.EventTypeOTA:
+		src = "ota"
 	}
 	if !trustedEnvelope(d, src, m.At) {
 		return false
@@ -278,6 +291,8 @@ func payload(m *ingest.Message, e *eventv1.DeviceEvent, token string) error {
 			return ingest.ErrInvalid
 		}
 		m.NoWrite = true
+	default:
+		return operationPayload(m, e, token)
 	}
 	return nil
 }

@@ -3,6 +3,7 @@
 package pg_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -11,9 +12,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/services/data/internal/biz"
 	"github.com/linxin2429/Starling/services/data/internal/biz/coverage"
+	"github.com/linxin2429/Starling/services/data/internal/data/pg"
 	"github.com/linxin2429/Starling/services/data/internal/testutil"
 )
 
@@ -34,11 +37,21 @@ func testRetain(t *testing.T, d *testutil.DB) {
 	writer.Clock = forward
 	api.Clock = forward
 	require.NoError(t, d.Writer.Conn(ctx).Exec("UPDATE ingest_health SET checked_at=?", forward.Now()).Error)
+	t.Run("rolling", func(t *testing.T) {
+		checkRollingRaw(t, d, writer, j.Epoch, q.TenantID, forward.Now())
+	})
 	require.NoError(t, writer.Recover(ctx, q.TenantID))
-	q.Source, q.Start = coverage.Raw, time.Time{}
-	v, err := api.Coverage(ctx, q)
-	require.NoError(t, err)
-	require.True(t, v.CompleteFrom.Equal(initial.Add(24*time.Hour)))
+	q.Start = time.Time{}
+	for _, source := range []string{coverage.Status, coverage.Mirror, coverage.Event, coverage.Raw} {
+		q.Source = source
+		v, err := api.Coverage(ctx, q)
+		require.NoError(t, err)
+		margin := 24 * time.Hour
+		if source == coverage.Event || source == coverage.Raw {
+			margin = 48 * time.Hour
+		}
+		require.True(t, v.CompleteFrom.Equal(initial.Add(margin)), "%s: %v", source, v.CompleteFrom)
+	}
 	// 主库时刻即使被回拨也不能把先前已证的过期范围重新开放。
 	api.Clock = j.Clock
 	require.NoError(t, d.Writer.Conn(ctx).Exec("UPDATE ingest_health SET checked_at=?", initial).Error)
@@ -51,6 +64,37 @@ func testRetain(t *testing.T, d *testutil.DB) {
 	require.ErrorIs(t, err, coverage.ErrIdentity)
 	_, err = api.Coverage(ctx, q)
 	require.ErrorIs(t, err, biz.ErrUnavailable)
+}
+
+// 复现旧读取者在周期刷新之前的下界算法。单一 d30 档位，租户级主库证据与一天余量取较晚者。
+func checkRollingRaw(t *testing.T, d *testutil.DB, writer pg.Evidence, epoch, tenant uuid.UUID, now time.Time) {
+	ctx := t.Context()
+	oldCut := now.Add(-29 * 24 * time.Hour)
+	legacy := func() time.Time {
+		t.Helper()
+		var end time.Time
+		require.NoError(t, d.App.InTx(db.WithTenant(ctx, tenant.String()), func(ctx context.Context) error {
+			const query = `SELECT GREATEST(?::timestamptz,max(GREATEST(complete_from,source_from,model_from,loss_through)))
+ FROM data_coverage WHERE tenant_id=? AND source_epoch=? AND source='raw'
+ AND product_id IS NULL AND property_path IS NULL`
+			return d.App.Conn(ctx).Raw(query, oldCut, tenant, epoch).Scan(&end).Error
+		}))
+		return end.UTC()
+	}
+	discarded := oldCut.Add(12 * time.Hour)
+	end := discarded.Add(time.Millisecond)
+	bounds := map[uuid.UUID]time.Time{tenant: end}
+	require.Equal(t, oldCut, legacy())
+	require.Error(t, writer.RetainRaw(ctx, idgen.New(), bounds))
+	require.Equal(t, oldCut, legacy(), "错误代次不能改变读取范围")
+	require.NoError(t, writer.RetainRaw(ctx, epoch, bounds))
+	require.Equal(t, end, legacy(), "旧读取者必须排除被丢弃的毫秒")
+	bounds[tenant] = end.Add(-time.Hour)
+	require.NoError(t, writer.RetainRaw(ctx, epoch, bounds))
+	require.Equal(t, end, legacy(), "迟到的重投与回退不能重新开放区间")
+	bounds[tenant] = end.Add(time.Millisecond)
+	require.NoError(t, writer.RetainRaw(ctx, epoch, bounds))
+	require.Equal(t, bounds[tenant], legacy())
 }
 
 func testBacklog(t *testing.T, d *testutil.DB) {

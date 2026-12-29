@@ -25,9 +25,16 @@ const (
 	Events         = "event"
 	Status         = "status_log"
 	Commands       = "cmd_log"
+	DeviceLogs     = "device_log"
+	JobLogs        = "job_log"
+	OtaLogs        = "ota_log"
 	Messages       = "msg_log"
 	Connections    = "conn_log"
 )
+
+func deviceTables() []string {
+	return []string{Extension, Events, Status, Commands, DeviceLogs, JobLogs, OtaLogs}
+}
 
 // Column 保存平台类型名、可变宽度、复合主键标记与来源版本。
 // 核对时 Kind 也可能是平台不允许的原始类型，如 NCHAR。
@@ -95,6 +102,18 @@ func Fixed(stable string) []Column {
 		return append(base, col("epoch", "BIGINT"), text("state", 16),
 			text("reason", 32),
 			text("node", 64), text("remote_addr", 64), text("protocol", 16))
+	case DeviceLogs:
+		return append(base, text("level", 8), text("module", 64), text("code", 64), text("trace_id", 64),
+			text("content", 4096), col("receive_time", "TIMESTAMP"), col("time_corrected", "BOOL"))
+	case JobLogs:
+		return append(base, text("job_id", 32), text("execution_id", 32), col("attempt", "INT"),
+			text("type", 16), text("state", 16), col("progress", "INT"), text("error_reason", 64),
+			text("command_mid", 32), col("create_time", "TIMESTAMP"), col("start_time", "TIMESTAMP"))
+	case OtaLogs:
+		return append(base, col("revision", "BIGINT"), text("kind", 16), text("module", 64),
+			text("from_version", 64), text("to_version", 64), text("target_version", 64),
+			text("job_id", 32), text("execution_id", 32), col("attempt", "INT"),
+			text("state", 16), text("error_reason", 64))
 	case Commands:
 		return append(base, col("revision", "BIGINT"), text("type", 16), text("mode", 8), text("state", 16),
 			text("method", 128), text("topic", 256), col("qos", "INT"), text("device_message_id", 64),
@@ -151,7 +170,7 @@ func (t Target) Validate(devices []string) error {
 	if !slices.Contains(devices, t.Database) {
 		return ErrInvalidSchema
 	}
-	if t.Product == (Key{}) && slices.Contains([]string{Extension, Events, Status, Commands}, t.Stable) {
+	if t.Product == (Key{}) && slices.Contains(deviceTables(), t.Stable) {
 		return nil
 	}
 	if t.Product.TenantID != uuid.Nil && t.Product.ProductID != uuid.Nil &&

@@ -44,6 +44,13 @@ type Source struct {
 	Sequence  int64
 }
 
+// Line 保留单个投递中每条设备日志的行键与列值。
+type Line struct {
+	Mid    uuid.UUID
+	At     time.Time
+	Values map[string]any
+}
+
 // Message 已经过传输层校验。属性使用 Points，固定表使用 Stable、At 和 Values。
 // 指令的 Mid 为 command_mid，At 为创建时间；模拟消息只保留追踪记录。
 type Message struct {
@@ -54,6 +61,7 @@ type Message struct {
 	Values                       map[string]any
 	Version, Revision            int64
 	Points                       []Point
+	Lines                        []Line
 	Simulated, Backfill, NoWrite bool
 	Unproven                     bool // 旧来源或缺位只能按原用途入库，不可确认进度。
 	Source                       *Source
@@ -140,9 +148,19 @@ func (o Outcome) String() string {
 // Result 只在需要进入死信或重试时携带错误。
 type Result struct {
 	Outcome                 Outcome
+	Discarded               int       // 接收时已不在承诺保留范围内的点数。
+	RawThrough              time.Time // 本条放弃的原始属性或事件中最晚时刻的下一毫秒。
 	Err                     error
 	Mirror                  bool
 	RawFailed, MirrorFailed bool
+}
+
+func (r *Result) discardRaw(at time.Time) {
+	r.Discarded++
+	end := at.UTC().Truncate(time.Millisecond).Add(time.Millisecond)
+	if end.After(r.RawThrough) {
+		r.RawThrough = end
+	}
 }
 
 func failure(err error) Result {
@@ -170,6 +188,7 @@ func (r Result) combineRows(next Result) Result {
 
 func (r Result) withBatch(next Result, mirror bool) Result {
 	both := r.combineRows(next)
+	both.Discarded, both.RawThrough = r.Discarded, r.RawThrough
 	both.Mirror = r.Mirror || mirror
 	both.RawFailed = r.RawFailed || (!mirror && next.Outcome != Written)
 	both.MirrorFailed = r.MirrorFailed || (mirror && next.Outcome != Written)

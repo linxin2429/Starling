@@ -5,6 +5,32 @@ evaluation_interval: 15s
 fuzzy_compare: true
 
 tests:
+  - name: 归档永久失败按类型告警，过期点不告警
+    interval: 15s
+    input_series:
+      - series: 'iot_data_writer_unproven_failures_total{type="log"}'
+        values: '0x4 1x50'
+      - series: 'iot_data_writer_unproven_failures_total{type="req"}'
+        values: '0x4 2x50'
+      - series: 'iot_data_writer_unproven_failures_total{type="job"}'
+        values: '0x54'
+      - series: 'iot_data_writer_points_expired_total{consumer="data-writer-tdengine"}'
+        values: '0+1x54'
+    promql_expr_test:
+      - expr: 'ALERTS{alertstate="firing",alertname="IotDataLogWriteFailed"}'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (type,service,severity) (ALERTS{alertstate="firing",alertname="IotDataLogWriteFailed"})'
+        eval_time: 1m15s
+        exp_samples:
+          - labels: '{type="log",service="data",severity="warning"}'
+            value: 1
+          - labels: '{type="req",service="data",severity="warning"}'
+            value: 1
+      - expr: 'ALERTS{alertstate="firing",alertname="IotDataLogWriteFailed"}'
+        eval_time: 12m
+        exp_samples: []
+
   - name: 过期、缺口、核销冲突和汇总完整性首次新增即告警
     interval: 15s
     input_series:

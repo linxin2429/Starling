@@ -18,6 +18,9 @@ import (
 
 // 只允许 P2 已登记入口沿用旧版缺损正文查看逻辑。P3 类型即使伪装成旧消费者也不能回显正文。
 func dlqContent(m *dlq.Message) (string, []byte) {
+	if requestSubject(m.Subject) || operationEvent(m.EventType) {
+		return preview(m, new(eventv1.DeviceEvent), false), nil
+	}
 	msg, domain := previewType(m.EventType)
 	if msg != nil || m.Private || m.Consumer.Restricted() || extendedWriter(m) {
 		return preview(m, msg, domain), nil
@@ -27,6 +30,12 @@ func dlqContent(m *dlq.Message) (string, []byte) {
 		return "", m.Body[:min(len(m.Body), 64<<10)]
 	}
 	return body, nil
+}
+
+func requestSubject(subject string) bool {
+	prefix, ok := strings.CutPrefix(subject, "iot.evt.")
+	_, rest, _ := strings.Cut(prefix, ".")
+	return ok && strings.HasPrefix(rest, "req.")
 }
 
 func extendedWriter(m *dlq.Message) bool {

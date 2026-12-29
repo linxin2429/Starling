@@ -64,7 +64,10 @@ func testTables(t *testing.T, c *tdx.Client) {
 	target.Database = "missing_db"
 	_, _, err = tables.Describe(ctx, target)
 	require.ErrorIs(t, err, schema.ErrDatabaseMissing)
-	names := []string{schema.Extension, schema.Commands, schema.Status, schema.Events, schema.Messages, schema.Connections}
+	names := []string{
+		schema.Extension, schema.Commands, schema.Status, schema.Events, schema.Messages, schema.Connections,
+		schema.DeviceLogs, schema.JobLogs, schema.OtaLogs,
+	}
 	for _, stable := range names {
 		target := schema.Target{Database: "iot_d30", Stable: stable}
 		p := schema.Plan{Target: target, Columns: schema.Fixed(stable)}
@@ -184,6 +187,17 @@ func testPartialExpiry(t *testing.T, client *tdx.Client, req LatestRequest) {
 		},
 	}
 	result := writer.Write(ctx, []ingest.Message{report})
+	require.Equal(t, ingest.Expired, result[0].Outcome)
+	require.Equal(t, 2, result[0].Discarded)
+	require.False(t, result[0].RawFailed)
+	before, err := Latest(ctx, client, req)
+	require.NoError(t, err)
+	require.Empty(t, before)
+
+	// 接收时间提早一天，两个点在接收时均可保留。排队一天后，写入阶段的 2 ms 延迟只淘汰首点。
+	report.Received = req.Now.Add(-24 * time.Hour)
+	result = writer.Write(ctx, []ingest.Message{report})
+	require.Zero(t, result[0].Discarded)
 	require.Equal(t, ingest.Expired, result[0].Outcome)
 	require.True(t, result[0].RawFailed)
 	latest, err := Latest(ctx, client, req)

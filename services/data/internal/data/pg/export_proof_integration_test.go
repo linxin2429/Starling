@@ -95,7 +95,8 @@ func testExportRetention(t *testing.T, api pg.Evidence, q coverage.Request, stor
 		require.NoError(t, err)
 		if days == 10 {
 			require.Len(t, storage.Periods, 2)
-			require.True(t, proof.CompleteFrom.Equal(now.Add(-29*day)))
+			require.True(t, proof.CompleteFrom.Equal(now.Add(-28*day)))
+			testExportCut(t, api, q)
 			q.Start = now.Add(-31 * day)
 		} else {
 			require.Len(t, storage.Periods, 1)
@@ -105,4 +106,23 @@ func testExportRetention(t *testing.T, api pg.Evidence, q coverage.Request, stor
 		_, err = api.Coverage(ctx, q)
 		require.ErrorIs(t, err, biz.ErrCoverageIncomplete)
 	}
+}
+
+func testExportCut(t *testing.T, api pg.Evidence, q coverage.Request) {
+	t.Helper()
+	// 在旧的单日余量内、接收界限前 1 毫秒的点，设备补传时允许被丢弃。
+	q.Start = q.Start.Add(-time.Millisecond)
+	_, err := api.Coverage(t.Context(), q)
+	require.ErrorIs(t, err, biz.ErrCoverageIncomplete)
+	q.Selection = &coverage.Selection{Devices: q.Selection.Devices}
+	q.Source = coverage.Event
+	_, err = api.Coverage(t.Context(), q)
+	require.ErrorIs(t, err, biz.ErrCoverageIncomplete)
+	q.Start = q.Start.Add(time.Millisecond)
+	_, err = api.Coverage(t.Context(), q)
+	require.NoError(t, err)
+	q.Source, q.Start = coverage.Status, q.Start.Add(-24*time.Hour)
+	s, err := api.Coverage(t.Context(), q)
+	require.NoError(t, err)
+	require.True(t, s.CompleteFrom.Equal(q.Start))
 }

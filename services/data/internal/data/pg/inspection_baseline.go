@@ -11,6 +11,7 @@ import (
 	"github.com/linxin2429/Starling/services/data/internal/biz"
 	"github.com/linxin2429/Starling/services/data/internal/biz/coverage"
 	"github.com/linxin2429/Starling/services/data/internal/biz/inspection"
+	"github.com/linxin2429/Starling/services/data/internal/biz/route"
 )
 
 const (
@@ -90,7 +91,7 @@ func (c *Control) ClaimBaseline(ctx context.Context, tenant uuid.UUID) (inspecti
 		if err != nil {
 			return err
 		}
-		lower, _ := r.Bounds(c.Catalog, now.Add(foldPeriod), false)
+		lower, _ := r.Bounds(c.Catalog, now.Add(foldPeriod), route.Status)
 		b.Target = roundUp(lower, foldPeriod)
 		if b.Target.After(now) {
 			b.Target = now

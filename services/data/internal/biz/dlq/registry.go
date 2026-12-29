@@ -155,7 +155,11 @@ func (c Consumer) OriginStream(partition int) string {
 
 // Restricted 把新业务和未登记消费者限制为脱敏摘要，不能从不可信类型头选择旧解码器。
 func (c Consumer) Restricted() bool {
-	service, _ := c.Parts()
+	service, durable := c.Parts()
+	switch durable {
+	case "device-shadow", "device-request", "device-file", "pki-request", "command-job", "ota-report", "ota-firmware":
+		return true
+	}
 	if service == "rule" || service == "alarm" || service == "notify" {
 		return true
 	}
@@ -186,11 +190,13 @@ func denied(rule string) *errorx.Error {
 	return biz.ErrDLQMessageNotReplayable.WithMetadata("rule", rule)
 }
 
-// allowed 与 data-api 的发布权限取交集。前四项广播没有 durable，明确拒绝。
+// allowed 与 data-api 的发布权限取交集，广播和不可重放的管理事件均拒绝。
 func allowed(subject string) bool {
 	switch subject {
 	case "dom.iam.permission.changed", "dom.iam.app.changed",
-		"dom.product.product.changed", "dom.device.device.changed":
+		"dom.product.product.changed", "dom.device.device.changed", "dom.pki.tenant_ca.changed",
+		"dom.device.device.purge_requested", "dom.product.product.purge_requested", "dom.iam.tenant.purge_requested",
+		"dom.iam.user.credential_changed", "dom.data.security.sampled":
 		return false
 	}
 	return matches(subject, "dom.>", "audit.>", "iot.evt.>", "iot.up.*", "iot.up.*.sim", "iot.scriptretry.>", "timer.>")

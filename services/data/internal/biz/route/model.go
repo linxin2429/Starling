@@ -20,6 +20,11 @@ func (d Database) Since(now time.Time) time.Time {
 	return now.Add(-time.Duration(d.KeepDays) * 24 * time.Hour)
 }
 
+// RawSince 给设备补传留出一天处理时间，写入和完整性证明按同一接收边界判断。
+func (d Database) RawSince(received time.Time) time.Time {
+	return d.Since(received).Add(48 * time.Hour).UTC().Truncate(time.Millisecond)
+}
+
 // Catalog 是以档位为键的设备库清单，由装配层从 TD-06 的唯一定义生成。
 type Catalog map[string]Database
 
@@ -147,19 +152,33 @@ func (p Period) empty() bool {
 	return p.StartTime != nil && p.EndTime != nil && p.EndTime.Equal(*p.StartTime)
 }
 
+// Series 区分接收余量和允许超前量不同的来源。
+type Series uint8
+
+// 原始属性和事件、数值镜像、连接状态各有独立的完整性下界。
+const (
+	Raw Series = iota
+	Mirror
+	Status
+)
+
 // Bounds 在主库读取的路由版本上按现时 KEEP 与已裁前缀计算安全起点。
 // 原始表允许超前五分钟；镜像不含超前点。历史补报的采样时间没有路由段起点下限。
-func (r Storage) Bounds(catalog Catalog, now time.Time, mirror bool) (time.Time, []Database) {
+func (r Storage) Bounds(catalog Catalog, now time.Time, series Series) (time.Time, []Database) {
 	now = now.UTC().Truncate(time.Millisecond)
 	through, skew := r.RawPrunedThrough, 5*time.Minute
-	if mirror {
+	if series == Mirror {
 		through, skew = r.MirrorPrunedThrough, 0
 	}
 	for _, p := range r.Periods {
 		if p.empty() || p.StartTime != nil && p.StartTime.After(now) {
 			continue
 		}
-		cut := catalog.byName(p.Database).Since(now).Add(24 * time.Hour)
+		db := catalog.byName(p.Database)
+		cut := db.Since(now).Add(24 * time.Hour)
+		if series == Raw {
+			cut = db.RawSince(now)
+		}
 		if p.EndTime != nil && p.EndTime.Add(skew).Before(cut) {
 			cut = p.EndTime.Add(skew)
 		}

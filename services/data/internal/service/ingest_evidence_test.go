@@ -28,7 +28,7 @@ func qualifyEnvelope(m *mq.Message, src string, at time.Time) {
 	m.Header.Set(mq.HeaderTime, at.UTC().Format(mq.TimeLayout))
 }
 
-func qualifiedFixture(t *testing.T) (Decoder, *eventv1.DeviceEvent, *mq.Message) {
+func qualifiedFixture(t testing.TB) (Decoder, *eventv1.DeviceEvent, *mq.Message) {
 	t.Helper()
 	c, ev, m := reportFixture(t)
 	c.SourceEpoch = idgen.New()
@@ -112,6 +112,51 @@ func TestValidateQualification(t *testing.T) {
 		require.True(t, out.Unproven)
 		require.Nil(t, out.Points[0].Eligible)
 		require.False(t, confirmed(&out, ingest.Result{Outcome: ingest.Written}))
+	}
+}
+
+func TestEligibilityAge(t *testing.T) {
+	t.Parallel()
+	const day = 24 * time.Hour
+	c, ev, m := qualifiedFixture(t)
+	received := ev.GetReceiveTime().AsTime()
+	point := ev.GetProperty().GetPoints()[0]
+	for _, tc := range []struct {
+		name            string
+		age             time.Duration
+		eligible, valid bool
+	}{
+		{"limit", 7 * day, true, true},
+		{"too old", 7*day + time.Millisecond, true, false},
+		{"future", -time.Millisecond, true, false},
+		{"outside raw inside mirror", 28*day + time.Millisecond, true, false},
+		{"mixed", 28*day + time.Millisecond, true, false},
+		{"old ineligible", 28*day + time.Millisecond, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			point.SampleTime = timestamppb.New(received.Add(-tc.age))
+			point.RuleEligible = new(tc.eligible)
+			props := ev.GetProperty()
+			props.Points = props.Points[:1]
+			if tc.name == "mixed" {
+				fresh := proto.CloneOf(point)
+				fresh.SampleTime = ev.GetReceiveTime()
+				props.Points = append(props.Points, fresh)
+			}
+			var err error
+			m.Data, err = proto.Marshal(ev)
+			require.NoError(t, err)
+			for _, consumer := range []string{WriterTD, WriterLatest} {
+				got := c.Append(nil, m, consumer)[0]
+				if tc.valid {
+					require.NoError(t, got.Invalid)
+					continue
+				}
+				require.ErrorIs(t, got.Invalid, ingest.ErrInvalid)
+				require.False(t, confirmed(&got, ingest.Result{Outcome: ingest.Expired, Discarded: 1}))
+			}
+			require.Equal(t, tc.valid, c.ValidateDLQEvent(m, c.SourceEpoch, received.Add(-day)))
+		})
 	}
 }
 

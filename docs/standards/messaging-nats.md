@@ -462,7 +462,7 @@ func (r *deviceRepo) Delete(ctx context.Context, tenantID, id uuid.UUID) error {
 
 **P3 新增消费登记。** 上表已有 rule-eval、rule-sink 和 notify-send。下表与上表合计 18 种 P3 durable，分区和分组按实例扩展。P2 的 DLQ 白名单测试只解析原表。P3 在实现时须同时解析增量表，分别验证消费归属与是否可重放，禁止将新增权限直接推导为重放权限。[共享契约 §7](../design/p3-contracts.md#7-消费登记与背压) 给出逐项批量、超时、并发和发布前核对条件。
 
-P3 停发、排空和核实切点后，原 `data-writer-tdengine` 扩为 `iot.evt.*.>`。只写原三类目的数据，合法模拟及其他已知类型仅登记处理序号，未知类型或处理不明保留缺位。与 `rule-eval` 共同建立包括 RAW 在内的兴趣。仍只允许原 PROPERTY、EVENT、STATUS 三类从该 writer 的 DLQ 重放。该调整不新建同名 durable。原 `processor-uplink` 和 `processor-script-{pool}` 的确认点按 MQ-32 新增凭证要求执行。
+P3 停发、排空和核实切点后，原 `data-writer-tdengine` 扩为 `iot.evt.*.>`，与 `rule-eval` 共同建立包括 RAW 在内的兴趣。属性、事件和连接状态参与来源证明。未知类型和处理不明保留缺位。两种新增归档与设备日志的处理见下方 P4 登记。原 `processor-uplink` 和 `processor-script-{pool}` 的确认点按 MQ-32 新增凭证要求执行。
 
 | 服务（部署单元） | durable | Stream | 过滤 subject | 处理与确认 |
 |---|---|---|---|---|
@@ -485,6 +485,8 @@ P3 停发、排空和核实切点后，原 `data-writer-tdengine` 扩为 `iot.ev
 MQ-19 增设的两项广播由每个 rule-eval 副本分别订阅 `dom.device.device.updated`、`dom.device.group.members_changed`。授权复核者、订阅和产品缓存按[权限清单](../design/p3-contracts.md#81-nats-增量清单)仅接收相应失效，禁止把可丢失广播作为唯一事实。alarm 通过托管信号接收条件结论，不建立 EVENTS durable。其余 asset、edge、video 等消费者按阶段补登。
 
 **P4 消费登记。** `ota-report` 与 `ota-firmware` 处理设备请求。`iot.evt.*.ota.>` 仅承载模块归档，由 `device-ota` 按版本条件更新设备，`data-writer-tdengine` 按事件 mid 归档。该 writer 对 `req.*` 只登记序号，对 `log`、`job`、`ota` 分表写入。这四类均不参与 P3 来源证明，`rule-eval` 跳过。新增 durable 与重放范围按 [P4 共享契约 §7.3](../design/p4-contracts.md#73-新增-durable) 随各消费者上线，登记本身不授予重放权限。
+
+上述四类仅在完整 subject 与 ce-type 匹配时免于证明。包括待重试和永久失败在内，均在本次处理登记物理序号，暂停时整批保留。登记序号不代替消息写入和投递确认。该 writer 的死信只允许重放通过校验的属性、事件、状态、设备日志、任务尝试与 OTA 变化。后三类不要求 UPLINK 坐标，不产生来源修复证据。设备请求及其属主 durable 只返回白名单摘要。
 
 ```mermaid
 stateDiagram-v2
@@ -580,6 +582,7 @@ err := h.pub.Publish(ctx, mq.Event{
 
 - **MQ-64 必须**：每个部署单元使用独立的 NATS 用户凭据，经 Secret 文件注入；按最小权限配置 publish / subscribe 允许列表，包括 JetStream API 与 ack 相关的 subject；禁止授予 `>` 全通配权限。
 - **MQ-65 必须**：授权与 subject 设计一一对应，例如 processor 只能拉取 UPLINK、TIMERS、SCRIPT_RETRY 上自己的 durable，发布自己产出的 `iot.evt` 类型、`iot.scriptretry.>`、`iot.trace.*`、系统应答与 `rt` 推送；rule-sink 只能拉取 SINK 上自己的 durable。配置集中在 `deploy/nats/`，变更须评审。
+  - P4 在生产者上线前为 data-api 拒绝六项重放发布权，分别为 `dom.pki.tenant_ca.changed`、`dom.device.device.purge_requested`、`dom.product.product.purge_requested`、`dom.iam.tenant.purge_requested`、`dom.iam.user.credential_changed` 和 `dom.data.security.sampled`。应用内重放白名单同步拒绝。
 - **MQ-66 必须**：客户（托管订阅）不直接连接 NATS，只能经 HTTP / WebSocket API 拉取与 ack。
 - **MQ-67 必须**：链路加密由服务网格 mTLS 或 NATS TLS 提供。
 - MQ-65 的补充（领域事件与审计的发布权归属唯一）：`dom.{svc}.>` 只授予服务 `{svc}` 的 NATS 用户发布；`audit.{svc}.>` 只授予服务 `{svc}` 发布（各服务的 outbox relay 只发布自己前缀下的 subject）。消费端仍须校验消息体与 subject 一致（例如 iam-audit 校验 `source` 等于 subject 第 2 段），作为纵深防御。

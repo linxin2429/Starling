@@ -223,6 +223,7 @@ func TestIngestRecovery(t *testing.T) {
 		{"repair", (*recoveryRig).testRepair},
 		{"isolation", (*recoveryRig).testIsolation},
 		{"upstream", (*recoveryRig).testUpstream},
+		{"archiveRetry", (*recoveryRig).archiveRetry},
 		{"epoch", (*recoveryRig).testEpoch},
 		{"command", (*recoveryRig).command},
 	} {
@@ -230,6 +231,16 @@ func TestIngestRecovery(t *testing.T) {
 			d := testutil.NewDB(t, cluster, clock.Real())
 			i := recoveryInspector(t, clock.Real().Now().Add(-time.Hour))
 			tc.run(newRecoveryRig(t, d, i), t)
+		})
+	}
+	for _, tc := range []struct {
+		name    string
+		missing bool
+	}{{"mirrorRetry", false}, {"missingEligibility", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testutil.NewDB(t, cluster, clock.Real())
+			i := recoveryInspector(t, clock.Real().Now().Add(-31*24*time.Hour))
+			newRecoveryRig(t, d, i).mirrorGap(t, tc.missing)
 		})
 	}
 }

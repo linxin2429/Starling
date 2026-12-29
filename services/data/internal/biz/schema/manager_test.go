@@ -91,7 +91,7 @@ func TestFixedStartup(t *testing.T) {
 	t.Parallel()
 	m, s, _ := managerFixture()
 	require.NoError(t, m.Initialize(t.Context()))
-	require.Len(t, s.ddl, 13)
+	require.Len(t, s.ddl, 19)
 	for i := range s.ddl {
 		p := &s.ddl[i]
 		assert.True(t, p.Created)
@@ -102,8 +102,8 @@ func TestFixedStartup(t *testing.T) {
 	}
 	s.history = nil
 	require.NoError(t, m.Initialize(t.Context()))
-	assert.Len(t, s.ddl, 13)
-	assert.Len(t, s.end, 13)
+	assert.Len(t, s.ddl, 19)
+	assert.Len(t, s.end, 19)
 	for _, event := range s.history {
 		assert.Equal(t, "begin", event)
 	}

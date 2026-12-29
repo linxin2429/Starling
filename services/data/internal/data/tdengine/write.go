@@ -37,6 +37,7 @@ func tableNames(t schema.Target) (kind, prefix string) {
 	prefixes := map[string]string{
 		schema.Extension: "px", schema.Events: "ev", schema.Status: "st", schema.Commands: "cmd",
 		schema.Messages: "msg", schema.Connections: "conn",
+		schema.DeviceLogs: "dlog", schema.JobLogs: "job", schema.OtaLogs: "ota",
 		schema.RuleExec: "rx", schema.RollupHour: "rh", schema.RollupDay: "rd",
 	}
 	return t.Stable, prefixes[t.Stable]
@@ -51,7 +52,7 @@ func (w Writer) bind(batch ingest.Batch) (*tdx.Batch, error) {
 	if prefix == "" || len(batch.Columns) < 2 || batch.Columns[0] != "ts" || len(batch.Rows) == 0 {
 		return nil, ingest.ErrInvalid
 	}
-	cutoff := w.Clock.Now().Add(-time.Duration(spec.KeepDays-1) * 24 * time.Hour)
+	cutoff := w.Clock.Now().Truncate(time.Millisecond).Add(-time.Duration(spec.KeepDays-1) * 24 * time.Hour)
 	tables, err := bindTables(batch, prefix)
 	if err != nil {
 		return nil, err

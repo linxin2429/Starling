@@ -8,11 +8,13 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/linxin2429/Starling/pkg/metrics"
+	"github.com/linxin2429/Starling/services/data/internal/service"
 )
 
 // ingestMetrics 区分原始点、合格镜像、处理凭证和规则执行记录的确认边界。
 type ingestMetrics struct {
 	records, gaps, batches, blocks, mirrors metrics.Counter
+	unproven, expired                       metrics.Counter
 	execDelay, receiptDelay, mirrorDelay    metrics.Histogram
 	checkpoint, ready, missing              metrics.Gauge
 }
@@ -20,6 +22,10 @@ type ingestMetrics struct {
 func newIngestMetrics(reg prometheus.Registerer) *ingestMetrics {
 	s := metrics.NewScope(reg, "data")
 	return &ingestMetrics{
+		unproven: s.Counter("writer_unproven_failures", "不参与来源证明的设备事件永久失败次数。",
+			metrics.Enum("type", "log job ota req")),
+		expired: s.Counter("writer_points_expired", "接收时已超出保留范围的数据点数。",
+			metrics.Enum("consumer", service.WriterTD)),
 		records: s.Counter("rule_exec_records", "执行摘要写入结果次数。",
 			metrics.Enum("result", "written retry expired invalid gap")),
 		execDelay: s.Histogram("rule_exec_delay_seconds", "原始记录时间至写入确认，含 5 秒桶。",
@@ -38,6 +44,20 @@ func newIngestMetrics(reg prometheus.Registerer) *ingestMetrics {
 		mirrors: s.Counter("mirror_records", "合格数值镜像的写入结果次数。",
 			metrics.Enum("result", "written retry invalid")),
 		mirrorDelay: s.Histogram("mirror_delay_seconds", "合格数值镜像已写入的延迟，含 1 秒桶。", nil),
+	}
+}
+
+// UnprovenFailure 记录不阻断来源前缀的永久失败。
+func (m *ingestMetrics) UnprovenFailure(ctx context.Context, kind string) {
+	if m != nil {
+		m.unproven.Inc(ctx, kind)
+	}
+}
+
+// ExpiredPoints 只统计设备上报时已经越界的点。
+func (m *ingestMetrics) ExpiredPoints(ctx context.Context, n int) {
+	if m != nil {
+		m.expired.Add(ctx, int64(n), service.WriterTD)
 	}
 }
 

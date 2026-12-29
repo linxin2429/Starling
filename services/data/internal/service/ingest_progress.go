@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,6 +32,7 @@ type Progress struct {
 	}
 	Evidence interface {
 		Observe(context.Context, uuid.UUID, []coverage.Observation) error
+		RetainRaw(context.Context, uuid.UUID, map[uuid.UUID]time.Time) error
 		RecordGap(context.Context, coverage.Incident) error
 	}
 	Metrics interface {
@@ -38,6 +40,8 @@ type Progress struct {
 		IngestBatch(context.Context, string, int, time.Duration)
 		CoverageGap(context.Context, string, string)
 		Mirror(context.Context, string, time.Duration)
+		UnprovenFailure(context.Context, string)
+		ExpiredPoints(context.Context, int)
 	}
 	Pause func()
 }
@@ -126,45 +130,90 @@ func (p *Progress) persist(ctx context.Context, name string, ds []*mq.Delivery, 
 			p.Metrics.RuleExec(ctx, label, max(0, p.Clock.Since(messages[i].At)))
 		}
 	case WriterTD:
-		if err := p.persistEvents(ctx, ds, messages, results, started); err != nil {
-			p.Pause()
-			for i := range results {
-				results[i] = ingest.Result{Outcome: ingest.Held, Err: err}
+		var evidence eventEvidence
+		for i := range results {
+			r := &results[i]
+			if r.Outcome == ingest.Held {
+				// TDengine 熔断时整批续期，不能把尚未登记的同批消息提前交还。
+				holdBatch(results, r.Err)
+				return
 			}
+			if !r.RawThrough.IsZero() {
+				evidence.retain(messages[i].TenantID, r.RawThrough)
+			}
+		}
+		if err := p.persistEvents(ctx, ds, messages, results, started, evidence); err != nil {
+			p.Pause()
+			holdBatch(results, err)
 		}
 	}
 }
 
+func holdBatch(results []ingest.Result, err error) {
+	for i := range results {
+		results[i] = ingest.Result{Outcome: ingest.Held, Err: err}
+	}
+}
+
+// 同一租户的旧版读者只看持久下界。每批只需登记一次最大右界，正常上报不分配该表。
+type eventEvidence struct {
+	raw    map[uuid.UUID]time.Time
+	states []coverage.Observation
+}
+
+func (e *eventEvidence) retain(tenant uuid.UUID, through time.Time) {
+	if e.raw == nil {
+		e.raw = make(map[uuid.UUID]time.Time)
+	}
+	if through.After(e.raw[tenant]) {
+		e.raw[tenant] = through
+	}
+}
+
+func (e *eventEvidence) observe(m *ingest.Message) {
+	if m.Stable != schema.Status || m.Simulated {
+		return
+	}
+	epoch, _ := m.Values["epoch"].(int64)
+	state, _ := m.Values["state"].(string)
+	e.states = append(e.states, coverage.Observation{
+		TenantID: m.TenantID, DeviceID: m.DeviceID, ProductID: m.ProductID,
+		At: m.At.UTC().Truncate(time.Millisecond), Epoch: epoch, State: state,
+	})
+}
+
 func (p *Progress) persistEvents(ctx context.Context, ds []*mq.Delivery, messages []ingest.Message,
-	results []ingest.Result, started time.Time,
+	results []ingest.Result, started time.Time, evidence eventEvidence,
 ) error {
-	var states []coverage.Observation
+	// 仅镜像失败时不会确认位置，旧 API 仍能读取原始数据。须先保存下界，再登记任何缺口。
+	if len(evidence.raw) > 0 {
+		if err := p.Evidence.RetainRaw(ctx, p.Epoch, evidence.raw); err != nil {
+			return err
+		}
+	}
 	grouped := make(map[string][]int64)
 	written := make(map[string]bool)
 	for i, r := range results {
 		m, d := &messages[i], ds[i]
+		if r.Discarded > 0 {
+			p.Metrics.ExpiredPoints(ctx, r.Discarded)
+		}
 		if r.Mirror {
 			p.recordMirror(ctx, r, p.Clock.Since(started))
 		}
-		if !confirmed(m, r) {
+		kind := p.archiveKind(&d.Message, d.Stream(), d.Sequence())
+		if !p.canAdvance(ctx, kind, m, r) {
 			if err := p.gap(ctx, d, m, r); err != nil {
 				return err
 			}
 			continue
 		}
-		if m.Stable == schema.Status && !m.Simulated {
-			epoch, _ := m.Values["epoch"].(int64)
-			state, _ := m.Values["state"].(string)
-			states = append(states, coverage.Observation{
-				TenantID: m.TenantID, DeviceID: m.DeviceID, ProductID: m.ProductID,
-				At: m.At.UTC().Truncate(time.Millisecond), Epoch: epoch, State: state,
-			})
-		}
+		evidence.observe(m)
 		written[d.Stream()] = written[d.Stream()] || r.Outcome == ingest.Written
 		grouped[d.Stream()] = append(grouped[d.Stream()], coverage.Sequence(d.Sequence()))
 	}
-	if len(states) > 0 {
-		if err := p.Evidence.Observe(ctx, p.Epoch, states); err != nil {
+	if len(evidence.states) > 0 {
+		if err := p.Evidence.Observe(ctx, p.Epoch, evidence.states); err != nil {
 			return err
 		}
 	}
@@ -183,11 +232,52 @@ func (p *Progress) persistEvents(ctx context.Context, ds []*mq.Delivery, message
 	return err
 }
 
+func (p *Progress) canAdvance(ctx context.Context, kind string, m *ingest.Message, r ingest.Result) bool {
+	if kind != "" {
+		if r.Outcome == ingest.Invalid {
+			p.Metrics.UnprovenFailure(ctx, kind)
+		}
+		return r.Outcome != ingest.Held
+	}
+	return confirmed(m, r)
+}
+
 func confirmed(m *ingest.Message, r ingest.Result) bool {
 	if m.Unproven || m.Invalid != nil {
 		return false
 	}
-	return r.Outcome == ingest.Written || r.Outcome == ingest.Skipped && (m.NoWrite || m.Simulated)
+	return r.Outcome == ingest.Written || r.Outcome == ingest.Skipped && (m.NoWrite || m.Simulated) ||
+		r.Outcome == ingest.Expired && r.Discarded == max(1, len(m.Points))
+}
+
+// 即使正文损坏或写入待重试，匹配的归档位置也不影响来源证明。不能只凭 ce-type 豁免。
+func (p *Progress) archiveKind(d *mq.Message, stream string, sequence uint64) string {
+	if !operationEvent(d.Type()) {
+		return ""
+	}
+	a, ok := mq.ParseEventSubject(d.Subject)
+	if !ok || a.Partition >= p.Receipts.Partitions || stream != mq.PartitionStreamName(mq.StreamEvents, a.Partition) ||
+		coverage.Sequence(sequence) <= 0 || len(d.Header[mq.HeaderType]) != 1 {
+		return ""
+	}
+	for k := range d.Header {
+		if k != mq.HeaderType && strings.EqualFold(k, mq.HeaderType) {
+			return ""
+		}
+	}
+	if strings.HasPrefix(a.Type, "req.") && d.Type() == mq.CETypeRequestReceived {
+		return "req"
+	}
+	return archiveType(a.Type, d.Type())
+}
+
+func archiveType(token, ce string) string {
+	if token == mq.EventTypeLog && ce == mq.CETypeLogReported ||
+		token == mq.EventTypeJob && ce == mq.CETypeJobExecutionRecorded ||
+		token == mq.EventTypeOTA && ce == mq.CETypeOTAModuleRecorded {
+		return token
+	}
+	return ""
 }
 
 func (p *Progress) recordMirror(ctx context.Context, r ingest.Result, d time.Duration) {

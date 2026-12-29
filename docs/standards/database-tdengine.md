@@ -70,6 +70,7 @@ CREATE DATABASE IF NOT EXISTS iot_trace
 | `event` | `iot_d*` | `ev_` | 每设备 | `(ts, mid)` | `event_id`、`event_type`、`params`（JSON 文本） |
 | `status_log` | `iot_d*` | `st_` | 每设备 | `(ts, mid)` | 上下线与状态变化 |
 | `cmd_log` | `iot_d*` | `cmd_` | 每设备 | `(ts, mid)` | 指令流水 |
+| `device_log` | `iot_d*` | `dlog_` | 每设备 | `(ts, mid)` | 设备日志，每条一行 |
 | `job_log` | `iot_d*` | `job_` | 每设备 | `(ts, mid)` | Job 执行流水 |
 | `ota_log` | `iot_d*` | `ota_` | 每设备 | `(ts, mid)` | OTA 流水 |
 | `msg_log` | `iot_trace` | `msg_` | 每设备 | `(ts, mid)` | 报文元数据，默认只有异常与模拟报文，产品开启调试时为全部报文（ADR-0054）；产品开启调试或出错时附 payload（不超过 16KB）；被丢弃数据点的 JSON 数组 `dropped VARCHAR(16000)`（规则见 `docs/design/data-plane.md` §10.2） |
@@ -80,18 +81,21 @@ CREATE DATABASE IF NOT EXISTS iot_trace
 | `usage` | `iot_ops` | `u_` | 每租户 | `(ts, writer_id)` | 计量，`ts` 取整到分钟 |
 | `asset_metric_{typeId}` | 租户档位库（建议） | `am_` | 每资产 | `ts` | 资产计算指标 |
 
-P2 写入的超级表与来源（[P2 数据面共享契约](../design/data-plane.md) §10.2）：
+设备与追踪表的写入来源见 [P2 数据面共享契约](../design/data-plane.md) §10.2 和 [P4 数据面](../design/p4-dataplane.md) §8～9。
 
 | 超级表 | 来源事件或消息 | 写入的 consumer | 说明 |
 |---|---|---|---|
 | `prop_{pid}`、`prop_ext` | `DeviceEvent` PROPERTY（`iot.evt.{p}.prop.…`） | `data-writer-tdengine` | `StorageSchema.ext_properties` 中的属性写 `prop_ext`，其余写 `prop_{pid}` |
 | `event` | `DeviceEvent` EVENT（`iot.evt.{p}.event.…`） | 同上 | — |
 | `status_log` | `DeviceEvent` STATUS（`iot.evt.{p}.status.…`） | 同上 | — |
+| `device_log` | processor LOG（`iot.evt.{p}.log.…`） | 同上 | ts 为日志时间，mid 从事件 mid 与条目下标派生 |
+| `job_log` | command JOB_EXECUTION（`iot.evt.{p}.job.…`） | 同上 | ts 为尝试结束时间，mid 由 execution_id 与 attempt 派生 |
+| `ota_log` | ota OTA_MODULE（`iot.evt.{p}.ota.…`） | 同上 | ts 为 event_time，mid 为事件 mid |
 | `cmd_log` | `DeviceEvent` COMMAND（`iot.evt.{p}.cmd.…`，`CommandRecord`） | `data-writer-cmdlog` | ts = 指令创建时间，mid = `command_mid`，`revision` 列只写更大者（TD-25） |
 | `msg_log` | `MessageTraceBatch` 中的 `MessageTrace`（`iot.trace.{p}`） | `data-writer-trace` | — |
 | `conn_log` | `ConnectionTrace`（`iot.trace.{p}`） | 同上 | mid 列为记录 ID |
 
-`raw`、`delivery` 事件与 `simulated = true` 的事件不落库；`job_log`、`ota_log`、`usage`（P4）与 `rule_exec`（P3）在 P2 不写入。
+`raw`、`delivery`、`req.*` 与模拟设备事件不落设备库。设备日志、任务尝试和 OTA 变化按事件接收时间路由。任务尝试和 OTA 变化不接受模拟消息。
 
 P2 各固定超级表的列定义见 [data 设计](../design/data.md) 第 8.1 节。`msg_log`、`conn_log` 的主键为 `(ts, mid)`；`prop_ext.mid` 由事件 mid 与属性标识符派生，保留事件 mid 的时间前缀。
 
@@ -160,7 +164,9 @@ CREATE STABLE IF NOT EXISTS event (
 - **TD-22 禁止**：把可变属性（设备名、昵称、分组、区域标签、固件版本、在线状态）放进标签。修改标签需要逐个子表执行 `ALTER TABLE … SET TAG`，而且会改变历史查询的结果。
 - **TD-23 必须**：需要按设备元数据（标签、分组、检索 DSL）筛选时，先由 device 服务解析出设备 ID 集合，再按 `device_id` 查询 TDengine。
 - **TD-24 必须**：流水类与事件类超级表使用复合主键 `(ts, mid)`：第二列为 `mid VARCHAR(32) PRIMARY KEY`，(ts, mid) 相同的记录保留最后写入的一条，消息重投时覆盖写入即实现幂等（TDengine 3.3.0.0 起支持）。
-- **TD-25 必须**：流水类表（`status_log`、`cmd_log`、`job_log`、`ota_log`）以「创建时刻 ts + mid」为主键，状态推进时用相同主键重写**整行**（携带全部列）。`cmd_log` 的 ts 为指令创建时间、mid 为 `command_mid`，另有 `revision BIGINT` 列：先在批内按 `command_mid` 取 `CommandRecord.revision` 最大的一条，再按 (ts, mid) 查出已存的 `revision`，只写入更大的；跨批重投与 DLQ 重放带来的旧 revision 跳过写入并 ack，计入指标。同一 `command_mid` 的先读后写不得并发（由选主运行的独立 durable `data-writer-cmdlog` 保证）。指令的当前状态以 command 的 PostgreSQL 为准，`cmd_log` 只作归档流水。`prop_{pid}` 以 `ts` 为主键，同一设备同一毫秒的多次上报在批内合并（TD-35）。跨批次在同一 ts 只写部分列时（实测，ADR-0019 验证 5）：**语句中未列出的列保留原值，列出但绑定 NULL 的列被覆盖为 NULL**；复合主键表中绑定 NULL 的非主键列同样被覆盖（验证 4）。
+- **TD-25 必须**：流水按 `(ts, mid)` 写入。`status_log`、`device_log`、`job_log`、`ota_log` 分别按一次状态变化、一条日志、一次任务尝试和一次模块变化写入不可变记录，重投以相同键重写同一行。任务和模块的当前状态以 command 和 ota 的 PostgreSQL 为准。
+  - `cmd_log` 的 ts 为指令创建时间、mid 为 `command_mid`。状态推进时按更大的 `revision BIGINT` 重写整行。先在批内按 `command_mid` 取 `CommandRecord.revision` 最大的一条，再按 (ts, mid) 查出已存的 `revision`，只写入更大的。跨批重投与 DLQ 重放带来的旧 revision 跳过写入并 ack，计入指标。同一 `command_mid` 的先读后写不得并发，由选主运行的独立 durable `data-writer-cmdlog` 保证。指令当前状态以 command 的 PostgreSQL 为准。
+  - `prop_{pid}` 以 `ts` 为主键，同一设备同一毫秒的多次上报在批内合并（TD-35）。跨批次在同一 ts 只写部分列时，**语句中未列出的列保留原值，列出但绑定 NULL 的列被覆盖为 NULL**。复合主键表绑定 NULL 的非主键列同样被覆盖，见 ADR-0019 验证 4、5。
 
 反例与正例：
 
@@ -220,6 +226,7 @@ sequenceDiagram
 - **TD-35 必须**：同一批次内，同一设备同一 ts 的多条属性记录先合并为一行再写入（字段取并集，同名字段取后到者）。写入语句只列出实际上报的属性列，按「列集合」分批写入（每种列集合对应一条缓存的 STMT2 语句）；**禁止用 NULL 填充未上报的属性**，否则同 ts 已有的值会被覆盖为 NULL（TD-25）。写入列按固定顺序（字典序）列出，使同一列集合只对应一条语句。语句的键为（超级表、标签列、有序写入列），写会话按语句哈希固定，每条语句在每个副本只缓存一份；`max_stmts_per_conn` 按每会话分担的语句数设置：库内（产品 × 列集合）总数 ÷ `write_conns_per_db`，留 1 倍以上余量。taosAdapter 为每条缓存语句占用一个线程和约 350 KB 内存（实测，3.4.3.9），部署时按「副本数 × 语句数」设置线程上限与内存。同一条语句正在执行时，后到的分组合并到下一次执行，仍受每批 ≤ 1000 行与 1 MB 限制。也不得写入设备未上报的合成值（ADR-0019 约定 2）。
   - 此处按 ts 合并适用于普通 `prop_{pid}`。P3 的 `rprop_{pid}` 仅合并同设备、同 ts、同 mid 的合格列，保留不同 mid。读取先按原分区上行截点过滤，再对同一毫秒各列独立选 `(receive_time,mid)` 最大的非空值。具体列预算、同毫秒跨页和跨库归并见[分析设计](../design/p3-data.md)。
 - **TD-36 必须**：一批全部写入成功后才 ack 对应的 JetStream 消息（ADR-0019 约定 4、5、11）。失败按类别处理：
+  - 属性、事件、任务尝试和 OTA 变化逐点过滤严格早于 `receive_time − KEEP + 2 天` 的采样，边界点保留。丢弃量计入 `iot_data_writer_points_expired_total`，其余内容照常写入。全部被过滤也可确认，无来源缺口。属性与事件的原始完整性下界使用两天余量，镜像和连接状态保留一天。剩余数据在处理时因积压超过写入界限，参与证明的消息仍登记 `retention` 缺口。
   - 暂时性错误（连接中断、超时、taosAdapter 不可用、磁盘空间不足（`0x012E`，剩余空间低于 `minimalDataDirGB`），即 `ErrUnavailable` 与 ctx 超时）NAK 退避重试。这类失败**结果不确定（实测可能已生效）**，依赖覆盖写保证同一消息重投幂等；
   - schema 不一致按 TD-28 处理；
   - 客户端校验出的非法行（`WriteResult.Invalid`，类型无法转换、超长等）视为永久错误，计入指标后转入 DLQ，不阻塞同批其他数据；其中 `ErrValueTooLong` 而取值未超过存储 schema 声明宽度的，按 TD-28 处理；
@@ -232,7 +239,7 @@ sequenceDiagram
   P2 基线（本机压测环境，[P2 数据面共享契约](../design/data-plane.md) §13）：EVENTS 每分区 MaxBytes 3.5 GiB（8 分区共 28 GiB）；1 万 msg/s（EVENTS 约 10.8 MiB/s，含 `batch/post` 拆出的事件）下可容忍 TDengine 宕机约 44 分钟，覆盖 30 分钟的验收要求；EVENTS 有效缓冲时长低于 30 分钟时告警。生产容量由 P5 按同一公式重算（[JetStream 容量设计](../design/jetstream.md)）。
 - **TD-37 必须**：连接配置多个 taosAdapter 端点，由驱动做故障切换（driver-go 3.8.2 起支持）；单个端点不可用不得导致写入停止。实测：端点进程退出时几十毫秒内切换、零错误；三副本集群停止一个 dnode 零丢失，但 5 次运行（含 ADR-0019 第 7 次复核运行）中有 2 次出现 1 批停顿到单批超时（10s）后失败、重试恢复，停顿以单批超时为上界、来源尚未确定，P5 混沌测试单独停止 dnode（taosAdapter 保持运行）定位（ADR-0019 约定 8）。端点「假死」（进程冻结、连接不断开）只能靠 TD-36 的单批超时与 taosAdapter 的存活探针处理，部署时必须为 taosAdapter 配置存活探针。data-api 专用的 taosAdapter 同样配置多个端点。全部端点不可用时按 TD-36 熔断并暂停拉取。
 - **TD-38 必须**：各存储的写入使用独立的 JetStream consumer（`data-writer-tdengine`、`data-writer-cmdlog`、`data-writer-latest`、`data-writer-trace`），互不阻塞（ADR-0008）。
-- **TD-39 必须**：时间戳为 UTC 毫秒。超前超过 5 分钟的数据由 processor 改用服务器时间并打标（设计文档 §5.8），writer 不再修正。
+- **TD-39 必须**：时间戳为 UTC 毫秒。超前超过 5 分钟的数据由 processor 改用服务器时间并打标。设备日志早于 TD-36 的接收界限时，writer 将该条 ts 改为接收时间加从零开始的条目下标（毫秒），`time_corrected=true`。重投不得按处理时刻重新计算。
 
 ```sql
 -- STMT2 参数绑定：子表名、标签、列值均为参数，子表不存在时自动创建
@@ -421,7 +428,7 @@ erDiagram
 | 库、超级表、子表、列名符合命名约定，ID 用紧凑形式 | TD-06、TD-12 至 TD-16 |
 | 类型映射正确，文本用 VARCHAR，没有 NCHAR 和 JSON 列 | TD-17 至 TD-19 |
 | 标签只放不可变 ID，`tenant_id` 第一位 | TD-21、TD-22 |
-| 流水表用 `(ts, mid)` 复合主键，状态推进重写整行 | TD-24、TD-25 |
+| 流水表用 `(ts, mid)` 复合主键，指令状态按修订重写整行 | TD-24、TD-25 |
 | DDL 只由 schema 管理器执行，幂等、只加列、有审计 | TD-26 至 TD-32 |
 | STMT2 批量写入，批内合并，全部成功才 ack | TD-33 至 TD-36 |
 | 查询三要素齐全，没有 `SELECT *` 和客户端传入的表名 | TD-40 至 TD-42 |

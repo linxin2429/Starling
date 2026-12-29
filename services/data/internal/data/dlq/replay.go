@@ -148,6 +148,9 @@ func (o ReplayOptions) dataPlane(ctx context.Context, m *dlq.Message) (proof, er
 	}
 	if epoch == uuid.Nil && from.IsZero() && o.AllowLegacy &&
 		!m.Consumer.Restricted() && !ingest.HasSourceHeaders(m.Headers) {
+		if m.Archive() {
+			return proof{}, biz.ErrDLQMessageNotReplayable
+		}
 		return proof{}, nil
 	}
 	if epoch == uuid.Nil || from.IsZero() || m.CreateTime.Before(from) || o.Partitions < 1 {

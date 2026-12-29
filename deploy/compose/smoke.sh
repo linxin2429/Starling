@@ -499,7 +499,9 @@ for subj in "dom.product.smoke.${S}" "audit.iam.smoke.${S}" '$JS.API.CONSUMER.MS
   '$JS.API.CONSUMER.MSG.NEXT.DOMAIN.apigw-dom-token' '$JS.API.STREAM.DELETE.'"$stream"; do
   deny_publish device "$subj"
 done
-for subj in dom.iam.permission.changed dom.iam.app.changed dom.product.product.changed dom.device.device.changed "task.device.smoke.${S}"; do
+for subj in dom.iam.permission.changed dom.iam.app.changed dom.product.product.changed dom.device.device.changed \
+  dom.pki.tenant_ca.changed dom.device.device.purge_requested dom.product.product.purge_requested \
+  dom.iam.tenant.purge_requested dom.iam.user.credential_changed dom.data.security.sampled "task.device.smoke.${S}"; do
   deny_publish replay "$subj"
 done
 deny_publish shared '$JS.API.STREAM.DELETE.'"$stream"

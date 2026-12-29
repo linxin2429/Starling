@@ -1160,6 +1160,33 @@
       "targets": [
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "slo:current_burn_rate:ratio{sloth_service=\"data\"}", "legendFormat": "{{sloth_slo}}", "exemplar": true, "range": true}
       ]
+    },
+    {"type": "row", "title": "日志与流水", "id": 106, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 341}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "设备日志、任务、OTA 与请求永久失败",
+      "id": 107,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 342},
+      "description": "近 10 分钟按类型统计。日志与归档失败后来源前缀仍可推进。",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (type) (increase(iot_data_writer_unproven_failures_total[10m]))", "legendFormat": "{{type}}", "exemplar": true, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "接收时已经过期的数据点",
+      "id": 108,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 342},
+      "description": "按投递统计越过接收界限的点。设备日志改用接收时间，不计入丢弃量。",
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (consumer) (rate(iot_data_writer_points_expired_total[5m]))", "legendFormat": "{{consumer}}", "exemplar": true, "range": true}
+      ]
     }
   ]
 }

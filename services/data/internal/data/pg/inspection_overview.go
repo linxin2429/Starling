@@ -48,7 +48,7 @@ func (c *Control) scanTenant(ctx context.Context, tenant uuid.UUID, now time.Tim
 			tenant).Scan(&result).Error; err != nil {
 			return err
 		}
-		limit, _ := storage.Bounds(c.Catalog, now.Add(time.Hour), false)
+		limit, _ := storage.Bounds(c.Catalog, now.Add(time.Hour), route.Status)
 		return tx.Raw(risk, tenant, limit).Scan(&result.AtRisk).Error
 	})
 	return result, err

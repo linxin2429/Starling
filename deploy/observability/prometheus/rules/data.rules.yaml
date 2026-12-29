@@ -709,6 +709,17 @@ groups:
           description: "过去 5 分钟 {{ $labels.kind }} 异常新增 {{ $value | humanize }} 次。暂停异常代次发布。"
           runbook_url: "docs/ops/runbooks/data/iot-data-batch-integrity-failure.md"
 
+      - alert: IotDataLogWriteFailed
+        expr: |
+          sum by (type) (increase(iot_data_writer_unproven_failures_total[10m])) > 0
+        labels:
+          severity: warning
+          service: data
+        annotations:
+          summary: "设备日志、归档或请求处理失败"
+          description: "过去 10 分钟 {{ $labels.type }} 永久失败新增 {{ $value | humanize }} 次。核对死信和生产者版本。"
+          runbook_url: "docs/ops/runbooks/data/iot-data-log-write-failed.md"
+
       - alert: IotDataExportFailureHigh
         expr: |
           (

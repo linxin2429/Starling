@@ -19,6 +19,10 @@ import (
 
 // 只有实际承接 U/R/E 处理凭证的原消费路径能生成证据。其他消费者投往同一流的重放不算。
 func replayWitness(p proof, m *dlq.Message, pub *nats.Msg) (*coverage.ReplayWitness, error) {
+	if m.Archive() {
+		// 归档不参与来源证明，不得为其登记可修复来源缺口的凭据。
+		return nil, nil
+	}
 	if p.epoch == uuid.Nil || (p.slot.Target == 0 && m.Consumer != "data.data-writer-tdengine") {
 		return nil, nil
 	}

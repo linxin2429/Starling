@@ -170,7 +170,7 @@ func (m *Manager) acquire(ctx context.Context, t Target) (func(), error) {
 func (m *Manager) Initialize(ctx context.Context) error {
 	var failures []error
 	for _, db := range m.Devices {
-		for _, name := range []string{Extension, Events, Status, Commands} {
+		for _, name := range deviceTables() {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}

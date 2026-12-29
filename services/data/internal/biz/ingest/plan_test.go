@@ -63,6 +63,69 @@ func fixture() (Planner, Message, *catalog) {
 	return p, m, c
 }
 
+func TestReceptionBoundary(t *testing.T) {
+	t.Parallel()
+	p, m, _ := fixture()
+	m.Source = &Source{Epoch: idgen.New(), Sequence: 1}
+	m.Backfill = true
+	cut := m.Received.Add(-28 * 24 * time.Hour)
+	for _, offset := range []time.Duration{-time.Millisecond, 0, time.Millisecond} {
+		m.Points = append(m.Points, Point{ID: "count", Time: cut.Add(offset), Value: int64(42), Eligible: new(false)})
+	}
+	for _, delay := range []time.Duration{0, 23 * time.Hour, 24 * time.Hour} {
+		p.Clock = clock.NewFake(m.Received.Add(delay))
+		rows, results := p.Prepare(t.Context(), []Message{m})
+		require.Len(t, rows, 2, "处理延迟 %v，结果 %v", delay, results)
+		require.Equal(t, 1, results[0].Discarded)
+		require.Equal(t, cut, rows[0].At)
+		require.Equal(t, cut.Add(time.Millisecond), rows[1].At)
+	}
+	p.Clock = clock.NewFake(m.Received.Add(24*time.Hour + time.Millisecond))
+	rows, results := p.Prepare(t.Context(), []Message{m})
+	require.Empty(t, rows)
+	require.Equal(t, Expired, results[0].Outcome)
+	require.Equal(t, 1, results[0].Discarded)
+	m.Points = m.Points[:1]
+	_, results = p.Prepare(t.Context(), []Message{m})
+	require.Equal(t, len(m.Points), results[0].Discarded)
+	require.Equal(t, Expired, results[0].Outcome)
+}
+
+func TestArchiveBoundary(t *testing.T) {
+	t.Parallel()
+	p, m, c := fixture()
+	cut := m.Received.Add(-28 * 24 * time.Hour)
+	for _, table := range []string{schema.Events, schema.JobLogs, schema.OtaLogs, schema.Status} {
+		m.Stable = table
+		m.At = cut.Add(-time.Millisecond)
+		rows, results := p.Prepare(t.Context(), []Message{m})
+		if table == schema.Status {
+			require.Len(t, rows, 1)
+			require.Zero(t, results[0].Discarded)
+		} else {
+			require.Empty(t, rows)
+			require.Equal(t, Expired, results[0].Outcome)
+			require.Equal(t, 1, results[0].Discarded)
+		}
+		m.At = cut
+		rows, results = p.Prepare(t.Context(), []Message{m})
+		require.Len(t, rows, 1)
+		require.NoError(t, results[0].Err)
+		require.Equal(t, m.Received, c.times[len(c.times)-1])
+	}
+	m.Stable = schema.DeviceLogs
+	m.Lines = []Line{{Mid: m.Mid, At: cut.Add(-time.Millisecond)}, {Mid: idgen.New(), At: cut}}
+	rows, _ := p.Prepare(t.Context(), []Message{m})
+	require.Len(t, rows, 2)
+	require.Equal(t, m.Received, rows[0].At)
+	require.Equal(t, true, rows[0].Values["time_corrected"])
+	require.Equal(t, cut, rows[1].At)
+	m.Lines[1].Values = map[string]any{"content": strings.Repeat("Z", 4097)}
+	rows, results := p.Prepare(t.Context(), []Message{m})
+	require.Empty(t, rows)
+	require.Equal(t, Invalid, results[0].Outcome)
+}
+
 func TestExtensionID(t *testing.T) {
 	t.Parallel()
 	src := uuid.MustParse("0190f3c2-5b7e-7cc2-a1f4-d5e6f7a8b9c0")

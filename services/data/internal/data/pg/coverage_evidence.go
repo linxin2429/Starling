@@ -197,7 +197,14 @@ func (e Evidence) routeBounds(tx *gorm.DB, req *coverage.Request, now time.Time,
 		return err
 	}
 	out.RouteRevision = storage.Revision
-	out.CompleteFrom, out.Databases = storage.Bounds(e.Catalog, now, req.Source == coverage.Mirror)
+	series := route.Raw
+	switch req.Source {
+	case coverage.Mirror:
+		series = route.Mirror
+	case coverage.Status:
+		series = route.Status
+	}
+	out.CompleteFrom, out.Databases = storage.Bounds(e.Catalog, now, series)
 	return nil
 }
 

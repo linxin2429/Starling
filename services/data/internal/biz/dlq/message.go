@@ -83,10 +83,17 @@ func (m *Message) CheckReplay() error {
 	return nil
 }
 
+// Archive 识别不参与来源证明的设备归档。重放仍须按原始流和完整的消息校验。
+func (m *Message) Archive() bool {
+	return m.Consumer == "data.data-writer-tdengine" &&
+		matches(m.Subject, "iot.evt.*.log.>", "iot.evt.*.job.>", "iot.evt.*.ota.>")
+}
+
 func (m *Message) allowedInput(mode ReplayMode) bool {
 	switch {
 	case m.Consumer == "data.data-writer-tdengine":
-		return matches(m.Subject, "iot.evt.*.prop.>", "iot.evt.*.event.>", "iot.evt.*.status.>")
+		return matches(m.Subject, "iot.evt.*.prop.>", "iot.evt.*.event.>", "iot.evt.*.status.>") ||
+			m.Verified && m.Archive()
 	case m.Consumer == "rule.rule-eval":
 		return m.Verified && matches(m.Subject, "iot.evt.*.prop.>", "iot.evt.*.event.>", "iot.evt.*.status.>",
 			"iot.evt.*.reply.>", "iot.evt.*.delivery.>", "iot.evt.*.raw.>", "iot.evt.*.cmd.>")

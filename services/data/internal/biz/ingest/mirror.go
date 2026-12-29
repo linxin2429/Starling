@@ -62,13 +62,17 @@ func (m Message) ValidateSource() error {
 		m.Source.Sequence <= 0 || m.Version <= 0 {
 		return ErrInvalid
 	}
+	// 产品阈值由 processor 按已选版本判定。这里只排除任何产品都不可能合格的点。
+	const maxLateness = 7 * 24 * time.Hour
+	received := m.Received.UnixMilli()
 	qualified := make(map[pointKey]*bool, len(m.Points))
 	for _, pt := range m.Points {
 		key := pointKey{pt.ID, pt.Time.UnixMilli()}
 		if old, ok := qualified[key]; ok && !sameEligibility(old, pt.Eligible) {
 			return ErrInvalid
 		}
-		if pt.Eligible != nil && *pt.Eligible && (m.Backfill || key.ms > m.Received.UnixMilli()) {
+		age := received - key.ms
+		if pt.Eligible != nil && *pt.Eligible && (m.Backfill || age < 0 || age > maxLateness.Milliseconds()) {
 			return ErrInvalid
 		}
 		qualified[key] = pt.Eligible

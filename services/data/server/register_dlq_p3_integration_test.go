@@ -3,6 +3,8 @@
 package server
 
 import (
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -34,6 +36,7 @@ func TestIntegrationP3DLQ(t *testing.T) {
 			r.w.cfg.NATS.Partitions, now.Add(-time.Hour), make([]byte, 32)).Error)
 	}
 	t.Run("属性原文保留资格假值与来源零分区", func(t *testing.T) { r.replayProperty(t, epoch, now) })
+	t.Run("设备归档核对原流和载荷", func(t *testing.T) { r.replayArchives(t, epoch, now) })
 	t.Run("敏感正文禁止回显或重放", r.privateNotification)
 	t.Run("截断设备死信只能审计丢弃", func(t *testing.T) {
 		ev := r.propertyLetter(t, epoch, now, 37)
@@ -57,6 +60,90 @@ func TestIntegrationP3DLQ(t *testing.T) {
 		require.NoError(t, r.db.Writer.Conn(t.Context()).Exec("UPDATE ingest_health SET frozen=true").Error)
 		r.rejectLetter(t, name, "UNAVAILABLE")
 	})
+}
+
+func (r *dlqRig) replayArchives(t *testing.T, epoch uuid.UUID, now time.Time) {
+	t.Helper()
+	ctx := dlqCaller(t, "owner")
+	for _, tc := range []struct{ typ, token, source string }{
+		{mq.CETypeLogReported, mq.EventTypeLog, "processor"},
+		{mq.CETypeJobExecutionRecorded, mq.EventTypeJob, "command"},
+		{mq.CETypeOTAModuleRecorded, mq.EventTypeOTA, "ota"},
+		{mq.CETypeRequestReceived, "req.job", "processor"},
+	} {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "..", "api", "testdata", "events", tc.typ+".binpb"))
+		require.NoError(t, err)
+		m := new(eventv1.DeviceEvent)
+		require.NoError(t, proto.Unmarshal(raw, m))
+		m.EventTime, m.ReceiveTime = timestamppb.New(now), timestamppb.New(now)
+		if job := m.GetJobExecution(); job != nil {
+			job.EndTime = m.EventTime
+		}
+		letter, stream := r.archiveLetter(t, epoch, m, tc.typ, tc.token, tc.source)
+		name := r.publish(t, letter)
+		row, err := r.messages.GetDlqMessage(ctx, &datav1.GetDlqMessageRequest{Name: name})
+		require.NoError(t, err)
+		require.Empty(t, row.GetPayload())
+		require.Contains(t, row.GetPayloadJson(), m.DeviceId)
+		require.NotContains(t, row.GetPayloadJson(), "9007199254740993")
+		require.NotContains(t, row.GetPayloadJson(), "开始温度采集")
+		if tc.token == "req.job" {
+			require.False(t, row.GetReplayable())
+			r.rejectLetter(t, name, "DLQ_MESSAGE_NOT_REPLAYABLE")
+			continue
+		}
+		require.True(t, row.GetReplayable(), tc.token)
+		_, err = r.messages.ReplayDlqMessage(ctx, &datav1.ReplayDlqMessageRequest{Name: name})
+		require.NoError(t, err)
+		replay, err := stream.GetLastMsgForSubject(ctx, letter.Header.Get(mq.HeaderDLQSubject))
+		require.NoError(t, err)
+		require.Equal(t, letter.Data, replay.Data)
+		require.Equal(t, letter.ID.String()+"-r1", replay.Header.Get(mq.HeaderMsgID))
+	}
+}
+
+func (r *dlqRig) archiveLetter(
+	t *testing.T, epoch uuid.UUID, m *eventv1.DeviceEvent, typ, token, source string,
+) (mq.Event, jetstream.Stream) {
+	t.Helper()
+	ctx := t.Context()
+	part := mq.Partition(uuid.MustParse(m.DeviceId), r.w.cfg.NATS.Partitions)
+	js := r.w.mq.JetStream()
+	require.NoError(t, mq.EnsureStreams(ctx, js, mq.EventsStream(part, mq.StreamOptions{})))
+	stream, err := js.Stream(ctx, mq.PartitionStreamName(mq.StreamEvents, part))
+	require.NoError(t, err)
+	const durable = "data-writer-tdengine"
+	_, err = stream.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{
+		Durable: durable, FilterSubject: "iot.evt.*.>", AckPolicy: jetstream.AckExplicitPolicy,
+	})
+	require.NoError(t, err)
+	data, err := proto.Marshal(m)
+	require.NoError(t, err)
+	tenant := uuid.MustParse(m.TenantId)
+	ev := mq.Event{
+		ID: uuid.MustParse(m.Mid), Tenant: tenant, Type: typ, Source: mq.SourceOf(source),
+		Time: m.EventTime.AsTime(), Subject: mq.EventSubject(part, token, tenant, uuid.MustParse(m.ProductId)), Data: data,
+	}
+	ack, err := r.w.publisher.Publish(ctx, ev)
+	require.NoError(t, err)
+	const insert = `INSERT INTO ingest_progress(id,source_epoch,stream,stream_created_at,
+ base_seq,tail_seq,contiguous_seq,max_event_seq) VALUES(?,?,?,?,0,?,0,'{0,0}') ON CONFLICT DO NOTHING`
+	require.NoError(t, r.db.Writer.Conn(ctx).Exec(insert, idgen.New(), epoch, ack.Stream,
+		stream.CachedInfo().Created, ack.Sequence).Error)
+	return archiveFailure(ev, ack), stream
+}
+
+// 模拟写入已发生但应答丢失，交付耗尽时保存原信封、来源位置和死信去重键。
+func archiveFailure(ev mq.Event, ack mq.PubAck) mq.Event {
+	const durable = "data-writer-tdengine"
+	seq := strconv.FormatUint(ack.Sequence, 10)
+	ev.Header = nats.Header{
+		mq.HeaderDLQSubject: {ev.Subject}, mq.HeaderDLQStream: {ack.Stream}, mq.HeaderDLQConsumer: {durable},
+		mq.HeaderDLQSequence: {seq}, mq.HeaderDLQTime: {ev.Time.Format(mq.TimeLayout)},
+		mq.HeaderDLQDelivered: {"5"}, mq.HeaderDLQReason: {"exhausted:WRITE"},
+	}
+	ev.Subject, ev.MsgID = mq.DLQSubject("data", durable), "dlq-"+ack.Stream+"-"+seq+"-"+durable
+	return ev
 }
 
 func (r *dlqRig) propertyLetter(t *testing.T, epoch uuid.UUID, at time.Time, sequence int) mq.Event {

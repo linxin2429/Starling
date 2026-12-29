@@ -297,6 +297,8 @@ P2 数据面服务的业务指标（[P2 数据面共享契约](../design/data-pl
 | `iot_processor_script_override_sync_failures_total` | counter | — | 读取脚本熔断控制表失败的次数 |
 | `iot_processor_audit_result_failures_total` | counter | — | 脚本熔断人工干预执行后的审计没有写入的次数（ADR-0043） |
 | `iot_data_writer_messages_total` | counter | `consumer`、`result`（`written` / `skipped` / `expired` / `invalid` / `retry` / `held`） | writer 逐条处理结果 |
+| `iot_data_writer_unproven_failures_total` | counter | `type`（`log` / `job` / `ota` / `req`） | 不参与来源证明的设备事件永久失败 |
+| `iot_data_writer_points_expired_total` | counter | `consumer` | 接收时已越过保留界限的点，按投递统计 |
 | `iot_data_writer_batch_duration_seconds` | histogram | `consumer` | 单批处理耗时 |
 | `iot_data_writer_end_to_end_seconds` | histogram | `consumer` | 事件发布到写入成功的耗时 |
 | `iot_data_tdengine_circuit_state` | gauge | — | writer 的 TDengine 熔断：0 关闭、1 恢复中、2 打开 |

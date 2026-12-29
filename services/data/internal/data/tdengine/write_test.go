@@ -58,6 +58,11 @@ func TestWriteBatchRows(t *testing.T) {
 	assert.Equal(t, []any{now, int32(3)}, c.batch.Tables[0].Rows[0])
 	assert.Equal(t, []any{now, int32(7)}, c.batch.Tables[1].Rows[0])
 	assert.Equal(t, now.Add(-29*24*time.Hour), c.batch.NotBefore)
+	subms := w
+	subms.Clock = clock.NewFake(now.Add(time.Millisecond - time.Nanosecond))
+	same, err := subms.bind(batch)
+	require.NoError(t, err)
+	assert.Equal(t, c.batch.NotBefore, same.NotBefore, "同一毫秒的 24 小时积压边界不能提前过期")
 	c.result.Invalid[0].Row = -2
 	_, err = w.Write(t.Context(), batch)
 	require.Error(t, err)

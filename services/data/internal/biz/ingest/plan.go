@@ -79,9 +79,11 @@ func (p Planner) prepare(ctx context.Context, messages []Message) ([]Row, []Resu
 			results[i] = Result{Outcome: Invalid, Err: ErrInvalid}
 		default:
 			plan.index = i
-			planned, err := plan.plan(ctx, *m, rows)
+			planned, err := plan.plan(ctx, *m, rows, &results[i])
 			if err != nil {
-				results[i] = failure(err)
+				failed := failure(err)
+				failed.Discarded, failed.RawThrough = results[i].Discarded, results[i].RawThrough
+				results[i] = failed
 				continue
 			}
 			for j := len(rows); j < len(planned); j++ {
@@ -101,7 +103,7 @@ func (p Planner) prepare(ctx context.Context, messages []Message) ([]Row, []Resu
 	return rows, results, plan.checks
 }
 
-func (p *batchPlan) plan(ctx context.Context, m Message, rows []Row) ([]Row, error) {
+func (p *batchPlan) plan(ctx context.Context, m Message, rows []Row, result *Result) ([]Row, error) {
 	if !m.validIDs() {
 		return nil, ErrInvalid
 	}
@@ -109,9 +111,9 @@ func (p *batchPlan) plan(ctx context.Context, m Message, rows []Row) ([]Row, err
 	if err != nil {
 		return nil, fmt.Errorf("设备路由: %w", err)
 	}
-	cutoff := db.Since(p.Clock.Now()).Add(24 * time.Hour)
+	cutoff := db.Since(p.Clock.Now()).Add(24 * time.Hour).UTC().Truncate(time.Millisecond)
 	if m.Stable == "" {
-		planned, err := p.properties(ctx, m, db, cutoff)
+		planned, err := p.properties(ctx, m, db, cutoff, result)
 		if err != nil {
 			return nil, err
 		}
@@ -120,19 +122,60 @@ func (p *batchPlan) plan(ctx context.Context, m Message, rows []Row) ([]Row, err
 	if m.At.IsZero() {
 		return nil, ErrInvalid
 	}
-	if m.At.Before(cutoff) {
-		return nil, ErrExpired
-	}
 	columns, ok := p.fixed[m.Stable]
 	if !ok {
 		columns = schema.Fixed(m.Stable)
 		p.fixed[m.Stable] = columns
+	}
+	switch m.Stable {
+	case schema.DeviceLogs:
+		return m.logRows(rows, db, cutoff, columns)
+	case schema.Events, schema.JobLogs, schema.OtaLogs:
+		if m.At.Before(db.RawSince(m.Received)) {
+			if m.Stable == schema.Events {
+				result.discardRaw(m.At)
+			} else {
+				result.Discarded = 1
+			}
+			return nil, ErrExpired
+		}
+	}
+	if m.At.Before(cutoff) {
+		return nil, ErrExpired
 	}
 	row, err := m.fixed(db.Name, columns)
 	if err != nil {
 		return nil, err
 	}
 	return append(rows, row), nil
+}
+
+func (m Message) logRows(rows []Row, db route.Database, cutoff time.Time, columns []schema.Column) ([]Row, error) {
+	if len(m.Lines) == 0 {
+		return nil, ErrInvalid
+	}
+	since := db.RawSince(m.Received)
+	for i, line := range m.Lines {
+		if line.At.IsZero() || line.Mid == uuid.Nil {
+			return nil, ErrInvalid
+		}
+		m.At, m.Mid, m.Values = line.At, line.Mid, line.Values
+		if line.At.Before(since) {
+			m.At = m.Received.Add(time.Duration(i) * time.Millisecond)
+		}
+		if m.At.Before(cutoff) {
+			return nil, ErrExpired
+		}
+		row, err := m.fixed(db.Name, columns)
+		if err != nil {
+			return nil, err
+		}
+		if line.At.Before(since) {
+			row.Values["time_corrected"] = true
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
 }
 
 func (p Planner) database(ctx context.Context, m Message) (route.Database, error) {
@@ -180,15 +223,21 @@ func fits(v any, width int) bool {
 	}
 }
 
-func (p *batchPlan) properties(ctx context.Context, m Message, db route.Database, cutoff time.Time) ([]Row, error) {
-	ids, err := m.propertyIDs(cutoff)
+func (p *batchPlan) properties(
+	ctx context.Context, m Message, db route.Database, cutoff time.Time, result *Result,
+) ([]Row, error) {
+	since := db.RawSince(m.Received)
+	ids, err := m.propertyIDs(since, cutoff, result)
 	if err != nil {
 		return nil, err
+	}
+	if cutoff.Before(since) {
+		cutoff = since
 	}
 	return p.writeProperties(ctx, m, db, cutoff, ids)
 }
 
-func (m Message) propertyIDs(cutoff time.Time) ([]string, error) {
+func (m Message) propertyIDs(since, cutoff time.Time, result *Result) ([]string, error) {
 	if len(m.Points) == 0 {
 		return nil, ErrInvalid
 	}
@@ -197,11 +246,13 @@ func (m Message) propertyIDs(cutoff time.Time) ([]string, error) {
 		if point.ID == "" || len(point.ID) > 64 || point.Time.IsZero() {
 			return nil, ErrInvalid
 		}
-		if !point.Time.Before(cutoff) {
+		if point.Time.Before(since) {
+			result.discardRaw(point.Time)
+		} else if !point.Time.Before(cutoff) {
 			ids = append(ids, point.ID)
 		}
 	}
-	if len(ids) == 0 || m.Source != nil && len(ids) != len(m.Points) {
+	if len(ids) == 0 || m.Source != nil && len(ids)+result.Discarded != len(m.Points) {
 		return nil, ErrExpired
 	}
 	return ids, nil

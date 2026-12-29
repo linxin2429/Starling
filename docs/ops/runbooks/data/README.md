@@ -89,6 +89,7 @@ curl --fail --silent --show-error http://127.0.0.1:19115/readyz
 | [IotDataArchiveMismatch](iot-data-archive-mismatch.md) | critical | 平台值班 | 权威执行记录与原始摘要冲突 |
 | [IotDataRollupLate](iot-data-rollup-late.md) | warning | 平台值班 | 近期汇总窗口持续逾期或汇总巡检未提供近期统计 |
 | [IotDataBatchIntegrityFailure](iot-data-batch-integrity-failure.md) | critical | 平台值班 | 汇总批次未通过完整性检查 |
+| [IotDataLogWriteFailed](iot-data-log-write-failed.md) | warning | 平台值班 | 设备日志、归档或请求处理失败 |
 | [IotDataExportFailureHigh](iot-data-export-failure-high.md) | warning | 平台值班 | 分析导出的依赖故障率持续偏高 |
 | [IotDataGrantCheckUnavailable](iot-data-grant-check-unavailable.md) | warning | 平台值班 | 分析数据的主库授权复核持续失败 |
 | [IotDataOrphanFound](iot-data-orphan-found.md) | warning | 平台值班 | 分析巡检发现孤儿引用或分析巡检超过每日完成时限 |
