@@ -1,0 +1,197 @@
+package session
+
+import (
+	"context"
+	"fmt"
+	"hash/maphash"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/require"
+
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/services/connector/internal/biz"
+	"github.com/linxin2429/Starling/services/connector/internal/telemetry"
+)
+
+func TestReviewWhileBusyAndClosing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := setup(t)
+		l, w := f.online(t)
+		require.Len(t, f.due.links, 1)
+		f.reviews = make(chan *link, 1)
+		f.reviews <- nil
+		l.schedule(true)
+		f.scheduleDue()
+		require.Nil(t, <-f.reviews)
+		f.scheduleDue()
+		require.Same(t, l, <-f.reviews)
+		l.schedule(true)
+		l.schedule(true)
+		l.review(t.Context())
+		require.Len(t, f.due.links, 1)
+		f.scheduleDue()
+		require.Same(t, l, <-f.reviews)
+		l.review(t.Context())
+		require.Len(t, f.due.links, 1)
+		f.scheduleDue()
+		require.Empty(t, f.reviews)
+		l.schedule(true)
+		require.Same(t, l, <-f.reviews)
+		f.onResolve = func() { w.Disconnect(biz.Kicked) }
+		l.review(t.Context())
+		require.Empty(t, f.due.links)
+		synctest.Wait()
+		require.Len(t, f.releases, 1)
+	})
+}
+
+func TestReserveOnSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := setup(t)
+		l, _ := f.online(t)
+		release, err := l.ReservePublish(t.Context(), 65536, time.Time{})
+		require.NoError(t, err)
+		release()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err = l.ReservePublish(ctx, 65536, time.Time{})
+		require.ErrorIs(t, err, context.Canceled)
+	})
+}
+
+func TestReviewHeapOrderAndRemoval(t *testing.T) {
+	f := setup(t)
+	now := f.clk.Now()
+	a, b, c := &link{}, &link{}, &link{}
+	f.due.set(a, now.Add(time.Hour))
+	f.due.set(b, now.Add(time.Minute))
+	f.due.set(c, now)
+	f.due.set(a, now.Add(-time.Second))
+	f.due.remove(c)
+	require.Same(t, a, f.due.take(now))
+	require.Nil(t, f.due.take(now))
+	require.Same(t, b, f.due.take(now.Add(time.Hour)))
+	require.Empty(t, f.due.links)
+}
+
+func TestReviewTiesDoNotStarve(t *testing.T) {
+	f := setup(t)
+	f.reviews = make(chan *link, 1)
+	f.reviews <- nil
+	links := []*link{
+		{hub: f.Hub, state: online},
+		{hub: f.Hub, state: online},
+		{hub: f.Hub, state: online},
+	}
+	for _, l := range links {
+		l.schedule(true)
+	}
+	links[1].schedule(true)
+	<-f.reviews
+	for _, want := range links {
+		f.scheduleDue()
+		got := <-f.reviews
+		require.Same(t, want, got)
+		f.reviews <- nil
+		got.reviewing = false
+		got.schedule(true)
+		<-f.reviews
+	}
+}
+
+func TestReindexHoldsSerialAndRejectsOldSnapshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := setup(t)
+		l, w := f.online(t)
+		batch := f.table.all()
+		f.onIndex = func() {
+			mu := &f.table.serial[f.table.serialIndex(l.Session().Key)]
+			if mu.TryLock() {
+				mu.Unlock()
+				t.Fatal("写入期间释放了串行锁")
+			}
+		}
+		local, err := f.reindex(t.Context(), batch, nil)
+		require.NoError(t, err)
+		require.Len(t, local, 1)
+		w.Disconnect(biz.Kicked)
+		synctest.Wait()
+		require.Len(t, f.releases, 1)
+		n := f.indexed.Load()
+		local, err = f.reindex(t.Context(), batch, nil)
+		require.NoError(t, err)
+		require.Empty(t, local)
+		require.Equal(t, n, f.indexed.Load())
+	})
+}
+
+type indexSample struct {
+	repository
+	table                  *table
+	locks, calls, sessions int
+}
+
+func (s *indexSample) Index(_ context.Context, _ string, keys []biz.Key) error {
+	var used [4096]bool
+	for _, k := range keys {
+		slot := maphash.Comparable(s.table.seed, k) % uint64(len(s.table.serial))
+		if !used[slot] {
+			used[slot] = true
+			s.locks++
+		}
+	}
+	s.calls++
+	s.sessions += len(keys)
+	return nil
+}
+
+func BenchmarkReindex(b *testing.B) {
+	const n = 50000
+	clk := clock.NewFake(time.Unix(1, 0))
+	r := &indexSample{}
+	h := New(Options{LeaseTTL: time.Minute}, Dependencies{
+		Clock: clk, Registry: r, Metrics: telemetry.New(prometheus.NewRegistry()),
+	})
+	h.Renewed(clk.Now())
+	r.table = h.table
+	for i := range n {
+		k := biz.Key{ProductKey: "a1B2c3D4e5F", DeviceName: fmt.Sprintf("dev-%08d", i)}
+		l := &link{state: online, hub: h, wire: &socket{}}
+		l.session.Key = k
+		h.table.registered(k, l)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		h.round(b.Context())
+	}
+	if r.sessions != n*b.N || r.calls != 100*b.N {
+		b.Fatalf("对账 %d 条，%d 批", r.sessions, r.calls)
+	}
+	b.ReportMetric(float64(r.locks)/float64(r.calls), "locks/batch")
+}
+
+func BenchmarkIdleReviews(b *testing.B) {
+	for _, n := range []int{10000, 25000, 50000} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			h := New(Options{RecheckRate: 500}, Dependencies{Clock: clock.Real()})
+			later := h.Clock.Now().Add(4 * time.Minute)
+			for i := range n {
+				k := biz.Key{ProductKey: "a1B2c3D4e5F", DeviceName: fmt.Sprintf("dev-%08d", i)}
+				l := &link{state: online, hub: h}
+				h.due.set(l, later)
+				l.session.Key = k
+				h.table.registered(k, l)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				h.scheduleDue()
+			}
+			if len(h.reviews) > 0 || len(h.due.links) != n || len(h.table.all()) != n {
+				b.Fatal("复核改变了未到期会话")
+			}
+		})
+	}
+}

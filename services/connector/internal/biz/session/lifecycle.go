@@ -19,10 +19,10 @@ func (l *link) Connected() {
 	}
 	if l.state == registered {
 		l.state = online
+		h.due.set(l, h.firstReviewAt(l.session))
 	}
 	s := l.session
 	event := biz.NewEnvelope(s, biz.ConnectEvent, h.Clock.Now())
-	l.nextReview = h.firstReviewAt(s)
 	l.events.Connected(ctx, event, func() { l.close(ctx, biz.UplinkFailed) })
 	l.probeDone()
 	detail := ""
@@ -139,6 +139,7 @@ func (l *link) end(ctx context.Context, reason biz.Reason, publishWill bool, cod
 	}
 	l.interruptDrainLocked()
 	l.state = finished
+	h.due.remove(l)
 	l.probeDone()
 	s := l.session
 	authenticated, closed := l.authenticated, l.closeTime

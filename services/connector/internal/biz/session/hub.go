@@ -71,6 +71,7 @@ type Hub struct {
 	active               atomic.Int64
 	changed              chan struct{}
 	reviews              chan *link
+	due                  reviewQueue
 	reviewRate           *rate.Limiter
 	batches              closeQueue
 }

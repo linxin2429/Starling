@@ -94,6 +94,31 @@ func TestBuilderBuild(t *testing.T) {
 	assert.Empty(t, SourceOf(""))
 }
 
+func TestStandardHeaderOwnership(t *testing.T) {
+	ev := &Event{
+		Subject: UplinkSubject(0), Type: CETypeUplinkReceived, Tenant: tenantA,
+		Data: []byte{1}, MsgID: "replay", Header: nats.Header{HeaderTenant: {"old"}},
+	}
+	b := NewBuilder("connector", clock.NewFake(fixedTime), nil)
+	first, err := b.Build(t.Context(), ev)
+	require.NoError(t, err)
+	second, err := b.Build(t.Context(), ev)
+	require.NoError(t, err)
+	require.Equal(t, "replay", first.Header.Get(HeaderMsgID))
+	require.Equal(t, ev.ID.String(), first.Header.Get(HeaderID))
+	require.Len(t, first.Header, 8)
+	for key, values := range first.Header {
+		require.Equal(t, 1, cap(values))
+		first.Header[key] = append(values, "second")
+	}
+	for key, values := range first.Header {
+		require.Equal(t, second.Header.Get(key), values[0])
+		values[0] = "changed"
+		require.NotEqual(t, "changed", second.Header.Get(key))
+	}
+	require.Equal(t, "old", ev.Header.Get(HeaderTenant))
+}
+
 func TestTracePropagationHeaders(t *testing.T) {
 	t.Parallel()
 	tp := sdktrace.NewTracerProvider()

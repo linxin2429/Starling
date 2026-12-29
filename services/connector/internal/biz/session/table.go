@@ -51,10 +51,13 @@ func (t *table) shard(k biz.Key) *shard {
 	return &t.shards[maphash.Comparable(t.seed, k)%uint64(len(t.shards))]
 }
 
+func (t *table) serialIndex(k biz.Key) int {
+	return int(maphash.Comparable(t.seed, k) % uint64(len(t.serial)))
+}
+
 // lock 只串行化同一设备的跨槽操作，不在网络往返期间占用会话表的读写锁。
 func (t *table) lock(k biz.Key) func() {
-	index := maphash.Comparable(t.seed, k) % uint64(len(t.serial))
-	mu := &t.serial[index]
+	mu := &t.serial[t.serialIndex(k)]
 	mu.Lock()
 	return mu.Unlock
 }
@@ -97,6 +100,7 @@ func (t *table) pending(l *link, old, next *biz.Session) {
 }
 
 func (t *table) registered(k biz.Key, l *link) *link {
+	l.serialIndex = t.serialIndex(k)
 	sh := t.shard(k)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()

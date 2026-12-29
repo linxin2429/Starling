@@ -1,13 +1,35 @@
 package engine
 
 import (
+	"context"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/packets"
 
 	"github.com/linxin2429/Starling/services/connector/internal/biz"
 )
+
+// BeforePublish 和 AfterPublish 由 mochi 的单连接读循环调用，覆盖解码失败及重复包。
+func (p *peer) BeforePublish(ctx context.Context, size int, deadline time.Time) error {
+	p.publishStart = p.engine.clock.Now()
+	release, err := p.link.ReservePublish(ctx, size, deadline)
+	if err != nil {
+		return err
+	}
+	p.releaseInput = release
+	return nil
+}
+
+func (p *peer) AfterPublish() {
+	p.inbound = nil
+	if p.releaseInput != nil {
+		p.releaseInput()
+		p.releaseInput = nil
+	}
+}
 
 func (p *peer) readPublish(pk packets.Packet) (packets.Packet, error) {
 	props := &pk.Properties
@@ -17,7 +39,10 @@ func (p *peer) readPublish(pk packets.Packet) (packets.Packet, error) {
 	}
 	m := message(pk.TopicName, pk.FixedHeader.Qos, pk.Payload, props)
 	m.Received = p.engine.clock.Now()
-	if m.Properties != nil && pk.FixedHeader.Dup {
+	if m.Problem == "" && pk.FixedHeader.Dup {
+		if m.Properties == nil {
+			m.Properties = make(map[string]string, 1)
+		}
 		m.Properties["mqtt.dup"] = "1"
 	}
 	p.inbound = m
@@ -49,6 +74,16 @@ func (*Engine) OnACLCheck(cl *mqtt.Client, name string, write bool) bool {
 	return false
 }
 
+// QoS1 的回调可能在读循环内同步执行。读循环和有序队列都不再持有正文时才归还。
+func releaseAfterBoth(release func()) func() {
+	var first atomic.Bool
+	return func() {
+		if first.Swap(true) {
+			release()
+		}
+	}
+}
+
 // OnPublish 不让设备上行进入 mochi 的本地订阅扇出路径。
 // QoS2 成功由引擎继续 PUBREC/PUBREL，失败则自行写否定 PUBREC。
 func (*Engine) OnPublish(cl *mqtt.Client, pk packets.Packet) (packets.Packet, error) {
@@ -56,17 +91,27 @@ func (*Engine) OnPublish(cl *mqtt.Client, pk packets.Packet) (packets.Packet, er
 	m := p.inbound
 	p.inbound = nil
 	var done func(biz.Ack)
+	var release func()
 	id := pk.PacketID
 	if m.QoS == 1 {
-		done = func(a biz.Ack) { p.ack(id, 1, a) }
+		// 回调可能早于 Publish 返回，不能访问下一帧的计时或额度字段。
+		start := p.publishStart
+		release = releaseAfterBoth(p.releaseInput)
+		done = func(a biz.Ack) {
+			release()
+			p.ack(id, 1, a, start)
+		}
 	}
 	ack := p.link.Publish(m, done)
+	if m.QoS == 1 && ack.Result == biz.Queued {
+		p.releaseInput = release
+	}
 	p.finishPublish = ack.Finish
 	if m.QoS == 2 && success(ack.Result) && p.link.CanAcknowledge() {
 		return pk, packets.CodeSuccessIgnore
 	}
 	if m.QoS > 0 && ack.Result != biz.Queued {
-		p.ack(id, m.QoS, ack)
+		p.ack(id, m.QoS, ack, p.publishStart)
 	}
 	return pk, packets.ErrRejectPacket
 }
@@ -86,7 +131,14 @@ func (*Engine) OnPacketProcessed(cl *mqtt.Client, pk packets.Packet, _ error) {
 
 func success(result biz.Result) bool { return result == biz.Committed || result == biz.Unsupported }
 
-func (p *peer) ack(id uint16, qos byte, ack biz.Ack) {
+// OnPacketSent 覆盖由引擎和适配器分别写出的 PUBREC，两者都在本次读循环内完成。
+func (e *Engine) OnPacketSent(cl *mqtt.Client, pk packets.Packet, _ []byte) {
+	if pk.FixedHeader.Type == packets.Pubrec {
+		e.metrics.AckDuration.Observe(e.clock.Since(state(cl).publishStart).Seconds())
+	}
+}
+
+func (p *peer) ack(id uint16, qos byte, ack biz.Ack, start time.Time) {
 	if ack.Result == biz.TakenOver || p.Closed() || !p.link.CanAcknowledge() {
 		return
 	}
@@ -111,6 +163,8 @@ func (p *peer) ack(id uint16, qos byte, ack biz.Ack) {
 	})
 	if err != nil {
 		p.client.Stop(err)
+	} else if qos == 1 {
+		p.engine.metrics.AckDuration.Observe(p.engine.clock.Since(start).Seconds())
 	}
 }
 
