@@ -35,7 +35,7 @@ flowchart LR
 | GNU make | ≥ 4.0 | `make ci` 使用 `--output-sync`；macOS 自带的 make 3.81 不满足，请安装新版 GNU make |
 | bash | ≥ 4 | Makefile 与 `scripts/` 使用 `mapfile`、`compgen` 等特性；macOS 自带的 bash 3.2 不满足 |
 | jq | ≥ 1.6 | `make test-scripts` 校验全栈 CI 的测试结果，`make verify-obs` 解析观测数据 |
-| Java | ≥ 8 | `make tla` 和 `make ci` 使用 TLC 检查设计模型，`make test-scripts` 用同一分词器测试配置 |
+| Java | ≥ 8 | `make tla` 检查设计模型，`make test-tla` 和 `make test-scripts` 运行真实 TLC 自测。日常 `make ci` 无需 Java |
 
 - **网络**：自动下载工具链和依赖需要访问 GOPROXY。国内网络建议执行 `go env -w GOPROXY=https://goproxy.cn,direct`。
 - **操作系统**：Linux 或 macOS；Windows 请在 WSL2 中开发。
@@ -47,7 +47,7 @@ go env GOTOOLCHAIN   # 应输出 auto（或 local+auto）
 go version           # 在仓库根目录执行，输出 go1.27.5 或更高版本（本机版本较低时首次会自动下载 go1.27.5）
 make tools           # 编译全部开发工具到 .cache/tools/bin（go.mod 或自研工具变化时自动重编）
 make hooks           # 安装 lefthook 提交钩子（pre-commit 与 commit-msg）
-make ci              # 跑一遍完整门禁，确认环境可用
+make ci              # 跑一遍本地提交检查，确认环境可用
 ```
 
 开发工具（buf、golangci-lint、gofumpt、goimports、goose、mockgen、gitleaks、govulncheck、go-licenses、api-linter、lefthook、commitlint、protoc 插件、actionlint，以及自研的 archcheck、covercheck、diffcover、protoc-gen-go-errors）统一在独立的 `tools` 模块中固定版本（actionlint 因依赖冲突放在子模块 `tools/actionlint`）；非 Go 工具 git-cliff、tla2tools 分别由 `scripts/install-git-cliff.sh`、`scripts/install-tla.sh` 按固定版本与 SHA-256 下载。Makefile 会自动把 `.cache/tools/bin` 加入 `PATH`，无需全局安装。
@@ -87,7 +87,8 @@ Codex 的命令规则按参数前缀匹配。设置 `approval_policy = "never"` 
 | `make cover-check` | 覆盖率门禁：pkg / protocol ≥ 80%，`internal/biz` ≥ 70% | 可用；需先执行 `make test` |
 | `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`；含未提交改动；合并单元与集成测试覆盖率） | 可用；需先执行 `make test`，改动 data 层时再执行 `make test-integration` |
 | `make test-integration` | 集成测试（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） | 可用 |
-| `make ci` | 并行执行全量 tla、lint、docs-lint、test、test-third-party、test-scripts、secrets，全部通过后执行 cover-check、cover-diff，**提交前必跑** | 忽略 `SPEC`，支持 `TLA_JOBS`。各目标结束时整体打印输出 |
+| `make test-scripts` | 完整脚本自测，可分别运行模型检查器自测 `make test-tla` 和其余自测 `make test-scripts-local` | GitHub test 作业运行完整自测 |
+| `make ci` | 并行执行 lint、docs-lint、test、test-third-party、test-scripts-local、secrets，全部通过后执行 cover-check、cover-diff，**提交前必跑** | 保留设计依据与模型审查记录检查。模型行为单独用 `make tla` 验证，GitHub docs 作业运行全部模型 |
 | `make lint-helm` | [服务模板和配置装载](deploy/helm/starling/README.md) | 需要 Helm 4.3.3 和 Docker Compose v2，离线验证，无需集群 |
 | `make ci-e2e` / `make ci-e2e-clean` | [P1 全栈验收与资源回收](docs/ops/p1-e2e.md) | 仅用于 GitHub 托管运行器，夜间与手动触发 |
 | `make build` | 构建全部服务与应用二进制到 `bin/` | 可用；目前产物为 `iotctl` |

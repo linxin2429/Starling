@@ -83,3 +83,12 @@ mkdir -p deploy/observability/templates
 touch deploy/observability/templates/rules.yaml
 [[ $(BASE=HEAD check | awk '/^make / {print $2}') == $'lint-helm\nci' ]]
 echo "✓ 单独修改可观测性 Helm 模板时提示 lint-helm"
+
+git add .
+git commit -qm rules
+mkdir -p scripts
+touch scripts/check-tla.sh docs/design/tla/second/Second.tla
+result=$(BASE=HEAD check)
+[[ "$result" != *"SPEC="* ]]
+[[ $(awk '/^make / {print $2}' <<<"$result") == $'tla\ntest-tla\nci' ]]
+echo "✓ 修改 TLC 检查器时提示完整模型检查与脚本自测，即使只改了一个主题"

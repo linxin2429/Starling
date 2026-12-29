@@ -55,11 +55,11 @@ decision-makers: 仓库所有者
 - 需要学习 TLA+，设计阶段的投入增加。缓解：提供可运行的示例和目录规则，简单功能不要求建模。
 - 模型可能与实现不一致，模型通过也不能证明代码正确。缓解：反例必须落实为实现的测试，模型写明对应的代码位置。
 - 参与者增多时状态数量快速膨胀。缓解：用最少的参与者覆盖问题，通常 2～3 个。
-- 运行 `make ci` 需要 Java 8 或以上版本。首个主题的四份配置在开发机耗时约 4 秒。为防止漏跑，本地和远端都检查全部模型。
+- 运行模型和检查器自测需要 Java 8 或以上版本。模型增至 399 份配置后，即便并行运行仍会与 Go 测试争用资源。模型变更少于日常提交，本地单独执行 TLC，远端保留全量验证。
 
 ### 确认方式
 
-- `make ci` 和 GitHub Actions 的 docs 作业执行 `make tla` 与 `make docs-lint`。前者验证真实模型和反例，后者核对新增设计文档的模型链接或豁免理由，以及改动记录里的审查依据。
+- 本地单独运行 `make tla` 验证模型和反例，`make ci` 通过 `make docs-lint` 核对模型链接或豁免理由，以及改动记录里的审查依据。GitHub Actions 的 docs 作业执行两项检查，test 作业运行包含真实 TLC 的完整脚本自测。
 - 设计评审核对模型的性质与范围是否覆盖设计的失败场景。
 
 ### 复审条件
@@ -94,5 +94,6 @@ decision-makers: 仓库所有者
 - [设计文档规范](../standards/documentation.md)第 5 节、[设计文档模板](../templates/design-doc.md)
 - [0293 引入 TLA+ 设计模型检查](../0293-tla-design-models.md)
 - [0295 在本地与远端 CI 检查 TLA+ 模型和设计依据](../0295-tla-ci-checks.md)
+- [0302 将 TLC 与本地提交检查分开](../0302-streamline-ci.md)
 - 示例模型：[product-tombstone](../design/tla/product-tombstone/ProductTombstone.tla)
 - [TLA+ 工具](https://github.com/tlaplus/tlaplus)、[Learn TLA+](https://learntla.com/)

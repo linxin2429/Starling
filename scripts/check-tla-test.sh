@@ -12,7 +12,7 @@ TLA="$REPO/docs/design/tla"
 mkdir -p "$REPO/scripts" "$TLA" "$WORK/bin" "$WORK/nojava"
 cp "$ROOT/scripts/check-tla.sh" "$REPO/scripts/"
 jar="$ROOT/.cache/tools/bin/tla2tools.jar"
-REAL_JAVA=$(command -v java)
+REAL_JAVA=$(command -v java) || { echo '✗ 模型检查器自测需要 Java 8 或以上版本' >&2; exit 1; }
 export REAL_JAVA
 
 cat >"$WORK/bin/java" <<'EOF'

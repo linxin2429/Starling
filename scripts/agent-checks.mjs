@@ -33,6 +33,7 @@ const proto = has(/\.proto$/);
 const models = /^docs\/design\/tla\/([^/]+)\//;
 const topics = new Set(files.map(path => models.exec(path)?.[1]).filter(Boolean));
 const design = has(/^docs\/design\/.*\.md$/);
+const tlaTool = has(/^scripts\/(check-tla|install-tla)\.sh$/);
 const integration = [];
 if (has(/(^pkg\/|\/internal\/data\/|\/migrations\/)/)) integration.push("基础设施或数据访问");
 const rules = fileURLToPath(new URL("./agent-rules.sh", import.meta.url));
@@ -40,11 +41,15 @@ const messaging = execFileSync(rules, ["--messaging", fork], { input: files.join
 if (messaging.trim()) integration.push("事件或消息处理");
 
 console.log(`相对 ${base} 涉及 ${files.length} 个路径。按路径和消息依赖提示，未执行检查。`);
-if (design || topics.size) {
+if (tlaTool) {
+  console.log("make tla  （TLC 工具变更，验证全部模型）");
+} else if (design || topics.size) {
   const [topic] = topics;
   const one = topics.size === 1 && /^[a-z0-9-]+$/.test(topic) && existsSync(`docs/design/tla/${topic}`);
   console.log(`make tla${one ? " SPEC=" + topic : ""}  （设计或模型，编码前核对建模范围）`);
 }
+if (tlaTool || has(/^scripts\/check-tla-test\.sh$/))
+  console.log("make test-tla  （使用真实 TLC 的脚本自测）");
 if (proto) {
   console.log("make generate  （proto 及其生成代码）");
   console.log("make lint-breaking  （默认对比本地 main，提交前运行并确认未跳过）");

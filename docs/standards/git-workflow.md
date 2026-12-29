@@ -222,7 +222,7 @@ BREAKING CHANGE: Device.secret 字段已删除，请改用 GetDeviceSecret 获�
 
 - **基线分支**：取环境变量 `CHANGE_RECORD_BASE`，默认 `main`。基线分支不存在时不放行（按严格规则处理）。
 - **直接在基线分支上提交**：分叉点改为基线分支的上游（如 `origin/main`），即「尚未推送的提交」视为本分支的提交；没有上游时只看暂存区。
-- 自测脚本 `scripts/check-change-record-test.sh` 覆盖上述全部场景，由 `make test-scripts`（属于 `make ci`）执行。
+- 自测脚本 `scripts/check-change-record-test.sh` 覆盖上述全部场景，由 `make test-scripts-local`（属于 `make ci`）和完整的 `make test-scripts` 执行。
 
 ```mermaid
 flowchart TD
@@ -297,7 +297,8 @@ sequenceDiagram
 ## 7. 提交前检查清单
 
 - [ ] 改动记录已新增，「实际改动」已补全（文件清单、偏差、验证结果、遗留问题），状态为「已完成」
-- [ ] `make ci` 通过（tla、lint、docs-lint、test、test-third-party、test-scripts、cover-check、cover-diff、secrets）
+- [ ] `make ci` 通过（lint、docs-lint、test、test-third-party、test-scripts-local、cover-check、cover-diff、secrets）
+- [ ] 涉及功能设计时已按[文档规范第 5.1 节](documentation.md#51-tla-模型)单独运行 `make tla`
 - [ ] 改动了数据访问代码或外部依赖时，`make test-integration` 通过
 - [ ] 改动了 proto 时，`make lint-breaking` 没有意料之外的破坏性变更
 - [ ] 生成代码已用 `make generate` 重新生成，并与源文件一起提交
