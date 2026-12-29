@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 按目录加载的代理规则（.claude/rules/*.md）的查询与检查。
 #   scripts/agent-rules.sh <路径>...  列出适用于这些路径的规则文件。Claude Code 会自动加载，其他工具用它查找
+#   scripts/agent-rules.sh --hook     Codex 的 PreToolUse hook（.codex/hooks.json），提示补丁涉及的文件适用哪些规则
 #   scripts/agent-rules.sh --check    检查 paths 能匹配到文件，且规则与 AGENTS.md 引用的内容仍然存在（make docs-lint）
 set -euo pipefail
 shopt -s nullglob
@@ -43,13 +44,19 @@ to_regex() {
 }
 
 lookup() {
-  local rule pattern path targets="" found=""
+  local rule pattern path tree targets="" found=""
   for path in "$@"; do
     path=${path#"$PWD"/}
     path=${path#./}
-    if [[ -d "$path" ]]; then
+    tree=.
+    # worktree 与主工作树目录结构相同，去掉前缀再匹配
+    if [[ "$path" =~ ^(\.worktree/[^/]+)(/(.*))?$ ]]; then
+      tree=${BASH_REMATCH[1]}
+      path=${BASH_REMATCH[3]:-.}
+    fi
+    if [[ -d "$tree/$path" ]]; then
       # 目录按其下的文件匹配，包括尚未提交的文件
-      targets+=$(git ls-files --cached --others --exclude-standard -- "$path")$'\n'
+      targets+=$(git -C "$tree" ls-files --cached --others --exclude-standard -- "$path")$'\n'
     else
       targets+=$path$'\n'
     fi
@@ -64,6 +71,28 @@ lookup() {
     done < <(patterns "$rule")
   done
   [[ -n "$found" ]] || echo "没有适用的目录规则" >&2
+}
+
+# hook：从标准输入读取 Codex 的 hook 输入，只提示，不拦截。无法解析时以非零状态退出，Codex 会显示原因并继续
+hook() {
+  local input cwd list path rules
+  local paths=()
+  input=$(cat)
+  cwd=$(jq -er '.cwd' <<<"$input")
+  list=$(jq -er '.tool_input.command' <<<"$input" |
+    sed -nE 's/^\*\*\* ((Add|Update|Delete) File|Move to): (.+)$/\3/p')
+  while IFS= read -r path; do
+    [[ -n "$path" ]] || continue
+    [[ "$path" == /* ]] || path=$cwd/$path
+    paths+=("$path")
+  done <<<"$list"
+  [[ ${#paths[@]} -gt 0 ]] || return 0
+  rules=$(lookup "${paths[@]}" 2>/dev/null)
+  [[ -n "$rules" ]] || return 0
+  jq -n --arg rules "$rules" '{hookSpecificOutput: {
+    hookEventName: "PreToolUse",
+    additionalContext: "本次修改的文件适用以下目录规则。本会话还没有读过的，先读完，再核对刚才的修改：\n\($rules)"
+  }}'
 }
 
 check_paths() {
@@ -129,7 +158,7 @@ check_refs() {
 
 case "${1:-}" in
   "")
-    echo "用法：$0 <路径>... | --check" >&2
+    echo "用法：$0 <路径>... | --hook | --check" >&2
     exit 1
     ;;
   --check)
@@ -144,5 +173,6 @@ case "${1:-}" in
     [[ $failed == 0 ]] || exit 1
     echo "✓ 代理规则检查通过（${#rules[@]} 份规则与 AGENTS.md）"
     ;;
+  --hook) hook ;;
   *) lookup "$@" ;;
 esac

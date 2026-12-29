@@ -20,6 +20,7 @@
 |---|---|---|
 | `AGENTS.md` | 仓库级工作约定，优先级最高 | — |
 | `.claude/rules/*.md` | 只与某些目录有关的代理规则，文件开头的 `paths` 写明适用范围 | — |
+| `.claude/settings.json`、`.codex/` | Claude Code 与 Codex 的命令审批规则，以及提示目录规则的 Codex hook。两边的命令规则同步修改 | — |
 | `README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CHANGELOG.md` | 项目简介、贡献流程、漏洞报告、版本变更说明 | — |
 | `docs/NNNN-*.md` | 改动记录，每次修改一份 | [change-record.md](../templates/change-record.md) |
 | `docs/adr/` | 架构决策记录与 [索引](../adr/README.md) | [adr.md](../templates/adr.md) |

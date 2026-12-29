@@ -70,6 +70,52 @@ if [[ "$(./scripts/agent-rules.sh pkg/db/tx.go 2>&1)" != *"没有适用的目录
 fi
 echo "  ✓ 没有适用规则时给出说明"
 
+# 会话在仓库根目录启动时，worktree 中的文件带有 .worktree/<名称>/ 前缀
+git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init
+git worktree add -q .worktree/feat -b feat
+mkdir -p .worktree/feat/services/new/internal/data
+touch .worktree/feat/services/new/internal/data/repo.go
+applies .claude/rules/a.md .worktree/feat/services/new/internal/data/repo.go
+applies .claude/rules/a.md .worktree/feat/services/new
+applies .claude/rules/a.md "$REPO/.worktree/feat"
+applies "" .worktree/feat/pkg/db/tx.go
+
+# hook <期望的规则文件，没有时为空> <cwd> <补丁> <用例名>
+hook() {
+  local want="$1" got
+  got=$(jq -n --arg cwd "$2" --arg patch "$3" \
+    '{hook_event_name: "PreToolUse", tool_name: "apply_patch", cwd: $cwd, tool_input: {command: $patch}}' |
+    ./scripts/agent-rules.sh --hook 2>&1)
+  if [[ -n "$want" ]]; then
+    jq -e --arg want "$want" '.hookSpecificOutput
+      | .hookEventName == "PreToolUse" and (.additionalContext | contains($want))' <<<"$got" >/dev/null || got="错误：$got"
+  fi
+  if [[ "$got" == 错误* || (-z "$want" && -n "$got") ]]; then
+    echo "  ✗ $4，应提示「$want」，实际「$got」"
+    exit 1
+  fi
+  echo "  ✓ $4"
+}
+
+data=services/iam/internal/data
+hook .claude/rules/a.md "$REPO" "*** Begin Patch
+*** Update File: $data/repo.go
+@@
+-a
++b
+*** End Patch" "hook 提示被修改文件的规则"
+hook .claude/rules/a.md "$REPO" "*** Add File: $REPO/$data/new.go" "hook 识别绝对路径"
+hook .claude/rules/a.md "$REPO/services/iam" "*** Update File: internal/data/repo.go" "hook 按会话目录解析相对路径"
+hook .claude/rules/a.md "$REPO" "*** Update File: pkg/db/tx.go
+*** Move to: $data/tx.go" "hook 识别移动后的路径"
+hook "" "$REPO" "*** Update File: pkg/db/tx.go
++*** Update File: $data/repo.go" "hook 不把补丁内容当作路径，没有规则时不输出"
+if ./scripts/agent-rules.sh --hook <<<'不是 JSON' >/dev/null 2>&1; then
+  echo "  ✗ hook 输入无法解析时应当报错"
+  exit 1
+fi
+echo "  ✓ hook 输入无法解析时报错"
+
 good='见 PG-55、ADR-0017、0263 与 `pkg/db/tx.go` 的 `InTx`，运行 `make ci`，结果在 `tmp/out/`，权限为 `0600`，模板为 `docs/NNNN-<名称>.md`。'
 rule "$good" 'pkg/db/**' 'services/**/*.sql'
 expect pass "1 份规则" "引用都有效"

@@ -9,7 +9,7 @@ Starling 是 IoT 云平台的后端，不含前端。目标是能在生产环境
 - 系统设计与实施阶段（P0–P10）：[总体设计](docs/architecture/platform-design.md)。各服务与各阶段的设计在 `docs/design/`，当前进度看最近的改动记录。
 - 动手前先查相关的 [ADR](docs/adr/README.md) 和设计文档，很多看似可以简化的做法是权衡或实测后的决定。
 - 规范篇幅较长，用 `rg` 按主题找到相关条目再读。讨论和记录中引用规则编号，例如 `PG-38`。
-- 各目录容易做错的地方和新增 RPC、事件、服务的连带步骤写在 `.claude/rules/`。Claude Code 打开对应文件时自动加载。Codex 等其他工具不会加载，修改前先运行 `./scripts/agent-rules.sh <文件或目录>...`，读完列出的文件再动手。
+- 各目录容易做错的地方和新增 RPC、事件、服务的连带步骤写在 `.claude/rules/`。Claude Code 打开对应文件时自动加载。Codex 等其他工具不会加载，修改前先运行 `./scripts/agent-rules.sh <文件或目录>...`，读完列出的文件再动手。Codex 的 hook 也会提示适用的规则，但提示随修改结果返回，只用来补漏。
 - 产品目标与功能边界以总体设计第 0、6 节为准。安全取舍以[安全规范](docs/standards/security.md)和各设计文档的信任边界、威胁分析为准，不按最坏情况随意增加防护。边界没有写明时先提出来。
 
 ## 2. 工作流程
@@ -84,6 +84,8 @@ Starling 是 IoT 云平台的后端，不含前端。目标是能在生产环境
 | `make e2e` | 完整运行会在 EVENTS 注入截断消息，留下无法自动修复的处理缺口。只在可回收的独立项目中运行，步骤见[全栈验收](docs/ops/p1-e2e.md) |
 | `make load-clean` | 删除当前工作树的压测项目、数据卷和 `tmp/load/` 下的全部记录 |
 | `make clean-data CONFIRM=1` | 删除日常环境的容器和全部数据卷。它和 `make load-clean` 都无法恢复，其中有不是本次任务产生的数据时，先向仓库所有者确认 |
+
+代理推送、删除数据卷和执行 `make e2e` 需要使用者确认，规则在 `.claude/settings.json` 和 `.codex/rules/starling.rules`。规则只匹配常见写法，没有命中时同样先取得确认，被拒绝后不换写法重试。
 
 ## 5. 编码约定
 
