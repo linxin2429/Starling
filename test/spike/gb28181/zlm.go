@@ -285,12 +285,12 @@ func (c *ZLMClient) IsMediaOnline(ctx context.Context, schema, app, stream strin
 
 // FLVURL 返回流的 HTTP-FLV 播放地址。
 func (c *ZLMClient) FLVURL(app, stream string) string {
-	return c.base.JoinPath(app, stream+".live.flv").String()
+	return c.base.JoinPath(url.PathEscape(app), url.PathEscape(stream+".live.flv")).String()
 }
 
 func (c *ZLMClient) call(ctx context.Context, api string, params url.Values, out any) error {
 	params.Set("secret", c.secret)
-	endpoint := c.base.JoinPath("index", "api", api).String()
+	endpoint := c.base.JoinPath("index", "api", url.PathEscape(api)).String()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(params.Encode()))
 	if err != nil {
 		return fmt.Errorf("gb28181: build zlm request %s: %w", api, err)
