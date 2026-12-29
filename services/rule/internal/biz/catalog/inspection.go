@@ -145,12 +145,7 @@ func (c *Catalog) Validate(ctx context.Context, p Publish) ([]ruleengine.Diagnos
 	}
 	if len(bindings) == 0 && len(p.BindingRevisions) == 0 {
 		d := rule.Draft.Definition
-		_, ds := ruleengine.Compile(
-			ctx,
-			d,
-			ruleengine.Schema{},
-			ruleengine.Capabilities{Historical: d.Trigger.Historical},
-		)
+		_, ds := rule.Draft.compile(ctx, ruleengine.Capabilities{Historical: d.Trigger.Historical}, c.engine)
 		return ds, nil
 	}
 	selected, err := pick(bindings, p.BindingRevisions)
@@ -228,7 +223,7 @@ func (c *Catalog) validateSelected(
 	if err != nil {
 		return nil, err
 	}
-	plan, ds := compile(ctx, r.ID, spec, 1)
+	plan, ds := compile(ctx, r.ID, spec, c.engine)
 	if len(ds) > 0 {
 		return ds, nil
 	}

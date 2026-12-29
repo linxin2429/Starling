@@ -83,8 +83,8 @@ func TestCommandProjections(t *testing.T) {
 	_, err = f.resolve(ctx, v, r, b)
 	require.Error(t, err)
 	cmd.Inputs[0].Unit = "K"
-	require.Error(t, checkCommand(invoke, f.scope.model))
-	require.NoError(t, checkCommand(ruleengine.Action{Kind: ruleengine.PublishTopic}, f.scope.model))
+	require.Error(t, checkCommand(invoke, f.scope.model, nil))
+	require.NoError(t, checkCommand(ruleengine.Action{Kind: ruleengine.PublishTopic}, f.scope.model, nil))
 	r.Draft.Definition.Reads[0].DeviceID = "C"
 	_, err = f.resolve(ctx, v, r, b)
 	require.ErrorIs(t, err, ErrMissing)

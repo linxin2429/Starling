@@ -280,7 +280,8 @@ type UpdateRuleRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 须带资源名和当前 etag。
 	Rule *Rule `protobuf:"bytes,1,opt,name=rule,proto3" json:"rule,omitempty"`
-	// 要更新的字段。缺省使用非空字段，星号替换全部可编辑字段。
+	// 要更新的字段。第一版缺省使用非空字段，星号替换全部可编辑字段。
+	// 升级或更新第二版时须在掩码中显式指定 advanced_definition，不能使用星号。
 	UpdateMask    *fieldmaskpb.FieldMask `protobuf:"bytes,2,opt,name=update_mask,json=updateMask,proto3" json:"update_mask,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2877,14 +2878,16 @@ type PreviewRuleRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 规则定义的完整资源名。
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	// 并发控制标记，写入时与当前版本匹配。
+	// 并发控制标记，涉及第二版图时须与当前草稿修订匹配。
 	Etag string `protobuf:"bytes,2,opt,name=etag,proto3" json:"etag,omitempty"`
 	// 指定历史版本，省略时使用当前草稿。
 	Version string `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`
 	// 核对的绑定集合，省略时核对全部。
-	Bindings      []*RuleBindingRevision `protobuf:"bytes,4,rep,name=bindings,proto3" json:"bindings,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Bindings []*RuleBindingRevision `protobuf:"bytes,4,rep,name=bindings,proto3" json:"bindings,omitempty"`
+	// 确认理解全部能力。草稿、目标版本或所选绑定的在用版本涉及第二版图时必填。
+	CapabilityDigest string `protobuf:"bytes,5,opt,name=capability_digest,json=capabilityDigest,proto3" json:"capability_digest,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *PreviewRuleRequest) Reset() {
@@ -2943,6 +2946,13 @@ func (x *PreviewRuleRequest) GetBindings() []*RuleBindingRevision {
 		return x.Bindings
 	}
 	return nil
+}
+
+func (x *PreviewRuleRequest) GetCapabilityDigest() string {
+	if x != nil {
+		return x.CapabilityDigest
+	}
+	return ""
 }
 
 // PreviewRuleResponse 预览发布影响，不改变任何业务状态。
@@ -3297,9 +3307,11 @@ type PublishRuleRequest struct {
 	// 操作原因。
 	Reason string `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
 	// 调用方生成并在同一操作重试中保留的 UUIDv4。
-	RequestId     string `protobuf:"bytes,6,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	RequestId string `protobuf:"bytes,6,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// 确认理解全部能力。草稿或所选绑定的在用版本涉及第二版图时必填。
+	CapabilityDigest string `protobuf:"bytes,7,opt,name=capability_digest,json=capabilityDigest,proto3" json:"capability_digest,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *PublishRuleRequest) Reset() {
@@ -3374,6 +3386,13 @@ func (x *PublishRuleRequest) GetRequestId() string {
 	return ""
 }
 
+func (x *PublishRuleRequest) GetCapabilityDigest() string {
+	if x != nil {
+		return x.CapabilityDigest
+	}
+	return ""
+}
+
 // RollbackRuleRequest 复制历史版本为新的候选发布。返回仅对发起人可见的异步任务。
 // (-- api-linter: core::0162::rollback-request-revision-id-field=disabled
 //
@@ -3393,9 +3412,11 @@ type RollbackRuleRequest struct {
 	// 操作原因。
 	Reason string `protobuf:"bytes,6,opt,name=reason,proto3" json:"reason,omitempty"`
 	// 调用方生成并在同一操作重试中保留的 UUIDv4。
-	RequestId     string `protobuf:"bytes,7,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	RequestId string `protobuf:"bytes,7,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// 确认理解全部能力。草稿、回滚目标或所选绑定的在用版本涉及第二版图时必填。
+	CapabilityDigest string `protobuf:"bytes,8,opt,name=capability_digest,json=capabilityDigest,proto3" json:"capability_digest,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *RollbackRuleRequest) Reset() {
@@ -3477,6 +3498,13 @@ func (x *RollbackRuleRequest) GetRequestId() string {
 	return ""
 }
 
+func (x *RollbackRuleRequest) GetCapabilityDigest() string {
+	if x != nil {
+		return x.CapabilityDigest
+	}
+	return ""
+}
+
 // EnableRuleRequest 启用已发布的绑定。返回仅对发起人可见的异步任务。
 type EnableRuleRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -3489,9 +3517,11 @@ type EnableRuleRequest struct {
 	// 操作原因。
 	Reason string `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
 	// 调用方生成并在同一操作重试中保留的 UUIDv4。
-	RequestId     string `protobuf:"bytes,5,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	RequestId string `protobuf:"bytes,5,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// 确认理解待启用图的全部能力，第二版图必填。
+	CapabilityDigest string `protobuf:"bytes,6,opt,name=capability_digest,json=capabilityDigest,proto3" json:"capability_digest,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *EnableRuleRequest) Reset() {
@@ -3555,6 +3585,13 @@ func (x *EnableRuleRequest) GetReason() string {
 func (x *EnableRuleRequest) GetRequestId() string {
 	if x != nil {
 		return x.RequestId
+	}
+	return ""
+}
+
+func (x *EnableRuleRequest) GetCapabilityDigest() string {
+	if x != nil {
+		return x.CapabilityDigest
 	}
 	return ""
 }
@@ -4519,14 +4556,15 @@ const file_iot_rule_v1_rule_service_proto_rawDesc = "" +
 	"\x14ValidateRuleResponse\x12\x14\n" +
 	"\x05valid\x18\x01 \x01(\bR\x05valid\x12A\n" +
 	"\vdiagnostics\x18\x02 \x03(\v2\x1f.iot.rule.v1.RuleNodeDiagnosticR\vdiagnostics\x12\x1c\n" +
-	"\ttruncated\x18\x03 \x01(\bR\ttruncated\"\xb9\x02\n" +
+	"\ttruncated\x18\x03 \x01(\bR\ttruncated\"\x84\x03\n" +
 	"\x12PreviewRuleRequest\x12F\n" +
 	"\x04name\x18\x01 \x01(\tB2\xe2A\x01\x02\xfaA\x0f\n" +
 	"\rrule.iot/Rule\xbaH\x19r\x172\x15^rules/[0-9a-f-]{36}$R\x04name\x12 \n" +
 	"\x04etag\x18\x02 \x01(\tB\f\xe2A\x01\x01\xbaH\x05r\x03(\x80\x01R\x04etag\x12m\n" +
 	"\aversion\x18\x03 \x01(\tBS\xe2A\x01\x01\xfaA\x16\n" +
 	"\x14rule.iot/RuleVersion\xbaH3\xd8\x01\x01r.2,^rules/[0-9a-f-]{36}/versions/[0-9a-f-]{36}$R\aversion\x12J\n" +
-	"\bbindings\x18\x04 \x03(\v2 .iot.rule.v1.RuleBindingRevisionB\f\xe2A\x01\x01\xbaH\x05\x92\x01\x02\x10dR\bbindings\"\xe6\x01\n" +
+	"\bbindings\x18\x04 \x03(\v2 .iot.rule.v1.RuleBindingRevisionB\f\xe2A\x01\x01\xbaH\x05\x92\x01\x02\x10dR\bbindings\x12I\n" +
+	"\x11capability_digest\x18\x05 \x01(\tB\x1c\xe2A\x01\x01\xbaH\x15\xd8\x01\x01r\x102\x0e^[0-9a-f]{64}$R\x10capabilityDigest\"\xe6\x01\n" +
 	"\x13PreviewRuleResponse\x12\x14\n" +
 	"\x05valid\x18\x01 \x01(\bR\x05valid\x12A\n" +
 	"\vdiagnostics\x18\x02 \x03(\v2\x1f.iot.rule.v1.RuleNodeDiagnosticR\vdiagnostics\x12\x1c\n" +
@@ -4555,7 +4593,7 @@ const file_iot_rule_v1_rule_service_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tBL\xe2A\x01\x02\xfaA\x1c\n" +
 	"\x1arule.iot/RuleRecomputeTask\xbaH&r$2\"^ruleRecomputeTasks/[0-9a-f-]{36}$R\x04name\x126\n" +
 	"\n" +
-	"request_id\x18\x02 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\xee\x02\n" +
+	"request_id\x18\x02 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\xb9\x03\n" +
 	"\x12PublishRuleRequest\x12F\n" +
 	"\x04name\x18\x01 \x01(\tB2\xe2A\x01\x02\xfaA\x0f\n" +
 	"\rrule.iot/Rule\xbaH\x19r\x172\x15^rules/[0-9a-f-]{36}$R\x04name\x12\"\n" +
@@ -4564,7 +4602,8 @@ const file_iot_rule_v1_rule_service_proto_rawDesc = "" +
 	"\x0epreview_digest\x18\x04 \x01(\tB\x19\xe2A\x01\x02\xbaH\x12r\x102\x0e^[0-9a-f]{64}$R\rpreviewDigest\x12&\n" +
 	"\x06reason\x18\x05 \x01(\tB\x0e\xe2A\x01\x02\xbaH\ar\x05\x10\x01\x18\x80\x04R\x06reason\x126\n" +
 	"\n" +
-	"request_id\x18\x06 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\xdb\x03\n" +
+	"request_id\x18\x06 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\x12I\n" +
+	"\x11capability_digest\x18\a \x01(\tB\x1c\xe2A\x01\x01\xbaH\x15\xd8\x01\x01r\x102\x0e^[0-9a-f]{64}$R\x10capabilityDigest\"\xa6\x04\n" +
 	"\x13RollbackRuleRequest\x12F\n" +
 	"\x04name\x18\x01 \x01(\tB2\xe2A\x01\x02\xfaA\x0f\n" +
 	"\rrule.iot/Rule\xbaH\x19r\x172\x15^rules/[0-9a-f-]{36}$R\x04name\x12\"\n" +
@@ -4575,7 +4614,8 @@ const file_iot_rule_v1_rule_service_proto_rawDesc = "" +
 	"\x0epreview_digest\x18\x05 \x01(\tB\x19\xe2A\x01\x02\xbaH\x12r\x102\x0e^[0-9a-f]{64}$R\rpreviewDigest\x12&\n" +
 	"\x06reason\x18\x06 \x01(\tB\x0e\xe2A\x01\x02\xbaH\ar\x05\x10\x01\x18\x80\x04R\x06reason\x126\n" +
 	"\n" +
-	"request_id\x18\a \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\xab\x02\n" +
+	"request_id\x18\a \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\x12I\n" +
+	"\x11capability_digest\x18\b \x01(\tB\x1c\xe2A\x01\x01\xbaH\x15\xd8\x01\x01r\x102\x0e^[0-9a-f]{64}$R\x10capabilityDigest\"\xf6\x02\n" +
 	"\x11EnableRuleRequest\x12F\n" +
 	"\x04name\x18\x01 \x01(\tB2\xe2A\x01\x02\xfaA\x0f\n" +
 	"\rrule.iot/Rule\xbaH\x19r\x172\x15^rules/[0-9a-f-]{36}$R\x04name\x12\"\n" +
@@ -4583,7 +4623,8 @@ const file_iot_rule_v1_rule_service_proto_rawDesc = "" +
 	"\bbindings\x18\x03 \x03(\v2 .iot.rule.v1.RuleBindingRevisionB\f\xe2A\x01\x01\xbaH\x05\x92\x01\x02\x10dR\bbindings\x12&\n" +
 	"\x06reason\x18\x04 \x01(\tB\x0e\xe2A\x01\x02\xbaH\ar\x05\x10\x01\x18\x80\x04R\x06reason\x126\n" +
 	"\n" +
-	"request_id\x18\x05 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\xac\x02\n" +
+	"request_id\x18\x05 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\x12I\n" +
+	"\x11capability_digest\x18\x06 \x01(\tB\x1c\xe2A\x01\x01\xbaH\x15\xd8\x01\x01r\x102\x0e^[0-9a-f]{64}$R\x10capabilityDigest\"\xac\x02\n" +
 	"\x12DisableRuleRequest\x12F\n" +
 	"\x04name\x18\x01 \x01(\tB2\xe2A\x01\x02\xfaA\x0f\n" +
 	"\rrule.iot/Rule\xbaH\x19r\x172\x15^rules/[0-9a-f-]{36}$R\x04name\x12\"\n" +

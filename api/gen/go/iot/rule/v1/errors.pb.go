@@ -57,6 +57,8 @@ const (
 	RuleErrorReason_RULE_ERROR_REASON_RULE_GROUP_PAUSED RuleErrorReason = 13
 	// 对应分发通道不可用，须保留待接管记录。
 	RuleErrorReason_RULE_ERROR_REASON_RULE_DISPATCH_UNAVAILABLE RuleErrorReason = 14
+	// 当前求值副本不支持已发布或准备中的版本，保留原待办供兼容副本重试。
+	RuleErrorReason_RULE_ERROR_REASON_RULE_RUNTIME_UNAVAILABLE RuleErrorReason = 15
 )
 
 // Enum value maps for RuleErrorReason.
@@ -77,6 +79,7 @@ var (
 		12: "RULE_ERROR_REASON_RULE_SUBSCRIPTION_QUOTA",
 		13: "RULE_ERROR_REASON_RULE_GROUP_PAUSED",
 		14: "RULE_ERROR_REASON_RULE_DISPATCH_UNAVAILABLE",
+		15: "RULE_ERROR_REASON_RULE_RUNTIME_UNAVAILABLE",
 	}
 	RuleErrorReason_value = map[string]int32{
 		"RULE_ERROR_REASON_UNSPECIFIED":                     0,
@@ -94,6 +97,7 @@ var (
 		"RULE_ERROR_REASON_RULE_SUBSCRIPTION_QUOTA":         12,
 		"RULE_ERROR_REASON_RULE_GROUP_PAUSED":               13,
 		"RULE_ERROR_REASON_RULE_DISPATCH_UNAVAILABLE":       14,
+		"RULE_ERROR_REASON_RULE_RUNTIME_UNAVAILABLE":        15,
 	}
 )
 
@@ -128,7 +132,7 @@ var File_iot_rule_v1_errors_proto protoreflect.FileDescriptor
 
 const file_iot_rule_v1_errors_proto_rawDesc = "" +
 	"\n" +
-	"\x18iot/rule/v1/errors.proto\x12\viot.rule.v1\x1a\x1fiot/common/v1/annotations.proto*\xd7\x05\n" +
+	"\x18iot/rule/v1/errors.proto\x12\viot.rule.v1\x1a\x1fiot/common/v1/annotations.proto*\x8d\x06\n" +
 	"\x0fRuleErrorReason\x12!\n" +
 	"\x1dRULE_ERROR_REASON_UNSPECIFIED\x10\x00\x123\n" +
 	")RULE_ERROR_REASON_RULE_DEFINITION_INVALID\x10\x01\x1a\x04\xd0\xf3\x18\x03\x12&\n" +
@@ -145,7 +149,8 @@ const file_iot_rule_v1_errors_proto_rawDesc = "" +
 	"1RULE_ERROR_REASON_RULE_SUBSCRIPTION_RANGE_INVALID\x10\v\x1a\x04\xd0\xf3\x18\x03\x123\n" +
 	")RULE_ERROR_REASON_RULE_SUBSCRIPTION_QUOTA\x10\f\x1a\x04\xd0\xf3\x18\b\x12'\n" +
 	"#RULE_ERROR_REASON_RULE_GROUP_PAUSED\x10\r\x125\n" +
-	"+RULE_ERROR_REASON_RULE_DISPATCH_UNAVAILABLE\x10\x0e\x1a\x04\xd0\xf3\x18\x0e\x1a\x04\xc8\xf3\x18\tB\xaa\x01\n" +
+	"+RULE_ERROR_REASON_RULE_DISPATCH_UNAVAILABLE\x10\x0e\x1a\x04\xd0\xf3\x18\x0e\x124\n" +
+	"*RULE_ERROR_REASON_RULE_RUNTIME_UNAVAILABLE\x10\x0f\x1a\x04\xd0\xf3\x18\x0e\x1a\x04\xc8\xf3\x18\tB\xaa\x01\n" +
 	"\x0fcom.iot.rule.v1B\vErrorsProtoP\x01Z<github.com/linxin2429/Starling/api/gen/go/iot/rule/v1;rulev1\xa2\x02\x03IRX\xaa\x02\vIot.Rule.V1\xca\x02\vIot\\Rule\\V1\xe2\x02\x17Iot\\Rule\\V1\\GPBMetadata\xea\x02\rIot::Rule::V1b\x06proto3"
 
 var (

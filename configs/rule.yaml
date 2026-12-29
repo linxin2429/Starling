@@ -115,6 +115,9 @@ script:
       target: dns:///script-r0:9000
       timeout: 2s
       max_attempts: 1
+# 全部 apigw 和 rule-eval 副本升级并核实兼容性后才可启用高级规则。
+advanced_rules: false
+
 # 与 command 共用经审计的版本及清单。没有去重证据时不发设备命令。
 rule_command_targets:
   revision: 0

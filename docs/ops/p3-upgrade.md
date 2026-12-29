@@ -183,6 +183,14 @@ rule-eval 只读最新值脚本需要 `EVAL_RO` 和 `TIME`。核对 Valkey 主�
 
 4. 核对输出中 `repaired` 和 `preserved` 的总和等于目标设备数。已验证的设备仍保留旧边界，无写入的重复执行不再产生修复审计。按检查点 ID 查 `status_prefix.repaired` 系统审计和对应设备的真实前缀。确认同代同状态的首次生效时刻未被刷新，K 以前的遗失区间仍为未知。再次检查原来源、已证位置与实际设备清单无变化，再按第 5.2 节逐步解封。
 
+### 5.4 第二版规则的准入与回退
+
+1. 保持 `advanced_rules: false`，先升级全部 apigw、rule-eval 和执行后台作业的副本。旧网关可能丢弃未知 JSON 字段，旧程序缺少领取前的代次核对。滚动升级期间只写第一版，原规则无需迁移。
+2. 核对所有消费副本版本与预算，统一配置 `advanced_rules: true` 或 `IOT_RULE_ADVANCED_RULES=true`。确认全部副本生效后再开放第二版写入口。先用无外发图验证草稿、预览、试跑和恢复，原有租户许可与派发开关保持独立。
+3. 提交 `advancedDefinition` 时指定 `formatVersion=2`、`requiredCapabilities=["runtime/2"]`，省略 `definition`。升级或修改须提交匹配的 etag 和完整新图，显式指定 `?updateMask=advanced_definition`。读取草稿与所选版本，确认理解全部能力后，按接口要求在预览、发布、回滚和启用时回传 `capabilityDigest`。摘要不授予权限。紧急停用无需新摘要。
+4. 监测 `iot_rule_catalog_blocked_total{reason="version"}` 和 `iot_rule_scope_gaps_total{reason="version"}`。出现 [IotRuleScopeStale](runbooks/rule/iot-rule-scope-stale.md) 时检查副本配置。能力不足会阻断该租户整代目录，持有输入的消费者可能仍在续期。摘除并替换不兼容副本，待兼容副本重新领取，核对积压和任务期限。禁止手工确认未处理的消息。
+5. 回退先关闭新写入口，保留兼容读者。可按绑定回滚到已核验的第一版，第二版草稿仍保留。核查草稿、历史版本、目录保留范围内的发布、任务、等待、游标和状态引用。存在任何第二版引用时保持开关和兼容程序，前滚修复。不得通过删除检查点或重放控制回退。
+
 ## 6. 日常巡检和故障恢复
 
 ### 6.1 分区维护和孤儿核查

@@ -5,8 +5,11 @@ import (
 	"crypto/sha256"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/ruleengine"
 	wf "github.com/linxin2429/Starling/services/rule/internal/biz/workflow"
 )
@@ -62,24 +65,89 @@ func sourceIDs(b wf.Binding) []string {
 	return ids
 }
 
+type pendingWait struct {
+	ID                  uuid.UUID
+	DeviceID, ProductID string
+	Generation          int64
+	Status              string
+}
+
 func (s *Store) cancelBinding(tx *gorm.DB, b wf.Binding, at time.Time) error {
-	var rows []struct {
-		ID         string
-		Generation int64
-		Status     string
-	}
-	q := tx.Raw(`SELECT id,generation,status FROM rule_wait WHERE tenant_id=? AND binding_id=? AND kind='wait'
+	const page = 500
+	after := uuid.Nil
+	for {
+		var rows []pendingWait
+		// 提前提交的版本切换不能吞掉生效前到期的等待。迟到时由实际结算点的状态段裁决。
+		q := tx.Raw(`SELECT id,generation,status,device_id,product_id FROM rule_wait
+        WHERE tenant_id=? AND binding_id=? AND kind='wait' AND id>?
+        AND (? OR fire_at>=?)
         AND (?::uuid IS NULL OR device_id=?) AND (?::uuid IS NULL OR state_epoch=?)
-        AND status NOT IN ('SETTLED','CANCELED','BLOCKED') ORDER BY id FOR UPDATE`,
-		b.TenantID, b.BindingID, nullID(b.DeviceID), nullID(b.DeviceID),
-		nullID(b.StateEpoch), nullID(b.StateEpoch)).Scan(&rows)
+        AND status NOT IN ('SETTLED','CANCELED','BLOCKED') ORDER BY id LIMIT ? FOR UPDATE`,
+			b.TenantID, b.BindingID, after, b.KeepWait == nil, at, nullID(b.DeviceID), nullID(b.DeviceID),
+			nullID(b.StateEpoch), nullID(b.StateEpoch), page).Scan(&rows)
+		if q.Error != nil {
+			return q.Error
+		}
+		if err := s.cancelWaits(tx, b, rows, at); err != nil {
+			return err
+		}
+		if len(rows) < page {
+			return nil
+		}
+		after = rows[len(rows)-1].ID
+	}
+}
+
+// 先让本地租约失效，再给已登记的等待批量追加取消意图。首次激活尚未交给调度器。
+func (s *Store) cancelWaits(tx *gorm.DB, b wf.Binding, rows []pendingWait, at time.Time) error {
+	var ids, intents, notify []uuid.UUID
+	var generations []int64
+	for _, row := range rows {
+		if b.KeepWait != nil && b.KeepWait(row.DeviceID, row.ProductID) {
+			continue
+		}
+		ids = append(ids, row.ID)
+		generations = append(generations, row.Generation)
+		if row.Status != wf.Activate {
+			intents = append(intents, s.IDs.New())
+			notify = append(notify, row.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	q := tx.Exec(`UPDATE rule_wait w SET status='CANCELED',updated_at=?
+        FROM unnest(?::uuid[],?::bigint[]) AS c(id,generation)
+        WHERE w.tenant_id=? AND w.id=c.id AND w.generation=c.generation`,
+		at, db.Array(ids), db.Array(generations), b.TenantID)
 	if q.Error != nil {
 		return q.Error
 	}
-	for _, row := range rows {
-		if err := s.cancelWait(tx, b.TenantID, row.ID, row.Generation, row.Status != wf.Activate, at); err != nil {
-			return err
-		}
+	if q.RowsAffected != int64(len(ids)) {
+		return wf.Conflict()
+	}
+	q = tx.Exec(`UPDATE rule_timer_intent i SET next_attempt_at=NULL,updated_at=?,lease_until=NULL
+        FROM unnest(?::uuid[],?::bigint[]) AS c(id,generation)
+        WHERE i.tenant_id=? AND i.wait_id=c.id AND i.generation<=c.generation AND i.next_attempt_at IS NOT NULL`,
+		at, db.Array(ids), db.Array(generations), b.TenantID)
+	if q.Error != nil || len(notify) == 0 {
+		return q.Error
+	}
+	now := s.now()
+	q = tx.Exec(`INSERT INTO rule_timer_intent(id,tenant_id,wait_id,generation,operation,next_attempt_at,
+        created_at,updated_at)
+        SELECT c.id,w.tenant_id,w.id,w.generation,'CANCEL',?,?,?
+        FROM unnest(?::uuid[],?::uuid[]) AS c(id,wait_id)
+        JOIN rule_wait w ON w.tenant_id=? AND w.id=c.wait_id
+        ON CONFLICT (tenant_id,wait_id,generation,operation)
+        DO UPDATE SET next_attempt_at=excluded.next_attempt_at,updated_at=excluded.updated_at,
+            lease_until=NULL,lease=rule_timer_intent.lease+1`,
+		at, now, now, db.Array(intents), db.Array(notify), b.TenantID)
+	if q.Error != nil {
+		return q.Error
+	}
+	if q.RowsAffected != int64(len(notify)) {
+		return wf.Conflict()
 	}
 	return nil
 }
@@ -89,7 +157,12 @@ func (s *Store) setWait(tx *gorm.DB, d *wf.Decision, at time.Time) error {
 	k := d.After.Next.Key
 	id := d.Before.WaitID
 	if timer.Cancel {
-		return s.cancelWait(tx, k.TenantID, id, timer.Generation, true, at)
+		wait, err := idgen.Parse(id)
+		if err != nil {
+			return err
+		}
+		rows := []pendingWait{{ID: wait, Generation: timer.Generation}}
+		return s.cancelWaits(tx, wf.Binding{TenantID: k.TenantID}, rows, at)
 	}
 	b := d.Binding
 	w := wf.Wake{
@@ -177,19 +250,4 @@ func (s *Store) enqueueTimer(tx *gorm.DB, tenant, id string, gen int64, op strin
         VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (tenant_id,wait_id,generation,operation)
         DO UPDATE SET next_attempt_at=excluded.next_attempt_at,updated_at=excluded.updated_at,lease_until=NULL,
             lease=rule_timer_intent.lease+1`, s.id(), tenant, id, gen, op, at, now, now))
-}
-
-// 在发出取消请求前使本地租约失效。待激活的首报等待尚未向调度器登记。
-func (s *Store) cancelWait(tx *gorm.DB, tenant, id string, generation int64, notify bool, at time.Time) error {
-	if err := one(tx.Exec(`UPDATE rule_wait SET status='CANCELED',updated_at=?
- WHERE tenant_id=? AND id=? AND generation=?`, at, tenant, id, generation)); err != nil {
-		return err
-	}
-	if err := closeTimers(tx, tenant, id, generation, at); err != nil {
-		return err
-	}
-	if !notify {
-		return nil
-	}
-	return s.enqueueTimer(tx, tenant, id, generation, wf.Cancel, at)
 }

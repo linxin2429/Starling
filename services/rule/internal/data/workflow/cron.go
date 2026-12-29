@@ -71,7 +71,8 @@ func (r cronRow) cron() (wf.Cron, error) {
 func (s *Store) ClaimCron(ctx context.Context, tenant string) (wf.Cron, bool, error) {
 	var row cronRow
 	now := s.now()
-	err := s.transaction(ctx, tenant, func(_ context.Context, tx *gorm.DB) error {
+	err := s.claimTransaction(ctx, tenant, func(_ context.Context, tx *gorm.DB) error {
+		row = cronRow{}
 		err := tx.Raw(`SELECT c.id,c.tenant_id,c.sequence_no AS sequence,c.lease+1 AS lease,
             j.revision,j.request_id,j.enabled,j.installed,j.start_at,j.end_at,j.spec,j.payload
             FROM rule_cron c JOIN rule_cron_spec j ON j.tenant_id=c.tenant_id AND j.cron_id=c.id

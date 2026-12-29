@@ -32,7 +32,8 @@ func (v *view) bind(e entry, q workflow.Selection) (workflow.Binding, bool, erro
 	if q.DeviceID != "" && !model.Source {
 		return workflow.Binding{}, false, ErrIncomplete
 	}
-	band := e.item.band(q.DeviceID)
+	band := e.item.objectBand(q.DeviceID, product)
+	params.Evidence = band.Evidence
 	if d.Data.Since.After(band.Since) {
 		band.ID, band.Since = d.ID, d.Data.Since
 	}

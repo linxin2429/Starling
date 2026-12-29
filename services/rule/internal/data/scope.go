@@ -19,7 +19,7 @@ const (
 )
 
 // Acquire 按租户对目录写者签发带栅栏的短租约。连接超时或失租后旧写者不能提交。
-func (s *Store) Acquire(ctx context.Context, tenant, replica string) (catalog.Mark, error) {
+func (s *Store) Acquire(ctx context.Context, tenant, replica string, generation int64) (catalog.Mark, error) {
 	var out catalog.Mark
 	if replica == "" {
 		return out, catalog.ErrDenied
@@ -28,6 +28,9 @@ func (s *Store) Acquire(ctx context.Context, tenant, replica string) (catalog.Ma
 		m, err := s.Mark(ctx, tenant, true)
 		if err != nil {
 			return err
+		}
+		if m.Generation != generation {
+			return catalog.ErrConflict
 		}
 		now := s.now()
 		if m.Owner != replica && now.Before(m.LeaseUntil) {

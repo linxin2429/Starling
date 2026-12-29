@@ -42,6 +42,9 @@ func (s *Service) publication(ctx context.Context, in publishInput, operation st
 		}
 		copy(p.Preview[:], raw)
 	}
+	if p.CapabilityDigest, err = capabilityDigest(in); err != nil {
+		return p, err
+	}
 	for _, b := range in.GetBindings() {
 		id, err := inRule(b.GetBinding(), p.RuleID, "bindings")
 		if err != nil {
@@ -53,6 +56,21 @@ func (s *Service) publication(ctx context.Context, in publishInput, operation st
 		p.BindingRevisions[id] = b.GetRevision()
 	}
 	return p, nil
+}
+
+func capabilityDigest(in publishInput) ([32]byte, error) {
+	var digest [32]byte
+	v, ok := in.(interface{ GetCapabilityDigest() string })
+	if !ok || v.GetCapabilityDigest() == "" {
+		return digest, nil
+	}
+	value := v.GetCapabilityDigest()
+	if len(value) == hex.EncodedLen(len(digest)) {
+		if _, err := hex.Decode(digest[:], []byte(value)); err == nil && hex.EncodeToString(digest[:]) == value {
+			return digest, nil
+		}
+	}
+	return [32]byte{}, errorx.InvalidField("capability_digest", "需要完整的小写十六进制能力摘要")
 }
 
 // ValidateRule 静态检查指定的可见版本和参数。

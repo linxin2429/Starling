@@ -157,7 +157,10 @@ func (m *memory) Guard(_ context.Context, tenant string, rows []workflow.Binding
 	return nil
 }
 
-func (m *memory) Acquire(_ context.Context, _, replica string) (Mark, error) {
+func (m *memory) Acquire(_ context.Context, _, replica string, generation int64) (Mark, error) {
+	if m.view.Generation != generation {
+		return Mark{}, ErrConflict
+	}
 	m.view.Owner = replica
 	return m.view.Mark, nil
 }
@@ -398,6 +401,7 @@ type flow struct {
 	workflow.Views
 	db          *memory
 	schedules   []bool
+	scheduled   workflow.Binding
 	actions     map[string]workflow.Dispatch
 	originCalls int
 	capacity    error
@@ -413,7 +417,8 @@ func (r *flow) Run(_ context.Context, q workflow.RunRequest) (workflow.Execution
 	return v, nil
 }
 
-func (r *flow) Schedule(_ context.Context, _ workflow.Binding, _ time.Time, enabled bool) error {
+func (r *flow) Schedule(_ context.Context, b workflow.Binding, _ time.Time, enabled bool) error {
+	r.scheduled = b
 	r.schedules = append(r.schedules, enabled)
 	return nil
 }

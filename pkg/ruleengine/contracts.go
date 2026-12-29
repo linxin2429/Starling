@@ -2,6 +2,26 @@ package ruleengine
 
 import "slices"
 
+// 第二版的枚举值域是集合，禁止重复成员或把枚举范围附加到其他标量。
+// 空范围允许草稿尚未绑定物模型，发布时由 applyEnumContracts 填入固定范围。
+func (c *compiler) validDomain(f Field) bool {
+	if c.p.advanced == nil || len(f.Members) == 0 {
+		return true
+	}
+	if f.Type != Enum {
+		return false
+	}
+	values := sortedField(f).Members
+	return len(slices.Compact(values)) == len(values)
+}
+
+func (c *compiler) matchesField(declared, expected Field) bool {
+	if declared.Type != expected.Type || declared.Unit != expected.Unit {
+		return false
+	}
+	return c.p.advanced == nil || slices.Equal(declared.Members, sortedField(expected).Members)
+}
+
 // 只纳入图中实际使用的模式。目录的其他对象、租户、成员和授权令牌不能污染共享计划。
 type contract struct {
 	Fields  map[string]Field

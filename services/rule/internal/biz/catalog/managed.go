@@ -184,7 +184,7 @@ func (c *Catalog) disablePolicy(ctx context.Context, p Publish, r Rule, b Bindin
 	if err != nil {
 		return candidate{}, err
 	}
-	x.plan, x.Diagnostics = compile(ctx, r.ID, x.spec, 1)
+	x.plan, x.Diagnostics = compile(ctx, r.ID, x.spec, c.engine)
 	if len(x.Diagnostics) > 0 {
 		return x, nil
 	}

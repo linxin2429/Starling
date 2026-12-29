@@ -16,7 +16,8 @@ func (s *Store) ClaimTimers(ctx context.Context, tenant, op string, limit int) (
 	}
 	var rows []wf.Wake
 	at := s.now()
-	err := s.transaction(ctx, tenant, func(_ context.Context, tx *gorm.DB) error {
+	err := s.claimTransaction(ctx, tenant, func(_ context.Context, tx *gorm.DB) error {
+		rows = nil
 		return tx.Raw(`WITH chosen AS (
                 SELECT i.id FROM rule_timer_intent i JOIN rule_wait w
                   ON w.tenant_id=i.tenant_id AND w.id=i.wait_id AND w.generation=i.generation
@@ -34,7 +35,10 @@ func (s *Store) ClaimTimers(ctx context.Context, tenant, op string, limit int) (
             ORDER BY i.next_attempt_at,i.id`, tenant, op, at, at, min(500, limit), at.Add(leaseDuration), at,
 			tenant).Scan(&rows).Error
 	})
-	return rows, err
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 // ApplyTimer 只有原租约和等待代仍然有效才采用回包。先到的通知必须与权威 fire_id 对照。

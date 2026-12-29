@@ -664,7 +664,8 @@ message UpdateRuleRequest {
     (google.api.field_behavior) = REQUIRED,
     (buf.validate.field).required = true
   ];
-  // 要更新的字段。缺省使用非空字段，星号替换全部可编辑字段。
+  // 要更新的字段。第一版缺省使用非空字段，星号替换全部可编辑字段。
+  // 升级或更新第二版时须在掩码中显式指定 advanced_definition，不能使用星号。
   google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
 }
 
@@ -1371,7 +1372,7 @@ message PreviewRuleRequest {
     (google.api.resource_reference).type = "rule.iot/Rule",
     (buf.validate.field).string.pattern = "^rules/[0-9a-f-]{36}$"
   ];
-  // 并发控制标记，写入时与当前版本匹配。
+  // 并发控制标记，涉及第二版图时须与当前草稿修订匹配。
   string etag = 2 [
     (google.api.field_behavior) = OPTIONAL,
     (buf.validate.field).string.max_bytes = 128
@@ -1387,6 +1388,12 @@ message PreviewRuleRequest {
   repeated RuleBindingRevision bindings = 4 [
     (google.api.field_behavior) = OPTIONAL,
     (buf.validate.field).repeated.max_items = 100
+  ];
+  // 确认理解全部能力。草稿、目标版本或所选绑定的在用版本涉及第二版图时必填。
+  string capability_digest = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
 }
 
@@ -1526,6 +1533,12 @@ message PublishRuleRequest {
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
+  // 确认理解全部能力。草稿或所选绑定的在用版本涉及第二版图时必填。
+  string capability_digest = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
 }
 
 // RollbackRuleRequest 复制历史版本为新的候选发布。返回仅对发起人可见的异步任务。
@@ -1577,6 +1590,12 @@ message RollbackRuleRequest {
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
+  // 确认理解全部能力。草稿、回滚目标或所选绑定的在用版本涉及第二版图时必填。
+  string capability_digest = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
 }
 
 // EnableRuleRequest 启用已发布的绑定。返回仅对发起人可见的异步任务。
@@ -1613,6 +1632,12 @@ message EnableRuleRequest {
     (google.api.field_behavior) = OPTIONAL,
     (google.api.field_info).format = UUID4,
     (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 确认理解待启用图的全部能力，第二版图必填。
+  string capability_digest = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$",
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
 }

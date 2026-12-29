@@ -141,6 +141,10 @@ func (c *compiler) scene(id string, a *Action, t Target) {
 	}
 	if a.Kind == CallScene {
 		if t.Child != nil && t.Child.def.Trigger.Kind == Child {
+			if c.p.advanced == nil && t.Child.advanced != nil {
+				c.report(id, "target", "UNSUPPORTED_CAPABILITY")
+				return
+			}
 			c.p.children[id] = t.Child
 		} else if c.caps.RequireSchema || t.Child != nil {
 			c.report(id, "target", "UNPINNED_SCENE")

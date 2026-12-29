@@ -116,6 +116,135 @@ func reviewCancel(t *testing.T, x *rig) {
 	require.Empty(t, got.Wire)
 }
 
+func waitCutover(t *testing.T, x *rig) {
+	ctx := t.Context()
+	x.device()
+	x.compile(t, monitor())
+	sched := &testScheduler{}
+	x.engine.Scheduler = sched
+	_, err := x.engine.Process(ctx, x.point(12))
+	require.NoError(t, err)
+	x.tick(t, wf.Register)
+	b := x.cat.b
+	b.DeviceID, b.StateEpoch = "", ""
+	b.KeepWait = func(string, string) bool { return false }
+	cut := sched.proof.FireAt.Add(time.Microsecond)
+	require.NoError(t, x.engine.Schedule(ctx, b, cut, false))
+	x.clk.Advance(sched.proof.FireAt.Sub(x.db.now()))
+	require.NoError(t, x.engine.ObserveTimer(ctx, sched.proof))
+	x.tick(t, wf.Settle)
+	require.True(t, x.checkpoint(t).Snapshot.Active)
+	x.clk.Advance(time.Microsecond)
+	canceled, err := x.db.ClaimTimers(ctx, x.tenant, wf.Cancel, 16)
+	require.NoError(t, err)
+	require.Empty(t, canceled)
+}
+
+func waitAcrossCutover(t *testing.T, x *rig) {
+	ctx := t.Context()
+	x.device()
+	x.compile(t, monitor())
+	sched := &testScheduler{}
+	x.engine.Scheduler = sched
+	_, err := x.engine.Process(ctx, x.point(12))
+	require.NoError(t, err)
+	x.tick(t, wf.Register)
+	x.clk.Advance(sched.proof.FireAt.Sub(x.db.now()))
+	require.NoError(t, x.engine.ObserveTimer(ctx, sched.proof))
+	cut := sched.proof.FireAt.Add(time.Microsecond)
+	x.cat.b.ValidUntil = cut
+	var calls int
+	x.cat.checkSelection = func(q wf.Selection) {
+		calls++
+		if calls == 1 {
+			require.True(t, q.At.Before(cut))
+			x.clk.Advance(time.Microsecond)
+			return
+		}
+		require.True(t, cut.Equal(q.At))
+		x.cat.b.ValidUntil = time.Time{}
+		x.cat.b.VersionID = uid()
+		x.cat.b.StateEpoch = uid()
+	}
+	previous := x.cat.b
+	x.tick(t, wf.Settle)
+	require.Equal(t, 2, calls)
+	x.cat.b = previous
+	require.False(t, x.checkpoint(t).Snapshot.Active)
+}
+
+func cancelWaitPages(t *testing.T, x *rig) {
+	ctx := t.Context()
+	x.device()
+	b := x.cat.b
+	now := x.db.now()
+	require.NoError(t, x.db.transaction(ctx, x.tenant, func(_ context.Context, tx *gorm.DB) error {
+		for i := range 502 {
+			device := uid()
+			w := wf.Wake{
+				TenantID: x.tenant, RuleID: b.RuleID, ProductID: b.ProductID, DeviceID: device,
+				Source: re.Property, Operation: wf.Register,
+				WaitView: wf.WaitView{
+					ID: uid(), BindingID: b.BindingID, ObjectType: "DEVICE", ObjectID: device, StateEpoch: b.StateEpoch,
+					NodeID: "monitor", Kind: "wait", Generation: 1, FireAt: now, Status: wf.Register,
+				},
+			}
+			if i == 0 {
+				w.Operation, w.Status, w.FireID = wf.Activate, wf.Activate, uid()
+			}
+			if err := x.db.saveWait(tx, w, uid(), now, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	b.DeviceID, b.StateEpoch = "", ""
+	b.KeepWait = func(string, string) bool { return false }
+	require.NoError(t, x.engine.Schedule(ctx, b, now, false))
+	require.NoError(t, x.engine.Schedule(ctx, b, now, false))
+	for _, n := range []int{500, 1, 0} {
+		items, err := x.db.ClaimTimers(ctx, x.tenant, wf.Cancel, 500)
+		require.NoError(t, err)
+		require.Len(t, items, n)
+	}
+	for _, op := range []string{wf.Activate, wf.Register} {
+		items, err := x.db.ClaimTimers(ctx, x.tenant, op, 500)
+		require.NoError(t, err)
+		require.Empty(t, items)
+	}
+}
+
+func productWaits(t *testing.T, x *rig) {
+	ctx := t.Context()
+	x.device()
+	x.compile(t, monitor())
+	_, err := x.engine.Process(ctx, x.point(12))
+	require.NoError(t, err)
+	first := x.cat.b
+	x.device()
+	x.cat.b.StateEpoch = uid()
+	_, err = x.engine.Process(ctx, x.point(12))
+	require.NoError(t, err)
+	second := x.cat.b
+	b := first
+	b.DeviceID, b.StateEpoch = "", ""
+	b.KeepWait = func(device, product string) bool {
+		return device == second.DeviceID && product == second.ProductID
+	}
+	cut := x.checkpoint(t).Snapshot.FireTime
+	require.NoError(t, x.engine.Schedule(ctx, b, cut, false))
+	x.clk.Advance(cut.Sub(x.db.now()))
+	canceled, err := x.db.ClaimTimers(ctx, x.tenant, wf.Cancel, 16)
+	require.NoError(t, err)
+	require.Len(t, canceled, 1)
+	require.Equal(t, first.DeviceID, canceled[0].DeviceID)
+	pending, err := x.db.ClaimTimers(ctx, x.tenant, wf.Register, 16)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.Equal(t, second.DeviceID, pending[0].DeviceID)
+	require.Equal(t, second.StateEpoch, pending[0].StateEpoch)
+}
+
 func lateExit(t *testing.T, x *rig) {
 	ctx := t.Context()
 	x.device()

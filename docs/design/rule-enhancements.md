@@ -2,7 +2,7 @@
 
 | 项目 | 说明 |
 |---|---|
-| 范围 | [路线图](rule-roadmap.md) 01～20，沿用其优先级。下文及三个专题均为提议，未排期、未启用 |
+| 范围 | [路线图](rule-roadmap.md) 01～20 及三个专题仍为提议。[0309](../0309-rule-enhancements.md) 仅实现 R0 兼容基础，默认关闭 |
 | 基线 | 2026-12-29，`477a1252`。[总体设计](../architecture/platform-design.md) §0、5.9、6，[P3](p3.md)、[规则服务](rule.md)、[统一运行时](rule-runtime.md) |
 | 责任边界 | rule 负责计划、状态与决定，data 负责可读的历史证据，command 负责命令证据。业务所有者和架构组待评审 |
 | 记录 | [0305](../0305-rule-enhancements.md)，[决策索引](../adr/README.md) 0016、0049～0053、0068、0073～0075 |
@@ -65,7 +65,9 @@ flowchart LR
   D --> H["command / alarm / notify / sink"]
 ```
 
-[定义](../../api/proto/iot/rule/v1/definition.proto) 把 `format_version` 限为 1。建议在 Rule 和 RuleVersion 另加可选 `advanced_definition`，使用独立消息 `AdvancedRuleDefinition`，不放宽旧字段。草稿最多含一种定义，可暂缺；发布恰有一种。新消息仍有参数、读取、入口、节点、守卫，显式区分原触发或 `StreamPlan`、转换、汇合策略、日历、效果要求和所需能力集。禁止将新图裁成旧图。旧客户端读取新图时原定义为空，另返回格式及能力要求。已使用新格式的规则只允许显式携带格式和匹配 etag 的整图更新，禁止旧客户端盲写、隐式降级及以缺字段清空图。新增图的预览和发布请求须回传已理解的能力摘要。旧版逻辑可继续运行或显式创建升级草稿。
+R0 保持 [RuleDefinition](../../api/proto/iot/rule/v1/definition.proto) 的 `format_version=1`。Rule 和 RuleVersion 另有可选 `advanced_definition`，使用独立消息 `AdvancedRuleDefinition`，格式固定为 2，所需能力为 `runtime/2`。草稿最多含一种定义，可暂缺，发布恰有一种。两代图共用 P3 触发、参数、读取、入口、节点和守卫。`StreamPlan`、转换、汇合策略、日历与效果要求留给后续增量。
+
+第二版图在旧定义字段中留空，禁止裁图。升级或更新须显式指定新字段、整图和匹配的 etag。预览、发布、回滚和启用涉及第二版时，客户端按所选版本和草稿回传已理解的能力摘要。停用保留原有权限和修订校验。部署顺序见[升级手册](../ops/p3-upgrade.md#54-第二版规则的准入与回退)。
 
 1. [编译](../../pkg/ruleengine/compile.go)先对稳定节点 ID、端口、类型、单位、读取资格、能力和最坏展开量做检查。规范计划含语义版本、冻结依赖、日历、绑定参数和输出契约。摘要覆盖有序分支及顺序敏感的表达式，排除布局。证据语义或关联键变化换状态代。旧图继续走原编译器，计划缓存不能共享租户快照。
 2. [候选索引](../../pkg/ruleengine/index.go)按租户、类型、对象、字段求并集。索引和计划必须是同一目录代。正式和旁路各自去重。执行端只取当前授权内的声明字段。试跑接收值副本，禁止持有正式服务容器。输出是有类型的状态变化、等待和意图，不能直接做 IO。
@@ -255,6 +257,8 @@ erDiagram
 
 | 模型与规模 | 不变量与活性 | 反例及回归重点 |
 |---|---|---|
+| [ReplicaAdmission](tla/rule-enhancements/ReplicaAdmission.tla)，两副本两代，89，混跑 54 | `Compatible` 只允许支持当代的副本同步和领取，缺能力不能判待办失败。`Progress` 要求兼容副本持续就绪后最终领取 | 未检查能力就领租、检查后换代、误判终态、丢失后续领取。省略真实租期、重试期限与作业内容 |
+| [WaitCutover](tla/rule-enhancements/WaitCutover.tla)，一个对象、两段时间，22 | `CorrectBand` 防止提前取消或跨段使用旧等待。`Drained` 要求到期后持续可处理的等待最终结算或失效 | 提交即取消、选版后越界未复核、迟到激活越过切换点、丢失后续处理。省略登记证明和真实租期 |
 | [WindowCut](tla/rule-enhancements/WindowCut.tla)，一窗两片，75 | `CompleteEvidence` 要求整窗、无反证且只发一次。`Settled` 在到期且片齐或超期后终结 | 定时先到就放行、把缺测判成低值、更正重发、失去收尾扫描 |
 | [SessionBridge](tla/rule-enhancements/SessionBridge.tla)，一个键、三处采样位置，65 | `FinalSegments` 只输出最终分段的正确前缀。`Complete` 末点后的间隔可证时最终输出全部会话 | 处理前缀未齐就封口、把相等间隔判为断开、丢失推进待办 |
 | [Cohort](tla/rule-enhancements/Cohort.tla)，两来源两代，10 | `Distinct` 每代每成员一次，首次满足仅触发一次。`CaughtUp` 齐备后最终结算或换代 | 重复计数、旧段迟交、重复结算、丢失结算 |
@@ -292,4 +296,4 @@ erDiagram
 | 产品与设备接入方 | 批准采样密度、时间误差、控制域和各类现场验收向量 | 只展示已可证结果，设备效果保持不足 |
 | 平台与运维 | 固定负载对照、混跑回退、数据保留、撤权与隔离演练 | 限额保持设计值，不能宣称容量或送达达标 |
 
-当前只提交详细设计与模型。设计检查和独立审查记录见 [0305](../0305-rule-enhancements.md)。实现阶段逐项按[完成定义](../standards/definition-of-done.md)验收，包含真实依赖集成、受控全栈回归、看板、告警、部署模板与 runbook。
+详细设计与模型审查见 [0305](../0305-rule-enhancements.md)，R0 实施及验证边界见 [0309](../0309-rule-enhancements.md)。后续增量逐项按[完成定义](../standards/definition-of-done.md)验收，包含真实依赖集成、受控全栈回归、看板、告警、部署模板与 runbook。

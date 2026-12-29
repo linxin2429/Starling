@@ -29,7 +29,7 @@ func (f *rig) controller(t *testing.T, r Release, b Binding, kind ruleengine.Act
 	rule := Rule{Stamp: id, Draft: Draft{Definition: def}}
 	spec, err := f.resolve(t.Context(), v, rule, []Binding{source})
 	require.NoError(t, err)
-	_, diags := compile(t.Context(), rule.ID, spec, 1)
+	_, diags := compile(t.Context(), rule.ID, spec, ruleengine.Runtime{})
 	require.Empty(t, diags)
 	grant, err := f.direct(t.Context(), a, permissions(rule.Draft, []Binding{source}, "PUBLISH"))
 	require.NoError(t, err)

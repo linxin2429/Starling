@@ -49,7 +49,7 @@ type Directory interface {
 	Snapshot(ctx context.Context, tenant string) (Snapshot, error)
 	Cover(ctx context.Context, m Mark, replica string, digest [32]byte) (Mark, error)
 	Guard(ctx context.Context, tenant string, entries []workflow.Binding) error
-	Acquire(ctx context.Context, tenant, replica string) (Mark, error)
+	Acquire(ctx context.Context, tenant, replica string, generation int64) (Mark, error)
 	UpdateScope(ctx context.Context, m Mark, d Delta) error
 }
 

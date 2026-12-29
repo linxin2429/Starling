@@ -25,7 +25,8 @@ func version(v catalog.Version, err error) (*rulev1.RuleVersion, error) {
 	}
 	return &rulev1.RuleVersion{
 		Name: versionName(v.RuleID, v.ID), VersionNumber: v.Revision, CreateTime: stamp(v.CreatedAt),
-		Definition: def, Digest: hex.EncodeToString(v.Digest[:]),
+		Definition: def.legacy, AdvancedDefinition: def.advanced, CapabilityDigest: def.digest,
+		Digest: hex.EncodeToString(v.Digest[:]),
 		Dependencies: convert(v.Spec.References, func(d catalog.Dependency) *rulev1.RuleDependency {
 			return &rulev1.RuleDependency{Kind: d.Kind, ResourceId: d.ID, Revision: d.Revision}
 		}),

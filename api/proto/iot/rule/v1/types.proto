@@ -40,6 +40,11 @@ message Rule {
     singular: "rule"
     plural: "rules"
   };
+  option (buf.validate.message).cel = {
+    id: "rule.definition_format"
+    message: "草稿最多包含一种规则定义"
+    expression: "!has(this.definition) || !has(this.advanced_definition)"
+  };
 
   // Kind 规则类别，托管类别不能由北向创建。
   enum Kind {
@@ -100,6 +105,10 @@ message Rule {
     (google.api.field_behavior) = OPTIONAL,
     (buf.validate.field).string.max_bytes = 128
   ];
+  // 第二版草稿，与 definition 互斥。升级和更新须携带匹配的 etag 与整图。
+  AdvancedRuleDefinition advanced_definition = 14 [(google.api.field_behavior) = OPTIONAL];
+  // 第二版图的能力摘要，预览和发布时由理解全部能力的客户端回传。
+  string capability_digest = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
 
 // RuleOverride 对一台设备差量覆盖的参数槽。
@@ -238,6 +247,10 @@ message RuleVersion {
   repeated RuleDependency dependencies = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
   // 创建时间。
   google.protobuf.Timestamp create_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 第二版不可变定义，对应的 definition 为空。
+  AdvancedRuleDefinition advanced_definition = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 第二版图的能力摘要。
+  string capability_digest = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
 
 // RuleRelease 一次原子切换的核对依据。

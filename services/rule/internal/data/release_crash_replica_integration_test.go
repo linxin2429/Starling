@@ -171,7 +171,9 @@ func openReplica(t *testing.T, pool *db.DB, ids releaseIDs, at time.Time) *relea
 	var err error
 	store.Records, err = audit.NewRecorder("rule", writer, audit.WithClock(clk))
 	require.NoError(t, err)
-	r.storage = wd.NewStore(wd.Options{DB: pool, Clock: clk, Writer: writer, Audit: store.Records, ReplayPolicy: 1})
+	r.storage = wd.NewStore(wd.Options{
+		DB: pool, Clock: clk, Writer: writer, Audit: store.Records, ReplayPolicy: 1, WorkGuard: r.cat.WorkGuard,
+	})
 	r.runtime = wf.New(wf.Dependencies{
 		Internal: r.includes, Store: r.storage, Clock: clk, Catalog: r.cat,
 	})

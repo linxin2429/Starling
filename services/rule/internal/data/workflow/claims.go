@@ -86,7 +86,8 @@ func (s *Store) Claim(ctx context.Context, tenant, class string, limit int) ([]w
 	}
 	now := s.now()
 	var rows []actionRow
-	err := s.transaction(ctx, tenant, func(_ context.Context, tx *gorm.DB) error {
+	err := s.claimTransaction(ctx, tenant, func(_ context.Context, tx *gorm.DB) error {
+		rows = nil
 		var ids []string
 		err := tx.Raw(`SELECT id FROM rule_action WHERE tenant_id=? AND work_class=? AND next_attempt_at<=?
             AND (lease_until IS NULL OR lease_until<=?) ORDER BY next_attempt_at,id LIMIT ? FOR UPDATE SKIP LOCKED`,

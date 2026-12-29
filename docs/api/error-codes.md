@@ -4,7 +4,7 @@
 
 本文列出平台全部错误原因（reason），由 `make proto` 从 proto 描述集生成；`make lint-proto` 与 `make check-generated` 会校验 reason 全局唯一、本文与 proto 一致。错误模型、HTTP 映射与新增 reason 的流程见 [错误码规范](../standards/error-codes.md)。
 
-- 错误枚举 19 个，reason 300 个。
+- 错误枚举 19 个，reason 301 个。
 - reason 在全平台唯一（ERR-02）；`CANCELED`、`UNKNOWN` 由 `pkg/errorx` 保留，不得在 proto 中定义。
 - 「HTTP 状态」为北向 REST 返回的状态码：默认由错误类别决定（`errorx.Code.HTTPStatus`），标注 `http_status` 的 reason 使用固定状态码。
 
@@ -473,6 +473,7 @@
 | `RULE_SUBSCRIPTION_QUOTA` | `RESOURCE_EXHAUSTED` | 429 | 订阅或租约预算已耗尽。 |
 | `RULE_GROUP_PAUSED` | `FAILED_PRECONDITION` | 400 | 消费组暂停或当前授权不可用。 |
 | `RULE_DISPATCH_UNAVAILABLE` | `UNAVAILABLE` | 503 | 对应分发通道不可用，须保留待接管记录。 |
+| `RULE_RUNTIME_UNAVAILABLE` | `UNAVAILABLE` | 503 | 当前求值副本不支持已发布或准备中的版本，保留原待办供兼容副本重试。 |
 
 ### SinkErrorReason
 
