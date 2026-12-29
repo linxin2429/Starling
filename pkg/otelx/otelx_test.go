@@ -54,6 +54,14 @@ func TestSetupEnabled(t *testing.T) {
 	recorded, ok := span.(sdktrace.ReadOnlySpan)
 	require.True(t, ok)
 	assert.Empty(t, recorded.Links(), "Setup 应保留显式零上限")
+	attrs := map[string]string{}
+	for _, kv := range recorded.Resource().Attributes() {
+		attrs[string(kv.Key)] = kv.Value.String()
+	}
+	assert.Equal(t, "svc", attrs["service.name"], "平台属性优先于 SDK 默认值")
+	assert.Equal(t, "test", attrs["deployment.environment.name"])
+	// SDK 与仓库使用的 semconv 版本可以不同，默认资源（含 OTEL_RESOURCE_ATTRIBUTES 注入的属性）仍须合并。
+	assert.Equal(t, "opentelemetry", attrs["telemetry.sdk.name"])
 	span.End()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

@@ -175,7 +175,9 @@ func (s *Server) WriteAttributes(ctx context.Context, endpoint string, p Path, a
 	}
 	defer conn.ReleaseMessage(req)
 	for _, a := range attrs {
-		req.AddQuery(a)
+		if err := req.AddQuery(a); err != nil {
+			return transportErr(err)
+		}
 	}
 	resp, err := conn.Do(req)
 	if err != nil {

@@ -161,6 +161,7 @@ func (d *fakeDevice) dialDTLS(t *testing.T, addr net.Addr, identity string, key 
 		_ = pc.Close()
 		return err
 	}
+	//nolint:staticcheck // 与服务端使用同一 pion/dtls 主版本。
 	cc := dtls.Client(pc, options.WithMux(d.router()), options.WithErrors(func(error) {}))
 	d.conn = cc
 	t.Cleanup(func() { _ = cc.Close() })
@@ -509,6 +510,8 @@ func TestServerDeviceOperations(t *testing.T) {
 		dev.mu.Unlock()
 		err := ts.srv.WriteAttributes(ctx, "nobody", MustPath(3, 0, 13), "pmin=1")
 		assert.True(t, errorx.IsCode(err, errorx.CodeNotFound))
+		err = ts.srv.WriteAttributes(ctx, "dev-ops", MustPath(3, 0, 13), strings.Repeat("x", 256))
+		require.Error(t, err, "Uri-Query 最长 255 字节")
 	})
 	t.Run("execute", func(t *testing.T) {
 		require.NoError(t, ts.srv.Execute(ctx, "dev-ops", MustPath(3, 0, 4), ""))

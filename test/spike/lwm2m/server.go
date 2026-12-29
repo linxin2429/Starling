@@ -155,7 +155,9 @@ func Listen(cfg Config, clk clock.Clock, logger *slog.Logger) (*Server, error) {
 		s.udpSrv = udp.NewServer(options.WithMux(router), options.WithErrors(onErr), inactive)
 	}
 	if cfg.DTLSAddr != "" {
-		ln, err := coapNet.NewDTLSListener("udp", cfg.DTLSAddr, coapNet.NewDTLSServerOptions(s.dtlsOptions()...))
+		//nolint:staticcheck // 与 Leshan 的 PSK、Connection ID 互通在 pion/dtls v3 上验证（ADR-0021），改用 v4 须重新验证。
+		dtlsCfg := coapNet.NewDTLSServerOptions(s.dtlsOptions()...)
+		ln, err := coapNet.NewDTLSListener("udp", cfg.DTLSAddr, dtlsCfg)
 		if err != nil {
 			s.closeListeners()
 			return nil, errorx.Unavailable("LWM2M_LISTEN_FAILED", "DTLS 监听失败").WithCause(err)

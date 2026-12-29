@@ -92,6 +92,7 @@
 
 ### Changed
 
+- **REST 查询参数和路径参数的整数格式收紧。** 不再接受前导 `+` 和前导零，例如 `+1`、`010`，返回 400。`updateMask` 的路径除 snake_case 外，也可使用 lowerCamelCase。详见 [0324](docs/0324-go-modules-upgrade.md)。
 - **IAM 权限目录升至第 9 版。** 第 8 版的长期授权仍可续租。内置角色新增权限后，有些自定义管理角色将无法再分配对应的内置角色或编辑持有该角色的用户。租户管理员请按[模板增量](docs/design/p4-iam.md#82-管理接口)逐项复核。企业版默认启用 OIDC 与 LDAP 套餐功能，其他套餐可按租户覆盖。部署配置的 `features` 仅保留默认关闭的 `tenant_purge`。
 - **REST PATCH 清空字段需要显式掩码。** 省略查询参数 `updateMask` 时，网关不再从请求体推断掩码，空字符串、`false` 等零值不会覆盖原值。清空产品描述应同时传 `?updateMask=description` 和 `{"description":""}`。详见 [0121](docs/0121-patch-update-mask.md)。
 - **IAM 目录升级至 7。** 内置模板加入会话、指令和数据查询权限。缺少新增权限的自定义管理角色无法继续分配相应的 `tenant_admin` 或 `tenant_viewer`，也可能无法编辑持有这些角色的用户。租户管理员应按[模板差异](docs/ops/p2-upgrade.md#2-租户管理员核对角色)逐资源复核。
