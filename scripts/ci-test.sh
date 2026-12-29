@@ -26,6 +26,12 @@ if [[ $1 == list ]]; then
   echo listed >>"$FIXTURE/calls"
   exit 0
 fi
+if [[ $1 == mod ]]; then
+  [[ $* == 'mod tidy -diff' && $GOWORK == off ]]
+  echo "${PWD#"$FIXTURE/"}" >>"$FIXTURE/tidy"
+  if [[ $FAIL_TEST == "${PWD#"$FIXTURE"}" ]]; then echo '模拟依赖检查失败' >&2; exit 98; fi
+  exit 0
+fi
 [[ $1 == test && $TMPDIR == "$FIXTURE/tmp/gotest" && -d $TMPDIR ]]
 echo "$*" >>"$FIXTURE/tests"
 group=${PWD#"$FIXTURE"}
@@ -119,5 +125,34 @@ for group in / /tools /sdk/device-go /third_party/mochi-mqtt; do
     failed=1
   fi
 done
+fixture_make -n BASE=HEAD docs-lint >full
+fixture_make -n BASE=HEAD CI_RUN=ci-incremental docs-lint >incremental
+if grep -Eq 'docs-cache|--incremental' full || ! grep -q 'docs-cache.mjs markdown' incremental ||
+    ! grep -q 'check-mermaid.sh --incremental' incremental; then
+  echo '✗ 仅增量检查可复用文档结果'
+  failed=1
+fi
+
+fixture_make -j4 lint-tidy >log 2>&1
+diff -u <(printf '%s\n' pkg sdk/device-go tools) <(LC_ALL=C sort tidy)
+if FAIL_TEST=/pkg fixture_make -j4 lint-tidy >log 2>&1 || ! grep -q '模拟依赖检查失败' log; then
+  echo '✗ 并行依赖检查应保留原始错误并失败'
+  failed=1
+fi
+for name in first second check-tla; do
+  cat >"scripts/$name-test.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "${0##*/}" >>ran
+if [[ $FAIL_TEST == "${0##*/}" ]]; then echo '模拟脚本失败' >&2; exit 97; fi
+EOF
+done
+printf '#!/usr/bin/env bash\nexit 0\n' >scripts/install-deploy-lint.sh
+chmod +x scripts/*.sh
+fixture_make -j4 test-scripts-local >log 2>&1
+diff -u <(printf '%s\n' first-test.sh second-test.sh) <(LC_ALL=C sort ran)
+if FAIL_TEST=second-test.sh fixture_make -j4 test-scripts-local >log 2>&1 || ! grep -q '模拟脚本失败' log; then
+  echo '✗ 并行脚本自测应保留原始错误并失败'
+  failed=1
+fi
 if ((failed)); then exit 1; fi
 echo '✓ 模块枚举、全量与增量测试参数、失败传播和覆盖率隔离'

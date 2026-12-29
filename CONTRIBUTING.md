@@ -88,7 +88,7 @@ Codex 的命令规则按参数前缀匹配。设置 `approval_policy = "never"` 
 | `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`；含未提交改动；合并单元与集成测试覆盖率） | 可用；需先执行 `make test`，改动 data 层时再执行 `make test-integration` |
 | `make test-integration` | 集成测试（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） | 可用 |
 | `make test-scripts` | 完整脚本自测，可分别运行模型检查器自测 `make test-tla` 和其余自测 `make test-scripts-local` | GitHub test 作业运行完整自测 |
-| `make ci-incremental` | 开发中反复检查。Go 可复用成功测试，保留 `-race`，不洗牌。其余检查和两项覆盖率门禁照常执行 | 重新生成 `.cache/cover-incremental`，与完整检查隔离。跨模块文件和外部状态变化时用完整检查，见[缓存限制](docs/standards/testing.md#1-约定与门禁) |
+| `make ci-incremental` | 开发中反复检查。Go 可复用成功测试，保留 `-race`，不洗牌。Markdown 与 Mermaid 可[按内容复用](docs/standards/documentation.md#101-make-docs-lint)。其余检查和两项覆盖率门禁照常执行 | 重新生成 `.cache/cover-incremental`，与完整检查隔离。跨模块文件和外部状态变化时用完整检查，见[缓存限制](docs/standards/testing.md#1-约定与门禁) |
 | `make ci` | 并行执行 lint、docs-lint、test、test-third-party、test-scripts-local、secrets，全部通过后执行 cover-check、cover-diff，**提交前必跑** | 保留设计依据与模型审查记录检查。模型行为单独用 `make tla` 验证，GitHub docs 作业运行全部模型 |
 | `make lint-helm` | [服务模板和配置装载](deploy/helm/starling/README.md) | 需要 Helm 4.3.3 和 Docker Compose v2，离线验证，无需集群 |
 | `make ci-e2e` / `make ci-e2e-clean` | [P1 全栈验收与资源回收](docs/ops/p1-e2e.md) | 仅用于 GitHub 托管运行器，夜间与手动触发 |

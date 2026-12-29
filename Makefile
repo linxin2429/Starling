@@ -33,9 +33,11 @@ export PATH := $(TOOLS_BIN):$(PATH)
 # go list 可能先输出部分模块再报错。命令成功后才能把清单交给调用方。
 MODULE_DIRS = $(or $(shell dirs=$$($(GO) list -m -f '{{.Dir}}') && printf '%s' "$$dirs"),$(error 无法取得 Go 工作区模块清单))
 MODULE_PKGS = $(addsuffix /...,$(MODULE_DIRS))
-# 脚本执行器需要等待多个子进程退出，协议用例需要等待真实计时器，提前调度这两个模块。
+# Go 按首次匹配顺序去重。先调度计算量大的规则差分和命令分页，再调度需要等待子进程与计时器的模块。
 EARLY_TEST_PKGS := $(ROOT)/services/script/% $(ROOT)/test/%
-unit_pkgs = $(filter $(EARLY_TEST_PKGS),$(1)) $(filter-out $(EARLY_TEST_PKGS) $(ROOT)/sdk/%,$(1))
+unit_pkgs = $(if $(filter $(ROOT)/pkg/...,$(1)),$(ROOT)/pkg/ruleengine) \
+	$(if $(filter $(ROOT)/services/command/...,$(1)),$(ROOT)/services/command/internal/service) \
+	$(filter $(EARLY_TEST_PKGS),$(1)) $(filter-out $(EARLY_TEST_PKGS) $(ROOT)/sdk/%,$(1))
 
 VERSION    ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT     ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
@@ -253,8 +255,13 @@ lint-docker: tools-hadolint ## Hadolint 校验仓库 Dockerfile，包含尚未�
 
 .PHONY: lint-tidy
 lint-tidy: ## 检查各模块（含 tools）的 go.mod / go.sum 已整理（GOWORK=off go mod tidy -diff）
-	@for d in $(MODULE_DIRS) $(ROOT)/tools; do echo ">> tidy -diff $${d#$(ROOT)/}"; \
-		(cd $$d && GOWORK=off $(GO) mod tidy -diff) || { echo "✗ $${d#$(ROOT)/} 的依赖未整理，请执行 make tidy"; exit 1; }; done
+	@$(MAKE) $(addprefix tidy-diff/,$(MODULE_DIRS) $(ROOT)/tools)
+
+# 递归 make 与外层共享并行上限。每个模块有独立的 go.mod，不写回依赖。
+.PHONY: force-tidy
+tidy-diff/%: force-tidy
+	@echo ">> tidy -diff $(patsubst $(ROOT)/%,%,$*)"
+	@cd "$*" && GOWORK=off $(GO) mod tidy -diff || { echo "✗ $* 的依赖未整理，请执行 make tidy"; exit 1; }
 
 .PHONY: lint-go
 lint-go: $(TOOLS_BIN)/.stamp ## golangci-lint（全部模块，含 tools 模块中的自研工具）
@@ -308,8 +315,13 @@ lint-arch: $(TOOLS_BIN)/.stamp ## 模块依赖与分层规则检查
 .PHONY: docs-lint
 docs-lint: ## 文档检查（TLA+ 设计与审查依据、markdownlint、Mermaid、改动记录命名、代理规则引用）
 	@node scripts/check-tla-docs.mjs "$(BASE)"
+ifeq ($(origin CI_RUN)/$(CI_RUN),command line/ci-incremental)
+	@npx --yes -p markdownlint-cli2@0.24.0 -c 'node scripts/docs-cache.mjs markdown "$$(command -v markdownlint-cli2)"'
+	@./scripts/check-mermaid.sh --incremental
+else
 	@npx --yes markdownlint-cli2@0.24.0
 	@./scripts/check-mermaid.sh
+endif
 	@./scripts/check-change-record.sh --names
 	@./scripts/agent-rules.sh --check
 
@@ -390,12 +402,12 @@ test-third-party: ## 独立测试本地 mochi fork（-race，ADR-0020）
 		GOWORK=off GOTOOLCHAIN="$$toolchain" $(GO) test -race $(FORK_FLAGS) ./...
 
 # 只有模型检查器的自测需要 Java。新增脚本默认随本地 ci 执行。
-.PHONY: test-scripts test-scripts-local test-tla
-test-scripts-local: $(TOOLS_BIN)/.stamp tools-squawk tools-hadolint ## 无需 TLC 的脚本自测
-	@for f in scripts/*-test.sh; do \
-		[[ "$$f" != scripts/check-tla-test.sh ]] || continue; \
-		"./$$f"; \
-	done
+SCRIPT_CHECKS := $(addprefix check-,$(filter-out scripts/check-tla-test.sh,$(wildcard scripts/*-test.sh)))
+.PHONY: test-scripts test-scripts-local test-tla $(SCRIPT_CHECKS)
+test-scripts-local: $(SCRIPT_CHECKS) ## 无需 TLC 的脚本自测
+
+$(SCRIPT_CHECKS): check-%: % | $(TOOLS_BIN)/.stamp tools-squawk tools-hadolint
+	@./$<
 
 test-tla: tools-tla ## 模型检查器自测（含真实 TLC，需要 Java）
 	@./scripts/check-tla-test.sh
@@ -457,7 +469,7 @@ ci: ## 本地提交检查（模型检查单独运行 make tla）
 ci-incremental: ## 本地增量检查（允许 Go 测试缓存，不洗牌，提交前仍须 make ci）
 ci ci-incremental:
 	@if [[ $@ == ci-incremental ]]; then echo ">> 增量检查允许 Go 测试缓存，不洗牌。提交前仍须 make ci"; fi
-	@$(MAKE) -j4 --output-sync=target CI_RUN=$@ ci-unit docs-lint lint test-third-party test-scripts-local secrets
+	@$(MAKE) -j4 --output-sync=target CI_RUN=$@ ci-unit docs-lint lint test-third-party secrets test-scripts-local
 	@$(MAKE) CI_RUN=$@ cover-check cover-diff
 
 .PHONY: ci-e2e ci-e2e-clean
