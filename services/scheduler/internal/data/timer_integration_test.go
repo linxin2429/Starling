@@ -79,7 +79,7 @@ func openDatabase(t *testing.T, pg *testutil.Postgres) *pgFixture {
 	}
 	return &pgFixture{
 		app: app, platform: platform, admin: admin, store: NewStore(app, w),
-		due: NewDueStore(platform), clk: c, partman: parts,
+		due: NewDueStore(platform, c), clk: c, partman: parts,
 	}
 }
 
@@ -177,16 +177,16 @@ func checkBulk(t *testing.T, d *pgFixture) {
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, first.FireAt, next)
-	rows, err := d.due.ListDue(ctx, shard, now, biz.Cursor{}, 10)
+	page, err := d.due.ListDue(ctx, shard, time.Time{}, biz.Cursor{}, 10)
 	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	row := rows[0]
+	require.Len(t, page.Rows, 1)
+	row := page.Rows[0]
 	require.Equal(t, fire, row.FireID)
 	require.Equal(t, first.Payload, row.Payload)
 	require.Equal(t, now, row.ScheduledAt)
-	rows, err = d.due.ListDue(ctx, shard, now, biz.Cursor{FireAt: next, ID: row.ID}, 1)
+	page, err = d.due.ListDue(ctx, shard, page.Cutoff, biz.Cursor{FireAt: next, ID: row.ID}, 1)
 	require.NoError(t, err)
-	require.Empty(t, rows)
+	require.Empty(t, page.Rows)
 	refs := []biz.FiredRef{{ID: row.ID, FireID: fire}}
 	require.NoError(t, d.store.InTx(ctx, a, func(ctx context.Context) error {
 		locked, err := d.store.Lock(ctx, a, "svc", []biz.Key{key})
@@ -362,14 +362,38 @@ func checkBacklogPlans(t *testing.T, d *pgFixture) {
 		{dueSQL + dueAfterSQL + dueOrderSQL, []any{1, cutoff, time.Unix(1, 0), idgen.New(), 500}},
 		{nextSQL, []any{1}},
 	} {
-		var plan []string
 		require.NoError(t, d.due.scanInOrder(ctx, func(tx *gorm.DB) error {
-			plan = nil
-			return tx.Raw("EXPLAIN "+q.sql, q.args...).Scan(&plan).Error
+			explain := explainTimerQuery(t, tx, q.sql, q.args...)
+			require.Contains(t, explain, "using idx_timer_shard_fire_at_id", explain)
+			require.NotContains(t, explain, "Sort", explain)
+			return nil
 		}))
-		explain := strings.Join(plan, "\n")
-		require.Contains(t, explain, "using idx_timer_shard_fire_at_id", explain)
-		require.NotContains(t, explain, "Sort", explain)
+	}
+	checkDueLockPlans(t, d)
+}
+
+// 使用生产平台角色，实际锁住候选页中的行，以免空查主键漏掉行锁代价。
+func checkDueLockPlans(t *testing.T, d *pgFixture) {
+	t.Helper()
+	page, err := d.due.ListDue(t.Context(), 1, time.Time{}, biz.Cursor{}, 500)
+	require.NoError(t, err)
+	require.Len(t, page.Rows, 500)
+	ids := make([]uuid.UUID, len(page.Rows))
+	for i, row := range page.Rows {
+		ids[i] = row.ID
+	}
+	for _, size := range []int{1, 16, 500} {
+		require.NoError(t, d.platform.InTx(db.AsPlatform(t.Context()), func(ctx context.Context) error {
+			tx := d.platform.Conn(ctx)
+			require.NoError(t, tx.Exec("SET LOCAL enable_sort = off").Error)
+			explain := explainTimerQuery(t, tx, lockDueSQL, db.Array(ids[:size]))
+			require.Contains(t, explain, "LockRows")
+			require.Contains(t, explain, "Index Scan using pk_timer")
+			require.Contains(t, explain, "Index Cond:")
+			require.NotContains(t, explain, "Seq Scan")
+			require.Contains(t, explain, fmt.Sprintf("rows=%d loops=1", size))
+			return nil
+		}))
 	}
 }
 

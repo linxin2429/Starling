@@ -35,6 +35,8 @@ type ProductDevicesRepo interface {
 	// 第 6.1 节加锁顺序）。只在 Transactor 的事务内工作。
 	LockWindowDevices(ctx context.Context, tenantID, productID uuid.UUID, since time.Time, limit int,
 	) ([]*Device, error)
+	// HasWindowDevices 在空批的同一事务中用新快照复核冻结窗口内是否还有未删除的设备。
+	HasWindowDevices(ctx context.Context, tenantID, productID uuid.UUID, since time.Time) (bool, error)
 	// LockDeviceGroups 对 deviceIDs（已 FOR UPDATE 的一批设备）所在的全部未删除分组按 id 升序 FOR UPDATE（第 6.1 节：
 	// 整批一次排序，之后逐台软删除时再取同一分组的锁不再等待，批次之间不形成环）。只在 Transactor 的事务内工作。
 	LockDeviceGroups(ctx context.Context, tenantID uuid.UUID, deviceIDs []uuid.UUID) error

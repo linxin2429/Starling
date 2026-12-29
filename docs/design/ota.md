@@ -1085,7 +1085,7 @@ SDK 不实现烧写与重启，由应用在处理函数中完成。验签使用�
 | `faults.silent` | 收到通知后不上报进度，保持在线 |
 | `faults.lost` | 开始升级后断线且不再上线 |
 
-各比例之和不超过 1，按场景种子固定分配到设备，分片与重跑得到相同结果。`verify ota` 子命令比对本地记录与北向的执行明细、`ota_log` 与 `firmware_version`，并统计任务暂停时刻之后收到的通知数。
+各比例之和不超过 1，按场景种子固定分配到设备，分片与重跑得到相同结果。`verify ota` 子命令比对本地记录与北向的执行明细、`ota_log` 与 `firmware_version`，按[验收设计第 6.2 节](p4-acceptance.md)分别统计通知和非空 `firmware/get` 应答，按设备去重核对并集。暂停后另列两者的到达次数和收件设备，不能漏掉取消前已取得参数的设备。
 
 ## 20. 实施任务
 
@@ -1103,7 +1103,7 @@ SDK 不实现烧写与重启，由应用在处理函数中完成。验签使用�
 | OT-10 | device：三列、索引、`device-ota` 及其登记、DSL、`Device.firmware_version` | OT-1 | G7，EXPLAIN 走索引，规则范围引用被拒 |
 | OT-11 | 清理参与：第 6.11 节的三级清理与 `ota-dom-purge` 的登记，含第 7.1 节的产品清理迁移 | OT-5、`pkg/purge` | 设备、产品、租户三级清理后残留为 0；产品清理在软删除之后、删除行之前终止并重做，用量只退还一次 |
 | OT-12 | SDK 接口 | OT-2、设备数据专题的 `protocol/chunk` | 单元与互通测试，签名错误拒绝写入；升级中途收到同一升级的新 `jobId` 后，失败上报带新的 `jobId` |
-| OT-13 | 模拟器 OTA 行为与 `verify ota` | OT-12 | 六种故障按种子可复现 |
+| OT-13 | 模拟器 OTA 行为与 `verify ota` | OT-12 | 六种故障按种子可复现。E15 中只查询、只收通知、两者都收到的设备各计一次 |
 | OT-14 | Helm 渲染、`iot-app` 移除 `iot-firmware`、烟测的 NATS 与 S3 反例，并汇总核对 OT-4～OT-11 提交的登记（第 18.1 节） | OT-4～OT-11 | Helm 渲染测试通过，每项授权至少一个被拒绝的反例，`iot-app` 访问 `iot-firmware` 被拒绝 |
 | OT-15 | 指标、规则、SLO、看板、runbook | OT-5～OT-9 | 每条告警有触发测试与 runbook |
 | OT-16 | 集成故障测试、e2e、性能与 CDN 验证，规范修订：messaging-nats 登记第 10.2 节各消费者的投递参数，api-design 的 API-80 登记 `PrepareUpgrades`、`ReportJobExecutions` 不带 `request_id` 的例外（[ADR-0062](../adr/0062-ota-ownership-and-signing.md)），security 的 SEC-32 写明 `MD5` 包没有平台签名、SEC-63 写明由解包方校验，database-postgresql 的 PG-28 清单，observability 指标表 | 全部 | 第 17 节全部用例有执行记录 |

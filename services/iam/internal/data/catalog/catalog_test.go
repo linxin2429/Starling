@@ -225,7 +225,7 @@ func TestMenusReconcileWithProto(t *testing.T) {
 func TestProtoPermissionsScanScheduler(t *testing.T) {
 	t.Parallel()
 	external, internal := protoPermissions(t)
-	for _, code := range []string{"scheduler:timer:schedule", "scheduler:timer:cancel"} {
+	for _, code := range []string{"scheduler:timer:schedule", "scheduler:timer:scheduleIntents", "scheduler:timer:cancel"} {
 		assert.Contains(t, internal, code)
 		assert.NotContains(t, external, code)
 	}

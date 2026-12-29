@@ -451,7 +451,8 @@ stateDiagram-v2
 
 - **API-80 必须**：Create、有副作用的自定义方法、批量方法都带 `string request_id`（AIP-155），标注 `OPTIONAL` 与 `field_info.format = UUID4`，由客户端生成 UUIDv4。
   - 受控例外：内部天然幂等的批量方法可以不带 `request_id`，须同时满足：① 方法设置 `internal: true`，只接受 `PRINCIPAL_TYPE_SERVICE` 主体，调用方白名单由配置强制校验；② 每一条都按调用方身份加业务键加版本做条件 upsert 或条件取消，重复请求的结果确定（例如返回同一 ID 的 `UNCHANGED`）；③ 在 PG 事务内执行：单租户的批在一个事务内执行，返回 `UNAVAILABLE` 时已回滚；可以跨租户的批按租户分组，每个租户组在一个 PG 事务内执行，整批失败时可能部分租户组已提交，重试结果由版本条件保证确定；④ proto 注释写明属于本例外及幂等依据。新增例外必须写 ADR 并登记到本条。
-  - 例外清单：scheduler 的 `ScheduleTimers` / `CancelTimers`（ADR-0040；一批可以跨租户，API-81 的「租户 + 方法 + request_id」去重不适用，重试幂等由（owner, `tenant_id`, `kind`, `key`）加版本保证；按租户分组执行，整批 `UNAVAILABLE` 时可能部分租户组已提交，已提交的条目重试时返回 `UNCHANGED` 或 `SUPERSEDED`）。
+  - scheduler 的 `ScheduleTimers` / `CancelTimers` 沿用 [ADR-0040](../adr/0040-scheduler-timers-grpc-and-timers-stream.md) 的例外。跨租户按组提交，整批 `UNAVAILABLE` 时部分组可能已提交。旧登记仅在同一身份每版内容固定且仍保留版本水位时可按版本重试。同版改内容后，迟到的旧请求可能再次生成新 ID。无条件取消重试也可能取消后继，调用方应固定版本上限。
+  - scheduler 的 `ScheduleTimerIntents` 为**待审例外**（[ADR-0076](../adr/0076-timer-intent-receipts.md)），调用方切换须另审。该内部方法只接受显式授予 `scheduler:timer:scheduleIntents` 的服务主体，默认均不授权。跨租户批次可重组，各租户事务按调用方和逐条 `intent_id` 核对内容、版本和回执。受理窗口内重试已提交条目不再校验到期上限，按当前状态返回原 ID 的 `UNCHANGED` 或 `SUPERSEDED`。意图超窗、同标识改内容或新意图超过锁内主库判定的到期上限返回 `INVALID_ARGUMENT`，已提交的其他租户组仍然有效。没有取得回执的配额拒绝可重试。
   - [ADR-0062](../adr/0062-ota-ownership-and-signing.md) 登记的例外为 ota 的 `PrepareUpgrades` 与 command 的 `ReportJobExecutions`。两者只接受对方的服务主体，在单租户事务内核对任务归属，按 `(execution_id, attempt)` 条件更新。重试使用原执行 ID 和尝试次数，同一次尝试不会重复占用、计数或归档。整批返回 `UNAVAILABLE` 时事务已回滚。
 - **API-81 必须**：服务端以「租户 + 方法 + request_id」为键记录处理结果 24 小时：
   - 首次请求：正常处理并记录结果；

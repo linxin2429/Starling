@@ -136,7 +136,7 @@ func (r *round) open(t *testing.T, instance string) *node {
 	require.Eventually(t, func() bool { return client.Ping(ctx).Err() == nil }, 3*time.Second, 50*time.Millisecond)
 	conn := bus(t, r.Server, instance)
 	pub := mq.NewPublisher(conn, mq.PublisherOptions{Service: conf.Name})
-	// 业务时钟只控制到期与证据保留。租约、续约、消息确认及补投递都使用真实时间。
+	// 假时钟控制记录时间与证据保留。到期裁决取 PG 时刻，租约和消息确认使用真实时间。
 	clk := clock.NewFake(r.Now)
 	metrics, err := data.NewMetrics(nil, clk)
 	require.NoError(t, err)
@@ -150,7 +150,7 @@ func (r *round) open(t *testing.T, instance string) *node {
 	}
 	n := &node{
 		clock: clk, pool: pool, store: data.NewStore(application, outbox.NewWriter(outbox.WriterOptions{Service: conf.Name, Clock: clk})),
-		due: data.NewDueStore(platform), index: data.NewNearIndex(client, clk, instance),
+		due: data.NewDueStore(platform, clk), index: data.NewNearIndex(client, clk, instance),
 		fires: data.NewFirePublisher(mq.NewBuilder(conf.Name, clk, idgen.V7{}), pub, otel.Tracer(conf.Name)),
 	}
 	n.calendar = biz.NewCalendar(n.registrar(n.store), biz.CronOptions{Repo: n.store})

@@ -25,6 +25,7 @@ type identity struct {
 type testBook struct {
 	TimerRepo
 	NearIndex
+	clock                          clock.Clock
 	mu                             sync.Mutex
 	rows                           map[identity]*Timer
 	supplement                     []*Timer
@@ -42,10 +43,15 @@ func newBook() *testBook {
 }
 
 func (b *testBook) registrar(c clock.Clock, limit int64) *Registrar {
+	b.clock = c
 	return NewRegistrar(RegisterOptions{
 		Tx: b, Repo: b, Index: b, Metrics: b, Clock: c, Logger: slog.New(slog.DiscardHandler),
 		Quota: limit, Parallelism: 8, IDs: idgen.V7{},
 	})
+}
+
+func (b *testBook) DecisionTime(context.Context, uuid.UUID) (time.Time, error) {
+	return b.clock.Now().UTC().Truncate(time.Microsecond), nil
 }
 
 func (b *testBook) InTx(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error {

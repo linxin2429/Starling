@@ -34,6 +34,65 @@ func TestIntegrationPublishAndInspect(t *testing.T) {
 	t.Run("发布超时重试", func(t *testing.T) { checkAsyncTimeoutAndLimit(t, url) })
 	t.Run("死信查询", func(t *testing.T) { checkDLQ(t, newEnvAt(t, url).conn) })
 	t.Run("订阅确认与丢弃", func(t *testing.T) { checkSubscription(t, newEnvAt(t, url)) })
+	t.Run("丢失兴趣后重建 durable 无法补回原消息", func(t *testing.T) {
+		checkLostInterest(t, newEnvAt(t, url))
+	})
+}
+
+func checkLostInterest(t *testing.T, env *testEnv) {
+	t.Helper()
+	ctx, conn := t.Context(), env.conn
+	cfg := EventsStream(0, StreamOptions{})
+	stream, err := conn.js.CreateStream(ctx, cfg)
+	require.NoError(t, err)
+	create := func(client *Conn, name string) jetstream.Consumer {
+		sub, err := client.js.CreateConsumer(ctx, cfg.Name, jetstream.ConsumerConfig{
+			Durable: name, AckPolicy: jetstream.AckExplicitPolicy, DeliverPolicy: jetstream.DeliverAllPolicy,
+		})
+		require.NoError(t, err)
+		return sub
+	}
+	const writer = "data-writer-tdengine"
+	writerConn := newEnvAt(t, env.url).conn
+	original := create(writerConn, writer)
+	rule := create(conn, "rule-eval")
+	publish := func(mid string) *jetstream.PubAck {
+		a, err := conn.js.Publish(ctx, EventSubject(0, EventTypeRaw, tenantA, productA), nil, jetstream.WithMsgID(mid))
+		require.NoError(t, err)
+		return a
+	}
+	first := publish("first")
+	info, err := original.Info(ctx)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), info.NumPending)
+	// 仅退出写入实例时，原 durable 的创建时刻和待投位置仍然存在。
+	require.NoError(t, writerConn.Close(ctx))
+	bound, err := stream.Consumer(ctx, writer)
+	require.NoError(t, err)
+	require.True(t, info.Created.Equal(bound.CachedInfo().Created))
+	require.Equal(t, uint64(1), bound.CachedInfo().NumPending)
+	msg, err := rule.Next(jetstream.FetchMaxWait(5 * time.Second))
+	require.NoError(t, err)
+	require.NoError(t, stream.DeleteConsumer(ctx, writer))
+	_, err = stream.Consumer(ctx, writer)
+	require.ErrorIs(t, err, jetstream.ErrConsumerNotFound)
+	require.NoError(t, msg.DoubleAck(ctx))
+	eventuallyStreamCount(t, conn.js, cfg.Name, 0)
+	recreated := create(conn, writer)
+	retry := publish("first")
+	require.True(t, retry.Duplicate)
+	assert.Equal(t, first.Sequence, retry.Sequence)
+	_, err = stream.GetMsg(ctx, first.Sequence)
+	require.ErrorIs(t, err, jetstream.ErrMsgNotFound)
+	second := publish("second")
+	msg, err = recreated.Next(jetstream.FetchMaxWait(5 * time.Second))
+	require.NoError(t, err)
+	meta, err := msg.Metadata()
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), meta.Sequence.Consumer)
+	assert.Greater(t, second.Sequence, first.Sequence)
+	assert.Equal(t, second.Sequence, meta.Sequence.Stream)
+	require.NoError(t, msg.DoubleAck(ctx))
 }
 
 func TestIntegrationStreamUsageCluster(t *testing.T) {

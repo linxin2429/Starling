@@ -796,7 +796,7 @@ sequenceDiagram
 
 - **设备计数归零后仍可能并发创建。** 建设备事务可以在产品删除前提交，也可能在删除后读到失效广播未送达的旧缓存。device 按产品维护一行状态，建设备以 `FOR SHARE` 复核并持锁到提交。`device-dom-product` 以 `FOR UPDATE` 等待在途创建提交，写入墓碑后再查设备。READ COMMITTED 下后续语句能看到已提交的设备，后来的创建见墓碑即被拒绝。
 - **核实结果不能证明消息头的删除时刻。** data-api 为 DLQ 重放持有 `dom.>` 的发布权（MQ-65 补充）。device 绕过缓存调用 `ResolveProductConfig`，先按租户与产品 ID、再按载荷的 `productKey` 查询，只有两次均返回 `PRODUCT_NOT_FOUND` 才立碑。以首次成功立碑那次核实后的取时为 `T`，冻结 `product_delete_time = min(T, max(ce-time, T − 24h))`。重投沿用墓碑，自动软删除严格限于 `created_at > product_delete_time − 5min`。
-- **消息确认不能单独证明 P-N-2 通过。** 对原始删除时刻可信且 `0 ≤ T − ce-time ≤ 24h` 的事件，自动窗口与原始窗口 `created_at > ce-time − 5min` 一致。若首次立碑已迟到，原窗口中的竞态设备可能被保留，此时尚未达成「竞态设备全部清掉」。保留告警和重投均不能替代清理完成的证据。另须复核空批，实施差距见 [device 第 6.5 节](device.md)。
+- **消息确认不能单独证明 P-N-2 通过。** 对原始删除时刻可信且 `0 ≤ T − ce-time ≤ 24h` 的事件，自动窗口与原始窗口 `created_at > ce-time − 5min` 一致。若首次立碑已迟到，原窗口中的竞态设备可能被保留，此时尚未达成「竞态设备全部清掉」。保留告警和重投均不能替代清理完成的证据。空批复核及旧版已确认消息的排查见 [device 第 6.5 节](device.md)。
 - **窗口边界及更早的设备只计数告警。** 留存可能源于事件迟到或计数被绕过。设备仍占用配额。墓碑提交后，device 新查认证上下文返回 `DEVICE_NOT_FOUND`。保留设备未经软删除，不会因此发布 `device.access_revoked`，connector 仍按原有缓存时限和主动复核规则处理（[device 第 6.5、6.7 节](device.md)）。
 - 按[保留设备手册](../ops/runbooks/device/iot-device-retained-under-deleted-product.md)由租户和产品负责人核实清单，仅对确认应删除的设备用授权的 `DeleteDevice` 逐台软删除。需要继续使用的设备在新产品下重新创建。P4 每 10 分钟复查未删除设备数，超过 24 小时未归零则挂起并告警，核实归零后自动继续（[清理与注销](p4-purge.md)第 7.2 节）。
 - `DROP STABLE prop_{pid}` 不在 P1：P4 在未删除设备数归零后由 data 执行（TD-60）；P1 删除产品不影响 TDengine 中已写入的数据。

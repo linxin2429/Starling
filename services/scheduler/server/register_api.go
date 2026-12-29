@@ -36,6 +36,7 @@ func registerAPI(a *app.App, cfg *conf.Config, m *data.Metrics, r service.Regist
 	}), authz.WithStrictServiceScopes())
 	methods := []string{
 		schedulerv1.InternalService_ScheduleTimers_FullMethodName,
+		schedulerv1.InternalService_ScheduleTimerIntents_FullMethodName,
 		schedulerv1.InternalService_CancelTimers_FullMethodName,
 		schedulerv1.InternalService_GetTimer_FullMethodName,
 		schedulerv1.InternalService_UpsertCron_FullMethodName,
@@ -73,6 +74,7 @@ func countUnauthenticated(m *data.Metrics) grpc.UnaryServerInterceptor {
 		if status.Code(err) == codes.Unauthenticated {
 			switch info.FullMethod {
 			case schedulerv1.InternalService_ScheduleTimers_FullMethodName,
+				schedulerv1.InternalService_ScheduleTimerIntents_FullMethodName,
 				schedulerv1.InternalService_CancelTimers_FullMethodName,
 				schedulerv1.InternalService_GetTimer_FullMethodName,
 				schedulerv1.InternalService_UpsertCron_FullMethodName,

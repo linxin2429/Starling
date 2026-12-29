@@ -52,13 +52,16 @@ func validateWait(owner string, key Key, prefix string) error {
 }
 
 func validateTimer(owner string, key Key, version *int64, field string, index int) error {
+	return validateTimerAt(owner, key, version, field, fmt.Sprintf("timers[%d].", index))
+}
+
+func validateTimerAt(owner string, key Key, version *int64, field, prefix string) error {
 	if key.Kind == CronKind || key.Kind == InspectionKind || key.Name == InspectionKind {
 		return forbiddenKind()
 	}
 	if owner != "rule" && owner != "alarm" {
 		return nil
 	}
-	prefix := fmt.Sprintf("timers[%d].", index)
 	if err := validateWait(owner, key, prefix); err != nil {
 		return err
 	}

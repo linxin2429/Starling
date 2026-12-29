@@ -24,7 +24,7 @@ func checkAudits(t *testing.T, d *pgFixture) {
 	ctx := t.Context()
 	term := biz.ShardTerm{Instance: "a", Shard: 4, Revision: 11, StartedAt: d.clk.Now()}
 	require.NoError(t, a.Acquired(ctx, term))
-	stats := biz.ShardStats{Fired: 7, Failed: 2, Purged: 10}
+	stats := biz.ShardStats{Fired: 7, Failed: 2, Purged: 10, RequestsPurged: 5}
 	d.clk.Advance(time.Second)
 	require.NoError(t, a.Released(ctx, term, biz.Shutdown, stats))
 	var data []byte
@@ -39,7 +39,7 @@ func checkAudits(t *testing.T, d *pgFixture) {
 	fields := entry.GetNewValue().AsMap()
 	for k, v := range map[string]string{
 		"instance": "a", "lease_revision": "11", "fired_count": "7", "failed_count": "2",
-		"purged_count": "10", "release_reason": "RELEASE_REASON_SHUTDOWN",
+		"purged_count": "10", "request_purged_count": "5", "release_reason": "RELEASE_REASON_SHUTDOWN",
 	} {
 		require.Equal(t, v, fields[k], k)
 	}

@@ -217,6 +217,59 @@ tests:
         eval_time: 13m
         exp_samples: []
 
+  - name: 末次投递与补转均失败按服务合并，读取失败单独触发，观察窗口过去后恢复
+    interval: 15s
+    input_series:
+      - series: 'iot_mq_dlq_unconfirmed_total{svc="device",stage="delivery",instance="a"}'
+        values: '0x2 1x28'
+      - series: 'iot_mq_dlq_unconfirmed_total{svc="device",stage="advisory_publish",instance="b"}'
+        values: '0x3 1x27'
+      - series: 'iot_mq_dlq_unconfirmed_total{svc="processor",stage="advisory_read",instance="a"}'
+        values: '0x3 1x27'
+      - series: 'iot_mq_dlq_unconfirmed_total{svc="rule",stage="advisory_read",instance="a"}'
+        values: '0x31'
+    promql_expr_test:
+      - expr: count by (svc,severity) (ALERTS{alertstate="firing",alertname="IotMqDlqUnconfirmed"})
+        eval_time: 1m15s
+        exp_samples:
+          - labels: '{svc="device",severity="critical"}'
+            value: 1
+          - labels: '{svc="processor",severity="critical"}'
+            value: 1
+      - expr: count(ALERTS{alertstate="firing",alertname="IotMqDlqUnconfirmed"})
+        eval_time: 6m30s
+        exp_samples: []
+
+  - name: 首次抓取前已发生失败，仅新进程在启动五分钟内触发
+    interval: 15s
+    input_series:
+      - series: 'iot_mq_dlq_unconfirmed_total{svc="data",stage="delivery",job="data",instance="new"}'
+        values: '1x24'
+      - series: 'process_start_time_seconds{job="data",instance="new"}'
+        values: '0x24'
+      - series: 'iot_mq_dlq_unconfirmed_total{svc="device",stage="advisory_publish",job="device",instance="old"}'
+        values: '1x24'
+      - series: 'process_start_time_seconds{job="device",instance="old"}'
+        values: '-900x24'
+      - series: 'iot_mq_dlq_unconfirmed_total{svc="rule",stage="advisory_read",job="rule",instance="future"}'
+        values: '1x24'
+      - series: 'process_start_time_seconds{job="rule",instance="future"}'
+        values: '900x24'
+    promql_expr_test:
+      - expr: 'ALERTS{alertstate="firing",alertname="IotMqDlqUnconfirmed"}'
+        eval_time: 15s
+        exp_samples:
+          - labels: 'ALERTS{alertname="IotMqDlqUnconfirmed",alertstate="firing",severity="critical",service="mq",svc="data"}'
+            value: 1
+      - expr: 'ALERTS{alertstate="firing",alertname="IotMqDlqUnconfirmed"}'
+        eval_time: 4m45s
+        exp_samples:
+          - labels: 'ALERTS{alertname="IotMqDlqUnconfirmed",alertstate="firing",severity="critical",service="mq",svc="data"}'
+            value: 1
+      - expr: 'ALERTS{alertstate="firing",alertname="IotMqDlqUnconfirmed"}'
+        eval_time: 5m
+        exp_samples: []
+
   - name: 发布错误按服务和流族分开，覆盖全失败无成功样本、低频失败、core 排除和恢复
     interval: 15s
     input_series:

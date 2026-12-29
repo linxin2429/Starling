@@ -14,6 +14,7 @@
 | [connector](../../connector.md) §5、6.8–6.10 修订 | [SessionIndex](SessionIndex.tla) | 一个节点、一个回收者、同设备两次连接 | 192 | 旧写入不能覆盖新会话或重建已关闭的条目，有条目就有索引，回收后无残留，旧截止过去且依赖恢复后处理未决项 |
 | [设备 SDK](../../device-sdk.md) §6.1–6.3、7 | [SDKOutbox](SDKOutbox.tla) | 一台设备、一条要求应答的上报，最多三次应答重试，可跨多轮 Run | 246 | 订阅成功后才写出，持久化确认不回退，每次放弃的连接尝试至多触发一次接管宽限重连 |
 | [设备 SDK](../../device-sdk.md) §6.4、7、8.1 | [SDKDedup](SDKDedup.tla) | 一个服务调用、文件模式，重复下发、持久写失败、重启 | 15 | 有效且未淘汰的记录保护同一调用至多执行一次 |
+| [设备 SDK](../../device-sdk.md) §6.4 | [BusinessSequence](BusinessSequence.tla) | 一台设备一路计量，两个连续序号，各有两种增量 | 31 | 序号和累计值共同持久化，成功应答有对应的持久结果。持续同步且请求持续重试时最终提交，不覆盖外部执行器 |
 | [apigw](../../apigw.md) §5.5、6.3、12 | [GatewayReplay](GatewayReplay.tla) | 两个请求竞争一个键，允许旧请求最后完成 | 224 | 旧占位者不会改写新请求的状态，成功记录为未知后有效期内不再转发 |
 | [apigw](../../apigw.md) §5.6、6.1 | [RevocationEpoch](RevocationEpoch.tla) | 一条吊销事件，一次写入分写、落盘和确认三步 | 52 | 消费者确认的吊销决定在切换与整表恢复后继续生效，直至旧版本过期 |
 | [apigw](../../apigw.md) §5.7、6.2 | [TenantRebuild](TenantRebuild.tla) | 两个重建副本、两个分页租户，各有两个版本 | 654 | 已同步时两页数据均存在，旧事件或迟到的全量结果不能降低已知版本 |
@@ -90,7 +91,9 @@ make tools-tla
 
 ## 回收后禁止回写的验证
 
-[NodeWriteLease](NodeWriteLease.tla) 对应 [ADR-0072 提议](../../../adr/0072-connector-write-lease.md)，尚未改动服务。[默认配置](NodeWriteLease.cfg) 从首次租约与索引确认后开始。时间从 1 到 8，保留写入截止、旧签发时间失效和墓碑到期的先后关系，分别距签发 2 步、3 步和距立碑 4 步。目标 slot 最多慢 1 步，检查预留 1 步。允许续约应答丢失或迟到、进程退出、在途写入任意晚执行。正向检查允许本地错过到期，反例仍只在本地租约有效时发送。TLC 状态转储中 7,264 个不同状态满足 `step = "applied"`，2,352 个同时满足 `step = "claim"` 和 `swept = TRUE`，覆盖成功登记和回收后登记仍在途。
+[NodeWriteLease](NodeWriteLease.tla) 对应 [ADR-0072 提议](../../../adr/0072-connector-write-lease.md)。[默认配置](NodeWriteLease.cfg) 从首次租约与索引确认后开始。时间从 1 到 8，保留写入截止、旧签发时间失效和墓碑到期的先后关系，分别距签发 2 步、3 步和距立碑 4 步。目标 slot 最多慢 1 步，检查预留 1 步。允许续约应答丢失或迟到、进程退出、在途写入任意晚执行。正向检查允许本地错过到期，反例仍只在本地租约有效时发送。TLC 状态转储中 7,264 个不同状态满足 `step = "applied"`，2,352 个同时满足 `step = "claim"` 和 `swept = TRUE`，覆盖成功登记和回收后登记仍在途。
+
+[单机及 Cluster 故障验证](../../../../services/connector/internal/data/registry/lease_integration_test.go)中，禁止驱动自动重发后，首次请求仍可在回收后迟到。[三主三从](../../../../test/chaos/connector/lease_integration_test.go)实测换主可丢失已确认的墓碑。共用宿主时钟无法验证跨主机偏差。目标分片截止和旧实例隔离未启用。
 
 | 反例 | 保护与回归场景 |
 |---|---|
@@ -129,6 +132,8 @@ make tools-tla
 - [NodeLease](NodeLease.tla) 的 `racy` 在观察和回收之间续约，去掉写墓碑前的复核会违反 `RenewalWins`。`renew` 去掉续约时的墓碑判定，在清理时没有登记在途且墓碑仍有效时也会违反 `NoReturnAfterReap`。清理折叠为一次操作，未模拟分批回收、多个领导者、SADD 自身在途和清理中途条目变化。
 
 ### SDK
+
+- [BusinessSequence](BusinessSequence.tla) 的 `unchecked` 放行跳号，`split` 单独写累计值，`conflict` 对同号异参返回成功，`early` 在同步之前确认，`stall` 保持请求却不再落盘。未模拟多进程写入和整份存储回退。见[业务去重示例](../../../../sdk/device-go/business_sequence_test.go)。
 
 - [SDKOutbox](SDKOutbox.tla) 的 `subscribe` 在 SUBACK 前尝试上报，检验 `AfterSubAck`。`receipt` 先成功确认，应答超时后重发又遭否定确认，检验 `ReceiptSurvives`。`abandon` 先超时放弃 CONNECT，再连续收到两次接管原因码，检验 `OneGraceRetry`。未模拟抖动、真实定时、应答早于 PUBACK、3.1.1 隔离算法与多消息队列。
 - [SDKDedup](SDKDedup.tla) 的 `begin` 使写开始记录失败，`interrupted` 在执行后写完成记录前重启，重复投递检验 `AtMostOnce`。写失败允许完整行已落盘或没有生效。保留开始记录时重启识别为中断。内存模式、过期、淘汰、文件重写与把应答真正送到平台均不在此保证内。

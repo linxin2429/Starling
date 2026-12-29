@@ -47,7 +47,7 @@ java -XX:+UseParallelGC -XX:-UsePerfData -Djava.io.tmpdir="$work" \
   -config "$d/CommandHistory.inflight.violation.cfg" "$d/CommandHistory.tla"
 ```
 
-影响限于这条时序历史投影可能落后于 command 主库。不能据此推断 PG 回退、设备重复执行或线上已发生覆盖。设计以 command 的 PG 为准，用 G4 一致性检查统计。复核实现时需在真实 TDengine 中控制已接收写的生效顺序，并对照 [leader 任期检查](../../../../services/data/server/leader.go)与[预读过滤](../../../../services/data/internal/biz/cmdlog/filter.go)。本次只保留模型证据，未进行实库故障注入。
+影响限于时序历史投影可能落后于 command 主库。不能据此推断 PG 回退、设备重复执行或线上已发生覆盖。设计以 command 的 PG 为准，用 G4 一致性检查统计。[实库测试](../../../../services/data/server/cmdlog_integration_test.go)在驱动边界延迟旧写，真实 TDengine 先保存修订 6 又被修订 5 覆盖。[只读核对与恢复](../../../ops/command-log-recovery.md)使用权威投影夹具，未验证从真实 command 主库导出、服务端已经收到写入后自然断连的行为或任期自动隔离。
 
 ### 上行、读取与恢复
 

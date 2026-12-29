@@ -7,15 +7,19 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/services/scheduler/internal/biz"
 )
 
 // DueStore 只通过平台账号执行分片读操作和到期标记（PG-28）。
-type DueStore struct{ pool *db.DB }
+type DueStore struct {
+	pool  *db.DB
+	clock clock.Clock
+}
 
 // NewDueStore 绑定独立的平台连接池，避免平台任务挤占登记连接。
-func NewDueStore(pool *db.DB) *DueStore { return &DueStore{pool: pool} }
+func NewDueStore(pool *db.DB, c clock.Clock) *DueStore { return &DueStore{pool: pool, clock: c} }
 
 func (s *DueStore) scan(ctx context.Context, fn func(*gorm.DB) error) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -38,8 +42,7 @@ func (s *DueStore) scanInOrder(ctx context.Context, fn func(*gorm.DB) error) err
 }
 
 const dueSQL = `
-SELECT id, tenant_id, owner, kind, timer_key, shard, version, state, fire_id, fire_at,
-       scheduled_at, payload, trace_parent, updated_at
+SELECT id, fire_id, fire_at
 FROM timer WHERE shard = ? AND state = 'pending' AND fire_at <= ?`
 
 const dueAfterSQL = ` AND (fire_at, id) > (?, ?)`
@@ -48,23 +51,77 @@ const dueOrderSQL = ` ORDER BY fire_at, id LIMIT ?`
 
 const nextSQL = `SELECT fire_at FROM timer WHERE shard = ? AND state = 'pending' ORDER BY fire_at, id LIMIT 1`
 
-// ListDue 读取同一截止时间下的一页，按部分索引的 (fire_at, id) 继续翻页。
+const lockDueSQL = timerColumns + `
+FROM timer t WHERE t.id = ANY(?::uuid[]) ORDER BY t.id FOR SHARE OF t`
+
+// ListDue 首次取主库时间。先沿部分索引选候选，再按登记方的主键顺序等待行锁。
+// 共享锁需要读写事务。提交后才交给发布者，等待 PubAck 时不持锁。
 func (s *DueStore) ListDue(ctx context.Context, shard int, cutoff time.Time, after biz.Cursor,
 	limit int,
-) ([]*biz.Timer, error) {
-	var rows []timerRow
-	err := s.scanInOrder(ctx, func(tx *gorm.DB) error {
-		rows = nil
-		if after.ID == uuid.Nil {
-			return tx.Raw(dueSQL+dueOrderSQL, shard, cutoff, limit).Scan(&rows).Error
+) (biz.DuePage, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var page biz.DuePage
+	err := s.pool.InTx(db.AsPlatform(ctx), func(ctx context.Context) error {
+		page = biz.DuePage{Cutoff: cutoff}
+		tx := s.pool.Conn(ctx)
+		if err := tx.Exec("SET LOCAL enable_sort = off").Error; err != nil {
+			return db.MapError(err)
 		}
-		return tx.Raw(dueSQL+dueAfterSQL+dueOrderSQL,
-			shard, cutoff, after.FireAt, after.ID, limit).Scan(&rows).Error
-	})
+		query := dueSQL
+		args := []any{shard, cutoff}
+		if after.ID == uuid.Nil {
+			sent := s.clock.Now()
+			if err := tx.Raw("SELECT clock_timestamp()").Row().Scan(&page.Cutoff); err != nil {
+				return db.MapError(err)
+			}
+			page.LocalCutoff = sent.Add(s.clock.Since(sent) / 2)
+			page.Cutoff = page.Cutoff.UTC()
+			args[1] = page.Cutoff
+		} else {
+			query += dueAfterSQL
+			args = append(args, after.FireAt, after.ID)
+		}
+		var candidates []timerRow
+		err := tx.Raw(query+dueOrderSQL, append(args, limit)...).Scan(&candidates).Error
+		if err != nil || len(candidates) == 0 {
+			return db.MapError(err)
+		}
+		last := candidates[len(candidates)-1]
+		page.Candidates = len(candidates)
+		page.Last = biz.Cursor{FireAt: last.FireAt.UTC(), ID: last.ID}
+		page.Rows, err = lockDue(tx, candidates)
+		return db.MapError(err)
+	}, db.WithIsolation(db.ReadCommitted))
 	if err != nil {
+		return biz.DuePage{}, err
+	}
+	return page, nil
+}
+
+// lockDue 用加锁后的版本逐条复核，按原到期顺序交付仍匹配的行。
+func lockDue(tx *gorm.DB, candidates []timerRow) ([]*biz.Timer, error) {
+	ids := make([]uuid.UUID, len(candidates))
+	for i := range candidates {
+		ids[i] = candidates[i].ID
+	}
+	var locked []timerRow
+	if err := tx.Raw(lockDueSQL, db.Array(ids)).Scan(&locked).Error; err != nil {
 		return nil, err
 	}
-	return timers(rows), nil
+	current := make(map[uuid.UUID]*biz.Timer, len(locked))
+	for _, row := range timers(locked) {
+		current[row.ID] = row
+	}
+	rows := make([]*biz.Timer, 0, len(locked))
+	for i := range candidates {
+		c := &candidates[i]
+		r := current[c.ID]
+		if r != nil && r.State == biz.Pending && r.FireID == c.FireID && r.FireAt.Equal(c.FireAt) {
+			rows = append(rows, r)
+		}
+	}
+	return rows, nil
 }
 
 // NextFireTime 查找分片中最早的未结束行，空分片返回 false。

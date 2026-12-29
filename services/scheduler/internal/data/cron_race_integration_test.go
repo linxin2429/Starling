@@ -269,8 +269,9 @@ func TestTimerEvidenceBytes(t *testing.T) {
 			digest := sha256.Sum256(payload)
 			require.Equal(t, digest[:], p.PayloadDigest)
 		}
-		rows, err := d.due.ListDue(ctx, k.Shard(owner, tenant), d.clk.Now(), biz.Cursor{}, 20)
+		page, err := d.due.ListDue(ctx, k.Shard(owner, tenant), time.Time{}, biz.Cursor{}, 20)
 		require.NoError(t, err)
+		rows := page.Rows
 		require.Len(t, rows, 1)
 		_, err = d.due.MarkFired(ctx, []biz.FiredRef{{ID: rows[0].ID, FireID: previous}}, d.clk.Now())
 		require.NoError(t, err)

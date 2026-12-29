@@ -11,6 +11,7 @@
 | [IotMqConsumerBacklogGrowing](iot-mq-consumer-backlog-growing.md) | warning | 区分分区倾斜、入流增加与处理变慢 |
 | [IotMqConsumerNoAck](iot-mq-consumer-no-ack.md) | critical | 保留消费位置，恢复拉取和依赖 |
 | [IotMqDlqMessages](iot-mq-dlq-messages.md) | warning / critical | 确认转入来源，保护死信，判断是否有审计或吊销缺口 |
+| [IotMqDlqUnconfirmed](iot-mq-dlq-unconfirmed.md) | critical | 末次转存或通告补转失败，按源序号核对接管、死信和未决效果 |
 | [IotMqPublishErrorRateHigh](iot-mq-publish-error-rate-high.md) | warning | 按发布方、流族和错误类型定位失败 |
 | [IotInfraNatsJetstreamStorageHigh](../infra/iot-infra-nats-jetstream-storage-high.md) | warning | 核对实例文件存储与卷空间 |
 
@@ -50,6 +51,8 @@ sum by (svc,result) (increase(iot_mq_outbox_relayed_total[5m]))
 sum by (election) (iot_leader_is_leader{election=~"outbox\\..+"})
 ```
 
+**换主交接。** 计划内切换先停旧 relay 拉取，等待发布协程、数据库事务和 NATS 连接排空，核对旧实例已退出后再启新。非计划接管时若旧主可能继续运行，冻结相关派发，隔离旧主并保全原库、KV 及消息流证据。按原时间线、服务和记录 ID 核对 `mq_outbox.published_at`、原流 MID 和消费端业务接管，分别统计发送尝试、入流位置与实际接管数。PG 标记为空也可能已发出，稳定 ID 的流去重只覆盖窗口内重发。无法证明接管的外部效果继续隔离。当前 KV revision 只在批前检查，无法阻止检查后换主的迟到发送，见 [MQ-39 反例](../../../design/tla/messaging/README.md#m1-租约检查与发布之间可以换主)。
+
 | 服务 | 延迟 | 隔离 | 死信 |
 |---|---|---|---|
 | iam | [延迟](../iam/iot-iam-outbox-lag-high.md) | [隔离](../iam/iot-iam-outbox-quarantined.md) | [审计死信](../iam/iot-iam-audit-dlq.md) |
@@ -67,6 +70,18 @@ sum by (election) (iot_leader_is_leader{election=~"outbox\\..+"})
    - 涉及 `dom.iam.tenant.*` 时，另执行 `HDEL iot:node:tenants _synced`，核对 connector 已从 iam 完成全量对账。
    - 涉及 `dom.device.device.access_revoked` 时，运行 `connector reset-generations`，确认各分片的认证缓存重新回源。以上操作使用目标环境的受控账号，禁止记录凭据。
 4. 记录操作人、审批人、时间、脱敏证据与恢复检查结果。恢复后至少观察 30 分钟，确认延迟与失败率回到正常区间。
+
+## 隔离故障复验
+
+在仓库根目录执行下列测试。它们只启动独立测试容器。不要在现有环境删除 durable 或注入坏消息。
+
+```bash
+cd pkg
+go test -race -count=1 -tags integration ./mq/outbox -run 'TestIntegrationOutbox/批前核验后换主' -v
+go test -race -count=1 -tags integration ./mq -run 'TestIntegrationDLQSettlement/最后一投|TestIntegrationPublishAndInspect/丢失兴趣' -v
+```
+
+核对三条结果。暂停旧主续约后，新主已接任，但旧批仍能写入一条消息并完成标记，旧主下一批被拒。同 MID 重投只接管一次。保持源流与订阅不变让 DLQ 拒收，最后一投及补转均未获确认，待投数和死信数都为零，仍能按原序号取回。仅关闭 writer 连接时原 durable 和待投消息仍在，删除该 durable 后另一读者确认，重建再发同 ID 收到重复确认，原位无法读取。以上结果复现现有保证边界，验收不得据此宣称旧发布已受阻、缺口已补齐或灾备恢复成功。
 
 ## 响应与升级
 

@@ -418,7 +418,7 @@ func (r *deviceRepo) Delete(ctx context.Context, tenantID, id uuid.UUID) error {
 - **MQ-48 必须**：`AckWait` 大于单批处理超时并留有余量（建议为处理超时的 2 倍）。处理超时由 handler ctx 的截止时间控制，必须小于 AckWait，否则消息会在处理过程中被重投；长耗时处理定期调用 `InProgress()` 延长确认期限。已拉取、尚未开始处理的消息由 `pkg/mq` 每隔 (AckWait − 处理超时) / 2 调用一次 `InProgress()`，排队时间不计入 AckWait；因此 `pkg/mq` 要求处理超时不超过 AckWait 的 80%。
 - **MQ-49 必须**：按错误分类处理：handler 返回的普通错误视为暂时性错误，由 `pkg/mq` 按 `NumDelivered` 计算指数退避（带抖动，上限 5 分钟）后 `NakWithDelay`；用 `mq.Permanent(err)` 包装的错误（解码失败、校验失败、缺少必需字段）视为永久错误，不再重试，直接转入 DLQ 并 `Term`。不依赖 consumer 级的 `BackOff` 配置（它只作用于 ack 超时后的重投，并与 AckWait 联动，容易误用）。
 - **MQ-50 必须**：显式设置 `MaxDeliver`（数据链路默认 8，有副作用的消费者默认 5）；最后一次投递仍失败时由 `pkg/mq` 转入 DLQ。`pkg/mq` 同时订阅 `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.>` 通告，把因进程崩溃等原因没能转入 DLQ 的消息按序号补转。
-  - **补转边界**　除已登记的 `DisableDLQ` 例外，确认写入 DLQ 后才能发出 `Term`。写入失败发出延迟 Nak，次数耗尽后不能依赖再次投递。Core 订阅可能漏收，取回和补转也可能[失败](../design/tla/messaging/README.md#m2-最后一投和通告补转都失败)。通告没有持久重试，DLQ 为空或未触发回调均不能证明业务已接管。需要完整性证明的链路按业务持久记录对账，证据不足时记录缺口并按该链路的恢复流程处理。
+  - **补转边界**　除已登记的 `DisableDLQ` 例外，确认写入 DLQ 后才能发出 `Term`。写入失败发出延迟 Nak，次数耗尽后不能依赖再次投递。Core 订阅可能漏收，取回和补转也可能[失败](../design/tla/messaging/README.md#m2-最后一投和通告补转都失败)。通告没有持久重试，DLQ 为空或未触发回调均不能证明业务已接管。最后一投或通告补转未确认时记录源序号并告警。需要完整性证明的链路按[原位与业务持久记录对账](../ops/runbooks/mq/iot-mq-dlq-unconfirmed.md)，证据不足时记录缺口并按该链路的恢复流程处理。
 - **MQ-51 必须**：收到不认识的 `ce-type`（例如新版本生产者先上线）时 ack 并计数（`result="skipped"`），不报错、不进 DLQ。
 - **MQ-52 必须**：`pkg/mq` 根据 `ce-tenant` 把租户与系统主体（`system:<svc>`）放入处理 ctx（`pkg/db` 据此设置 `app.tenant_id`），并从 `traceparent` 续接追踪；handler 不得自行解析这些头。
 
@@ -662,6 +662,7 @@ processor: {
 | `iot_mq_handler_duration_seconds` | histogram | `consumer` | 单条消息处理耗时 |
 | `iot_mq_redelivered_messages_total` | counter | `consumer` | 重投次数（`NumDelivered` 大于 1） |
 | `iot_mq_dlq_messages_total` | counter | `svc`、`consumer`、`reason` | 转入 DLQ 的消息数 |
+| `iot_mq_dlq_unconfirmed_total` | counter | `svc`、`stage` | 末次转存、通告取原件或补写未获确认的次数。每个服务最多预置 3 个阶段，未启用 DLQ 时无序列。告警按服务合并，物理流、durable 与原序号见日志。同一源序号可有多次失败 |
 | `iot_mq_replayed_messages_total` | counter | `consumer` | 首次投递的、带 `Iot-Replay` 头的消息数；启动时预置 0。按 consumer 与 `iot_data_dlq_replay_published_total` 比较（各脚本池的 `processor-script-{pool}` 合并为 `processor-script`），超出时触发 `IotDataReplayUnaccounted` |
 | `iot_mq_consumer_ensure_errors_total` | counter | `consumer` | durable 确保（查询 stream 或 durable、缺口回调、创建或更新）失败次数，失败后退避重试 |
 | `iot_mq_consumer_paused` | gauge | `consumer` | 消费者因熔断经 `Consumer.Pause()` 暂停拉取（1 为暂停，作用于该 consumer 的全部 stream；P2 数据面共享契约 §16.1） |

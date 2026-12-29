@@ -482,6 +482,7 @@ run_in() {
 | 检查 | 通过依据 | 不通过时 |
 |---|---|---|
 | 预发布演练 | 同一候选版本在预发布环境完成第 0～8 步、每个开关的一次关闭与重开、一次租户注销 | 不进入生产 |
+| 报文重算 | [DP-8](p4-dataplane.md) 已在真实存储通过第 17 节用例 10、11，能核实在途写终局和最后落盘后的汇总 | 重算没有独立开关。第 2 步升级 data 之前就要核实，不能等到第 8 步公布接口时再查 |
 | 数据保护 | 11 个业务库、TDengine、SeaweedFS 与 JetStream 有可恢复的备份，记录各自的时间点 | 先补备份 |
 | P3 状态 | 来源代为 `active`，`coverage_gap` 没有未处理的行，八个分区的 `guard` 连续，`iotctl nats status` 通过 | 先按 P3 手册处理 |
 | 连接与存储 | 第 4 节的 PgBouncer、`max_connections`、NATS 与 TDengine 余量已核对 | 先扩容 |
@@ -497,7 +498,7 @@ run_in() {
 |---|---|---|---|
 | 0 准备 | 创建清理账号与 PgBouncer 用户，创建锁定桶与对象存储身份，下发 Valkey ACL、NATS 授权、网络策略与新密钥。升级 iotctl。以**旧镜像**下发新 Chart | 见下方命令。全部旧镜像副本就绪，connector 没有重启 | 能。锁定桶保留 |
 | 1 契约 | 确认候选镜像来自同一提交，proto 与权限目录第 9 版已合入 | `buf breaking` 通过，镜像摘要与签名逐个核对 | 不涉及运行环境 |
-| 2 读者 | data-writer → data-api → rule-eval → rule-sink → alarm、push、notify | 新副本全部就绪。各档位库的 `device_log`、`job_log`、`ota_log` 与 `iot_ops` 的 `usage` 已建。`coverage_gap` 没有新增行，八个分区的检查点持续前进 | 第 7 步之前能 |
+| 2 读者 | data-writer → data-api → rule-eval → rule-sink → alarm、push、notify | 新副本全部就绪。各档位库的 `device_log`、`job_log`、`ota_log` 与 `iot_ops` 的 `usage` 已建。`coverage_gap` 没有新增行，八个分区的检查点持续前进 | 第 7 步之前能。data 已受理重算时先按第 5.5 节排空 |
 | 3 身份 | iam-egress → apigw → iam → `iam quota preserve` | 存量租户管理员能看到新菜单。两步登录可用。`quota preserve` 的差异清单已签认。`iam sod list` 已逐条处理或登记。**第 2、3 步在同一窗口内完成** | iam 升级之前，apigw、iam-egress 能。iam 升级之后 apigw 不能单独回退，否则全部管理员无法登录，须先按第 5.5 节回退 iam |
 | 4 接入 | connector，开关全部关闭 | 五分钟内连接数恢复，直连设备的认证与吊销回归通过 | 第 5 步升级 device 之前能。之后要先回退 device，否则旧 connector 会丢弃 device 的通知，并把新的拓扑原因送入死信 |
 | 5 属主 | pki、product → device、scheduler → ota → command | 迁移成功。第 5 步命令中的 durable 逐个存在。证书复核告警恢复 | 第 7 步之前能，按相反次序 |
@@ -605,7 +606,7 @@ done
 
 | 次序 | 开关 | 打开前 | 打开后核对 |
 |---:|---|---|---|
-| 1 | processor `features.device_requests` | 第 1～6 步完成，全部 durable 已核对 | 试点设备的影子读取、配置拉取得到应答。`IotDeviceRequestLagHigh` 未触发，EVENTS 写满时间仍高于 30 分钟的告警线 |
+| 1 | processor `features.device_requests` | 第 1～6 步完成，全部 durable 已核对。文件完成与同刻拓扑、代注册的协议已确认，[E05、E10 专项](p4-acceptance.md#反例对应的专项验证)通过 | 试点设备的影子读取、配置拉取得到应答。`IotDeviceRequestLagHigh` 未触发，EVENTS 写满时间仍高于 30 分钟的告警线 |
 | 2 | processor `features.split_uplink` | 全部 processor、rule-eval 为新版本 | 先用一个网关补传与打包，核对规则输入与历史数据，再放开 |
 | 3 | connector `features.sub_devices` 与 `features.registration` | 第 1 项已稳定 | 一次滚动重启完成两项，见下文「存量设备的版本」。试点网关登录 24 小时，试点产品完成注册 |
 | 4 | connector `features.jitp` | device、pki 就绪 | 每个副本的 `iot_connector_tenant_ca_sync_timestamp_seconds` 已更新。登记第一张租户 CA 后 `iot_connector_trusted_tenant_cas` 各副本一致。之后才向租户开放租户 CA 接口 |
@@ -617,8 +618,8 @@ done
 
 **灰度和注销的版本核对**（[ADR-0071 提议](../adr/0071-ota-stage-admission.md)、[ADR-0069 提议](../adr/0069-purge-completion-evidence.md)）
 
-- 第 6 项前核对全部 command 和 ota 副本，不能混入通知未写出就退还阶段名额的版本。回退前关闭新任务入口，终结存量任务并核实模块占用已释放。
-- 第 7 项前先升级能识别零删除回执的 iam，再核对参与方、所有可写进程及其登记。旧写入进程全部退出且后端在途请求已结清，才可启动清理。第 8 项前演练一次缺字段回执，确认无法签发。注销运行中不能回退到忽略证明位的 iam。
+- 第 6 项前确认 [Jobs 的 J5 与未订阅退避口径](p4-jobs.md)已核准，[E15 专项](p4-acceptance.md#反例对应的专项验证)通过。核对全部 command 和 ota 副本，不能混入通知未写出就退还阶段名额的版本。回退前关闭新任务入口，终结存量任务并核实模块占用已释放。
+- 第 7 项前先升级能识别零删除回执的 iam，再核对参与方、所有可写进程及其登记。旧写入进程全部退出且后端在途请求已结清，才可启动清理。核对[第 7.4 节演练](p4-acceptance.md#74-中断乱序与伪造)中各存储在中断后自动结清许可和旧写的证据，缺失时不得打开对应清理。第 8 项前演练一次缺字段回执，确认无法签发。注销运行中不能回退到忽略证明位的 iam。
 
 **`purge.enabled` 的次序**：
 
@@ -658,7 +659,7 @@ kubectl -n "$ns" rollout resume "deployment/$release-connector"
 |---|---|---|
 | processor | 关闭 `features.split_uplink` 与 `features.device_requests` 并重启。记录各分区 UPLINK 与 SCRIPT_RETRY 的末尾序号，等 `processor-uplink` 与全部 `processor-script-*` 的确认位置越过它们 | 设备请求、历史补传与打包回 501，日消息配额停止 |
 | rule-eval | 先按上一行关闭 `features.split_uplink` 并排空。再记录 EVENTS 各分区末尾序号，等 `rule-eval` 越过。停用含 `write_shadow` 的规则版本，把使用 `reported_tags` 的分组改为用户标签或停用。按 device、pki 两行先回退这两个服务，使注册异常与租户 CA 到期两类安全样本不再产生 | 多采样补传进入死信（未排空时）。规则数限额停止。device 与 pki 不能一起回退时，旧版会把这两类样本送入禁止重放的死信，须静默 `rule-security` 的死信告警 |
-| data-writer、data-api | 按下文「停止归档」四步排空新类型。取消未结束的报文重算任务。关闭 device、product、iam 的 `purge.enabled`，data 的清理做完。按 ADR-0069 提议，存在仍须拦截写入的墓碑时，禁止恢复不参与排空的旧写入进程 | 旧版本可能写回已清除租户的存储路由。若已发生，隔离旧进程、确认在途写已结束，重新升级后执行 `iam purge reopen --since <时刻> --participant data` |
+| data-writer、data-api | 停止受理重算，取消未结束任务，确认存储侧在途写已结束、受影响的汇总已在最后一次落盘后修复。关闭 device、product、iam 的 `purge.enabled`，data 的清理做完。按 ADR-0069 提议，存在仍须拦截写入的墓碑时，禁止恢复不参与排空的旧写入进程。再按下文「停止归档」四步排空新类型 | 旧版本可能写回已清除租户的存储路由。若已发生，隔离旧进程、确认在途写已结束，重新升级后执行 `iam purge reopen --since <时刻> --participant data` |
 | connector | 依次关闭 `features.jitp`、`features.registration`、`features.sub_devices` 并滚动重启，`iot_connector_sub_sessions` 归零，回收者没有待处理节点。关闭 `features.split_uplink` 与 `features.device_requests`，按下一行回退 device，等 `connector-dom-device` 没有积压。pki 的 `retention.certificates` 调大到不再删除证书。告知使用租户证书的租户 | 使用租户证书的设备不能连接，子设备不能登录，全部设备请求回 501。旧版只接受来源为 processor 的系统应答与来源为 command 的下行，会丢弃 device、command、ota、pki 的请求应答和 device 的通知，因此前面各项不能省略 |
 | device | 关闭 `features.split_uplink` 与 `features.device_requests`，三个请求 durable 与 `device-ota` 排空。关闭 connector 的 `features.registration` 与 `features.sub_devices`。`features.jitp` 可以保持打开，关闭它会使全部使用租户证书的设备断线。停用含 `write_shadow` 的规则版本，处理使用 `reported_tags` 的分组 | 影子与文件清理暂停，设备请求、历史补传与打包回 501。子设备不能登录，动态注册停止，尚未绑定的租户证书首次连接被拒绝，已绑定的不受影响。旧版本软删除设备不扣减自动注册计数，重新升级后按下文重写 |
 | command | 关闭 `features.jobs`，等待在途执行结束或强制取消，不得保留未结束的任务 | 不能创建任务。单设备指令不受影响 |
@@ -922,19 +923,19 @@ make smoke
 
 | 情况 | 操作 | 效果 |
 |---|---|---|
-| 单个任务，需要判断 | `PauseJob` | 立即停止展开、放行与重试。已发出的升级继续，结果照常汇入 |
-| 单个任务，确定错误 | `CancelJob(force=true)` | 同时取消进行中的执行。已写出的报文不能撤回，正在下载的设备可能继续烧写 |
+| 单个任务，需要判断 | `PauseJob` | 停止展开、新增放行与重试。已占用模块的设备即使没收到通知，仍可能通过 `firmware/get` 取得升级参数，结果照常汇入 |
+| 单个任务，确定错误 | `CancelJob(force=true)` | 同时取消进行中的执行。ota 观察到结束前仍可能应答查询，已发出的参数不能撤回，设备可能继续烧写 |
 | 多个租户，或暂停接口不可用 | command 的 `features.jobs` 设为 `false` 并重启 | 拒绝创建，全部任务停止放行。超时、取消与结束照常处理 |
 | 有缺陷的固件已开始下载 | 在上述之外，在对象存储公开入口或下载缓存上阻断该对象的路径 | 未下载完的设备失败并保留旧版本。对象恢复访问前不要重试任务 |
 
 - 不要用关闭 `features.device_requests` 停止升级。它会丢弃版本上报，已经升级成功的设备会被判为超时。
-- 停止之后先从执行明细导出已成功、进行中与失败的设备，再决定修复包的目标范围。
+- 停止之后按执行明细和模块占用核对影响范围。保留阶段编号的设备均须纳入，包括准备结果未知或已取消的设备。再结合设备版本决定修复包的目标范围。
 - 需要回滚到旧版本时，先暂停或普通取消原任务，等在途执行全部结束后再创建回滚任务。强制取消会提前释放占用，仍在下载的设备当前版本还是旧版本，回滚任务会把它们记为已是目标版本，之后它们却可能切换到有缺陷的版本。已经强制取消的，等原单次时限过去后，按 `firmware_version` 检索仍在运行缺陷版本的设备，再对它们创建回滚任务。
 - 平台放行总速率由 `jobs.platform_rate_per_minute` 控制，默认每分钟 3600 台，由全部任务共用。依赖过载时可临时调低，不需要停止全部任务。调高会超出 EVENTS 的归档预算，须先重算[契约第 11 节](p4-contracts.md#11-events-预算)。
 
 ### 9.5 租户注销
 
-**误操作撤回**：冷静期（默认 30 天）内由平台管理员调用 `UndeleteTenant`，租户回到停用状态，再单独启用。冷静期结束、状态转为 `purging` 之后不能撤回。清除刚开始就发现有误时，立即关闭**全部参与方**的 `purge.enabled`，删除停在各自的当前游标。只关闭 iam 不会停止参与方已经接手的任务。已删除的内容只能从备份中取回，由所有者决定。
+**误操作撤回**：冷静期（默认 30 天）内由平台管理员调用 `UndeleteTenant`，租户回到停用状态，再单独启用。冷静期结束、状态转为 `purging` 之后不能撤回。清除刚开始就发现有误时，立即关闭**全部参与方**的 `purge.enabled`，停止后续批次。只关闭 iam 不会停止参与方已经接手的任务。开关不能撤回在途删除。已删除的内容只能从备份中取回，由所有者决定。恢复备份前须按第 6.2 节隔离旧执行器，核清已发许可对应的后端请求。
 
 **从转发组移出租户**：rule 发现配置中仍有该租户时会停止清理，并上报 `SINK_ROUTE_CONFIGURED`。`IotTenantPurgeImminent` 在到期前 72 小时触发，此时执行：
 

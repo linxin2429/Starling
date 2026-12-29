@@ -94,6 +94,7 @@ func TestProductDeletedConsumerCleans(t *testing.T) {
 			return at, nil
 		})
 	e.window.EXPECT().LockWindowDevices(gomock.Any(), convTenant, convOrg, gomock.Any(), 500).Return(nil, nil)
+	e.window.EXPECT().HasWindowDevices(gomock.Any(), convTenant, convOrg, gomock.Any()).Return(false, nil)
 	e.window.EXPECT().CountRetainedDevices(gomock.Any(), convTenant, convOrg, gomock.Any()).Return(int64(2), nil)
 	require.NoError(t, e.handle(t, ProductDeletedType, convTenant, productDeletedEvent(t, "a1B2c3D4e5F")))
 	assert.Equal(t, map[string]int{biz.ProductDeletionCleaned: 1}, e.metrics.counts)
@@ -107,6 +108,7 @@ func TestProductDeletedConsumerNoRetainedNoLog(t *testing.T) {
 	e.gone()
 	e.tombs.EXPECT().Tombstone(gomock.Any(), convTenant, convOrg, "a1B2c3D4e5F", statusTime).Return(statusTime, nil)
 	e.window.EXPECT().LockWindowDevices(gomock.Any(), convTenant, convOrg, gomock.Any(), 500).Return(nil, nil)
+	e.window.EXPECT().HasWindowDevices(gomock.Any(), convTenant, convOrg, gomock.Any()).Return(false, nil)
 	e.window.EXPECT().CountRetainedDevices(gomock.Any(), convTenant, convOrg, gomock.Any()).Return(int64(0), nil)
 	require.NoError(t, e.handle(t, ProductDeletedType, convTenant, productDeletedEvent(t, "a1B2c3D4e5F")))
 	assert.Empty(t, e.logs.String())

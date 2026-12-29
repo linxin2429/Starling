@@ -18,7 +18,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/testutil"
 )
 
-// TestTenantIsolation 对周期计划的六张增量租户表分别验证真实登录角色与行级隔离。
+// TestTenantIsolation 对周期计划和一次性回执表分别验证真实登录角色与行级隔离。
 func TestTenantIsolation(t *testing.T) {
 	d := newCronFixture(t)
 	now := d.clk.Now().UTC().Truncate(time.Minute)
@@ -30,6 +30,10 @@ func TestTenantIsolation(t *testing.T) {
 			"tzdb_version": "'UTC'", "scheduled_at": "$now - interval '1 minute'",
 		},
 		Tables: map[string]testutil.TenantRow{
+			"timer_receipt": {
+				"intent_id": "$id", "outcome": "'created'", "current_version": "1",
+				"fire_id": "$id", "expires_at": "$now + interval '25 hours'",
+			},
 			"cron_schedule": {
 				"origin": "'business'", "timer_key": "($id)::text", "state": "'active'",
 				"start_at": "$now - interval '1 minute'", "expression": "'* * * * *'",
@@ -51,6 +55,7 @@ func TestTenantIsolation(t *testing.T) {
 			},
 		},
 		PlatformColumns: map[string]string{
+			"timer_receipt":   "id,tenant_id,shard,expires_at",
 			"cron_schedule":   "id,tenant_id,shard,blocked_at",
 			"cron_cursor":     "id,tenant_id,schedule_id,shard,wake_at,next_at,pending_decided_at",
 			"cron_occurrence": "id,tenant_id,schedule_id,shard,created_at",
@@ -112,9 +117,9 @@ func checkCronIsolationGrants(t *testing.T, d *cronFixture, want []string) {
 		got = append(got, g.Name)
 		require.Equal(t, strings.HasPrefix(g.Name, "cron_occurrence_p"), g.Child, g.Name)
 		require.True(t, g.ReadInsert, g.Name)
-		require.Equal(t, g.Name != "cron_occurrence" && !g.Child, g.AllUpdate, g.Name)
-		require.Equal(t, g.AllUpdate, g.AnyUpdate, g.Name)
-		require.Equal(t, g.Name == "cron_request", g.Deletable, g.Name)
+		require.Equal(t, g.Name != "cron_occurrence" && !g.Child && g.Name != "timer_receipt", g.AllUpdate, g.Name)
+		require.Equal(t, g.AllUpdate || g.Name == "timer_receipt", g.AnyUpdate, g.Name)
+		require.Equal(t, g.Name == "cron_request" || g.Name == "timer_receipt", g.Deletable, g.Name)
 		require.False(t, g.Truncatable, g.Name)
 	}
 	for i := range db.DefaultPremakeMonths + 1 {

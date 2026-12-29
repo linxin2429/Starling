@@ -54,11 +54,33 @@ func GoMigrations(r Roles) ([]*goose.Migration, error) {
 	if err != nil {
 		return nil, err
 	}
+	receipts, err := receiptAccess(r)
+	if err != nil {
+		return nil, err
+	}
 	return []*goose.Migration{
 		goose.NewGoMigration(20261224161000, exec(outbox.SchemaUp), exec(outbox.SchemaDown)),
 		goose.NewGoMigration(20261224161002, exec(up), exec(down)),
 		cron,
+		receipts,
 	}, nil
+}
+
+func receiptAccess(r Roles) (*goose.Migration, error) {
+	policy, err := db.EnableRLS("timer_receipt", db.RLSOptions{PlatformRole: r.Platform})
+	if err != nil {
+		return nil, err
+	}
+	revoke := fmt.Sprintf("REVOKE ALL ON timer_receipt FROM %s, %s;\n", r.App, r.Platform)
+	up := policy + revoke + fmt.Sprintf(`
+ GRANT SELECT, INSERT, DELETE,
+    UPDATE (outcome, current_version, fire_id, expires_at, updated_at, updated_by) ON timer_receipt TO %s;
+ GRANT SELECT (id, tenant_id, shard, expires_at) ON timer_receipt TO %s;
+ `, r.App, r.Platform)
+	down := revoke + `
+ DROP POLICY IF EXISTS rls_timer_receipt_platform ON timer_receipt;
+ DROP POLICY IF EXISTS rls_timer_receipt_tenant ON timer_receipt;`
+	return goose.NewGoMigration(20261229141001, exec(up), exec(down)), nil
 }
 
 func exec(stmt string) *goose.GoFunc {

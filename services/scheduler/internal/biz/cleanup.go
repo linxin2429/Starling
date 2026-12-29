@@ -28,19 +28,24 @@ func (d *Dispatcher) stats(ctx context.Context, shard int) {
 	}
 }
 
-func (d *Dispatcher) cleanup(ctx context.Context, shard int) int64 {
+func (d *Dispatcher) cleanup(ctx context.Context, shard int) ShardStats {
 	tick := d.opts.Clock.NewTicker(10 * time.Second)
 	defer tick.Stop()
-	var total int64
+	var stats ShardStats
 	for {
 		select {
 		case <-ctx.Done():
-			return total
+			return stats
 		case <-tick.C():
 			n, err := d.purge(ctx, shard, d.opts.Clock.Now().Add(-Retention))
-			total += n
+			stats.Purged += n
 			if err != nil && ctx.Err() == nil {
 				d.opts.Logger.WarnContext(ctx, "清理已结束定时器失败", slog.Int("shard", shard), log.Err(err))
+			}
+			n, err = d.purgeReceipts(ctx, shard)
+			stats.RequestsPurged += n
+			if err != nil && ctx.Err() == nil {
+				d.opts.Logger.WarnContext(ctx, "清理登记回执失败", slog.Int("shard", shard), log.Err(err))
 			}
 		}
 	}
@@ -48,6 +53,9 @@ func (d *Dispatcher) cleanup(ctx context.Context, shard int) int64 {
 
 func (d *Dispatcher) purge(ctx context.Context, shard int, before time.Time) (int64, error) {
 	const pageSize = 1000
+	remove := func(ctx context.Context, tenant uuid.UUID, ids []uuid.UUID) (int64, error) {
+		return d.opts.Repo.DeleteEnded(ctx, tenant, ids, before)
+	}
 	var purged int64
 	for page := range 10 {
 		rows, err := d.opts.Due.ListEnded(ctx, shard, before, pageSize)
@@ -59,7 +67,7 @@ func (d *Dispatcher) purge(ctx context.Context, shard int, before time.Time) (in
 			return purged, nil
 		}
 		d.opts.Metrics.PurgeLag(shard, before.Sub(rows[0].EndedAt))
-		n, err := d.deleteTenants(ctx, before, rows)
+		n, err := d.deleteTenants(ctx, rows, remove)
 		purged += n
 		if err != nil {
 			return purged, err
@@ -85,7 +93,26 @@ func (d *Dispatcher) purge(ctx context.Context, shard int, before time.Time) (in
 	return purged, nil
 }
 
-func (d *Dispatcher) deleteTenants(ctx context.Context, before time.Time, rows []EndedRef) (int64, error) {
+func (d *Dispatcher) purgeReceipts(ctx context.Context, shard int) (int64, error) {
+	const pageSize = 1000
+	var total int64
+	for range 10 {
+		rows, err := d.opts.Due.ListExpiredReceipts(ctx, shard, pageSize)
+		if err != nil || len(rows) == 0 {
+			return total, err
+		}
+		n, err := d.deleteTenants(ctx, rows, d.opts.Repo.DeleteReceipts)
+		total += n
+		if err != nil || n == 0 || len(rows) < pageSize {
+			return total, err
+		}
+	}
+	return total, nil
+}
+
+func (d *Dispatcher) deleteTenants(ctx context.Context, rows []EndedRef,
+	remove func(context.Context, uuid.UUID, []uuid.UUID) (int64, error),
+) (int64, error) {
 	groups := make(map[uuid.UUID][]uuid.UUID)
 	for _, row := range rows {
 		groups[row.TenantID] = append(groups[row.TenantID], row.ID)
@@ -95,7 +122,7 @@ func (d *Dispatcher) deleteTenants(ctx context.Context, before time.Time, rows [
 		var n int64
 		err := d.opts.Tx.InTx(ctx, tenant, func(ctx context.Context) error {
 			var err error
-			n, err = d.opts.Repo.DeleteEnded(ctx, tenant, ids, before)
+			n, err = remove(ctx, tenant, ids)
 			return err
 		})
 		if err != nil {

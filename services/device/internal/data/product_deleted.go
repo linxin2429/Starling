@@ -25,10 +25,14 @@ const (
 	// lockWindowDevicesSQL 读取并锁定窗口内的设备：子查询按 (created_at, id) 在 idx_device_tenant_id_created_at_id 上从
 	// 窗口起点范围扫描（产品过滤）取前 limit 台，外层按主键取回后按 id 排序加锁。不写成「ORDER BY d.id LIMIT」：规划器
 	// 会选按 pk_device 顺序扫描全表再过滤，UUIDv7 的窗口内设备 id 最大、最后才遇到（100 万设备上 2.9s，改动记录 0065）。
-	// 外层复核 deleted_at：等锁期间被删除的设备不返回，本批可能少于 limit 台，调用方据「本批为空」结束。
+	// 等锁期间被删除的设备被外层过滤，空批仍需用新语句复核 LIMIT 之后的余项。
 	lockWindowDevicesSQL = ` WHERE d.tenant_id = ? AND d.deleted_at IS NULL AND d.id IN (
 SELECT w.id FROM device w WHERE w.tenant_id = ? AND w.product_id = ? AND w.deleted_at IS NULL AND w.created_at > ?
 ORDER BY w.created_at, w.id LIMIT ?) ORDER BY d.id FOR UPDATE OF d`
+	// 保留有序子查询，直接 EXISTS 会按产品名索引先过滤数万台窗口外设备（0304）。
+	hasWindowDevicesSQL = `SELECT EXISTS (SELECT 1 FROM (
+SELECT id FROM device WHERE tenant_id = ? AND product_id = ? AND deleted_at IS NULL AND created_at > ?
+ORDER BY created_at, id LIMIT 1) candidate)`
 	// countRetainedDevicesSQL 统计保留设备：计划由规划器按产品的设备数选择（uk_device_tenant_id_product_id_name 范围扫描
 	// 或并行顺序扫描）。只读、每个删除事件一次，受业务池语句超时约束（EXPLAIN 见改动记录 0065）。
 	countRetainedDevicesSQL = `SELECT count(*) FROM device WHERE tenant_id = ? AND product_id = ? AND deleted_at IS NULL
@@ -111,6 +115,18 @@ func (r *DeviceRepo) LockWindowDevices(ctx context.Context, tenantID, productID 
 		out = append(out, dv)
 	}
 	return out, nil
+}
+
+// HasWindowDevices 独立于候选查询执行，READ COMMITTED 下能看到等锁期间提交的删除。
+func (r *DeviceRepo) HasWindowDevices(ctx context.Context, tenantID, productID uuid.UUID, since time.Time,
+) (bool, error) {
+	tx, err := r.d.tx(ctx)
+	if err != nil {
+		return false, err
+	}
+	var remaining bool
+	err = tx.Raw(hasWindowDevicesSQL, tenantID, productID, since.UTC()).Row().Scan(&remaining)
+	return remaining, wrap("复核窗口内的设备", err)
 }
 
 // LockDeviceGroups 实现 biz.ProductDevicesRepo（第 6.1 节：分组行按 id 升序 FOR UPDATE，跳过已删除的分组）。

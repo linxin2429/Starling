@@ -50,7 +50,7 @@
 - `Drained` 要求确认前生效窗口内无余项。`Reported` 要求确认时仍有保留设备就已上报告警信号。
 - `BatchProgress` 要求批次事务持续成功提交时最终清空生效窗口。真实投递可能耗尽次数，模型允许无限中断，不承诺一定收到下一次投递或最终获得人工批准。
 
-[现行空批判断](DeletionSettlement.empty.violation.cfg) 在第 5 个状态违反 `Drained`。第 2 分钟选中设备 1，授权删除者先删掉它，外层加锁返回 0 台。窗口中还有设备 2，处理者却已确认，窗口外计数也看不到它。[仓储](../../../../services/device/internal/data/product_deleted.go)先取最多 500 台再锁行，[清理循环](../../../../services/device/internal/biz/product_deleted.go)在加锁后结果为空时退出。设计要求用新语句复核相同窗口，默认模型已检查这一步。实际 501 台并发场景仍需 PostgreSQL 验证。
+[旧版空批判断](DeletionSettlement.empty.violation.cfg) 在第 5 个状态违反 `Drained`。第 2 分钟选中设备 1，授权删除者先删掉它，外层加锁返回 0 台。窗口中还有设备 2，处理者却已确认，窗口外计数也看不到它。[清理循环](../../../../services/device/internal/biz/product_deleted.go)现在要求[仓储](../../../../services/device/internal/data/product_deleted.go)在同一事务中用新语句复核相同窗口。[TestProductDeletedRechecksEmptyBatch](../../../../services/device/internal/data/product_deleted_integration_test.go) 等到 PostgreSQL 报告锁等待后才提交其他事务对前 500 台的删除，检查第 501 台已清理且恰在下界的设备仍保留。
 
 [混跑反例](DeletionSettlement.mixed.violation.cfg) 只在新版已提交非空批次后才允许重投给旧版。新版先删除第 −3 分钟创建的设备，旧版接手选中设备 1，并发删除者先将其删除。旧版看到空批，虽为边界设备 −5 上报告警，却在窗口内尚有设备 2 时确认，第 8 个状态违反 `Drained`。这条轨迹不依赖窗口重算。上线前核对旧版已确认的窗口内余项，旧版停止处理后再复查混跑期间的结果，处置见 [device 第 6.5 节](../../device.md)。
 

@@ -22,6 +22,8 @@
 
 这是 P3 契约 §6.2 已明示的损失边界。删除 durable 与仅重启 Pod 必须区分。应复核发布冻结、连续位置缺口与人工核损记录，不能依据新建消费者成功宣称此前一条已恢复。这个模型只表示兴趣保留的保证终止，实际物理回收可能滞后。未模拟 MaxAge、容量或跨分区恢复。首次发布前无匹配者的去保护配置另对应 §11 的实测。窗口内原 ID 重发只返回原序号，在模型中是停顿步。
 
+[真实 JetStream 对照](../../../../pkg/mq/jetstream_integration_test.go)分别停止实例和移除 durable，验证重建后窗口内同 MID 可得到重复确认却无法恢复原消息。按[冻结与核损手册](../../../ops/runbooks/mq/iot-mq-pipeline-durable-missing.md)核对来源代、连续位置及业务证据。
+
 ### 进展和未覆盖部分
 
 - 许可从强复核开始计算，最早到期的任一限制抽象为 `Expire`。工作租约被回收后旧签发事务可以最后才返回，转入 `SENDING` 后仍可在实际写出前到期。未展开时钟误差、传输分段、结果不明后的处理和权限计算。授权续租见 [GrantReview](../ingest/GrantReview.tla)，外部效果见 [SinkDelivery](../rule/SinkDelivery.tla)。

@@ -276,7 +276,7 @@ RETURNING c.id, c.created_at;
 ```
 
 - 表名、列名来自编译进二进制的清单，经 `db.ValidateIdentifier` 校验，值全部绑定参数。
-- 现有 245 张表的主键都是 `id`，分区表是 `(id, 分区键)`，因此一条模板覆盖全部。清单的 `key` 字段默认 `[id]`，分区表写明第二列。
+- 附录 B 的基线表与 `timer_receipt` 的主键均为 `id` 或 `(id, 分区键)`，因此一条模板覆盖全部。清单的 `key` 字段默认 `[id]`，分区表写明第二列。
 - 主键游标保证每张表最多扫一遍主键索引。17 张表没有以租户开头的完整索引（例如 `device`、`notify_resource`），也不需要为清理新建。实测见第 14.1 节。
 - 设备级与产品级不使用游标，`WHERE` 增加 `<设备列> = ANY($2)` 或 `<产品列> = $2`，每次取 1000 行，直到取不到。清理设备是日常操作，不能每批扫一遍全表，因此设备列要有以租户开头的索引，rule 缺少的四个见第 9.6 节。`coverage_gap` 与 `device_notice` 行数很少，不另建索引。产品清理很少发生，没有产品索引的表按租户范围扫描。
 - 批间停 50 毫秒。每批最多 1000 行，单批事务远低于复制延迟告警的阈值。
@@ -523,7 +523,7 @@ sequenceDiagram
 | notify | 先递增 `notify_control` 的授权代次使未发任务失效，等在途派发（≤ 5 分钟）结束，再删配置、地址、正文与偏好 |
 | pki | 发布受影响租户 CA 的 `DELETED` 变更后删除全部证书与 CA 行。不逐张吊销：租户早已停用，连接在接入层按租户拒绝 |
 | device | 删对象前缀 `iot-exports/{t}/device/`、`iot-files/{t}/device/`，再删全部设备行 |
-| scheduler | 直接删该租户的定时器与周期计划，不再触发 |
+| scheduler | 阶段 2 先停止该租户的新旧登记入口和周期计划写入，等在途事务结束，再删定时器与周期计划。应用账号确认该租户的 `timer_receipt` 均已到 `expires_at` 后才可按清单清理回执，未到期时等待。阻止注销后重新登记的机制待 PG4-09 建模和实施 |
 | iam | 删附录 B.1 中的表与 `iot-exports/{t}/iam/`。保留审计与登录日志 |
 
 租户级清理前停用至少 15 天，规则动作、告警升级、通知重试都已过期，所以没有设备批次那样的 97 小时等待。
@@ -1318,6 +1318,7 @@ data 另核对两份清单：`services/data/internal/data/tdengine/write.go` 的
 | 集成，零删除证据 | 首次登记提交失败不删，提交响应丢失先读回。第二轮删除后丢计数，重启上报下限为 0 仍须进入第三轮。第三轮再丢计数或旧回执无证明位则挂起，恢复后从首轮开始。并发冻结回执与首次登记只有一方成功 |
 | 集成，跨轮删除 | 暂停前任的对象删除请求，接管者重删并核零，仍不得完成本轮。旧请求在发送前或发出后退出，须自动确认不再生效或已完成才能推进。轮间重写同键，第二轮必须删到该对象，第三轮才可签发 |
 | 集成，排空 | 留一个 writer 25 小时不刷新，另一个完成加载，不得通过屏障。旧快照晚于新快照返回、在途写超时后落盘、实例退出后同名重启、登记与屏障并发。逐个核实旧写实际结果和退役证据，确认后重放旧事件，子表仍不存在 |
+| 集成，scheduler | PG4-09 预置仍在受理窗口内的登记回执。让登记事务在清理前开始、清理开始后才提交，分别在回执过期前和清理完成后重试原意图及旧入口登记。核对在途事务结束和回执过期前均不能核零，清理后没有重新创建的定时器、回执或新补投，同一调用方在另一租户的登记仍有效 |
 | 集成，恢复备份 | 参与方库、编排方库、时序库、对象存储各恢复到清理前的快照，再执行第 12.4 节的命令，残留为零。`reopen` 选中已完成与执行中的清理，沿用其他参与方已完成的回执，重复执行不再加轮次。编排方没有该清理或处于较早阶段时，参与方换 leader 后停止删除。核零 10 分钟后才能上报的任务重新核零。`reconcile` 后没有证明的冷静期租户 `purge_time` 推后，撤回后能正常启用，有证明的重新清除且原证明对象不变 |
 | 集成，data | 墓碑生效前写入、生效后拦截；生效后重投旧消息，复查把重建的子表删掉；伪造 `tsl.published` 不重建已删产品的超级表；换过档位的租户四个库都清空；`WriteRollup` 批次中混有已删设备；重放期间开启墓碑；租户路由移除后重投旧消息不会反复重投；墓碑过期后副本不再拦截，过期前后再次清理都能在 30 秒内重新拦截；登记已删除而产品超级表仍在时，租户级重新清理能删掉它们，包括没有子表的空表，同时发布物模型的其他产品不受影响；以 `data_writer_app` 取消排队与运行中的导出、停用策略，用量计数归零；周期计划在计划行删除之前已在 scheduler 停用，没有死信；产品级汇总删除中途崩溃后名册不遗留；删除设备后巡检不报 `batch`，真实缺行仍报 |
 | 集成，其他 | product 退还用量后崩溃、重新打开后重做、重新打开后先得到 `WAITING` 再进入阶段 2，都只退一次；alarm 关闭不发恢复通知，关闭的告警 180 天后能被到期清理删除；rule 有未决动作时等待；device 等文件清理期间不计失败；command 指令转失败后定时器到期无副作用；ota 在租户清理后收到 `dom.command.job.changed` 不建行，产品清理在每个提交点崩溃后用量只退一次，期间用未过期的上传地址重写对象后仍无残留；对象批量删除响应 200 但含错误项 |
@@ -1452,7 +1453,7 @@ valkey:
 
 ## 附录 B 数据清单
 
-表名来自 10 个服务真实迁移后的库结构，现有 245 张（236 张业务表、4 张长任务表、5 张 `iam` 之外的数据密钥表），另加每库 3 张框架表。标注「新」的是 P4 新表，以对应专题定稿为准。
+基线清单来自 10 个服务真实迁移后的库结构，共 245 张（236 张业务表、4 张长任务表、5 张 `iam` 之外的数据密钥表），另加每库 3 张框架表。下表另列 [0304](../0304-counterexample-followup.md) 新增的 scheduler 登记回执。标注「新」的是 P4 新表，以对应专题定稿为准。
 
 ### B.1 PostgreSQL
 
@@ -1467,7 +1468,7 @@ ADR-0069 提议的 `data_tombstone_clock` 和 `data_writer_fence` 为 data 平�
 | device | `device`、`device_connectivity`、`device_group`、`device_group_member`、`device_import_row`、`device_product_state`、`device_scope_change`、`device_scope_clock`、`device_security_source`、`device_security_window`、`device_task`、`device_tenant_usage`、`security_sample`、`tenant_data_key`。新：`device_shadow`、`device_shadow_write`、`product_config`、`device_file`、`device_notice`、`device_product_usage`、`device_registration_window`、`device_registration_source` | — |
 | pki | `device_certificate`、`pki_request`、`security_sample`。新：`tenant_ca`、`tenant_ca_product`、`tenant_ca_revoked_serial`、`pki_tenant_usage` | `pki_ca` 平台级 |
 | command | `broadcast`、`command`、`command_request`、`command_resend_cursor`、`command_rule_action`、`command_timer_intent`、`script_circuit_override`。新：`job_execution`、`job_progress`、`job_target_upload`、`job` | — |
-| scheduler | `cron_capacity`、`cron_cursor`、`cron_occurrence`、`cron_request`、`cron_schedule`、`timer` | `cron_inspection_progress` 只有平台租户的行 |
+| scheduler | `cron_capacity`、`cron_cursor`、`cron_occurrence`、`cron_request`、`cron_schedule`、`timer`、`timer_receipt` | `cron_inspection_progress` 只有平台租户的行 |
 | data | `coverage_gap`、`data_coverage`、`data_export_spec`、`data_model_boundary`、`data_prefix_checkpoint`、`data_replay_witness`、`data_request`、`data_retired_prefix`、`data_task`、`data_tenant_usage`、`rollup_batch`、`rollup_occurrence`、`rollup_policy`、`rollup_roster_page`、`rollup_schedule`、`rollup_window`、`rule_aggregate_batch`、`rule_aggregate_read`、`schema_request`、`status_prefix`、`super_table`、`tenant_storage`。新：`data_dashboard`、`usage_near_limit` | 只有平台租户的行：`data_archive_guard`、`data_dlq_replay_fence`、`data_orphan_check`。平台级：`ingest_bitmap`、`ingest_checkpoint`、`ingest_health`、`ingest_plan_gc`、`ingest_progress`、`ingest_recovery_audit`、`ingest_retired_epoch`、新 `usage_sampling`。新 `data_tombstone` 在清理完成 16 天后到期 |
 | rule | `rule_action`、`rule_action_scope`、`rule_aggregate_batch`、`rule_aggregate_read`、`rule_aggregate_result`、`rule_alarm_change`、`rule_alarm_progress`、`rule_alarm_signal`、`rule_archive_gap`、`rule_archive_pending`、`rule_binding`、`rule_binding_revision`、`rule_branch`、`rule_catalog`、`rule_command_fact`、`rule_command_terminal`、`rule_cron`、`rule_cron_hint`、`rule_cron_spec`、`rule_definition`、`rule_delivery`、`rule_delivery_attempt`、`rule_delivery_closure`、`rule_diagnostic`、`rule_diagnostic_event`、`rule_execution`、`rule_execution_log`、`rule_feedback`、`rule_grant`、`rule_group_cursor`、`rule_group_member`、`rule_guard`、`rule_input`、`rule_inspection`、`rule_notification`、`rule_occurrence`、`rule_override`、`rule_path`、`rule_quota`、`rule_reference`、`rule_release`、`rule_release_item`、`rule_replay`、`rule_replica`、`rule_request`、`rule_scope`、`rule_script`、`rule_signal_cursor`、`rule_signal_fence`、`rule_signal_head`、`rule_sink`、`rule_sink_budget`、`rule_sink_credential`、`rule_sink_dispatch`、`rule_sink_request`、`rule_sink_route`、`rule_sink_runtime`、`rule_sink_test`、`rule_sink_version`、`rule_source_progress`、`rule_stage`、`rule_state`、`rule_state_head`、`rule_sub_budget`、`rule_sub_dispatch`、`rule_sub_entry`、`rule_sub_gap`、`rule_sub_head`、`rule_sub_lease`、`rule_sub_request`、`rule_sub_slot`、`rule_sub_ticket`、`rule_subscription`、`rule_subscription_group`、`rule_task`、`rule_timer_intent`、`rule_version`、`rule_wait`、`rule_webhook_input`、`tenant_data_key` | — |
 | alarm | `alarm_bucket`、`alarm_candidate`、`alarm_change_counter`、`alarm_cursor`、`alarm_definition_part`、`alarm_export_row`、`alarm_export_spec`、`alarm_inhibition`、`alarm_inspection`、`alarm_instance`、`alarm_instance_change`、`alarm_key`、`alarm_notification`、`alarm_occurrence`、`alarm_on_call_group`、`alarm_override`、`alarm_policy`、`alarm_policy_revision`、`alarm_record`、`alarm_replay`、`alarm_request`、`alarm_schedule`、`alarm_signal`、`alarm_signal_fence`、`alarm_silence`、`alarm_silence_target`、`alarm_task`、`alarm_template`、`alarm_template_revision`、`alarm_timer`、`alarm_usage`、`alarm_work`、`tenant_data_key` | — |
