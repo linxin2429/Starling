@@ -392,3 +392,52 @@ func TestSocketRejectsStaleBatchBeforeWrite(t *testing.T) {
 	s := socket{edge: &edge{api: h.Service}, auth: ss}
 	require.Equal(t, websocket.StatusPolicyViolation, s.write(ctx, packet{pull: true, payload: true, permit: p}))
 }
+
+// 停在响应已写出、写循环尚未释放该帧的时刻。客户端此时已读到响应，下一次拉取必须被接受。
+func TestSocketAcceptsPullAfterResponse(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := fixture(t, 1)
+	issued, err := h.Domain.Issue(ctx, h.db.Command("issue_ticket"), "192.0.2.1")
+	require.NoError(t, err)
+	k := h.db.Command("open").Key
+	k.Tenant = ""
+	ss, _, err := h.Domain.Open(ctx, k, "192.0.2.1", issued.Ticket)
+	require.NoError(t, err)
+	defer h.Domain.Close(ctx, ss)
+
+	accepted, finish := make(chan *websocket.Conn, 1), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{Protocol}})
+		if err != nil {
+			return
+		}
+		accepted <- conn
+		<-finish
+	}))
+	defer srv.Close()
+	defer close(finish)
+	client := dial(t, "ws"+strings.TrimPrefix(srv.URL, "http"), &websocket.DialOptions{Subprotocols: []string{Protocol}})
+
+	s := &socket{
+		edge: &edge{api: h.Service}, conn: <-accepted, auth: ss,
+		send: make(chan packet, maxFrames), pull: make(chan request, 1),
+	}
+	first := pullFrame(0)
+	require.Zero(t, s.dispatch(ctx, first))
+	item := <-s.pull
+	require.Zero(t, s.dispatch(ctx, pullFrame(0)))
+	require.Contains(t, string((<-s.send).wire), biz.ErrConflict.Reason())
+
+	require.Zero(t, s.offer(&v1.ServerFrame{
+		RequestId: item.cmd.RequestID, Response: &v1.ServerFrame_Messages{Messages: &v1.PullSubscriptionMessagesResponse{}},
+	}, biz.Permit{}, true))
+	require.Zero(t, s.write(ctx, <-s.send))
+	require.Equal(t, first.GetRequestId(), client.read(t).GetRequestId())
+
+	next := pullFrame(0)
+	require.Zero(t, s.dispatch(ctx, next))
+	require.Empty(t, s.send)
+	require.Len(t, s.pull, 1)
+	require.Equal(t, next.GetRequestId(), (<-s.pull).cmd.RequestID)
+}

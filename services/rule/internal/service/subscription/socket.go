@@ -55,9 +55,6 @@ func (s *socket) release(sent packet) {
 	s.frames--
 	s.pending -= len(sent.wire)
 	s.edge.pending -= len(sent.wire)
-	if sent.pull {
-		s.pulling.Store(false)
-	}
 	clear(sent.wire)
 }
 
@@ -163,6 +160,10 @@ func (s *socket) write(ctx context.Context, item packet) websocket.StatusCode {
 	}
 	if s.stopped.Load() || !s.edge.api.Clock.Now().Before(s.auth.Expires) {
 		return websocket.StatusGoingAway
+	}
+	if item.pull {
+		// 客户端读到响应就可以再次拉取，可能早于 Write 返回。写完再归还会把这次拉取误判为重复。
+		s.pulling.Store(false)
 	}
 	write, done := context.WithTimeout(ctx, 5*time.Second)
 	defer done()

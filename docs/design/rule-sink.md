@@ -654,7 +654,7 @@ stateDiagram-v2
 
 - HTTP 签发 32 字节随机单次票据，TTL 30 秒。PG 保存摘要和 `tenant_id,app_id,access_key_ref,app_revision,tenant_epoch,principal_epoch,grant_epoch,subscription_id,group_id,group_revision,source_ip_digest`。先向 Valkey 的 `iot:rs:ticket:<票据摘要>` 写入租户和票据行定位，过期点与票据一致。定位失败时不建票据。再在短事务中核对代次、登记 PG 行、幂等标记和审计，提交后才回传票据。回滚只会留下无法匹配有效 PG 行的短暂缓存，响应丢失的未消费票据自然到期。定位信息只引导租户内只读校验，精确匹配 PG 摘要、路径、来源、有效期和 IAM 强复核后才能建立身份。并发握手以 `consumed_at IS NULL` 条件更新，只有一次能成功，缓存回滚也不能重复使用。
 - 连接升级后 3 秒内首帧只能为 `open{ticket}`。成功回 `ready{sessionId,groupRevision,generation,expireTime,limits}`。会话到期取 5 分钟和 AK 剩余有效期的较小者。更换 WS 票据不续期，也不能复活已失效的回执。复核失败停写，权限、应用、租户变化、广播重连或 slow consumer 使缓存失效，最长 5 秒租约，每 2 秒主动续租，实际写出仍须新鲜授权。失权关闭并丢弃尚未发出的帧。
-- `api/proto/iot/rule/v1/subscription_frames.proto` 定义 `ClientFrame/ServerFrame`，以单条 protojson 文本帧和 `oneof` 区分 `open/pull/ack/nack/extend` 与 `ready/messages/result/error`。认证后每次操作带关联 UUIDv4 `requestId`，响应原样返回。沿用 HTTP 语义、权限、幂等与租户事务，WS 一次拉取最长等待 20 秒。一次仅一个未完成 pull，仍允许并行确认已收消息，服务端不会自行连续推送。
+- `api/proto/iot/rule/v1/subscription_frames.proto` 定义 `ClientFrame/ServerFrame`，以单条 protojson 文本帧和 `oneof` 区分 `open/pull/ack/nack/extend` 与 `ready/messages/result/error`。认证后每次操作带关联 UUIDv4 `requestId`，响应原样返回。沿用 HTTP 语义、权限、幂等与租户事务，WS 一次拉取最长等待 20 秒。一次仅一个未完成 pull，重复的 pull 返回 `CONFLICT`。服务端在写出响应前归还名额，客户端读到响应即可再次拉取。仍允许并行确认已收消息，服务端不会自行连续推送。
 - 每会话入帧 ≤32 KiB，出帧 ≤1 MiB，待写总量 ≤2 MiB 且最多 4 帧。禁压缩、二进制帧和多条拼接。每 20 秒 ping、10 秒无 pong 断开，Ingress 空闲超时 90 秒，关闭缓冲与上游重试。写超时 5 秒，超限停止拉取并关连接。错误帧沿用统一字段，协议违规用 1002、鉴权失败 1008、过大 1009、服务排空 1001。断线重连须换新票，组进度以 PG 为准，不提供恢复已失效令牌的接口。
 
 WS 会话仅存在于当前进程。所有读写、计时和复核协程由同一会话上下文取消。

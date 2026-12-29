@@ -55,6 +55,9 @@ type platform struct {
 func launchPlatform(t *testing.T) *platform {
 	t.Helper()
 	c := serviceConfig(t)
+	// 每次写入都等刷盘。取配置允许的上限，避免把 CI 磁盘或调度的停顿当作 Valkey 故障。
+	c.Registry.OpTimeout = time.Second
+	c.Cache.ReadTimeout, c.Cache.WriteTimeout = c.Registry.OpTimeout, c.Registry.OpTimeout
 	id := launchBackend(t, &c)
 	ctx := t.Context()
 	cacheNode, err := tcvalkey.Run(ctx, testutil.ValkeyImage,
