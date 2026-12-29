@@ -44,9 +44,11 @@ func TestDeviceFiles(t *testing.T) {
 func TestPlanDistribution(t *testing.T) {
 	pools := map[string][]string{}
 	for _, tenant := range []string{first, second} {
-		for i := range 50000 {
-			pools[tenant] = append(pools[tenant], tenant+"/"+strconv.Itoa(i))
+		devices := make([]string, 50000)
+		for i := range devices {
+			devices[i] = tenant + "/" + strconv.Itoa(i)
 		}
+		pools[tenant] = devices
 	}
 	plan, err := pages("slow", pools)
 	require.NoError(t, err)
@@ -64,15 +66,17 @@ func TestPlanDistribution(t *testing.T) {
 	counts := map[pace]int{}
 	sources := map[string]int{}
 	revoked := 0
+	seen := map[string]struct{}{}
 	for _, p := range plan {
 		if p.revoked() {
 			revoked++
 		}
 		counts[p.pace]++
 		sources[p.source().String()]++
-		seen := map[string]struct{}{}
+		clear(seen)
+		prefix := p.tenant + "/"
 		for _, id := range p.sub.GetDevices() {
-			if !strings.HasPrefix(id, p.tenant+"/") {
+			if !strings.HasPrefix(id, prefix) {
 				t.Fatal("跨租户订阅")
 			}
 			seen[id] = struct{}{}

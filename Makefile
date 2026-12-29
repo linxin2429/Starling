@@ -13,7 +13,16 @@ GO          ?= go
 MODULE_ROOT := github.com/linxin2429/Starling
 CACHE_DIR   := $(ROOT)/.cache
 TOOLS_BIN   := $(CACHE_DIR)/tools/bin
+# 只有增量入口的子 make 复用 Go 成功测试缓存。两个阶段读写同一目录，不覆盖提交门禁的结果。
+ifeq ($(origin CI_RUN)/$(CI_RUN),command line/ci-incremental)
+COVER_DIR   := $(CACHE_DIR)/cover-incremental
+override UNIT_FLAGS :=
+override FORK_FLAGS :=
+else
 COVER_DIR   := $(CACHE_DIR)/cover
+override UNIT_FLAGS := -shuffle=on -count=1
+override FORK_FLAGS := -count=1
+endif
 # 集成测试的覆盖率（make test-integration 生成），只参与变更行覆盖率，不参与 covercheck
 COVER_IT_DIR := $(CACHE_DIR)/cover-integration
 BIN_DIR     := $(ROOT)/bin
@@ -361,16 +370,16 @@ test-cover-init:
 	@rm -rf $(COVER_DIR) && mkdir -p $(COVER_DIR)
 
 test-workspace: test-cover-init
-	@echo ">> test 工作区全部模块"; $(GO) test -race -shuffle=on -count=1 -covermode=atomic \
+	@echo ">> test 工作区全部模块"; $(GO) test -race $(UNIT_FLAGS) -covermode=atomic \
 		-coverprofile=$(COVER_DIR)/workspace.out $(call unit_pkgs,$(MODULE_PKGS))
 
 test-sdk-tools: test-cover-init
 	@# SDK 的覆盖率按整个模块统计，-coverpkg=./... 只能限定到单个模块，因此单独执行
 	@for d in $(filter $(ROOT)/sdk/%,$(MODULE_DIRS)); do \
 		name=$$(echo $${d#$(ROOT)/} | tr '/' '_'); echo ">> test $${d#$(ROOT)/}"; \
-		(cd $$d && $(GO) test -race -shuffle=on -count=1 -covermode=atomic -coverpkg=./... \
+		(cd $$d && $(GO) test -race $(UNIT_FLAGS) -covermode=atomic -coverpkg=./... \
 			-coverprofile=$(COVER_DIR)/$$name.out ./...); done
-	@echo ">> test tools"; cd tools && GOWORK=off $(GO) test -race -shuffle=on -count=1 -covermode=atomic \
+	@echo ">> test tools"; cd tools && GOWORK=off $(GO) test -race $(UNIT_FLAGS) -covermode=atomic \
 		-coverprofile=$(COVER_DIR)/tools.out ./cmd/... ./internal/...
 
 # 保留上游 go.mod 的语言版本，仅固定执行测试的工具链。含 fuzz 种子，不把 fork 加入 go.work 或覆盖率统计。
@@ -378,7 +387,7 @@ test-sdk-tools: test-cover-init
 test-third-party: ## 独立测试本地 mochi fork（-race，ADR-0020）
 	@echo ">> test third_party/mochi-mqtt"
 	@toolchain=$$($(GO) env GOVERSION); cd third_party/mochi-mqtt && \
-		GOWORK=off GOTOOLCHAIN="$$toolchain" $(GO) test -race -count=1 ./...
+		GOWORK=off GOTOOLCHAIN="$$toolchain" $(GO) test -race $(FORK_FLAGS) ./...
 
 # 只有模型检查器的自测需要 Java。新增脚本默认随本地 ci 执行。
 .PHONY: test-scripts test-scripts-local test-tla
@@ -428,11 +437,28 @@ spike-tdengine: ## 技术验证④：TDengine STMT2 吞吐与语义（-tags spik
 	@cd test && IOT_SPIKE_CLUSTER=$${IOT_SPIKE_CLUSTER:-1} IOT_SPIKE_REPORT=$${IOT_SPIKE_REPORT:-$(ROOT)/tmp/spike-tdengine.txt} \
 		$(GO) test -count=1 -tags spike -timeout 60m -v ./spike/tdengine/... | grep -E '^(=== RUN|--- |ok|FAIL|PASS)|RESULT'
 
+# 保留一个作业位置给单元测试，避免初始化覆盖率目录后长时间等待 lint 的多个子目标。
+# 子 make 沿用外层 jobserver，工作区和 SDK 仍共用一次模块枚举。
+ifneq ($(filter ci-unit,$(MAKECMDGOALS)),)
+ifeq ($(filter ci ci-incremental,$(CI_RUN)),)
+$(error 请使用 make test、make ci 或 make ci-incremental)
+endif
+ifneq ($(filter test cover-check cover-diff,$(MAKECMDGOALS)),)
+$(error 请使用 make test cover-check cover-diff，不能与 ci-unit 混用)
+endif
+endif
+.PHONY: ci-unit
+ci-unit:
+	@$(MAKE) test
+
 # 互不依赖的检查并行执行，每个目标的输出在其结束时整体打印；覆盖率门禁读取 test 的结果，最后执行。
-.PHONY: ci
+.PHONY: ci ci-incremental
 ci: ## 本地提交检查（模型检查单独运行 make tla）
-	@$(MAKE) -j4 --output-sync=target test docs-lint lint test-third-party test-scripts-local secrets
-	@$(MAKE) cover-check cover-diff
+ci-incremental: ## 本地增量检查（允许 Go 测试缓存，不洗牌，提交前仍须 make ci）
+ci ci-incremental:
+	@if [[ $@ == ci-incremental ]]; then echo ">> 增量检查允许 Go 测试缓存，不洗牌。提交前仍须 make ci"; fi
+	@$(MAKE) -j4 --output-sync=target CI_RUN=$@ ci-unit docs-lint lint test-third-party test-scripts-local secrets
+	@$(MAKE) CI_RUN=$@ cover-check cover-diff
 
 .PHONY: ci-e2e ci-e2e-clean
 ci-e2e: ## GitHub 托管运行器上的 P1～P3 全栈验收（本地复现见 docs/ops/p1-e2e.md）

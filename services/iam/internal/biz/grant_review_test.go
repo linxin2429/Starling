@@ -16,7 +16,6 @@ import (
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
-	"github.com/linxin2429/Starling/services/iam/internal/data/catalog"
 )
 
 type grantReviewFixture struct {
@@ -31,7 +30,7 @@ type grantReviewFixture struct {
 
 func newGrantReviewFixture(t *testing.T) *grantReviewFixture {
 	t.Helper()
-	cat, err := catalog.Load()
+	cat, err := loadEmbeddedCatalog()
 	require.NoError(t, err)
 	ctrl := gomock.NewController(t)
 	tenants := mock.NewMockTenantReader(ctrl)

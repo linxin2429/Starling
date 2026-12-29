@@ -3,6 +3,7 @@ package biz_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,9 @@ import (
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
 	"github.com/linxin2429/Starling/services/iam/internal/data/catalog"
 )
+
+// 内嵌目录不可变，可跨用例并发读取。各用例仍独立创建依赖和检查加载错误。
+var loadEmbeddedCatalog = sync.OnceValues(catalog.Load)
 
 // 租户用例测试的公共环境（标识符带 tenant 前缀，避免与其他子领域的测试冲突）。
 
@@ -138,7 +142,7 @@ func newTenantEnv(t *testing.T) *tenantEnv {
 func newTenantEnvBounds(t *testing.T, bounds biz.PolicyBounds) *tenantEnv {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	cat, err := catalog.Load()
+	cat, err := loadEmbeddedCatalog()
 	require.NoError(t, err)
 	e := &tenantEnv{
 		t: t, reader: mock.NewMockTenantReader(ctrl), repo: mock.NewMockTenantRepo(ctrl),

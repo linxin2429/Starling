@@ -20,7 +20,6 @@ import (
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
-	"github.com/linxin2429/Starling/services/iam/internal/data/catalog"
 )
 
 var userTestTenant = uuid.MustParse("0190f3c2-7a4b-7c3d-8e5f-0000000000aa")
@@ -45,7 +44,7 @@ type userSvcEnv struct {
 func newUserSvcEnv(t *testing.T) *userSvcEnv {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	cat, err := catalog.Load()
+	cat, err := loadEmbeddedCatalog()
 	require.NoError(t, err)
 	e := &userSvcEnv{
 		users: mock.NewMockUserRepo(ctrl), roles: mock.NewMockRoleRepo(ctrl), deps: mock.NewMockDepartmentRepo(ctrl),

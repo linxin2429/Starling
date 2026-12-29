@@ -17,7 +17,6 @@ import (
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
-	"github.com/linxin2429/Starling/services/iam/internal/data/catalog"
 )
 
 // 用户用例测试的公共环境（标识符带 user 前缀，避免与其他子领域的测试冲突）。
@@ -95,7 +94,7 @@ type userEnv struct {
 func newUserEnv(t *testing.T) *userEnv {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	cat, err := catalog.Load()
+	cat, err := loadEmbeddedCatalog()
 	require.NoError(t, err)
 	e := &userEnv{
 		t: t, users: mock.NewMockUserRepo(ctrl), roles: mock.NewMockRoleRepo(ctrl),

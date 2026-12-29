@@ -3,6 +3,7 @@ package catalog
 import (
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -48,9 +49,11 @@ var templateDigests = map[int]string{
 // 所有控制台角色模板都包含它）。
 const menuReadExempt = "iam:menu:read"
 
+var loadEmbeddedCatalog = sync.OnceValues(Load)
+
 func load(t *testing.T) *biz.Catalog {
 	t.Helper()
-	c, err := Load()
+	c, err := loadEmbeddedCatalog()
 	require.NoError(t, err)
 	return c
 }

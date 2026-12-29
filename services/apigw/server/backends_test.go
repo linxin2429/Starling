@@ -42,10 +42,14 @@ import (
 	"github.com/linxin2429/Starling/services/apigw/internal/service"
 )
 
-// gatewayRoutes 返回由后端登记表构建的路由表（全部已登记后端）。
+// 后端登记表固定，构建出的只读路由表可供并行用例共用。
+var loadGatewayRoutes = sync.OnceValues(func() (*biz.RouteTable, error) {
+	return service.BuildRoutes(backends())
+})
+
 func gatewayRoutes(t *testing.T) *biz.RouteTable {
 	t.Helper()
-	tbl, err := service.BuildRoutes(backends())
+	tbl, err := loadGatewayRoutes()
 	require.NoError(t, err)
 	return tbl
 }

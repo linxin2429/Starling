@@ -15,7 +15,6 @@ import (
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
-	"github.com/linxin2429/Starling/services/iam/internal/data/catalog"
 )
 
 // treeExpander 按测试部门树展开子树，并记录调用次数（验证惰性计算与缓存）。
@@ -56,7 +55,7 @@ type grantEnv struct {
 
 func newGrantEnv(t *testing.T) *grantEnv {
 	t.Helper()
-	cat, err := catalog.Load()
+	cat, err := loadEmbeddedCatalog()
 	require.NoError(t, err)
 	return &grantEnv{t: t, cat: cat, g: biz.NewGrantChecker(cat), tree: newOrgTree(), callerU: uuid.New()}
 }

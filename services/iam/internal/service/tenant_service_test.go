@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -24,6 +25,9 @@ import (
 	"github.com/linxin2429/Starling/services/iam/internal/data/catalog"
 )
 
+// 同一测试进程只解析一次只读目录，不共享用例的仓储和时钟。
+var loadEmbeddedCatalog = sync.OnceValues(catalog.Load)
+
 // tenantSvcEnv 是 TenantService 的测试环境：真实 biz 用例 + mock 仓储，调用方为平台租户的用户。
 type tenantSvcEnv struct {
 	reader  *mock.MockTenantReader
@@ -40,7 +44,7 @@ type tenantSvcEnv struct {
 func newTenantSvcEnv(t *testing.T) *tenantSvcEnv {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	cat, err := catalog.Load()
+	cat, err := loadEmbeddedCatalog()
 	require.NoError(t, err)
 	e := &tenantSvcEnv{
 		reader: mock.NewMockTenantReader(ctrl), repo: mock.NewMockTenantRepo(ctrl),
