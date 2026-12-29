@@ -129,13 +129,13 @@ func Fixed(stable string) []Column {
 			Column{Name: "payload", Kind: "VARBINARY", Width: 16384},
 			col("event_count", "INT"), col("process_latency_ms", "BIGINT"),
 			text("node", 64), text("protocol", 16), col("qos", "INT"),
-			col("simulated", "BOOL"), col("duplicate", "BOOL"), text("dropped", 16000))
+			col("simulated", "BOOL"), col("duplicate", "BOOL"), text("dropped", 16000), text("gateway_id", 32))
 	case Connections:
 		return append(base, text("kind", 24), col("epoch", "BIGINT"),
 			text("node", 64), text("remote_addr", 64),
 			text("protocol", 16), text("mqtt_version", 8), col("reason_code", "INT"),
 			text("reason", 32), text("detail", 256),
-			col("occur_count", "INT"), text("auth_method", 16), col("keepalive_s", "INT"))
+			col("occur_count", "INT"), text("auth_method", 16), col("keepalive_s", "INT"), text("gateway_id", 32))
 	default:
 		return nil
 	}

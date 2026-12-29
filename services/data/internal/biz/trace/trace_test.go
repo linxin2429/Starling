@@ -68,7 +68,8 @@ func (f *journal) Logs(_ context.Context, r query.LogRead, _ query.Pending) ([]q
 		return nil, f.lookupErr
 	}
 	var out []query.Entry
-	for _, e := range f.rows {
+	for i := range f.rows {
+		e := f.rows[i]
 		if e.Kind != r.Kind || e.TS.Before(r.Start) || !e.TS.Before(r.End) {
 			continue
 		}

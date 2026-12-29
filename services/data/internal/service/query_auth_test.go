@@ -78,6 +78,18 @@ func (f *queryStorage) calls() []queryCall {
 			&datav1.ListConnectionLogsRequest{Parent: parent, StartTime: start, EndTime: end}, &datav1.ListConnectionLogsResponse{},
 		},
 		{
+			datav1.DeviceLogService_ListDeviceLogs_FullMethodName, "data:deviceLog:read",
+			&datav1.ListDeviceLogsRequest{Parent: parent, StartTime: start, EndTime: end}, &datav1.ListDeviceLogsResponse{},
+		},
+		{
+			datav1.DeviceLogService_ListJobLogs_FullMethodName, "data:jobLog:read",
+			&datav1.ListJobLogsRequest{Parent: parent, StartTime: start, EndTime: end}, &datav1.ListJobLogsResponse{},
+		},
+		{
+			datav1.DeviceLogService_ListOtaLogs_FullMethodName, "data:otaLog:read",
+			&datav1.ListOtaLogsRequest{Parent: parent, StartTime: start, EndTime: end}, &datav1.ListOtaLogsResponse{},
+		},
+		{
 			datav1.MessageTraceService_GetMessageTrace_FullMethodName, "data:messageTrace:read",
 			&datav1.GetMessageTraceRequest{Name: "messageTraces/" + f.mid.String()}, &datav1.MessageTrace{},
 		},
@@ -132,7 +144,8 @@ func (a *queryIdentities) Authorize(ctx context.Context, p *principal.Principal,
 }
 
 func viewerPermitted(permission string) bool {
-	return permission == "data:property:read" || permission == "data:eventLog:read" || permission == "data:statusLog:read"
+	return permission == "data:property:read" || permission == "data:eventLog:read" || permission == "data:statusLog:read" ||
+		permission == "data:jobLog:read" || permission == "data:otaLog:read"
 }
 
 func (a *queryIdentities) Lookup(_ context.Context, actor query.Actor, ids []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {

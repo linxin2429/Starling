@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,6 +30,12 @@ func logTable(kind query.Kind) (stable, prefix string) {
 		return schema.Connections, "conn_"
 	case query.CommandLog:
 		return schema.Commands, "cmd_"
+	case query.DeviceLog:
+		return schema.DeviceLogs, "dlog_"
+	case query.JobLog:
+		return schema.JobLogs, "job_"
+	case query.OTALog:
+		return schema.OtaLogs, "ota_"
 	default:
 		return "", ""
 	}
@@ -37,14 +44,27 @@ func logTable(kind query.Kind) (stable, prefix string) {
 // Logs 对已验证的设备直接查询子表，按 mid 定位时只取键与派生计数。
 func (q Queries) Logs(ctx context.Context, r query.LogRead, p query.Pending) ([]query.Entry, error) {
 	table, prefix := logTable(r.Kind)
-	if table == "" || r.DeviceID == uuid.Nil && (!r.KeysOnly || r.Prefix == uuid.Nil && len(r.MIDs) == 0) {
+	if table == "" || !r.Scoped() {
 		return nil, biz.ErrPermissionDenied
 	}
 	cols := schema.Fixed(table)
 	target := schema.Target{Database: r.Database.Name, Stable: table}
+	if r.Kind.DeviceArchive() {
+		window, err := q.scoped(target).archiveWindow(ctx, r, prefix, p)
+		if err != nil || window.Start.IsZero() {
+			return nil, q.failure(ctx, err)
+		}
+		r.Range = window
+	}
 	stmt := tdx.NewQuery(r.Database.Name, table).Tenant(idgen.Compact(r.TenantID))
 	if r.DeviceID != uuid.Nil {
 		stmt = deviceQuery(ctx, target, prefix, r.TenantID, r.DeviceID)
+	} else if ids := r.VisibleDevices(); len(ids) > 0 {
+		values := make([]string, len(ids))
+		for i, id := range ids {
+			values[i] = idgen.Compact(id)
+		}
+		stmt.Devices(values...)
 	}
 	stmt.Select(tdx.Col("ts"), tdx.Col("mid"), tdx.Col("device_id"))
 	for _, col := range cols[2:] {
@@ -64,12 +84,59 @@ func (q Queries) Logs(ctx context.Context, r query.LogRead, p query.Pending) ([]
 	return rows, q.failure(ctx, err)
 }
 
+// TDengine 对 (ts, mid) 排序会读取整个时间范围的正文。先只沿时间索引取本页的边界，
+// 再对边界内的记录做复合排序。游标所在毫秒可能还有未返回的行，必须整毫秒保留。
+func (q Queries) archiveWindow(
+	ctx context.Context, r query.LogRead, prefix string, p query.Pending,
+) (query.Range, error) {
+	stmt := deviceQuery(ctx, q.target, prefix, r.TenantID, r.DeviceID).Select(tdx.Col("ts"))
+	filterLogs(stmt, r.Filter)
+	page := r.Page
+	page.After.MID = uuid.Nil
+	withPage(stmt, page, false)
+	times, err := q.read(ctx, stmt, p, func(rows *sql.Rows) (time.Time, error) {
+		var at time.Time
+		err := rows.Scan(&at)
+		return at, err
+	})
+	if err != nil {
+		return query.Range{}, err
+	}
+	if len(times) == 0 {
+		if page.After.TS.IsZero() {
+			return query.Range{}, nil
+		}
+		return query.Range{Start: page.After.TS, End: page.After.TS.Add(time.Millisecond)}, nil
+	}
+	first, last := times[0], times[len(times)-1]
+	if !page.After.TS.IsZero() {
+		first = page.After.TS
+	}
+	if !page.Ascending {
+		first, last = last, first
+	}
+	return query.Range{Start: first, End: last.Add(time.Millisecond)}, nil
+}
+
 func filterLogs(stmt *tdx.Query, f query.Filter) {
 	if f.EventID != "" {
 		stmt.Where("event_id", tdx.OpEq, f.EventID)
 	}
 	if f.Level != "" {
-		stmt.Where("event_type", tdx.OpEq, f.Level)
+		if f.Kind == query.DeviceLog {
+			stmt.Where("level", tdx.OpEq, f.Level)
+		} else {
+			stmt.Where("event_type", tdx.OpEq, f.Level)
+		}
+	}
+	if f.Module != "" {
+		stmt.Where("module", tdx.OpEq, f.Module)
+	}
+	if f.Code != "" {
+		stmt.Where("code", tdx.OpEq, f.Code)
+	}
+	if f.JobID != uuid.Nil {
+		stmt.Where("job_id", tdx.OpEq, idgen.Compact(f.JobID))
 	}
 	if f.FailedOnly {
 		stmt.Where("code", tdx.OpNe, 200)
@@ -117,9 +184,9 @@ func scanLog(rows *sql.Rows, r query.LogRead) (query.Entry, error) {
 	if err != nil {
 		return e, err
 	}
-	e.DeviceID, err = idgen.FromCompact(device)
-	if err != nil || e.DeviceID == uuid.Nil || r.DeviceID != uuid.Nil && r.DeviceID != e.DeviceID {
-		return query.Entry{}, schema.ErrInvalidSchema
+	e.DeviceID, err = logDevice(device, r)
+	if err != nil {
+		return query.Entry{}, err
 	}
 	if e.Connection != nil {
 		e.Connection.Keepalive = time.Duration(keepalive) * time.Second
@@ -133,6 +200,17 @@ func scanLog(rows *sql.Rows, r query.LogRead) (query.Entry, error) {
 		}
 	}
 	return e, nil
+}
+
+func logDevice(device string, r query.LogRead) (uuid.UUID, error) {
+	id, err := idgen.FromCompact(device)
+	if err != nil || id == uuid.Nil || r.DeviceID != uuid.Nil && r.DeviceID != id {
+		return uuid.Nil, schema.ErrInvalidSchema
+	}
+	if ids := r.VisibleDevices(); len(ids) > 0 && !slices.Contains(ids, id) {
+		return uuid.Nil, biz.ErrPermissionDenied
+	}
+	return id, nil
 }
 
 func logDestinations(e *query.Entry, args []any, latency, keepalive *int64, dropped *sql.NullString) []any {
@@ -149,12 +227,29 @@ func logDestinations(e *query.Entry, args []any, latency, keepalive *int64, drop
 		v := &query.Message{}
 		e.Message = v
 		return append(args, &v.Topic, &v.Method, &v.MessageID, &v.Code, &v.Reason, &v.PayloadSize, &v.Payload,
-			&v.EventCount, latency, &v.Node, &v.Protocol, &v.QoS, &v.Simulated, &v.Duplicate, dropped)
+			&v.EventCount, latency, &v.Node, &v.Protocol, &v.QoS, &v.Simulated, &v.Duplicate, dropped,
+			logID{dest: &v.GatewayID})
 	case query.ConnectionLog:
 		v := &query.Connection{}
 		e.Connection = v
 		return append(args, &v.Kind, &v.Epoch, &v.Node, &v.RemoteAddr, &v.Protocol, &v.MQTTVersion, &v.ReasonCode,
-			&v.Reason, &v.Detail, &v.OccurrenceCount, &v.AuthMethod, keepalive)
+			&v.Reason, &v.Detail, &v.OccurrenceCount, &v.AuthMethod, keepalive, logID{dest: &v.GatewayID})
+	case query.DeviceLog:
+		v := &query.DeviceRecord{}
+		e.Log = v
+		return append(args, &v.Level, logText{&v.Module}, logText{&v.Code}, logText{&v.TraceID}, &v.Content,
+			&v.ReceiveTime, &v.Corrected)
+	case query.JobLog:
+		v := &query.JobRecord{}
+		e.Job = v
+		return append(args, logID{&v.JobID, true}, logID{&v.ExecutionID, true}, &v.Attempt, &v.Type, &v.State,
+			&v.Progress, logText{&v.ErrorReason}, logID{dest: &v.CommandMID}, &v.Created, optionalTime{&v.Started})
+	case query.OTALog:
+		v := &query.OTARecord{}
+		e.OTA = v
+		return append(args, &v.Revision, &v.Kind, &v.Module, logText{&v.PreviousVersion}, &v.Version,
+			logText{&v.TargetVersion}, logID{dest: &v.JobID}, logID{dest: &v.ExecutionID}, &v.Attempt,
+			logText{&v.State}, logText{&v.ErrorReason})
 	case query.CommandLog:
 		v := &query.Command{}
 		e.Command = v
@@ -167,6 +262,38 @@ func logDestinations(e *query.Entry, args []any, latency, keepalive *int64, drop
 }
 
 type optionalTime struct{ dest *time.Time }
+
+type logText struct{ dest *string }
+
+func (s logText) Scan(value any) error {
+	var text sql.NullString
+	if err := text.Scan(value); err != nil {
+		return err
+	}
+	*s.dest = text.String
+	return nil
+}
+
+type logID struct {
+	dest     *uuid.UUID
+	required bool
+}
+
+func (s logID) Scan(value any) error {
+	if value == nil && !s.required {
+		return nil
+	}
+	var text sql.NullString
+	if err := text.Scan(value); err != nil {
+		return err
+	}
+	id, err := idgen.FromCompact(text.String)
+	if err != nil || id == uuid.Nil {
+		return schema.ErrInvalidSchema
+	}
+	*s.dest = id
+	return nil
+}
 
 func (t optionalTime) Scan(value any) error {
 	if value == nil {

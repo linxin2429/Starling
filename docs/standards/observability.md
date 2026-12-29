@@ -408,7 +408,7 @@ P2 数据面服务的业务指标（[P2 数据面共享契约](../design/data-pl
 
 - `pkg/tdx` 在 P2 增加语句缓存命中与 prepare 次数指标（`iot_tdx_stmt_cache_total`、`iot_tdx_stmt_prepare_total`），清单见 [TDengine 规范](database-tdengine.md) TD-62。
 - 数据面延迟 SLO：上行端到端处理时延（从信封 `receive_time` 起算，含 UPLINK 排队）P99 < 1 s，按 `iot_processor_process_duration_seconds` 计算（OBS-80）；定时器到期时延 P99 < 1 s，按 `iot_scheduler_fire_delay_seconds` 计算。
-- data 的 SLO（`deploy/observability/slo/data.yaml`，30 天）：北向查询非 5xx 比例 99.9%；最新值查询 < 100 ms 占 99%；原始数据查询 < 500 ms 占 99%；聚合查询 < 2 s 占 99%；事件发布到落库 < 1 s 占 99%。
+- data 的 30 天 SLO 见 `deploy/observability/slo/data.yaml`。北向查询非 5xx 比例为 99.9%。最新值查询在 100 ms 内完成的占 99%，原始属性、设备日志、任务尝试与 OTA 流水查询合计在 500 ms 内完成的占 99%，聚合查询在 2 s 内完成的占 99%，事件发布到落库在 1 s 内完成的占 99%。
 - push 的 SLO（`deploy/observability/slo/push.yaml`，30 天）：握手可用性 99.9%（`iot_push_handshakes_total` 中 `result` 不为 `unavailable`、`internal`）；投递时延 99% ≤ 0.2 s（`iot_push_delivery_duration_seconds`）。SSE 请求的 `iot_http_request_duration_seconds{server="realtime"}` 是流的存续时间，不用于延迟告警与 SLO。
 - 其余数据面服务的 SLO 见各自设计文档的「监控告警」一节。
 

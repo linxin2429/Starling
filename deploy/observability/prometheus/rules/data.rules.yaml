@@ -90,47 +90,47 @@ groups:
             / (sum(rate(iot_data_query_duration_seconds_count{query="latest"}[3d])) > 0)
         labels:
           service: data
-      # raw-latency 目标 99%，原始数据查询在 500 ms 内完成的比例。
+      # raw-latency 目标 99%，原始属性、设备日志、任务尝试与 OTA 流水在 500 ms 内完成的比例。
       - record: service:data_raw_latency:ratio_rate5m
         expr: |
-          (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[5m])) - sum(rate(iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}[5m])))
-            / (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[5m])) > 0)
+          (sum(rate(iot_data_query_duration_seconds_count{query=~"raw|device_log|job_log|ota_log"}[5m])) - sum(rate(iot_data_query_duration_seconds_bucket{query=~"raw|device_log|job_log|ota_log", le="0.5"}[5m])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query=~"raw|device_log|job_log|ota_log"}[5m])) > 0)
         labels:
           service: data
       - record: service:data_raw_latency:ratio_rate30m
         expr: |
-          (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[30m])) - sum(rate(iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}[30m])))
-            / (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[30m])) > 0)
+          (sum(rate(iot_data_query_duration_seconds_count{query=~"raw|device_log|job_log|ota_log"}[30m])) - sum(rate(iot_data_query_duration_seconds_bucket{query=~"raw|device_log|job_log|ota_log", le="0.5"}[30m])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query=~"raw|device_log|job_log|ota_log"}[30m])) > 0)
         labels:
           service: data
       - record: service:data_raw_latency:ratio_rate1h
         expr: |
-          (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[1h])) - sum(rate(iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}[1h])))
-            / (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[1h])) > 0)
+          (sum(rate(iot_data_query_duration_seconds_count{query=~"raw|device_log|job_log|ota_log"}[1h])) - sum(rate(iot_data_query_duration_seconds_bucket{query=~"raw|device_log|job_log|ota_log", le="0.5"}[1h])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query=~"raw|device_log|job_log|ota_log"}[1h])) > 0)
         labels:
           service: data
       - record: service:data_raw_latency:ratio_rate2h
         expr: |
-          (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[2h])) - sum(rate(iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}[2h])))
-            / (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[2h])) > 0)
+          (sum(rate(iot_data_query_duration_seconds_count{query=~"raw|device_log|job_log|ota_log"}[2h])) - sum(rate(iot_data_query_duration_seconds_bucket{query=~"raw|device_log|job_log|ota_log", le="0.5"}[2h])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query=~"raw|device_log|job_log|ota_log"}[2h])) > 0)
         labels:
           service: data
       - record: service:data_raw_latency:ratio_rate6h
         expr: |
-          (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[6h])) - sum(rate(iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}[6h])))
-            / (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[6h])) > 0)
+          (sum(rate(iot_data_query_duration_seconds_count{query=~"raw|device_log|job_log|ota_log"}[6h])) - sum(rate(iot_data_query_duration_seconds_bucket{query=~"raw|device_log|job_log|ota_log", le="0.5"}[6h])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query=~"raw|device_log|job_log|ota_log"}[6h])) > 0)
         labels:
           service: data
       - record: service:data_raw_latency:ratio_rate1d
         expr: |
-          (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[1d])) - sum(rate(iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}[1d])))
-            / (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[1d])) > 0)
+          (sum(rate(iot_data_query_duration_seconds_count{query=~"raw|device_log|job_log|ota_log"}[1d])) - sum(rate(iot_data_query_duration_seconds_bucket{query=~"raw|device_log|job_log|ota_log", le="0.5"}[1d])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query=~"raw|device_log|job_log|ota_log"}[1d])) > 0)
         labels:
           service: data
       - record: service:data_raw_latency:ratio_rate3d
         expr: |
-          (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[3d])) - sum(rate(iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}[3d])))
-            / (sum(rate(iot_data_query_duration_seconds_count{query="raw"}[3d])) > 0)
+          (sum(rate(iot_data_query_duration_seconds_count{query=~"raw|device_log|job_log|ota_log"}[3d])) - sum(rate(iot_data_query_duration_seconds_bucket{query=~"raw|device_log|job_log|ota_log", le="0.5"}[3d])))
+            / (sum(rate(iot_data_query_duration_seconds_count{query=~"raw|device_log|job_log|ota_log"}[3d])) > 0)
         labels:
           service: data
       # aggregate-latency 目标 99%，聚合查询在 2 秒内完成的比例。

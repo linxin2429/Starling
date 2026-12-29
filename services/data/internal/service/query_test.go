@@ -79,11 +79,24 @@ func (f *queryStorage) Logs(_ context.Context, r query.LogRead, _ query.Pending)
 	switch r.Kind {
 	case query.EventLog:
 		e.Event = &query.Event{ID: "alert", Level: "alert", ReceiveTime: f.ts, Backfill: true, Params: `{}`}
+	case query.DeviceLog:
+		e.Log = &query.DeviceRecord{Level: "warn", Module: "motor", Code: "W1", Content: "热", ReceiveTime: f.ts}
+		if r.Limit == 2 && r.After.TS.IsZero() {
+			second := e
+			second.MID = f.conn
+			return []query.Entry{e, second}, nil
+		}
+	case query.JobLog:
+		e.Job = &query.JobRecord{JobID: f.mid, ExecutionID: f.conn, Type: "message", State: "succeeded", Progress: new(int32(0))}
+	case query.OTALog:
+		e.OTA = &query.OTARecord{Kind: "upgrade_finished", State: "released", Module: "motor", Attempt: new(int32(3))}
 	case query.MessageLog:
 		e.Message = &query.Message{Payload: []byte("raw"), Method: "thing.service.set", MessageID: "123", Code: 404, EventCount: 1}
+		e.Message.GatewayID = f.other
 	case query.ConnectionLog:
 		e.MID = f.conn
 		e.Connection = &query.Connection{Kind: "publish_rejected", Node: "edge", RemoteAddr: "127.0.0.1"}
+		e.Connection.GatewayID = f.other
 	case query.StatusLog:
 		e.MID = f.conn
 		e.Status = &query.Status{State: "online", Epoch: 9}
@@ -215,9 +228,11 @@ func TestQueryLogs(t *testing.T) {
 	msgs, err := f.s.ListMessageLogs(ctx, &datav1.ListMessageLogsRequest{Parent: parent, StartTime: start, EndTime: end, FailedOnly: true})
 	require.NoError(t, err)
 	require.Equal(t, []byte("raw"), msgs.MessageLogs[0].Payload)
+	require.Equal(t, "devices/"+f.other.String(), msgs.MessageLogs[0].Gateway)
 	conns, err := f.s.ListConnectionLogs(ctx, &datav1.ListConnectionLogsRequest{Parent: parent, StartTime: start, EndTime: end})
 	require.NoError(t, err)
 	require.Equal(t, datav1.ConnectionLog_KIND_PUBLISH_REJECTED, conns.ConnectionLogs[0].Kind)
+	require.Equal(t, "devices/"+f.other.String(), conns.ConnectionLogs[0].Gateway)
 	get := func(mid uuid.UUID) (*datav1.MessageTrace, error) {
 		return f.s.GetMessageTrace(ctx, &datav1.GetMessageTraceRequest{Name: "messageTraces/" + mid.String()})
 	}
@@ -241,4 +256,63 @@ func TestQueryLogs(t *testing.T) {
 	require.ErrorIs(t, err, biz.ErrTimeout)
 	_, err = f.s.ListStatusLogs(ctx, &datav1.ListStatusLogsRequest{})
 	require.Error(t, err)
+}
+
+func TestDeviceLogExactFilter(t *testing.T) {
+	f, ctx := newQueryRPC(t)
+	for _, tc := range []struct{ field, module, code string }{
+		{"module", "a\x00b", "ab"},
+		{"code", "ab", "a\x00b"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			rows, err := f.s.ListDeviceLogs(ctx, &datav1.ListDeviceLogsRequest{
+				Parent: "devices/" + f.device.String(), Module: tc.module, Code: tc.code,
+				StartTime: timestamppb.New(f.ts), EndTime: timestamppb.New(f.ts.Add(time.Minute)),
+			})
+			require.True(t, errorx.IsCode(err, errorx.CodeInvalidArgument), "不能把带 NUL 的条件改写为 ab")
+			require.Nil(t, rows)
+		})
+	}
+}
+
+func TestArchiveRPC(t *testing.T) {
+	f, ctx := newQueryRPC(t)
+	parent := "devices/" + f.device.String()
+	start, end := timestamppb.New(f.ts), timestamppb.New(f.ts.Add(time.Minute))
+	req := &datav1.ListDeviceLogsRequest{
+		Parent: parent, StartTime: start, EndTime: end, PageSize: 1, Level: "WARN", Module: "motor", Code: "W1",
+	}
+	logs, err := f.s.ListDeviceLogs(ctx, req)
+	require.NoError(t, err)
+	require.Len(t, logs.DeviceLogs, 1)
+	require.Equal(t, "WARN", logs.DeviceLogs[0].Level)
+	require.Equal(t, "热", logs.DeviceLogs[0].Content)
+	require.NotEmpty(t, logs.NextPageToken)
+	req.PageToken, req.Code = logs.NextPageToken, "W2"
+	_, err = f.s.ListDeviceLogs(ctx, req)
+	require.ErrorIs(t, err, pagination.ErrInvalidPageToken)
+	req.Code = "W1"
+	_, err = f.s.ListDeviceLogs(ctx, req)
+	require.NoError(t, err)
+	job := &datav1.ListJobLogsRequest{Parent: parent, StartTime: start, EndTime: end, Job: "jobs/" + f.mid.String()}
+	jobs, err := f.s.ListJobLogs(ctx, job)
+	require.NoError(t, err)
+	require.Len(t, jobs.JobLogs, 1)
+	require.Equal(t, datav1.JobLog_TYPE_MESSAGE, jobs.JobLogs[0].Type)
+	require.Equal(t, datav1.JobLog_STATE_SUCCEEDED, jobs.JobLogs[0].State)
+	require.Equal(t, new(int32(0)), jobs.JobLogs[0].Progress)
+	require.Equal(t, job.Job+"/executions/"+f.conn.String(), jobs.JobLogs[0].Execution)
+	job.Job = parent
+	_, err = f.s.ListJobLogs(ctx, job)
+	require.True(t, errorx.IsCode(err, errorx.CodeInvalidArgument))
+	ota := &datav1.ListOtaLogsRequest{Parent: parent, StartTime: start, EndTime: end, Module: "motor"}
+	modules, err := f.s.ListOtaLogs(ctx, ota)
+	require.NoError(t, err)
+	require.Len(t, modules.OtaLogs, 1)
+	require.Equal(t, datav1.OtaLog_KIND_UPGRADE_FINISHED, modules.OtaLogs[0].Kind)
+	require.Equal(t, datav1.OtaLog_STATE_RELEASED, modules.OtaLogs[0].State)
+	require.EqualValues(t, 3, modules.OtaLogs[0].Attempt)
+	ota.Parent = "devices/" + idgen.NewString()
+	_, err = f.s.ListOtaLogs(ctx, ota)
+	require.ErrorIs(t, err, biz.ErrDeviceNotFound)
 }

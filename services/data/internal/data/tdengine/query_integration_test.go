@@ -29,6 +29,7 @@ type queryFixture struct {
 	writer *tdx.Client
 	key    schema.Key
 	device uuid.UUID
+	hidden uuid.UUID
 	now    time.Time
 	db     route.Database
 	dir    schema.Directory
@@ -123,15 +124,14 @@ func (f queryFixture) setup(t *testing.T) {
 			{Name: "c_label", Kind: "VARCHAR", Width: 60},
 		}
 		require.NoError(t, tables.Ensure(t.Context(), schema.Plan{Target: schema.ProductTable(db, f.key), Columns: cols}))
-		for _, stable := range []string{schema.Events, schema.Status, schema.Commands, schema.Extension} {
+		for _, stable := range []string{
+			schema.Events, schema.Status, schema.Commands, schema.Extension, schema.DeviceLogs, schema.JobLogs, schema.OtaLogs,
+		} {
 			target := schema.Target{Database: db, Stable: stable}
 			require.NoError(t, tables.Ensure(t.Context(), schema.Plan{Target: target, Columns: schema.Fixed(stable)}))
 		}
 	}
-	for _, stable := range []string{schema.Messages, schema.Connections} {
-		target := schema.Target{Database: schema.TraceDatabase, Stable: stable}
-		require.NoError(t, tables.Ensure(t.Context(), schema.Plan{Target: target, Columns: schema.Fixed(stable)}))
-	}
+	f.upgradeTraces(t, tables)
 	target := schema.ProductTable(f.db.Name, f.key)
 	f.put(t, f.db.Name, "p", target.Stable, "prop", []string{"ts", "c_temp", "c_obj__a", "c_time", "c_huge", "c_label"},
 		[]any{f.now, 0.1, 5, 123, int64(math.MaxInt64 - 4), "one"},
@@ -155,6 +155,8 @@ func TestQueryReader(t *testing.T) {
 	t.Run("trace-without-messages", f.traceWithoutMessages)
 	t.Run("commands", f.traceCommands)
 	t.Run("connection", f.traceConnections)
+	t.Run("archives", f.deviceArchives)
+	t.Run("gateway", f.gatewayTrace)
 	t.Run("multi-database", f.mergeQueries)
 	t.Run("raw-merge", f.rawMerged)
 	t.Run("function-types", f.functionTypes)

@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 服务 | `services/processor`、`services/data`（data-writer、data-api），`services/rule` 的一处前置修改，`pkg/mq` |
-| 状态 | 已交付 [DP-1 契约](../0286-p4-dataplane-contracts.md)、[DP-2 写入与进度](../0316-device-archives.md)、[DP-4 规则消费](../0315-history-rule.md)、[DP-6 计划格式 2](../0318-processing-plan-v2.md)。新生产者尚未启用 |
+| 状态 | 已交付 [DP-1 契约](../0286-p4-dataplane-contracts.md)、[DP-2 写入与进度](../0316-device-archives.md)、[DP-3 查询与追踪](../0320-archive-query.md)、[DP-4 规则消费](../0315-history-rule.md)、[DP-6 计划格式 2](../0318-processing-plan-v2.md)。新生产者尚未启用 |
 | 实施阶段 | P4 |
 | 基线 | `main` 的 `62fcc7b9` |
 | 关联 ADR | [0056 设备请求事件](../adr/0056-device-request-events.md)、[0057 多身份计划与报文重算](../adr/0057-multi-subject-plan-and-recompute.md)、[0053 上行完整性](../adr/0053-p3-ingest-evidence.md)、[0036 长任务](../adr/0036-long-running-task-framework.md)、[0047 追踪合并](../adr/0047-batched-message-traces.md) |
@@ -690,9 +690,9 @@ erDiagram
 
 ### 9.4 按 mid 查全链路
 
-现有 `GetMessageTrace` 假定报文与事件属于同一台设备。拆分类报文的事件属于子设备，需要下面两处修改。报文日志默认只有异常与模拟报文（[数据面契约](data-plane.md) D13），拆分类报文按网关产品的调试开关判定，因此整条成功的报文默认没有记录：
+`GetMessageTrace` 分别核对发布者与事件所属设备的可见性。报文日志默认只记录异常与模拟报文（[数据面契约](data-plane.md) D13）。拆分类报文按网关产品的调试开关决定是否记录成功报文。
 
-1. **从报文找事件。** `thing.pack.post` 的派生 mid 先在 `[receive_time − 120 s, receive_time + 5 min]` 内按租户与 mid 只读键列，得到子设备 ID，再逐台核对可见性，只返回调用者可见设备的事件。`thing.history.post` 的事件时间可以早很多天，跨子表按时间全范围查找代价过高，只列出发布者自己的事件。两种情况都返回 `event_count`，调用者可以看出是否有未列出的事件。
+1. **从报文找事件。** `thing.pack.post` 的派生 mid 先在 `[receive_time − 120 s, receive_time + 5 min]` 内按租户与 mid 只读键列，得到子设备 ID，再批量核对各设备的可见性，只读取调用者有权查看的事件正文。`thing.history.post` 的事件时间可以早很多天，跨子表按时间全范围查找代价过高，只列出发布者自己的事件。两种情况都返回 `event_count`，调用者可以看出是否有未列出的事件。
 2. **从事件找报文。** 子设备事件在本设备的 `msg_log` 中找不到原报文时，按同一毫秒前缀在租户内再查一次。找到的报文属于网关。没有报文记录，或调用者看不到该网关时，只返回事件本身。补传事件的时间可能比 mid 早很多天，超出定位窗口时只能由网关的报文验算出来：没有报文记录或调用者看不到网关时返回 `MESSAGE_TRACE_NOT_FOUND`，改用 `ListEventLogs` 按时间查询。看得到时只返回网关的报文。
 
 ## 10. 原始报文重算

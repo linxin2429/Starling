@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -18,7 +19,11 @@ import (
 func (s *QueryService) entries[T proto.Message](ctx context.Context, a query.Actor, req queryList,
 	kind string, f query.Filter, convert func(*query.Entry) T,
 ) ([]T, string, error) {
-	p, err := s.resolvePage(a, req, kind, f.EventID, f.Level, strconv.FormatBool(f.FailedOnly))
+	filters := []string{f.EventID, f.Level, strconv.FormatBool(f.FailedOnly)}
+	if f.Kind.DeviceArchive() {
+		filters = []string{f.Level, f.Module, f.Code, optionalID(f.JobID)}
+	}
+	p, err := s.resolvePage(a, req, kind, filters...)
 	if err != nil {
 		return nil, "", err
 	}
@@ -134,6 +139,7 @@ func messageLog(e *query.Entry) *datav1.MessageLog {
 	v := e.Message
 	return &datav1.MessageLog{
 		Mid: e.MID.String(), ReceiveTime: timestamppb.New(e.TS), Topic: v.Topic, Method: v.Method,
+		Gateway:         gatewayName(v.GatewayID),
 		DeviceMessageId: v.MessageID, Code: v.Code, Reason: v.Reason,
 		PayloadSizeBytes: v.PayloadSize, Payload: v.Payload,
 		EventCount: v.EventCount, ProcessLatency: durationpb.New(v.Latency), Node: v.Node,
@@ -146,10 +152,18 @@ func connectionLog(e *query.Entry) *datav1.ConnectionLog {
 	v := e.Connection
 	return &datav1.ConnectionLog{
 		Mid: e.MID.String(), OccurTime: timestamppb.New(e.TS), Node: v.Node, Epoch: v.Epoch, RemoteAddr: v.RemoteAddr,
+		Gateway:  gatewayName(v.GatewayID),
 		Protocol: v.Protocol, MqttVersion: v.MQTTVersion, ReasonCode: v.ReasonCode, Reason: v.Reason, Detail: v.Detail,
 		OccurrenceCount: v.OccurrenceCount, AuthMethod: v.AuthMethod, Keepalive: durationpb.New(v.Keepalive),
 		Kind: datav1.ConnectionLog_Kind(datav1.ConnectionLog_Kind_value["KIND_"+strings.ToUpper(v.Kind)]),
 	}
+}
+
+func gatewayName(id uuid.UUID) string {
+	if id == uuid.Nil {
+		return ""
+	}
+	return "devices/" + id.String()
 }
 
 func queryTime(t time.Time) *timestamppb.Timestamp {

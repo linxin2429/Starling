@@ -2,6 +2,7 @@ package trace
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"time"
 
@@ -20,8 +21,7 @@ func (s search) associate(ctx context.Context, entry *query.Entry) (Result, erro
 			return Result{}, err
 		}
 		if msg == nil {
-			out.Events = []query.Entry{*entry}
-			return out, nil
+			return s.childEvent(ctx, entry)
 		}
 		return s.message(ctx, msg)
 	case query.MessageLog:
@@ -33,8 +33,35 @@ func (s search) associate(ctx context.Context, entry *query.Entry) (Result, erro
 		return out, err
 	case query.ConnectionLog, query.StatusLog:
 		return s.connection(ctx, entry)
+	case query.DeviceLog, query.JobLog, query.OTALog:
+		return Result{}, notFound(entry.MID)
 	}
 	return Result{}, notFound(entry.MID)
+}
+
+const (
+	packMethod    = "thing.pack.post"
+	historyMethod = "thing.history.post"
+)
+
+// 子设备只知道原报文的时间前缀，先按租户验算派生编号，再决定能否读网关的正文。
+func (s search) childEvent(ctx context.Context, event *query.Entry) (Result, error) {
+	alone := Result{DeviceID: event.DeviceID, Events: []query.Entry{*event}}
+	key, err := s.origin(ctx, uuid.Nil, point(event.Event.ReceiveTime), event.MID)
+	if err != nil || key == nil || key.DeviceID == event.DeviceID {
+		return alone, err
+	}
+	msg, err := s.visibleRow(ctx, key)
+	if err != nil || msg == nil {
+		return alone, err
+	}
+	switch msg.Message.Method {
+	case packMethod:
+		return s.message(ctx, msg)
+	case historyMethod:
+		alone.Messages = []query.Entry{*msg}
+	}
+	return alone, nil
 }
 
 func (s search) connection(ctx context.Context, entry *query.Entry) (Result, error) {
@@ -91,7 +118,7 @@ func (s search) events(ctx context.Context, msg *query.Entry) ([]query.Entry, er
 		for i := range ids {
 			ids[i] = idgen.Derive(msg.MID, uint32(start+i))
 		}
-		rows, err := s.lookup(ctx, msg.DeviceID, query.Filter{Kind: query.EventLog, MIDs: ids}, r, len(ids), true)
+		rows, err := s.eventBatch(ctx, msg, ids, r)
 		if err != nil {
 			return nil, err
 		}
@@ -105,6 +132,35 @@ func (s search) events(ctx context.Context, msg *query.Entry) ([]query.Entry, er
 		}
 	}
 	return out, nil
+}
+
+func (s search) eventBatch(
+	ctx context.Context, msg *query.Entry, ids []uuid.UUID, r query.Range,
+) ([]query.Entry, error) {
+	f := query.Filter{Kind: query.EventLog, MIDs: ids}
+	if msg.Message.Method != packMethod {
+		return s.lookup(ctx, msg.DeviceID, f, r, len(ids), true)
+	}
+	r = around(msg.TS, 120*time.Second, 5*time.Minute)
+	f.KeysOnly = true
+	keys, err := s.lookup(ctx, uuid.Nil, f, r, len(ids), true)
+	if err != nil {
+		return nil, err
+	}
+	visible, err := s.Visibility.VisibleEvents(ctx, s.actor, keys)
+	if err != nil {
+		return nil, err
+	}
+	// 打包窗口比按 MID 定位的窗口长。反查命中网关后，若目标子事件不可见，不能返回其他事件。
+	for i := range keys {
+		if keys[i].MID == s.target && s.target != msg.MID && !slices.Contains(visible.MIDs, s.target) {
+			return nil, notFound(s.target)
+		}
+	}
+	if len(visible.MIDs) == 0 {
+		return nil, nil
+	}
+	return s.lookup(ctx, uuid.Nil, visible, r, len(visible.MIDs), true)
 }
 
 const maxCommandLife = 7 * 24 * time.Hour

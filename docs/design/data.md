@@ -420,7 +420,7 @@ sequenceDiagram
 
 **职责**：选主键 `schema.data` 的 leader 执行全部 DDL（ADR-0005 约定 5、TD-26、TD-27）。leader 当选后按顺序执行：
 
-1. 在四个设备库中幂等创建 `prop_ext`、`event`、`status_log`、`cmd_log`，在 `iot_trace` 中创建 `msg_log`、`conn_log`，并补齐缺少的列；
+1. 在四个设备库中幂等创建 `prop_ext`、`event`、`status_log`、`cmd_log`、`device_log`、`job_log`、`ota_log`，在 `iot_trace` 中创建 `msg_log`、`conn_log`，并补齐缺少的列；
 2. 启动 `data-dom-tsl` 消费者；
 3. 启动 `schema_request` 的处理循环；
 4. 启动结构核对。
@@ -595,17 +595,22 @@ flowchart TB
   F -->|"命中"| E
   F -->|"未命中"| X["MESSAGE_TRACE_NOT_FOUND"]
   E --> G["ResolveDeviceTargets"]
-  G -->|"不可见"| X
+  G -->|"不可见"| I{"命中的报文与请求同 mid？"}
+  I -->|"否"| X
+  I -->|"是"| J["用第二轮窗口查同 mid 的事件键<br/>单独核对事件所属设备"]
+  J -->|"未命中或不可见"| X
+  J -->|"可见"| H
   G -->|"可见"| H["补齐关联记录并返回"]
 ```
 
 - **第二轮窗口**：connector 把拒绝发布、拒绝订阅的记录按 60 s 合并，窗口结束时才写出，mid 也可能在这时生成，而 `conn_log.ts` 是窗口内首次发生的时间（connector 设计 §6.8），比 mid 时刻早 60 s 以上，因此下界取 120 s。
-- **关联规则**：设备确定并通过可见性校验后，只查该设备的子表。`event`、`status_log`、`cmd_log` 在首轮与关联查询中都查该租户全部未过期时间段的库（第 6.6 节）。
+- **关联规则**：定位阶段只读键与派生数量，读正文前核对每台设备的可见性。`event`、`status_log`、`cmd_log` 在首轮与关联查询中都查该租户全部未过期时间段的库（第 6.6 节）。
 
 | 关联 | 条件 | 时间范围 |
 |---|---|---|
-| 上行报文 → 事件 | mid 属于按 `event_count` 计算的派生 mid 集合 | 从租户的最早可查时刻到 `receive_time` + 5 分钟，因为补报的事件时间可以早很多 |
-| 事件 → 上行报文 | ts 等于事件的 `receive_time`，且 mid 等于事件 mid 或可由它派生 | 事件的 `receive_time`；没有报文记录时只返回该事件，不列出同一报文的其他事件 |
+| 打包报文 → 事件 | 每批最多 256 个派生 mid，在租户内只查键，批量核实可见设备后限定设备与 mid 读取正文 | `receive_time` 前 120 秒至后 5 分钟，含两端 |
+| 其他上行报文 → 事件 | 仅查发布设备，mid 属于按 `event_count` 计算的派生 mid 集合 | 从租户的最早可查时刻到 `receive_time` + 5 分钟，历史补传不跨子表扫描 |
+| 事件 → 上行报文 | 先查本设备，未命中时在租户内查相同毫秒前缀，验算派生 mid 并核对网关可见性 | 事件的 `receive_time`。没有可见报文时只返回该事件 |
 | 应答报文 → 指令 | `method` 相同；报文 `id` 为 UUID 时，它就是指令 mid | 按 mid 时刻 ± 1 s |
 | 应答报文 → 指令（数字 ID 兼容） | `method` 与 `device_message_id` 都相同，取创建时间最晚的一条 | 应答时刻之前 7 天（指令最长有效期）内 |
 | 指令 → 应答报文 | `method` 与 `device_message_id` 都相同，按时间取最早 10 条；只含有报文记录的应答，处理成功的应答默认没有 | 从创建时间到创建时间 + 7 天 10 分钟，不超过当前时间 |
@@ -613,7 +618,7 @@ flowchart TB
 
 - **应答的判定**：应答报文的 `method` 取它对应的下行请求（协议 §14.5，透传取解码结果），设备主动上行的 `method`（如 `thing.property.post`）不会与下行请求相同，也就不关联指令。只比较 `id` 不够：主动上行的 `id` 由设备自选，用秒级时间戳时容易与指令的数字 ID 相同。
 - 属性行不带 mid（`prop_{pid}` 主键只有 ts），因此结果中列出报文与它的处理结果，不列出写入的属性值；控制台用报文时间跳转到原始数据查询。模拟报文的事件不入库，只有报文记录。
-- mid 全局唯一，窗口查询不会命中多个设备；`cmd_log` 取 `revision` 最大的一行。离线排队的指令以创建时间为 ts，与 mid 时刻一致，仍在首轮窗口内。
+- 第一条派生事件与报文同 mid。网关不可见时仍按该事件所属设备核对可见性。以单独派生的 mid 反查时，打包窗口内的目标事件不可见就返回 `MESSAGE_TRACE_NOT_FOUND`，不返回网关与其他子设备的事件。历史子设备事件超出定位窗口时，若可验算出可见网关的报文，只返回该报文，否则返回 `MESSAGE_TRACE_NOT_FOUND`。`cmd_log` 取 `revision` 最大的一行。离线排队的指令以创建时间为 ts，与 mid 时刻一致，仍在首轮窗口内。
 - **可查范围**：`msg_log` 默认只有异常与模拟报文，产品开启 `runtime.debug_enabled` 期间处理的报文才全部有记录，开启之前的成功报文无法补查（数据面契约 D13、ADR-0054）。`iot_trace` 只保留 15 天，TDengine 停机期间 TRACE 写满时还会缺少较早的记录（第 3.2 节）。没有报文记录时，上下线记录仍可按 mid 查到，其他 mid 的结果如下：
 
   | 查询的 mid | 没有报文记录时的返回 |
@@ -822,6 +827,7 @@ stateDiagram-v2
 | `node` / `protocol` / `qos` | `VARCHAR(64)` / `VARCHAR(16)` / `INT` | 接入信息 |
 | `simulated` / `duplicate` | `BOOL` | 调试注入 / 重复报文 |
 | `dropped` | `VARCHAR(16000)` | 被丢弃数据点的 JSON 数组，没有时为 NULL |
+| `gateway_id` | `VARCHAR(32)` | 代理网关 ID，直连及旧记录为 NULL |
 
 只有符合数据面契约 D13 条件的报文才有一行；没有记录不表示报文没有收到（第 6.8 节）。
 
@@ -837,8 +843,9 @@ stateDiagram-v2
 | `occur_count` | `INT` | 聚合窗口内的次数 |
 | `auth_method` | `VARCHAR(16)` | 认证方式 |
 | `keepalive_s` | `INT` | 保活时长 |
+| `gateway_id` | `VARCHAR(32)` | 代理网关 ID，直连及旧记录为 NULL |
 
-P4 在 `msg_log`、`conn_log` 增加 `gateway_id` 列，并新增 `device_log`、`job_log`、`ota_log` 三张设备超级表，列定义见 [P4 数据面](p4-dataplane.md)第 9.1 节。
+`device_log`、`job_log`、`ota_log` 的列定义见 [P4 数据面](p4-dataplane.md)第 9.1 节。按设备查询时先在相同过滤条件下沿时间索引取本页时间戳，再按 `(ts, mid)` 在本页覆盖的时间段排序和取正文。首尾完整包含同毫秒的记录，续页另包含游标所在毫秒，用复合键排除已返回的行。两次读取共用原查询时限和名额。
 
 ### 8.2 PostgreSQL
 
@@ -969,6 +976,9 @@ proto 位于 `api/proto/iot/data/v1/`，字段与校验以 proto 为准。
 | `DeviceLogService.ListStatusLogs` | `GET /api/v1/devices/{id}/statusLogs` | `data:statusLog:read` | USER、APP |
 | `DeviceLogService.ListMessageLogs` | `GET /api/v1/devices/{id}/messageLogs` | `data:messageLog:read` | USER、APP |
 | `DeviceLogService.ListConnectionLogs` | `GET /api/v1/devices/{id}/connectionLogs` | `data:connectionLog:read` | USER、APP |
+| `DeviceLogService.ListDeviceLogs` | `GET /api/v1/devices/{id}/deviceLogs` | `data:deviceLog:read` | USER、APP |
+| `DeviceLogService.ListJobLogs` | `GET /api/v1/devices/{id}/jobLogs` | `data:jobLog:read` | USER、APP |
+| `DeviceLogService.ListOtaLogs` | `GET /api/v1/devices/{id}/otaLogs` | `data:otaLog:read` | USER、APP |
 | `MessageTraceService.GetMessageTrace` | `GET /api/v1/messageTraces/{mid}` | `data:messageTrace:read` | USER、APP |
 | `DlqMessageService.ListDlqConsumers` | `GET /api/v1/dlqConsumers` | `data:dlqMessage:read` | 平台 USER |
 | `DlqMessageService.ListDlqMessages` | `GET /api/v1/dlqMessages` | `data:dlqMessage:read` | 平台 USER |
@@ -980,6 +990,7 @@ proto 位于 `api/proto/iot/data/v1/`，字段与校验以 proto 为准。
 | `DlqReplayTaskService.CancelDlqReplayTask` | `POST /api/v1/dlqReplayTasks/{id}:cancel` | `data:dlqReplayTask:cancel` | 平台 USER |
 
 - 调用方只有 apigw。P2 没有供其他服务调用的内部接口（数据面契约 §8.6）。
+- `ListDeviceLogs` 按模块名和日志码精确匹配。TDengine 查询字面量无法保留 NUL，筛选条件 `module` 或 `code` 含 NUL 时返回 `INVALID_ARGUMENT`。
 - `ListMessageLogs` 与 `GetMessageTrace` 默认查不到成功的属性上报、自定义 Topic 上行与指令应答；记录范围与没有报文记录时的返回见第 6.8 节。
 - `ListStatusLogs` 不返回接入节点与设备来源地址。这两项属于连接日志，由 `ListConnectionLogs` 返回，需要 `data:connectionLog:read`。
 - push 引用的权限码：`rt.*.prop` 用 `data:property:read`，`rt.*.status` 用 `data:statusLog:read`，批量重放任务的 `rt.*.task` 用 `data:dlqReplayTask:read`。
@@ -988,8 +999,8 @@ proto 位于 `api/proto/iot/data/v1/`，字段与校验以 proto 为准。
 
 | 模板 | 权限 |
 |---|---|
-| `tenant_admin` | `data:property:read`、`data:eventLog:read`、`data:statusLog:read`、`data:messageLog:read`、`data:connectionLog:read`、`data:messageTrace:read` |
-| `tenant_viewer` | `data:property:read`、`data:eventLog:read`、`data:statusLog:read`（报文原文、接入节点与设备来源地址不对只读角色开放） |
+| `tenant_admin` | `data:property:read`、`data:eventLog:read`、`data:statusLog:read`、`data:messageLog:read`、`data:connectionLog:read`、`data:messageTrace:read`、`data:deviceLog:read`、`data:jobLog:read`、`data:otaLog:read` |
+| `tenant_viewer` | `data:property:read`、`data:eventLog:read`、`data:statusLog:read`、`data:jobLog:read`、`data:otaLog:read`（设备日志、报文原文、接入节点与设备来源地址不对只读角色开放） |
 | `platform_operator` | `data:dlqMessage:*`、`data:dlqReplayTask:*` |
 
 ### 9.3 调用外部服务的错误映射
@@ -1220,7 +1231,7 @@ proto 位于 `api/proto/iot/data/v1/`，字段与校验以 proto 为准。
 | `iot_data_route_unknown_tenant_total` | counter | — | 对账后仍未知 |
 | `iot_data_latest_backfills_total` | counter | `result` | 回填，含放弃的原因 |
 | `iot_data_latest_backfill_queue_length` | gauge | — | 回填队列长度 |
-| `iot_data_queries_total` | counter | `query`（`latest`、`raw`、`aggregate`、`event_log`、`status_log`、`message_log`、`connection_log`、`message_trace`）、`result` | 各查询的结果，含 `fallback`、`incomplete`、`rejected`、`timeout` |
+| `iot_data_queries_total` | counter | `query`（`latest`、`raw`、`aggregate`、`event_log`、`status_log`、`message_log`、`connection_log`、`device_log`、`job_log`、`ota_log`、`message_trace`）、`result` | 各查询的结果，含 `fallback`、`incomplete`、`rejected`、`timeout` |
 | `iot_data_query_duration_seconds` | histogram | `query`（同上） | 从通过鉴权到得到结果的耗时，含可见性解析与排队；桶为 5、10、25、50、100、250、500 ms，1、1.5、2、2.5、4、5 s |
 | `iot_data_queries_abandoned` | gauge | — | 已返回超时、仍在驱动中执行的查询 |
 | `iot_data_dlq_operations_total` | counter | `operation`、`result`（`succeeded`、`duplicate`、`failed`） | 查看、重放、丢弃；批量重放按条计入 |
@@ -1296,7 +1307,7 @@ or
 |---|---|---|
 | 查询可用性：北向接口非 5xx 比例 | 99.9% | `grpc_server_handled_total{grpc_service=~"iot[.]data[.]v1[.].+"}`，错误为 Unknown、Internal、Unavailable、DataLoss、DeadlineExceeded |
 | 最新值查询时延 < 100 ms | 99% | `iot_data_query_duration_seconds{query="latest"}` |
-| 原始数据查询时延 < 500 ms | 99% | `iot_data_query_duration_seconds{query="raw"}` |
+| 原始属性、设备日志、任务尝试和 OTA 流水查询时延 < 500 ms | 99% | `iot_data_query_duration_seconds` 的 `raw`、`device_log`、`job_log`、`ota_log` 按请求合计 |
 | 聚合查询时延 < 2 s | 99% | `iot_data_query_duration_seconds{query="aggregate"}` |
 | 写入时延：事件发布到落库 < 1 s（熔断时段计入） | 99% | `iot_data_writer_end_to_end_seconds{consumer="data-writer-tdengine"}` |
 

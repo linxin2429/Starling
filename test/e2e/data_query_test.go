@@ -61,6 +61,26 @@ func TestDataQueriesOverGateway(t *testing.T) {
 	// 新租户的存储档位异步可见。先用不存在的 mid 等待该租户能查询，再直接检查已有资源的隔离。
 	g.eventually(t, sdkWait, "/api/v1/messageTraces/"+idgen.NewString(), outsider.auth,
 		http.StatusNotFound, "MESSAGE_TRACE_NOT_FOUND")
+	// 此设备没有上报设备日志、执行任务或改变固件版本。空页也须通过对象权限核对。
+	q := dataRange(start, clock.Real().Now().Add(time.Minute))
+	for suffix, page := range map[string]proto.Message{
+		"deviceLogs": new(datav1.ListDeviceLogsResponse),
+		"jobLogs":    new(datav1.ListJobLogsResponse),
+		"otaLogs":    new(datav1.ListOtaLogsResponse),
+	} {
+		path := "/api/v1/" + d.GetName() + "/" + suffix + "?" + q.Encode()
+		owner.call(t, http.MethodGet, path, nil).decode(t, page)
+		require.Zero(t, proto.Size(page), suffix)
+		resp := outsider.call(t, http.MethodGet, path, nil)
+		require.Equal(t, http.StatusNotFound, resp.status, suffix)
+		require.Equal(t, "DATA_DEVICE_NOT_FOUND", resp.body.Reason, suffix)
+	}
+	for _, filter := range []string{"module", "code"} {
+		path := "/api/v1/" + d.GetName() + "/deviceLogs?" + q.Encode() + "&" + filter + "=a%00b"
+		resp := owner.call(t, http.MethodGet, path, nil)
+		require.Equal(t, http.StatusBadRequest, resp.status, filter)
+		require.Equal(t, "INVALID_ARGUMENT", resp.body.Reason, filter)
+	}
 	for _, tc := range []struct {
 		reason string
 		paths  []string

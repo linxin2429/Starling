@@ -468,11 +468,15 @@ func TestTraceBatchExpands(t *testing.T) {
 		moved = idgen.New()
 	}
 	good, last := sampleTrace(tenant, device), sampleTrace(tenant, device)
+	gateway := idgen.New()
+	good.GatewayId = gateway.String()
 	bad := sampleTrace(tenant, device)
 	bad.Mid = "不是标识"
 	msg := traceDelivery(t, tenant, good, bad, sampleTrace(idgen.New(), device), sampleTrace(tenant, moved), last)
 	got := d.Append(make([]ingest.Message, 1), &msg.Message, WriterTrace)
 	require.Len(t, got, 6)
+	require.Equal(t, idgen.Compact(gateway), got[1].Values["gateway_id"])
+	require.Nil(t, got[5].Values["gateway_id"])
 	for i, want := range []struct {
 		mid string
 		err error

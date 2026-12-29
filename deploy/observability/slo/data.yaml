@@ -58,13 +58,13 @@ slos:
           severity: warning
   - name: "raw-latency"
     objective: 99
-    description: "原始数据查询在 500 ms 内完成的比例"
+    description: "原始属性、设备日志、任务尝试与 OTA 流水查询在 500 ms 内完成的比例"
     sli:
       events:
         error_query: >-
-          sum(rate(iot_data_query_duration_seconds_count{query="raw"}[{{.window}}])) - sum(rate(iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}[{{.window}}]))
+          sum(rate(iot_data_query_duration_seconds_count{query=~"raw|device_log|job_log|ota_log"}[{{.window}}])) - sum(rate(iot_data_query_duration_seconds_bucket{query=~"raw|device_log|job_log|ota_log", le="0.5"}[{{.window}}]))
         total_query: >-
-          sum(rate(iot_data_query_duration_seconds_count{query="raw"}[{{.window}}]))
+          sum(rate(iot_data_query_duration_seconds_count{query=~"raw|device_log|job_log|ota_log"}[{{.window}}]))
     alerting:
       name: IotDataQueryLatencyHigh
       labels:

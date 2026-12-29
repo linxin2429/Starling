@@ -446,6 +446,41 @@ tests:
           - labels: '{alertname="IotDataReplayUnaccounted", severity="critical", service="data", team="security"}'
             value: 1
 
+  # 原始属性与三类归档等量。只有原始属性及时返回，其他流水不进入这项预算。
+  - interval: 15s
+    input_series:
+      - series: 'iot_data_query_duration_seconds_count{query="raw"}'
+        values: '0+15x40'
+      - series: 'iot_data_query_duration_seconds_bucket{query="raw", le="0.5"}'
+        values: '0+15x40'
+      - series: 'iot_data_query_duration_seconds_count{query="device_log"}'
+        values: '0+15x40'
+      - series: 'iot_data_query_duration_seconds_bucket{query="device_log", le="0.5"}'
+        values: '0x40'
+      - series: 'iot_data_query_duration_seconds_count{query="job_log"}'
+        values: '0+15x40'
+      - series: 'iot_data_query_duration_seconds_bucket{query="job_log", le="0.5"}'
+        values: '0x40'
+      - series: 'iot_data_query_duration_seconds_count{query="ota_log"}'
+        values: '0+15x40'
+      - series: 'iot_data_query_duration_seconds_bucket{query="ota_log", le="0.5"}'
+        values: '0x40'
+      - series: 'iot_data_query_duration_seconds_count{query="event_log"}'
+        values: '0+15x40'
+      - series: 'iot_data_query_duration_seconds_bucket{query="event_log", le="0.5"}'
+        values: '0+15x40'
+    promql_expr_test:
+      - expr: 'service:data_raw_latency:ratio_rate5m'
+        eval_time: 5m
+        exp_samples:
+          - labels: 'service:data_raw_latency:ratio_rate5m{service="data"}'
+            value: 0.75
+      - expr: 'count(ALERTS{alertname="IotDataQueryLatencyHigh", query="raw", alertstate="firing"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+
   # 高错误率与慢请求同时消耗长短窗口预算。各档独立断言，重复通知交给 Alertmanager 抑制。
   - interval: 15s
     input_series:

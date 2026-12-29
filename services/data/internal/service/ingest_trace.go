@@ -52,7 +52,7 @@ func (c Decoder) messageTrace(d *mq.Message, tr *eventv1.MessageTrace) (ingest.M
 	if len(tr.GetPayload()) > 0 {
 		m.Values["payload"] = tr.GetPayload()
 	}
-	return m, nil
+	return m, traceGateway(m.Values, tr.GetGatewayId())
 }
 
 func (c Decoder) connectionTrace(d *mq.Message) (ingest.Message, error) {
@@ -78,7 +78,15 @@ func (c Decoder) connectionTrace(d *mq.Message) (ingest.Message, error) {
 		"detail": tr.GetDetail(), "occur_count": tr.GetCount(), "auth_method": tr.GetAuthMethod(),
 		"keepalive_s": int64(tr.GetKeepalive().AsDuration() / time.Second),
 	}
-	return m, nil
+	return m, traceGateway(m.Values, tr.GetGatewayId())
+}
+
+func traceGateway(values map[string]any, raw string) error {
+	if raw == "" {
+		return nil
+	}
+	_, err := operationID(values, "gateway_id", raw)
+	return err
 }
 
 type truncated struct {

@@ -53,6 +53,9 @@ func TestReadLogsOnlyLocators(t *testing.T) {
 		{TenantID: idgen.New(), DeviceID: f.device},
 		{TenantID: tenant, Filter: Filter{KeysOnly: true}},
 		{TenantID: tenant, Filter: Filter{MIDs: []uuid.UUID{idgen.New()}}},
+		{TenantID: tenant, Filter: Filter{Kind: DeviceLog, KeysOnly: true, Prefix: idgen.New()}},
+		{TenantID: tenant, Filter: Filter{Kind: JobLog, KeysOnly: true, MIDs: []uuid.UUID{idgen.New()}}},
+		{TenantID: tenant, Filter: Filter{Kind: OTALog, KeysOnly: true, MIDs: []uuid.UUID{idgen.New()}}},
 	} {
 		_, err := f.svc.ReadLogs(t.Context(), tenant, []LogRead{read})
 		require.ErrorIs(t, err, biz.ErrPermissionDenied)
@@ -65,4 +68,32 @@ func TestReadLogsOnlyLocators(t *testing.T) {
 	require.Equal(t, []Entry{old}, got)
 	require.True(t, SamePrefix(old.MID, idgen.Derive(old.MID, 1)))
 	require.False(t, SamePrefix(old.MID, uuid.Nil))
+}
+
+func TestVisibleEvents(t *testing.T) {
+	f := sampleData(t)
+	f.devices[idgen.New()] = f.pid // 合并查找时还可能返回其他请求的设备。
+	keys := []Entry{
+		{DeviceID: f.device, Cursor: Cursor{MID: idgen.New()}},
+		{DeviceID: idgen.New(), Cursor: Cursor{MID: idgen.New()}},
+		{DeviceID: f.device, Cursor: Cursor{MID: idgen.New()}},
+	}
+	v := f.svc.Visibility
+	got, err := v.VisibleEvents(t.Context(), f.actor, keys)
+	require.NoError(t, err)
+	require.Equal(t, Filter{
+		Kind: EventLog, visible: []uuid.UUID{f.device}, MIDs: []uuid.UUID{keys[0].MID, keys[2].MID},
+	}, got)
+	require.True(t, LogRead{Filter: got}.Scoped())
+
+	other := Actor{TenantID: idgen.New(), Scope: f.actor.Scope}
+	got, err = v.VisibleEvents(t.Context(), other, keys)
+	require.NoError(t, err)
+	require.Equal(t, Filter{Kind: EventLog}, got)
+	require.False(t, LogRead{Filter: got}.Scoped())
+	got, err = v.VisibleEvents(t.Context(), f.actor, nil)
+	require.NoError(t, err)
+	require.False(t, LogRead{Filter: got}.Scoped())
+	_, err = v.VisibleEvents(t.Context(), Actor{}, keys)
+	require.ErrorIs(t, err, biz.ErrDeviceNotFound)
 }

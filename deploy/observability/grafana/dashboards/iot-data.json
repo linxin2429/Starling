@@ -1187,6 +1187,19 @@
       "targets": [
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (consumer) (rate(iot_data_writer_points_expired_total[5m]))", "legendFormat": "{{consumer}}", "exemplar": true, "range": true}
       ]
+    },
+    {
+      "type": "timeseries",
+      "title": "原始属性与流水查询 · 500 毫秒内返回比例",
+      "id": 109,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 350},
+      "description": "按接口查看近 5 分钟达标率。raw-latency 的 30 天目标为四类请求合计 99%。",
+      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1, "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 0.99}]}, "custom": {"thresholdsStyle": {"mode": "line"}}}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "asc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (query) (rate(iot_data_query_duration_seconds_bucket{query=~\"raw|device_log|job_log|ota_log\",le=\"0.5\"}[5m])) / (sum by (query) (rate(iot_data_query_duration_seconds_count{query=~\"raw|device_log|job_log|ota_log\"}[5m])) > 0)", "legendFormat": "{{query}}", "exemplar": true, "range": true}
+      ]
     }
   ]
 }

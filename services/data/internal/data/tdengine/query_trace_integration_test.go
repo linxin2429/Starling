@@ -34,7 +34,9 @@ func (f queryFixture) Lookup(_ context.Context, a query.Actor, ids []uuid.UUID) 
 	out := make(map[uuid.UUID]uuid.UUID)
 	if a.TenantID == f.key.TenantID && a.Scope.DataScope == principal.ScopeAll {
 		for _, id := range ids {
-			out[id] = f.key.ProductID
+			if id != f.hidden {
+				out[id] = f.key.ProductID
+			}
 		}
 	}
 	return out, nil
@@ -69,7 +71,7 @@ func traceMessage(ts time.Time, mid uuid.UUID, method, deviceID string, count in
 		ts, idgen.Compact(mid), "/sys", method, deviceID, 200, "", 3,
 		[]byte{0, 1, 255},
 		count, 12,
-		"node", "MQTT", 1, simulated, false, `{"truncated":true,"count":400,"items":["temp","arr"]}`,
+		"node", "MQTT", 1, simulated, false, `{"truncated":true,"count":400,"items":["temp","arr"]}`, nil,
 	}
 }
 
@@ -213,7 +215,7 @@ func (f queryFixture) traceConnections(t *testing.T) {
 	mid := idgen.NewV7At(f.now)
 	reject := idgen.NewV7At(f.now)
 	row := func(id uuid.UUID, ts time.Time, kind string, code, count int) []any {
-		return []any{ts, idgen.Compact(id), kind, 8, "node", "127.0.0.1", "MQTT", "5", code, "ok", "", count, "SECRET", 90}
+		return []any{ts, idgen.Compact(id), kind, 8, "node", "127.0.0.1", "MQTT", "5", code, "ok", "", count, "SECRET", 90, nil}
 	}
 	f.logRows(t, schema.TraceDatabase, schema.Connections, "conn", row(mid, f.now, "CONNECTED", 0, 1),
 		row(reject, f.now.Add(-65*time.Second), "PUBLISH_REJECTED", 128, 23))

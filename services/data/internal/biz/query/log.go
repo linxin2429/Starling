@@ -23,6 +23,9 @@ type LogRequest struct {
 // TraceTable 判断是否使用固定短保留期的追踪库。
 func (k Kind) TraceTable() bool { return k == MessageLog || k == ConnectionLog }
 
+// DeviceArchive 标记只能按单台设备查询、不参加报文追踪的流水。
+func (k Kind) DeviceArchive() bool { return k == DeviceLog || k == JobLog || k == OTALog }
+
 // Logs 对明确设备的查询逐次验证授权，分页时额外取一行判断是否还有数据。
 func (s *Service) Logs(ctx context.Context, r LogRequest) ([]Entry, bool, error) {
 	if _, err := s.Visibility.Resolve(ctx, r.Actor, []uuid.UUID{r.DeviceID}, uuid.Nil); err != nil {
@@ -56,7 +59,7 @@ func (s *Service) ReadLogs(ctx context.Context, tenant uuid.UUID, reads []LogRea
 	result := make([][]Entry, len(reads))
 	errs := s.Executor.Run(ctx, tenant, len(reads), func(ctx context.Context, i int, p Pending) error {
 		r := reads[i]
-		if r.TenantID != tenant || r.DeviceID == uuid.Nil && (!r.KeysOnly || len(r.MIDs) == 0 && r.Prefix == uuid.Nil) {
+		if r.TenantID != tenant || !r.Scoped() {
 			return biz.ErrPermissionDenied
 		}
 		rows, err := s.Store.Logs(ctx, r, p)
@@ -67,6 +70,39 @@ func (s *Service) ReadLogs(ctx context.Context, tenant uuid.UUID, reads []LogRea
 		return nil, err
 	}
 	return result, nil
+}
+
+// VisibleEvents 一次核对派生事件所属的设备，只取本次请求中的可见交集。
+func (v *Visibility) VisibleEvents(ctx context.Context, actor Actor, keys []Entry) (Filter, error) {
+	f := Filter{Kind: EventLog}
+	seen := make(map[uuid.UUID]bool)
+	var ids []uuid.UUID
+	for i := range keys {
+		id := keys[i].DeviceID
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return f, nil
+	}
+	page, err := v.request(ctx, actor, Selection{IDs: ids})
+	if err != nil {
+		return Filter{}, err
+	}
+	products := page.products()
+	for _, id := range ids {
+		if products[id] != uuid.Nil {
+			f.visible = append(f.visible, id)
+		}
+	}
+	for i := range keys {
+		if products[keys[i].DeviceID] != uuid.Nil {
+			f.MIDs = append(f.MIDs, keys[i].MID)
+		}
+	}
+	return f, nil
 }
 
 // MergeLogs 将旧库到新库的结果按复合主键归并。指令只取最高 revision。

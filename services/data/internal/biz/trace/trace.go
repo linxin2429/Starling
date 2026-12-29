@@ -1,4 +1,4 @@
-// Package trace 在短时间窗口内按 mid 定位设备，通过可见性检查后关联同设备流水。
+// Package trace 按 mid 定位设备，核对各设备的可见性后关联流水。
 package trace
 
 import (
@@ -23,7 +23,8 @@ type Result struct {
 
 type search struct {
 	*query.Service
-	tenant uuid.UUID
+	actor  query.Actor
+	target uuid.UUID
 	dbs    []route.Database
 	now    time.Time
 }
@@ -43,7 +44,7 @@ func Get(ctx context.Context, data *query.Service, actor query.Actor, mid uuid.U
 	if err != nil {
 		return Result{}, err
 	}
-	s := search{Service: data, tenant: actor.TenantID, dbs: dbs, now: data.Clock.Now()}
+	s := search{Service: data, actor: actor, target: mid, dbs: dbs, now: data.Clock.Now()}
 	key, err := s.locate(ctx, t, mid)
 	if err != nil {
 		return Result{}, err
@@ -51,21 +52,47 @@ func Get(ctx context.Context, data *query.Service, actor query.Actor, mid uuid.U
 	if key == nil {
 		return Result{}, notFound(mid)
 	}
-	if _, err := s.Visibility.Resolve(ctx, actor, []uuid.UUID{key.DeviceID}, uuid.Nil); err != nil {
-		if errors.Is(err, biz.ErrDeviceNotFound) {
-			return Result{}, notFound(mid)
-		}
-		return Result{}, err
-	}
-	f := query.Filter{Kind: key.Kind, MIDs: []uuid.UUID{key.MID}}
-	rows, err := s.lookup(ctx, key.DeviceID, f, point(key.TS), 1, false)
+	row, err := s.visibleMatch(ctx, t, mid, key)
 	if err != nil {
 		return Result{}, err
 	}
-	if len(rows) == 0 {
+	if row == nil {
 		return Result{}, notFound(mid)
 	}
-	return s.associate(ctx, &rows[0])
+	if row.Kind == query.MessageLog && row.MID != mid && row.Message.Method == historyMethod {
+		// 超出定位窗口时只能证明派生关系。不能把网关同报文的其他历史事件当作目标事件。
+		return Result{DeviceID: row.DeviceID, Messages: []query.Entry{*row}}, nil
+	}
+	return s.associate(ctx, row)
+}
+
+// 第一个子设备事件可能与网关报文同 MID。网关不可见时仍按事件本身的范围定位。
+func (s search) visibleMatch(ctx context.Context, t time.Time, mid uuid.UUID, key *query.Entry) (*query.Entry, error) {
+	row, err := s.visibleRow(ctx, key)
+	if err != nil || row != nil || key.Kind != query.MessageLog || key.MID != mid {
+		return row, err
+	}
+	f := query.Filter{Kind: query.EventLog, MIDs: []uuid.UUID{mid}, KeysOnly: true}
+	keys, err := s.lookup(ctx, uuid.Nil, f, around(t, 120*time.Second, time.Minute), 1, false)
+	if err != nil || len(keys) == 0 {
+		return nil, err
+	}
+	return s.visibleRow(ctx, &keys[0])
+}
+
+func (s search) visibleRow(ctx context.Context, key *query.Entry) (*query.Entry, error) {
+	if _, err := s.Visibility.Resolve(ctx, s.actor, []uuid.UUID{key.DeviceID}, uuid.Nil); err != nil {
+		if errors.Is(err, biz.ErrDeviceNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	f := query.Filter{Kind: key.Kind, MIDs: []uuid.UUID{key.MID}}
+	rows, err := s.lookup(ctx, key.DeviceID, f, point(key.TS), 1, false)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return &rows[0], nil
 }
 
 func point(t time.Time) query.Range { return query.Range{Start: t, End: t.Add(time.Millisecond)} }
@@ -81,7 +108,7 @@ func (s search) reads(device uuid.UUID, f query.Filter, p query.Page) []query.Lo
 	}
 	out := make([]query.LogRead, len(dbs))
 	for i, db := range dbs {
-		out[i] = query.LogRead{TenantID: s.tenant, DeviceID: device, Database: db, Page: p, Filter: f}
+		out[i] = query.LogRead{TenantID: s.actor.TenantID, DeviceID: device, Database: db, Page: p, Filter: f}
 	}
 	return out
 }
@@ -93,7 +120,7 @@ func (s search) lookup(ctx context.Context, device uuid.UUID, f query.Filter, r 
 		return nil, nil
 	}
 	p := query.Page{Range: r, Limit: limit, Ascending: asc}
-	rows, err := s.ReadLogs(ctx, s.tenant, s.reads(device, f, p))
+	rows, err := s.ReadLogs(ctx, s.actor.TenantID, s.reads(device, f, p))
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +137,7 @@ func (s search) locate(ctx context.Context, t time.Time, mid uuid.UUID) (*query.
 			f := query.Filter{Kind: kind, MIDs: []uuid.UUID{mid}, KeysOnly: true}
 			reads = append(reads, s.reads(uuid.Nil, f, query.Page{Range: r, Limit: 1})...)
 		}
-		groups, err := s.ReadLogs(ctx, s.tenant, reads)
+		groups, err := s.ReadLogs(ctx, s.actor.TenantID, reads)
 		if err != nil {
 			return nil, err
 		}
@@ -129,7 +156,7 @@ func (s search) origin(ctx context.Context, device uuid.UUID, r query.Range, mid
 	page := query.Page{Range: r, Limit: batch}
 	filter := query.Filter{Kind: query.MessageLog, Prefix: mid, KeysOnly: device == uuid.Nil}
 	for {
-		parts, err := s.ReadLogs(ctx, s.tenant, s.reads(device, filter, page))
+		parts, err := s.ReadLogs(ctx, s.actor.TenantID, s.reads(device, filter, page))
 		if err != nil {
 			return nil, err
 		}
