@@ -8,7 +8,61 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/protocol/tsl"
+	"github.com/linxin2429/Starling/protocol/tsl/tsltest"
 )
+
+func TestMirrorPublicationBudget(t *testing.T) {
+	t.Parallel()
+	v1 := tsltest.NumericModel(4088)
+	first, err := new(tsl.Ledger).Plan(v1, tsl.PlanOptions{})
+	require.NoError(t, err)
+	require.Empty(t, first.Errors())
+	raw, err := first.Next.MarshalJSON()
+	require.NoError(t, err)
+	ledger, err := tsl.UnmarshalLedger(raw)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name string
+		typ  tsl.Type
+		full bool
+	}{
+		{"int", tsl.TypeInt, true},
+		{"long", tsl.TypeLong, true},
+		{"float", tsl.TypeFloat, true},
+		{"double", tsl.TypeDouble, true},
+		{"date", tsl.TypeDate, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 废弃的字段仍在两张表中。日期和枚举虽与数值共用存储类型，只占属性表。
+			v2 := &tsl.Model{Properties: []tsl.Property{
+				{Identifier: "extra", Name: "x", AccessMode: tsl.ReadOnly, DataType: tsl.DataType{Type: tc.typ}},
+				{Identifier: "state", Name: "e", AccessMode: tsl.ReadOnly, DataType: tsl.DataType{
+					Type: tsl.TypeEnum, Enum: &tsl.EnumSpecs{Items: []tsl.EnumItem{{Value: 1, Label: "a"}}},
+				}},
+				{Identifier: "flag", Name: "b", AccessMode: tsl.ReadOnly, DataType: tsl.DataType{Type: tsl.TypeBool}},
+				{Identifier: "text", Name: "t", AccessMode: tsl.ReadOnly, DataType: tsl.DataType{
+					Type: tsl.TypeText, Text: &tsl.TextSpecs{MaxLength: 10},
+				}},
+			}}
+			p, err := ledger.Plan(v2, tsl.PlanOptions{Previous: v1})
+			require.NoError(t, err)
+			require.Equal(t, 4096, p.ColumnCount)
+			s := &Storage{Version: 2, Columns: p.Next.Columns()}
+			dir, err := s.directory(t.Context(), &models{versions: map[int64]*tsl.Model{1: v1, 2: v2}}, Key{})
+			require.NoError(t, err)
+			cols, err := MirrorColumns(s.Columns, dir)
+			if tc.full {
+				require.ErrorIs(t, err, ErrBudget)
+				require.Len(t, p.Errors(), 1)
+				require.Equal(t, tsl.RuleBudgetExceeded, p.Errors()[0].Rule)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 4096, len(cols)+tsl.TagColumns)
+			require.Empty(t, p.Errors())
+		})
+	}
+}
 
 func TestMirrorSchema(t *testing.T) {
 	t.Parallel()

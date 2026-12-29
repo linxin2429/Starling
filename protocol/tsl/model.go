@@ -174,6 +174,11 @@ var typeNames = map[Type]string{
 // String 返回 TSL JSON 中的类型名，未知类型返回空串。
 func (t Type) String() string { return typeNames[t] }
 
+// Numeric 报告该类型是否进入规则数值镜像。日期和枚举也用整数存储，但不参与数值计算。
+func (t Type) Numeric() bool {
+	return t == TypeInt || t == TypeLong || t == TypeFloat || t == TypeDouble
+}
+
 // scalar 表示标量类型（可作为 struct 字段）。
 func (t Type) scalar() bool { return t >= TypeInt && t <= TypeDate }
 

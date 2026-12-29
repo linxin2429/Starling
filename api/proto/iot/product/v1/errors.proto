@@ -43,8 +43,9 @@ enum ProductErrorReason {
   // metadata：rule、path、base_version。
   PRODUCT_ERROR_REASON_PRODUCT_TSL_INCOMPATIBLE = 21;
   // 发布后的累积预算超限，metadata 按 rule 给出当前值与上限：
-  // - prop_{pid} 的累积行长或列数（行长须小于 40960 字节，列数含 ts 与标签不超过 4096）：rule=budget_exceeded，
-  //   metadata row_bytes、budget_bytes、columns、max_columns；
+  // - rule=budget_exceeded 时，row_bytes 和 budget_bytes 为 prop_{pid} 的累积行长与上限（须小于 40960 字节）。
+  //   columns 和 max_columns 为超限表的累积列数与上限（含固定列和标签，最多 4096 列）。
+  //   仅数值镜像超限时 columns 取 rprop_{pid} 的总列数，其他情况取 prop_{pid} 的总列数。
   // - 累积 prop_ext 属性超过 1000 个：rule=ext_limit_exceeded，metadata ext_properties、max_ext_properties；
   // - 发布台账序列化后超过 2 MiB：rule=ledger_size_exceeded，metadata ledger_bytes、max_ledger_bytes。
   PRODUCT_ERROR_REASON_PRODUCT_TSL_BUDGET_EXCEEDED = 22;

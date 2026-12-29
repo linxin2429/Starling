@@ -101,7 +101,6 @@ func (l *Ledger) Plan(m *Model, opts PlanOptions) (*Plan, error) {
 		p.tightened(opts.Previous)
 	}
 	p.storage()
-	p.budget()
 	return p.result(), nil
 }
 
@@ -288,11 +287,16 @@ func (p *planner) extProperty(e *melem) {
 }
 
 // budget 检查行长、列数、累积 prop_ext 属性数与台账大小。
-func (p *planner) budget() {
-	rowBytes, cols := p.next.RowBytes(), p.next.columnCount()
+func (p *planner) budget(rowBytes, cols int) {
 	if rowBytes >= RowBudgetBytes || cols > MaxColumns {
 		p.budgetIssues.add(RuleBudgetExceeded, "",
 			fmt.Sprintf("累积行长 %d 字节（须小于 %d）、列数 %d（上限 %d）", rowBytes, RowBudgetBytes, cols, MaxColumns))
+	} else if len(p.next.columns) > MaxColumns-mirrorFixedColumns-TagColumns {
+		// 每个数值列最多 8 字节，镜像先达到列数上限。只有临界模型才需逐列核对来源类型。
+		if n := p.next.MirrorColumnCount(); n > MaxColumns {
+			p.budgetIssues.add(RuleBudgetExceeded, "",
+				fmt.Sprintf("数值镜像累积列数 %d（含 %d 个固定列和 %d 个标签，上限 %d）", n, mirrorFixedColumns, TagColumns, MaxColumns))
+		}
 	}
 	if n := len(p.next.ext); n > MaxExtProperties {
 		p.budgetIssues.add(RuleExtLimitExceeded, "",
@@ -306,6 +310,7 @@ func (p *planner) budget() {
 
 func (p *planner) result() *Plan {
 	out := &Plan{Next: p.next, RowBytes: p.next.RowBytes(), ColumnCount: p.next.columnCount()}
+	p.budget(out.RowBytes, out.ColumnCount)
 	for _, list := range []issues{p.structural, p.compat, p.budgetIssues, p.warnings} {
 		out.Issues = append(out.Issues, list...)
 	}

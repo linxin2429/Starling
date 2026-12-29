@@ -6,9 +6,29 @@ import (
 	"github.com/linxin2429/Starling/protocol/tsl"
 )
 
+func TestMirrorLimit(t *testing.T) {
+	t.Parallel()
+	var empty *tsl.Ledger
+	if empty.MirrorColumnCount() != 0 {
+		t.Fatal("空台账不应创建镜像")
+	}
+	for _, n := range []int{4088, 4089} {
+		p, err := new(tsl.Ledger).Plan(NumericModel(n), tsl.PlanOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Next.MirrorColumnCount() != n+8 || (len(p.Errors()) == 0) != (n <= 4088) {
+			t.Fatalf("%d 个数值列，镜像列数 %d，问题 %v", n, p.Next.MirrorColumnCount(), p.Errors())
+		}
+	}
+}
+
 func TestWorstLedger(t *testing.T) {
 	t.Parallel()
 	l := WorstLedger(t)
+	if l.MirrorColumnCount() != 0 {
+		t.Fatal("文本列和扩展属性不应创建镜像")
+	}
 	cols := l.Columns()
 	if len(cols) != WorstColumns {
 		t.Fatalf("列数 %d", len(cols))

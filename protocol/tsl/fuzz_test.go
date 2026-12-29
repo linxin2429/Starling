@@ -148,11 +148,30 @@ func checkPlan(t *testing.T, old *Ledger, p *Plan) {
 	if p.RowBytes != sum || next.RowBytes() != sum || p.ColumnCount != 1+len(cols)+TagColumns {
 		t.Fatalf("行长 %d / %d，列数 %d", p.RowBytes, sum, p.ColumnCount)
 	}
+	mirror := checkMirrorCount(t, next)
 	checkMonotonic(t, old, next, p)
-	if len(p.Errors()) == 0 && (p.RowBytes >= RowBudgetBytes || p.ColumnCount > MaxColumns ||
+	if len(p.Errors()) == 0 && (p.RowBytes >= RowBudgetBytes || p.ColumnCount > MaxColumns || mirror > MaxColumns ||
 		len(next.ExtProperties()) > MaxExtProperties || next.EncodedBytes() > MaxLedgerBytes) {
 		t.Fatal("没有错误但累积上限被突破")
 	}
+}
+
+func checkMirrorCount(t *testing.T, l *Ledger) int {
+	t.Helper()
+	n := 0
+	for _, col := range l.columns {
+		switch l.elements[col.Source].Type {
+		case "int", "long", "float", "double":
+			n++
+		}
+	}
+	if n != 0 {
+		n += 8
+	}
+	if got := l.MirrorColumnCount(); got != n {
+		t.Fatalf("数值镜像列数 %d，预期 %d", got, n)
+	}
+	return n
 }
 
 func checkMonotonic(t *testing.T, old, next *Ledger, p *Plan) {

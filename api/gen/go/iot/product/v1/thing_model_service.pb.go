@@ -302,7 +302,8 @@ type CheckThingModelDraftResponse struct {
 	RowBytes int32 `protobuf:"varint,4,opt,name=row_bytes,json=rowBytes,proto3" json:"row_bytes,omitempty"`
 	// 行长预算（40960 字节，结果须小于该值）。
 	RowBudgetBytes int32 `protobuf:"varint,5,opt,name=row_budget_bytes,json=rowBudgetBytes,proto3" json:"row_budget_bytes,omitempty"`
-	// 发布后的累积列数（含 ts 与 3 个标签）。
+	// 发布后 prop_{pid} 的累积列数（含 ts 与 3 个标签）。数值镜像另计 5 个固定列与 3 个标签，
+	// 超过 4088 个累积数值列时在 issues 返回 budget_exceeded，publishable 为 false。
 	ColumnCount int32 `protobuf:"varint,6,opt,name=column_count,json=columnCount,proto3" json:"column_count,omitempty"`
 	// 列数上限（4096）。
 	MaxColumns int32 `protobuf:"varint,7,opt,name=max_columns,json=maxColumns,proto3" json:"max_columns,omitempty"`

@@ -54,6 +54,25 @@ func WorstLedger(tb testing.TB) *tsl.Ledger {
 
 func moduleID(i int) string { return fmt.Sprintf("m%0*d", modIDLen-1, i) }
 
+// NumericModel 将 n 个 DOUBLE 字段分组到 struct，供发布和建表核对实际列数边界。
+func NumericModel(n int) *tsl.Model {
+	m := &tsl.Model{}
+	for i := 0; n > 0; i++ {
+		fields := make([]tsl.Field, min(n, tsl.MaxStructFields))
+		for j := range fields {
+			fields[j] = tsl.Field{
+				Identifier: fmt.Sprintf("f%d", j), Name: "f", DataType: tsl.DataType{Type: tsl.TypeDouble},
+			}
+		}
+		m.Properties = append(m.Properties, tsl.Property{
+			Identifier: fmt.Sprintf("s%d", i), Name: "s", AccessMode: tsl.ReadOnly,
+			DataType: tsl.DataType{Type: tsl.TypeStruct, Struct: &tsl.StructSpecs{Fields: fields}},
+		})
+		n -= len(fields)
+	}
+	return m
+}
+
 // extModel 返回 20 个模块、每个 50 个数组属性的模型：1000 个 prop_ext 属性，完整标识符 64 字节。
 func extModel() *tsl.Model {
 	m := &tsl.Model{}

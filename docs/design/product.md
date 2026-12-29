@@ -288,7 +288,7 @@ product 不使用 Valkey（物模型与解析脚本操作的限流按副本在�
 | `kind_changed` | 错误 | 同一作用域内的标识符曾以另一种类发布（顶层作用域含模块，如曾是默认模块属性的 `pump` 改作模块标识符） | 避免下游缓存与历史数据语义混淆；顶层作用域的种类不变也保证跨版本的列名不重合 |
 | `identifier_case_changed` | 错误 | 与台账中的标识符小写相同但大小写不同 | 列名相同，设备 JSON 键不同 |
 | `column_name_conflict` | 错误（`PRODUCT_TSL_INCOMPATIBLE`；模型内部的重名在结构校验阶段以同名规则返回 `PRODUCT_TSL_INVALID`） | 新列名与台账中来源路径不同的列相同（结构校验已排除模型内部的重名，D7 的作用域与 `kind_changed` 使它不会出现，仍作为防御检查） | — |
-| `budget_exceeded` | 错误（`PRODUCT_TSL_BUDGET_EXCEEDED`） | `8 + Σ 累积列字节 ≥ 40960` 或 `1 + 累积列数 + 3 > 4096` | — |
+| `budget_exceeded` | 错误（`PRODUCT_TSL_BUDGET_EXCEEDED`） | `8 + Σ 累积列字节 ≥ 40960`、`1 + 累积列数 + 3 > 4096` 或 `5 + 累积数值列数 + 3 > 4096` | 属性表或规则数值镜像超限 |
 | `ext_limit_exceeded` | 错误（`PRODUCT_TSL_BUDGET_EXCEEDED`） | 累积 `prop_ext` 属性（含已废弃）超过 1000 个 | 限定事件与 `ResolveStorageSchema` 的大小（第 10 节） |
 | `ledger_size_exceeded` | 错误（`PRODUCT_TSL_BUDGET_EXCEEDED`） | 下一份台账序列化后超过 2 MiB（`MaxLedgerBytes`） | 限定 `product_tsl_ledger.ledger` 的大小（Q4） |
 | `element_removed` | 收紧 | 删除最新已发布版本中的模块、属性、事件、服务、参数或 struct 字段（删除模块按其中每个要素各计一项）；严格校验模式下设备继续上报已删除的属性会使整条报文被拒（协议 §5.1） | 按废弃处理：列保留并继续占用预算 |
@@ -303,7 +303,9 @@ product 不使用 Valkey（物模型与解析脚本操作的限流按副本在�
 
 错误级问题按 `PRODUCT_TSL_INVALID` → `PRODUCT_TSL_INCOMPATIBLE` → `PRODUCT_TSL_BUDGET_EXCEEDED` 的优先级决定返回的 reason，metadata 给出首个问题的 `rule`、`path` 与问题总数；`PRODUCT_TSL_BUDGET_EXCEEDED` 另按 `rule` 给出当前值与上限（`budget_exceeded`：`row_bytes`、`budget_bytes`、`columns`、`max_columns`；`ext_limit_exceeded`：`ext_properties`、`max_ext_properties`；`ledger_size_exceeded`：`ledger_bytes`、`max_ledger_bytes`），中英文消息模板引用同名 metadata。`CheckThingModelDraft` 返回全部问题（最多 200 条）以及行长、列数、累积 `prop_ext` 属性数与台账字节数的当前值和上限，控制台据此在超限之前提示余量。
 
-**预算公式**（与 `pkg/tdx.RowBytes` / `CheckBudget` 同口径）：`row_bytes = 8 + Σ bytes(累积列)`，要求 `row_bytes < 40960`；`columns = 1 + 累积列数 + 3`，要求 `columns ≤ 4096`（即属性列不超过 4092 个）。`bytes`：BOOL 1、INT / FLOAT 4、BIGINT / DOUBLE 8、VARCHAR(n) n + 2。
+**预算公式**与 `pkg/tdx.RowBytes` / `CheckBudget` 同口径。属性表要求 `row_bytes = 8 + Σ bytes(累积列) < 40960`，`columns = 1 + 累积列数 + 3 ≤ 4096`，最多 4092 个属性列。BOOL 占 1 字节，INT / FLOAT 占 4 字节，BIGINT / DOUBLE 占 8 字节，VARCHAR(n) 占 n + 2 字节。
+
+[规则数值镜像](p3-data.md)有 5 个固定列和 3 个标签，最多容纳 4088 个数值列。按台账列的来源类型累计 int、long、float、double，包括 struct 展开和废弃的列。枚举、日期、写入 `prop_ext` 的数据不占这项预算。每个数值列至多 8 字节，镜像最多占 `62 + 4088 × 8 = 32766` 字节。检查只依赖当前台账和模型，不增加状态转换。试算与版本记录仍展示属性表统计。仅镜像超限时，试算问题指明镜像，发布错误的 `columns` 返回镜像总列数。
 
 **累积列为空**：只有事件与服务、属性全是 array 或超阈值 text 的模型（包括空模型）发布后 `columns` 为空。这是合法状态：`Plan` 照常产出版本与台账，事件照常发布；data 不建 `prop_{pid}`（`pkg/tdx` 要求超级表至少有 ts 与一个数据列），累积列首次非空时再 `CREATE STABLE`（P-N-5 验收）。`Plan` 单测覆盖 0 列与「0 列 → 首次出现列」两种情形。
 

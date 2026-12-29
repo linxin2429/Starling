@@ -94,8 +94,12 @@ func budgetError(p *tsl.Plan, is tsl.Issue, count int) *errorx.Error {
 	itoa := strconv.Itoa
 	switch is.Rule {
 	case tsl.RuleBudgetExceeded:
+		columns := p.ColumnCount
+		if columns <= tsl.MaxColumns && p.RowBytes < tsl.RowBudgetBytes {
+			columns = p.Next.MirrorColumnCount()
+		}
 		return e.WithMetadata("row_bytes", itoa(p.RowBytes), "budget_bytes", itoa(tsl.RowBudgetBytes),
-			"columns", itoa(p.ColumnCount), "max_columns", itoa(tsl.MaxColumns))
+			"columns", itoa(columns), "max_columns", itoa(tsl.MaxColumns))
 	case tsl.RuleExtLimitExceeded:
 		return e.WithMetadata("ext_properties", itoa(len(p.Next.ExtProperties())),
 			"max_ext_properties", itoa(tsl.MaxExtProperties))

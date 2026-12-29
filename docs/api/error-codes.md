@@ -423,7 +423,7 @@
 | `PRODUCT_DYNAMIC_REGISTRATION_DISABLED` | `FAILED_PRECONDITION` | 400 | 产品未开启动态注册（只在签名校验通过后返回）。metadata：product\_id。 |
 | `PRODUCT_TSL_INVALID` | `INVALID_ARGUMENT` | 400 | 物模型结构不合法（标识符与作用域、struct 字段的保留名、类型与约束、数量上限、取值的最坏编码长度超出存储或报文上限、文档无法解析或超过大小上限、展开后的列名超长或冲突、新增的服务标识符以 \_reply 结尾）。metadata：rule、path。 |
 | `PRODUCT_TSL_INCOMPATIBLE` | `FAILED_PRECONDITION` | 400 | 物模型与已发布版本不兼容（改变已发布标识符的类型、改变存储位置等，规则见设计文档第 5.4 节）。metadata：rule、path、base\_version。 |
-| `PRODUCT_TSL_BUDGET_EXCEEDED` | `FAILED_PRECONDITION` | 400 | 发布后的累积预算超限，metadata 按 rule 给出当前值与上限：- prop\_{pid} 的累积行长或列数（行长须小于 40960 字节，列数含 ts 与标签不超过 4096）：rule=budget\_exceeded，metadata row\_bytes、budget\_bytes、columns、max\_columns；- 累积 prop\_ext 属性超过 1000 个：rule=ext\_limit\_exceeded，metadata ext\_properties、max\_ext\_properties；- 发布台账序列化后超过 2 MiB：rule=ledger\_size\_exceeded，metadata ledger\_bytes、max\_ledger\_bytes。 |
+| `PRODUCT_TSL_BUDGET_EXCEEDED` | `FAILED_PRECONDITION` | 400 | 发布后的累积预算超限，metadata 按 rule 给出当前值与上限：- rule=budget\_exceeded 时，row\_bytes 和 budget\_bytes 为 prop\_{pid} 的累积行长与上限（须小于 40960 字节）。columns 和 max\_columns 为超限表的累积列数与上限（含固定列和标签，最多 4096 列）。仅数值镜像超限时 columns 取 rprop\_{pid} 的总列数，其他情况取 prop\_{pid} 的总列数。- 累积 prop\_ext 属性超过 1000 个：rule=ext\_limit\_exceeded，metadata ext\_properties、max\_ext\_properties；- 发布台账序列化后超过 2 MiB：rule=ledger\_size\_exceeded，metadata ledger\_bytes、max\_ledger\_bytes。 |
 | `PRODUCT_TSL_WARNINGS_NOT_ACKNOWLEDGED` | `FAILED_PRECONDITION` | 400 | 存在收紧项（删除已发布的要素、缩小取值范围、删除枚举项、缩短文本或数组上限、属性改为只读等）而发布请求未确认。metadata：count。 |
 | `PRODUCT_TSL_UNCHANGED` | `FAILED_PRECONDITION` | 400 | 草稿与最新已发布版本内容相同，不生成新版本。metadata：version。 |
 | `PRODUCT_TSL_NOT_PUBLISHED` | `FAILED_PRECONDITION` | 400 | 产品尚未发布物模型。metadata：product\_id。 |

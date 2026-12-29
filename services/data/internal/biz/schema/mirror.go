@@ -36,14 +36,7 @@ func unit(dt tsl.DataType) string {
 }
 
 // Numeric 依据领域类型排除底层同样为 INT 或 BIGINT 的枚举与日期。
-func (f Field) Numeric() bool {
-	switch f.Type {
-	case tsl.TypeInt, tsl.TypeLong, tsl.TypeFloat, tsl.TypeDouble:
-		return true
-	default:
-		return false
-	}
-}
+func (f Field) Numeric() bool { return f.Type.Numeric() }
 
 // MirrorColumns 按累积物模型顺序保留数值列。复合键与来源坐标也计入 TD-49 上限。
 func MirrorColumns(cols []tsl.Column, dir Directory) ([]Column, error) {

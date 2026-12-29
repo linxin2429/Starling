@@ -410,7 +410,7 @@
         "columnCount": {
           "type": "integer",
           "format": "int32",
-          "title": "发布后的累积列数（含 ts 与 3 个标签）。"
+          "title": "发布后 prop_{pid} 的累积列数（含 ts 与 3 个标签）。数值镜像另计 5 个固定列与 3 个标签，\n超过 4088 个累积数值列时在 issues 返回 budget_exceeded，publishable 为 false。"
         },
         "maxColumns": {
           "type": "integer",

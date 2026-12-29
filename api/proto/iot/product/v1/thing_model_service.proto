@@ -292,7 +292,8 @@ message CheckThingModelDraftResponse {
   int32 row_bytes = 4;
   // 行长预算（40960 字节，结果须小于该值）。
   int32 row_budget_bytes = 5;
-  // 发布后的累积列数（含 ts 与 3 个标签）。
+  // 发布后 prop_{pid} 的累积列数（含 ts 与 3 个标签）。数值镜像另计 5 个固定列与 3 个标签，
+  // 超过 4088 个累积数值列时在 issues 返回 budget_exceeded，publishable 为 false。
   int32 column_count = 6;
   // 列数上限（4096）。
   int32 max_columns = 7;

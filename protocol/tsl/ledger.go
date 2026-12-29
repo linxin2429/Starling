@@ -153,6 +153,24 @@ func (l *Ledger) columnCount() int {
 	return 1 + len(l.columns) + TagColumns
 }
 
+// MirrorColumnCount 返回数值镜像的累积列数（含固定列和标签）。没有数值列时不建表。
+func (l *Ledger) MirrorColumnCount() int {
+	if l == nil {
+		return 0
+	}
+	n := 0
+	for _, c := range l.columns {
+		t, _ := lookupName(typeNames, l.elements[c.Source].Type)
+		if t.Numeric() {
+			n++
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return mirrorFixedColumns + n + TagColumns
+}
+
 // EncodedBytes 返回台账序列化后的字节数（ledger_size_exceeded 与试算余量）。
 func (l *Ledger) EncodedBytes() int {
 	return len(l.encode())
@@ -168,6 +186,9 @@ func (l *Ledger) encode() []byte {
 	lj := ledgerJSON{Format: LedgerFormat}
 	if l != nil {
 		lj.Version = l.version
+		lj.Elements = make([]elementJSON, 0, len(l.elements))
+		lj.Columns = make([]columnJSON, 0, len(l.columns))
+		lj.Ext = make([]extJSON, 0, len(l.ext))
 		for _, k := range slices.Sorted(maps.Keys(l.elements)) {
 			e := l.elements[k]
 			lj.Elements = append(lj.Elements, elementJSON{

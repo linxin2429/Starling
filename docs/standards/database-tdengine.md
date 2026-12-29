@@ -319,6 +319,7 @@ LIMIT 1000;
 
 - **TD-49 必须**：遵守 TDengine 的硬限制：单行不超过 48KB；每表最多 4096 列（含标签）；最多 128 个标签，标签总长不超过 16KB；单条 SQL 不超过 1MB。
 - **TD-50 必须**：物模型发布时由 product 服务用 `protocol` 模块的 TSL 校验器检查：`prop_{pid}` 的 ts 列与全部已发布属性列（含已废弃仍保留的列，VARCHAR 取历史最大宽度）的定义长度合计小于 40KB（为协议开销留出余量，口径与 `pkg/tdx.CheckBudget` 一致）；列数（含 ts 与标签）不超过 4096。计算方法：定长类型按字节数计（`BOOL` 1、`INT` 4、`FLOAT` 4、`BIGINT` 8、`DOUBLE` 8、`TIMESTAMP` 8），`VARCHAR(n)` 按 n + 2 计。两处实现的一致性由 product 的对照测试保证（`docs/design/product.md` §5.4）。
+  - 规则数值镜像 `rprop_{pid}` 单独检查列数。`ts`、`mid`、`receive_time`、`source_partition`、`source_seq` 和三个标签占 8 列。按 TSL 类型累计已发布的数值列（含已废弃），最多 4088 列。
 - **TD-51 必须**：超长的 text、struct、array 属性写入 `prop_ext`（共享表，`(ts, mid)` 主键，列 `prop_id`、`value VARCHAR`），不占 `prop_{pid}` 的行长预算。
 
 ```text

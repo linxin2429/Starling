@@ -11,6 +11,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/protocol/tsl"
+	"github.com/linxin2429/Starling/protocol/tsl/tsltest"
 )
 
 func prop(id string, dt tsl.DataType) tsl.Property {
@@ -92,6 +93,19 @@ func TestCanonicalTemplate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMirrorBudgetError(t *testing.T) {
+	t.Parallel()
+	p, err := new(tsl.Ledger).Plan(tsltest.NumericModel(4089), tsl.PlanOptions{})
+	require.NoError(t, err)
+	require.Equal(t, 4093, p.ColumnCount)
+	err = PlanError(p, 0)
+	require.ErrorIs(t, err, ErrThingModelBudgetExceeded)
+	md := errorx.From(err).Metadata()
+	require.Equal(t, tsl.RuleBudgetExceeded, md["rule"])
+	require.Equal(t, "4097", md["columns"])
+	require.Equal(t, "4096", md["max_columns"])
 }
 
 func TestPlanErrorPriority(t *testing.T) {

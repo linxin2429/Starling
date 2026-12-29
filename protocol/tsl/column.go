@@ -16,6 +16,8 @@ const (
 	TimestampBytes = 8
 	// TagColumns 是标签数（tenant_id、product_id、device_id）。
 	TagColumns = 3
+	// 镜像固定列为 ts、mid、receive_time、source_partition、source_seq。
+	mirrorFixedColumns = 5
 	// MaxColumnNameLen 是列名的长度上限（字节）。
 	MaxColumnNameLen = 64
 	// DefaultTextExtThreshold 是 text 写入 prop_ext 的默认扩展阈值（字节）：max_length 超过它的 text 写入 prop_ext。
