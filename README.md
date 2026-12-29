@@ -199,7 +199,7 @@ make e2e E2E_FLAGS='-p 1 -timeout 30m'
 | `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`；合并单元与集成测试覆盖率） |
 | `make docs-lint` | 检查 TLA+ 设计与审查依据、Markdown、Mermaid、改动记录命名和代理规则引用 |
 | `make tla` | 用 TLC 检查全部设计模型和预期反例，`SPEC=<主题>` 可单独检查一个主题 |
-| `make agent-checks` | 按 Git 路径列出检查顺序，不执行命令。只看未提交改动用 `BASE=HEAD`。业务语义仍需人工核对 |
+| `make agent-checks` | 按 Git 差异和消息依赖列出检查顺序，不执行检查。只看未提交改动用 `BASE=HEAD`。业务语义仍需人工核对 |
 | `make ci` | 本地提交门禁（tla、lint、docs-lint、test、test-third-party、test-scripts、cover-check、cover-diff、secrets），**提交前必跑** |
 | `make security` | 漏洞、密钥、许可证检查（CI security job 使用） |
 | `make changelog` | git-cliff 生成 CHANGELOG `[Unreleased]` 草稿 |

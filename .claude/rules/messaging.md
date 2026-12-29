@@ -5,7 +5,15 @@ paths:
   - "api/testdata/events/**"
   - "deploy/nats/**"
   - "apps/iotctl/internal/natsinit/**"
-  - "services/**/*consume*.go"
+  - "services/**/*consum*.go"
+  - "services/**/*inbox*.go"
+  - "services/**/*outbox*.go"
+  - "services/**/*messag*.go"
+  - "services/**/*event*.go"
+  - "services/**/*ingest*.go"
+  - "services/data/internal/biz/ingest/**"
+  - "services/connector/internal/biz/connevent/**"
+  - "services/rule/internal/service/workflow/**"
 ---
 
 # 消息与消费者

@@ -60,7 +60,7 @@ Codex 的命令规则按参数前缀匹配。设置 `approval_policy = "never"` 
 
 完整列表执行 `make help` 查看。下表与 Makefile 保持一致。
 
-`make agent-checks` 汇总当前分支自共同祖先以来的改动，以及暂存、未暂存和未跟踪的文件。基线默认用本地 `main`，缺少时用 `origin/main`。只看未提交内容可用 `make agent-checks BASE=HEAD`。清单只根据路径提示，消息处理、权限变更和跨服务影响等还要结合代码判断。
+`make agent-checks` 汇总当前分支自共同祖先以来的改动，以及暂存、未暂存和未跟踪的文件。基线默认用本地 `main`，缺少时用 `origin/main`。只看未提交内容可用 `make agent-checks BASE=HEAD`。清单和目录查询共用消息规则，还会检查服务 Go 文件是否直接导入 `pkg/mq` 或 NATS 客户端。间接改变消息处理、权限和跨服务行为的情况仍需结合代码判断。
 
 | 命令 | 作用 | 当前可用性 |
 |---|---|---|
@@ -78,6 +78,7 @@ Codex 的命令规则按参数前缀匹配。设置 `approval_policy = "never"` 
 | `make lint-commits` | 逐个校验 `BASE..HEAD`（默认 `main..HEAD`）区间内的提交信息 | 可用 |
 | `make docs-lint` | 检查 TLA+ 设计与审查依据、Markdown、Mermaid、改动记录命名和代理规则引用 | 可用 |
 | `make tla` | 用 TLC 检查 `docs/design/tla` 下的[设计模型](docs/standards/documentation.md#51-tla-模型)（`SPEC=<主题>` 只检查一个） | 需要 Java |
+| `make tla-staged` | 提交钩子核对暂存的设计依据与模型版本 | 需要 Node.js 和 Git，不运行 TLC |
 | `make secrets` | gitleaks 密钥泄露扫描 | 可用 |
 | `make vuln` | govulncheck 漏洞扫描（逐模块；`VULN_DB=<地址>` 指定漏洞库镜像） | 可用 |
 | `make license-check` | go-licenses 许可证检查（禁止 forbidden / restricted 类） | 可用 |

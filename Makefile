@@ -300,6 +300,10 @@ docs-lint: ## 文档检查（TLA+ 设计与审查依据、markdownlint、Mermaid
 	@./scripts/check-change-record.sh --names
 	@./scripts/agent-rules.sh --check
 
+.PHONY: tla-staged
+tla-staged: ## 提交钩子核对暂存的 TLA+ 设计依据和模型版本
+	@node scripts/check-tla-docs.mjs "$(BASE)" --staged
+
 .PHONY: tla
 tla: tools-tla ## 用 TLC 检查 docs/design/tla 下的设计模型（需要 Java；SPEC=<主题> 只检查一个，ADR-0068）
 	@./scripts/check-tla.sh "$(TOOLS_BIN)/tla2tools.jar" "$(SPEC)"

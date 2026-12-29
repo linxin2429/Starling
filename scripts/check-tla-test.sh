@@ -144,4 +144,40 @@ cfg b M.live.cfg "$PASS" "" "TypeOK Safe" Live
 expect pass "M.live.cfg 通过" "同模块的补充场景也可验证反例性质" b
 cfg b M.type.violation.cfg "$TYPE" TypeOK "TypeOK"
 expect fail "TypeOK" "类型错误不能作为预期反例" b
+
+# 使用真实 TLC，只有时序性质需要活性检查，纯安全性质可保留对称性约简。
+topic live
+cat >"$TLA/live/M.tla" <<'EOF'
+---- MODULE M ----
+EXTENDS TLC
+CONSTANTS Actors, Fair
+VARIABLE done
+Sym == Permutations(Actors)
+Next == done' = TRUE
+Spec == (done = FALSE) /\ [][Next]_done /\ (Fair => WF_done(Next))
+Live == <>done
+Safe == Fair \/ ~done
+====
+EOF
+cat >"$TLA/live/M.cfg" <<'EOF'
+SPECIFICATION Spec
+CONSTANTS Actors = {a, b} Fair = TRUE
+PROPERTY Live
+EOF
+cat >"$TLA/live/M.violation.cfg" <<'EOF'
+\* 预期反例：Live
+SPECIFICATION Spec
+CONSTANTS Actors = {a, b} Fair = FALSE
+PROPERTY Live
+EOF
+JAVA_DIR=$(dirname "$REAL_JAVA") expect pass "找到反例 Live" "真实活性性质与反例" live
+cp "$TLA/live/M.cfg" "$WORK/normal.cfg"
+echo 'SYMMETRY Sym' >>"$TLA/live/M.cfg"
+JAVA_DIR=$(dirname "$REAL_JAVA") expect fail "M.cfg 开启了 SYMMETRY" "正常配置不能在活性检查中用 SYMMETRY" live
+cp "$WORK/normal.cfg" "$TLA/live/M.cfg"
+echo 'SYMMETRY Sym' >>"$TLA/live/M.violation.cfg"
+JAVA_DIR=$(dirname "$REAL_JAVA") expect fail "M.violation.cfg 开启了 SYMMETRY" "反例也不能忽略活性警告" live
+printf '%s\n' 'SPECIFICATION Spec' 'CONSTANTS Actors = {a, b} Fair = TRUE' 'INVARIANT Safe' 'SYMMETRY Sym' >"$TLA/live/M.cfg"
+printf '%s\n' '\* 预期反例：Safe' 'SPECIFICATION Spec' 'CONSTANTS Actors = {a, b} Fair = FALSE' 'INVARIANT Safe' >"$TLA/live/M.violation.cfg"
+JAVA_DIR=$(dirname "$REAL_JAVA") expect pass "找到反例 Safe" "不拦截只有安全性质的 SYMMETRY" live
 exit "$failed"

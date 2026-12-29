@@ -102,6 +102,12 @@ check_module() {
     cfg=${path##*/}
     code=0
     run_tlc "$dir" "$module" "$cfg" || code=$?
+    # 固定版本的 TLC 能区分 PROPERTY 中的安全性质和需检查活性的时序性质。
+    if grep -qF 'Warning: Declaring symmetry during liveness checking' "$work/out"; then
+      report "$path 开启了 SYMMETRY，可能漏报活性反例，请移除对称性约简后重跑"
+      continue
+    fi
+    awk -v path="$path" '/^Warning:/ { print path, $0 }' "$work/out" >&2
     if [[ "$cfg" == *.violation.cfg ]]; then
       check_violation "$path" "$code"
       continue

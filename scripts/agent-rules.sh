@@ -18,6 +18,53 @@ fail() {
   failed=1
 }
 
+# 服务处理器可能以业务动作命名。按批次核对导入路径，保留改名前、删除前和暂存的版本。
+uses_messaging() {
+  local tree=$1 targets=$2 fork=$3 path rev code start
+  local -a paths=() batch=() versions=(--untracked --cached HEAD)
+  local imports='^[[:space:]]*(import[[:space:]]+)?([[:alnum:]_.]+[[:space:]]+)?["`](github\.com/linxin2429/Starling/pkg/mq|github\.com/nats-io/nats\.go)(/|["`])'
+  [[ -z "$fork" ]] || versions+=("$fork")
+  while IFS= read -r path; do
+    [[ "$path" == services/*.go ]] && paths+=("$path")
+  done <<<"$targets"
+  for ((start=0; start<${#paths[@]}; start+=256)); do
+    for rev in "${versions[@]}"; do
+      batch=("${paths[@]:start:256}")
+      if [[ "$rev" == --untracked ]]; then
+        # 旧目录在工作区已经不存在，交给索引与提交快照核对。
+        batch=()
+        for path in "${paths[@]:start:256}"; do
+          [[ -f "$tree/$path" ]] && batch+=("$path")
+        done
+        [[ ${#batch[@]} -gt 0 ]] || continue
+      fi
+      if git -C "$tree" --literal-pathspecs grep -qE -e "$imports" "$rev" -- "${batch[@]}"; then
+        return 0
+      else
+        code=$?
+        [[ $code == 1 ]] || return 2
+      fi
+    done
+  done
+  return 1
+}
+
+matches_rule() {
+  local rule=$1 tree=$2 targets=$3 fork=${4:-} pattern list
+  list=$(patterns "$rule") || return 2
+  if [[ -z "$list" ]]; then
+    echo "✗ $rule 缺少 paths，无法判断适用范围" >&2
+    return 2
+  fi
+  while IFS= read -r pattern; do
+    if grep -qE "$(to_regex "$pattern")" <<<"$targets"; then return 0; fi
+  done <<<"$list"
+  [[ "$rule" == */messaging.md ]] || return 1
+  # 保留原清单对目录名和新增 subscriber 文件的识别，覆盖还没有直接导入的处理逻辑。
+  if grep -qE '^services/.*((consum|inbox|outbox|messag|event|ingest)[^/]*/|subscriber).*\.go$' <<<"$targets"; then return 0; fi
+  uses_messaging "$tree" "$targets" "$fork"
+}
+
 # patterns <规则文件>：输出 frontmatter 中 paths 列表的各项
 patterns() {
   awk '
@@ -60,7 +107,7 @@ normalize() {
 }
 
 lookup() {
-  local base=$1 rule pattern path tree files roots root
+  local base=$1 rule path tree files roots root
   shift
   local -A targets=()
   local -a trees=()
@@ -79,21 +126,24 @@ lookup() {
     path=${path:-.}
     [[ ${targets[$tree]+set} ]] || trees+=("$tree")
     if [[ -d "$tree/$path" ]]; then
-      # 目录按其下的文件匹配，包括尚未提交的文件
       files=$(git -C "$tree" -c core.quotePath=false --literal-pathspecs ls-files --cached --others --exclude-standard -- "$path") || return 1
       targets[$tree]+="$files"$'\n'
     else
       targets[$tree]+=$path$'\n'
     fi
+    # 整个目录移出后原路径已不存在，仍须按 HEAD 中的文件和导入匹配。
+    if [[ -d "$tree/$path" || ! -e "$tree/$path" ]]; then
+      files=$(git -C "$tree" -c core.quotePath=false --literal-pathspecs diff --cached --name-only --no-renames --diff-filter=D -- "$path") || return 1
+      targets[$tree]+="$files"$'\n'
+    fi
   done
   for tree in "${trees[@]}"; do
     for rule in "$tree/$RULES_DIR"/*.md; do
-      while IFS= read -r pattern; do
-        if grep -qE "$(to_regex "$pattern")" <<<"${targets[$tree]}"; then
-          printf '%s\n' "${rule#"$base"/}"
-          break
-        fi
-      done < <(patterns "$rule")
+      if matches_rule "$rule" "$tree" "${targets[$tree]}"; then
+        printf '%s\n' "${rule#"$base"/}"
+      elif [[ $? != 1 ]]; then
+        return 1
+      fi
     done
   done
 }
@@ -195,6 +245,16 @@ case "${1:-}" in
     echo "✓ 代理规则检查通过（${#rules[@]} 份规则与 AGENTS.md）"
     ;;
   --hook) hook ;;
+  --messaging)
+    # 供 agent-checks 复用当前脚本的消息规则，在清单调用方的 Git 快照中检查。
+    targets=""
+    while IFS= read -r -d '' path; do targets+=${path//$'\n'/ }$'\n'; done
+    if matches_rule "$RULES_DIR/messaging.md" "$caller" "$targets" "$2"; then
+      echo messaging
+    elif [[ $? != 1 ]]; then
+      exit 1
+    fi
+    ;;
   *)
     rules=$(lookup "$caller" "$@")
     if [[ -n "$rules" ]]; then printf '%s\n' "$rules"; else echo "没有适用的目录规则" >&2; fi

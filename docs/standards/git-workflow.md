@@ -262,6 +262,7 @@ flowchart TD
 | pre-commit | `buf-format` | 暂存了 `api/**/*.proto` | `buf format -d --exit-code` | 在 `api/` 目录执行 `buf format -w` 后重新暂存 |
 | pre-commit | `gitleaks` | 每次提交 | `gitleaks git --staged --no-banner --redact` 扫描暂存区 | 移除密钥；已经泄露的密钥立即轮换；确认是误报时登记到 `.gitleaksignore` 并在改动记录中说明 |
 | pre-commit | `change-record` | 每次提交 | `scripts/check-change-record.sh --staged` | 新增改动记录（见第 5 节） |
+| pre-commit | `tla-staged` | 暂存了设计、模型或改动记录 | `make tla-staged` 核对暂存的设计依据、模型版本和审查记录 | 核对待提交版本，按[文档规范第 5.1 节](documentation.md#51-tla-模型)复验 |
 | commit-msg | `commit-message` | 每次提交 | `scripts/check-commit-msg.sh` 校验提交信息 | 按第 4 节修改提交信息 |
 
 ```mermaid
@@ -279,6 +280,8 @@ sequenceDiagram
     LH->>LH: gitleaks（暂存区）
   and
     LH->>LH: 改动记录检查
+  and
+    LH->>LH: 暂存的设计与模型审查依据
   end
   LH-->>Git: 全部通过
   Git->>LH: commit-msg
