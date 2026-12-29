@@ -148,6 +148,46 @@ func TestDeliveryUnknown(t *testing.T) {
 	}
 }
 
+func TestUnknownServiceRetryCrossesCutoff(t *testing.T) {
+	f := newFixture(t)
+	f.input.Kind, f.input.ServiceID, f.input.Params = Invoke, "reboot", []byte("{}")
+	start := f.clk.Now()
+	f.pending = func(Command) Outcome {
+		if len(f.sent) == 3 {
+			// 定时重试在截止前获准，等待传输回执时恰好到达截止。
+			f.clk.Advance(time.Second)
+		}
+		return Outcome{Result: Unknown, RetryOnce: true}
+	}
+	c, err := f.send(t)
+	require.NoError(t, err)
+	require.Equal(t, Queued, c.State)
+	require.Len(t, f.sent, 2)
+	require.Len(t, f.scheduled, 1)
+	require.Equal(t, TimerRetry, f.scheduled[0].Kind)
+	f.clk.Advance(9*time.Minute + 59*time.Second)
+	ok, err := f.Fire(t.Context(), f.scheduled[0])
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Len(t, f.sent, 3)
+	require.Equal(t, start.Add(10*time.Minute), f.expiration)
+	require.NotEmpty(t, f.sent[0].Payload)
+	for _, sent := range f.sent {
+		require.Equal(t, c.MessageID(), sent.MessageID())
+		require.Equal(t, f.sent[0].Payload, sent.Payload)
+	}
+	require.Equal(t, start, f.store.row.UnconfirmedAt)
+	require.NotEmpty(t, f.store.intents)
+	next := f.store.intents[len(f.store.intents)-1]
+	require.Equal(t, TimerRetry, next.Kind)
+	f.clk.Advance(next.FireAt.Sub(f.clk.Now()))
+	ok, err = f.Fire(t.Context(), next)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Len(t, f.sent, 3)
+	require.Equal(t, ErrUnknown.Reason(), f.store.row.ErrorReason)
+}
+
 func TestRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

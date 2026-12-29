@@ -67,6 +67,17 @@ func newTimers(t *testing.T) (*harness, *timers) {
 	return h, s
 }
 
+func TestActivationCannotCrossCutover(t *testing.T) {
+	in := Input{Activate: true, Wake: &Wake{WaitView: WaitView{StateEpoch: id()}}}
+	before := Checkpoint{}
+	before.Snapshot.Key.Epoch = id()
+	require.False(t, applicable(in, before))
+	before.Snapshot.Key.Epoch = in.Wake.StateEpoch
+	require.True(t, applicable(in, before))
+	before.Found = true
+	require.False(t, applicable(in, before))
+}
+
 func TestTimerProof(t *testing.T) {
 	ctx := t.Context()
 	h, s := newTimers(t)

@@ -86,9 +86,8 @@ func TestPlanEmptyColumns(t *testing.T) {
 	}
 }
 
-func TestPlanCompatibilityErrors(t *testing.T) {
-	t.Parallel()
-	v1 := &Model{
+func compatibilityModel() *Model {
+	return &Model{
 		Properties: []Property{
 			prop("num", scalar(TypeInt)),
 			prop("label", text(64)),
@@ -99,6 +98,14 @@ func TestPlanCompatibilityErrors(t *testing.T) {
 		Events:   []Event{{Identifier: "alarm", Name: "a", Level: LevelInfo, Outputs: []Field{field("code", scalar(TypeInt))}}},
 		Services: []Service{{Identifier: "op", Name: "o", CallType: CallSync}},
 		Modules:  []Module{{Identifier: "pump", Name: "p", Properties: []Property{prop("speed", scalar(TypeInt))}}},
+	}
+}
+
+func TestPlanCompatibilityErrors(t *testing.T) {
+	t.Parallel()
+	v1 := compatibilityModel()
+	if !reflect.DeepEqual(v1, cloneModel(t, v1)) {
+		t.Fatal("兼容性测试模型与规范 JSON 回读结果不一致")
 	}
 	l1, _ := publish(t, nil, v1, nil, 0)
 	tests := []struct {
@@ -141,7 +148,7 @@ func TestPlanCompatibilityErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			m := cloneModel(t, v1)
+			m := compatibilityModel()
 			tt.mutate(m)
 			p, err := l1.Plan(m, PlanOptions{Previous: v1})
 			if err != nil {
@@ -243,9 +250,8 @@ func TestPlanTextCapRecordedAtFirstPublish(t *testing.T) {
 	}
 }
 
-func TestPlanTightening(t *testing.T) {
-	t.Parallel()
-	v1 := &Model{
+func tighteningModel() *Model {
+	return &Model{
 		Properties: []Property{
 			prop("i", intRange(0, 100)),
 			prop("unbounded", scalar(TypeLong)),
@@ -258,6 +264,14 @@ func TestPlanTightening(t *testing.T) {
 		},
 		Events:   []Event{{Identifier: "ev", Name: "ev", Level: LevelInfo, Outputs: []Field{field("o", text(10))}}},
 		Services: []Service{{Identifier: "sv", Name: "sv", CallType: CallSync, Inputs: []Field{field("in", intRange(0, 9))}}},
+	}
+}
+
+func TestPlanTightening(t *testing.T) {
+	t.Parallel()
+	v1 := tighteningModel()
+	if !reflect.DeepEqual(v1, cloneModel(t, v1)) {
+		t.Fatal("收紧项测试模型与规范 JSON 回读结果不一致")
 	}
 	l1, _ := publish(t, nil, v1, nil, 0)
 	tests := []struct {
@@ -296,7 +310,7 @@ func TestPlanTightening(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			m := cloneModel(t, v1)
+			m := tighteningModel()
 			tt.mutate(m)
 			_, p := publish(t, l1, m, v1, 0)
 			if len(p.Warnings()) != 1 || !hasIssue(p.Warnings(), SeverityWarning, tt.rule, tt.path) {
@@ -305,7 +319,7 @@ func TestPlanTightening(t *testing.T) {
 		})
 	}
 	// 放宽范围、修改浮点步长（只用于展示）、增加枚举项不是收紧项。
-	m := cloneModel(t, v1)
+	m := tighteningModel()
 	m.Properties[0].DataType = intRange(-1, 101)
 	m.Properties[2].DataType.Float.Step = ptr(0.2)
 	m.Properties[3].DataType = enumOfValues(1, 2, 3, 4)

@@ -119,6 +119,10 @@ func (p *Plan) seal(caps Capabilities, schema Schema, body canonical) {
 	for _, node := range slices.Sorted(maps.Keys(p.children)) {
 		b = append(b.text(node), p.children[node].digest[:]...)
 	}
+	if p.advanced != nil {
+		b = append(b, p.advanced.snapshot.Resources[:]...)
+		b = append(b, p.advanced.snapshot.Evidence[:]...)
+	}
 	p.canonical = b
 	p.digest = sha256.Sum256(b)
 	// 后继动作、授权修订与其他对象的覆盖不参与该对象状态段的判定语义。
@@ -140,12 +144,22 @@ func (p *Plan) seal(caps Capabilities, schema Schema, body canonical) {
 	}
 	p.state = encodeParts(p.windowID, p.def.Trigger, w, p.def.Reads, p.def.Guard.Calendar,
 		p.managed, p.primary, chain, fields)
+	if p.advanced != nil {
+		p.state = append(p.state, encodeParts(RuntimeV2, p.advanced.required)...)
+	}
 }
 
 // StateDigest 计算对象有效窗口与参数的语义摘要。状态段还必须满足宿主的相邻性和相同成员约束。
 func (p *Plan) StateDigest(params Parameters) [32]byte {
 	input := bytes.NewBuffer(make([]byte, 0, len(p.state)+128))
 	input.Write(p.state)
+	if p.advanced != nil {
+		evidence := params.Evidence
+		if evidence == [32]byte{} {
+			evidence = p.advanced.snapshot.Evidence
+		}
+		input.Write(evidence[:])
+	}
 	input.Write(encodeParts(params.Values))
 	return sha256.Sum256(input.Bytes())
 }

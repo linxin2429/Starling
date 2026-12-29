@@ -31,6 +31,7 @@ import (
 type Options struct {
 	DB                          *db.DB
 	WorkTenants, ArchiveTenants *tenantlist.Source
+	WorkGuard                   func(context.Context, string) (func(context.Context) error, error)
 	Env                         *crypto.Envelope
 	Cache                       *cache.Client
 	Clock                       clock.Clock
@@ -76,12 +77,42 @@ func NewStore(opt Options) *Store {
 	return &Store{Options: opt}
 }
 
-func (s *Store) transaction(ctx context.Context, tenant string, fn func(context.Context, *gorm.DB) error) error {
+func checkTenant(ctx context.Context, tenant string) error {
 	if id, err := idgen.Parse(tenant); err != nil || id == uuid.Nil || id.String() != tenant {
 		return denied()
 	}
 	if set, ok := db.TenantFrom(ctx); ok && set != tenant {
 		return denied()
+	}
+	return nil
+}
+
+// 目录装载可能回源，在事务外完成。每次事务重试都要先锁定并复核同一代目录，再占用租约。
+func (s *Store) claimTransaction(ctx context.Context, tenant string, fn func(context.Context, *gorm.DB) error) error {
+	if err := checkTenant(ctx, tenant); err != nil {
+		return err
+	}
+	if s.WorkGuard == nil {
+		return unavailable("缺少后台作业目录校验")
+	}
+	guard, err := s.WorkGuard(ctx, tenant)
+	if err != nil {
+		return err
+	}
+	if guard == nil {
+		return unavailable("缺少后台作业目录校验")
+	}
+	return s.transaction(ctx, tenant, func(inner context.Context, tx *gorm.DB) error {
+		if err := guard(inner); err != nil {
+			return err
+		}
+		return fn(inner, tx)
+	})
+}
+
+func (s *Store) transaction(ctx context.Context, tenant string, fn func(context.Context, *gorm.DB) error) error {
+	if err := checkTenant(ctx, tenant); err != nil {
+		return err
 	}
 	return s.DB.InTx(db.WithTenant(ctx, tenant), func(inner context.Context) error {
 		tx, ok := s.DB.Tx(inner)

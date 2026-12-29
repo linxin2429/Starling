@@ -164,6 +164,7 @@ type Link interface {
 	CanSubscribe(filter string) bool
 	SubscriptionRejected(filter string, reason Reason)
 	CanPublish(topic string) bool
+	ReservePublish(ctx context.Context, size int, deadline time.Time) (release func(), err error)
 	Publish(m *Message, done func(Ack)) Ack
 	Delivered(mid uuid.UUID, topic string)
 }

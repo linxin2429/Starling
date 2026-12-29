@@ -80,8 +80,12 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
-      - name: 文档检查（markdownlint + Mermaid 渲染 + 改动记录命名）
+      - name: 文档检查（含 TLA+ 设计与审查依据）
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || 'origin/main' }}
         run: make docs-lint
+      - name: TLC 检查全部设计模型及预期反例
+        run: make tla
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         if: github.event_name == 'pull_request'
         with:

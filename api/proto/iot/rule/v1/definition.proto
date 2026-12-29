@@ -1714,3 +1714,53 @@ message RuleComponent {
   // 单次最少计入的节点预算。
   int32 cost = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
+
+// AdvancedRuleDefinition 独立声明第二版图及所需能力，二进制总长至多 64 KiB。
+message AdvancedRuleDefinition {
+  // 格式版本固定为 2。
+  int32 format_version = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int32.const = 2
+  ];
+  // 唯一入口类型。
+  RuleTrigger trigger = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 参数定义，键不重复。
+  repeated RuleParameter parameters = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 32
+  ];
+  // 静态依赖，别名不重复。
+  repeated RuleRead reads = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 32
+  ];
+  // 有向无环图，所有节点均须可达。
+  repeated RuleNode nodes = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 64
+    }
+  ];
+  // 入口节点。
+  string entry_id = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,31}$"
+  ];
+  // 日历、频率和冷却约束。
+  RuleGuard guard = 7 [(google.api.field_behavior) = OPTIONAL];
+  // 执行及恢复本图需要的精确能力集合。当前仅支持 runtime/2。
+  repeated string required_capabilities = 8 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 1
+      items: {
+        string: {const: "runtime/2"}
+      }
+    }
+  ];
+}

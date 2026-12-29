@@ -51,6 +51,12 @@ const (
 	DLQReasonAdvisory   = "max_deliver_advisory"
 )
 
+const (
+	dlqStageDelivery        = "delivery"
+	dlqStageAdvisoryRead    = "advisory_read"
+	dlqStageAdvisoryPublish = "advisory_publish"
+)
+
 // errDuplicate 表示 inbox 判定消息已处理完成。
 var errDuplicate = errors.New("mq: 重复消息")
 
@@ -278,7 +284,7 @@ func (s ConsumerSpec) validateHandlers() error {
 //   - Hold(err)：暂停时保留到恢复，未暂停时按普通错误处理；
 //   - Permanent(err)：发布到 DLQ（收到 PubAck）后 Term；
 //   - 其他错误：按投递次数指数退避后 Nak；
-//   - 已达 MaxDeliver 仍失败：发布到 DLQ 后 Term；DLQ 发布失败时退避后 Nak，不丢消息。
+//   - 已达 MaxDeliver 仍失败：发布到 DLQ 后 Term。转存未确认则 Nak 并报告源序号，此时不能依赖再次投递。
 //
 // 排队、凑批与保留的消息周期调用 InProgress，排队时间不计入 AckWait。每个流的本地在途消息数
 // 至多约为 BatchSize + Concurrency × MaxBatch（逐条模式 MaxBatch 视为 1）。
@@ -326,8 +332,7 @@ func NewConsumer(conn *Conn, spec ConsumerSpec) (*Consumer, error) {
 	}, nil
 }
 
-// preinitDLQ 把该消费者可能出现的 DLQ 原因分类预先输出为 0：首次转入 DLQ 时 increase() 才能观察到增长，
-// 告警可直接用 increase(...) > 0。未启用 DLQ 时没有任何原因；未订阅通告时没有 max_deliver_advisory。
+// preinitDLQ 预置转存原因和未确认阶段的零值，抓取后 increase() 才能观察到首次增长。
 func preinitDLQ(m *Metrics, spec ConsumerSpec) {
 	if spec.DisableDLQ {
 		return
@@ -338,6 +343,12 @@ func preinitDLQ(m *Metrics, spec ConsumerSpec) {
 	}
 	for _, r := range reasons {
 		m.dlq.WithLabelValues(spec.Service, spec.Durable, r)
+	}
+	// 一个服务可跨 1024 个分区、多个 durable，未确认告警只按服务和阶段计数（OBS-12）。
+	m.dlqUnconfirmed.WithLabelValues(spec.Service, dlqStageDelivery)
+	if !spec.DisableAdvisory {
+		m.dlqUnconfirmed.WithLabelValues(spec.Service, dlqStageAdvisoryRead)
+		m.dlqUnconfirmed.WithLabelValues(spec.Service, dlqStageAdvisoryPublish)
 	}
 }
 
@@ -704,7 +715,7 @@ func (c *Consumer) heartbeat() time.Duration {
 // handBack 在退出过程中把已拉取、未开始处理的消息 Nak 交还给其他实例。
 func (c *Consumer) handBack(msg jetstream.Msg) {
 	if err := msg.Nak(); err != nil {
-		c.logger.Warn("退出时交还消息失败，将在 AckWait 后重投", log.Err(err))
+		c.logger.Warn("退出时交还消息失败，重投结果未知", log.Err(err))
 	}
 	c.conn.metrics.handled.WithLabelValues(c.spec.Durable, ResultNak).Inc()
 }
@@ -868,45 +879,61 @@ func (c *Consumer) invoke(ctx context.Context, d *Delivery) (err error) {
 
 func (c *Consumer) ack(ctx context.Context, d *Delivery) {
 	if err := d.msg.Ack(); err != nil {
-		c.logger.WarnContext(ctx, "Ack 失败，消息将被重投", log.Err(err))
+		c.logger.WarnContext(ctx, "Ack 失败，确认结果未知", "stream", d.Stream(),
+			"seq", d.Sequence(), "delivered", d.NumDelivered(), log.Err(err))
 	}
 }
 
 func (c *Consumer) nak(ctx context.Context, d *Delivery, delay time.Duration) {
 	if err := d.msg.NakWithDelay(delay); err != nil {
-		c.logger.WarnContext(ctx, "Nak 失败，消息将在 AckWait 后重投", log.Err(err))
+		c.logger.WarnContext(ctx, "Nak 失败，重投结果未知", "stream", d.Stream(),
+			"seq", d.Sequence(), "delivered", d.NumDelivered(), log.Err(err))
 	}
 }
 
-// deadLetter 把消息写入 DLQ 后 Term；DLQ 发布失败时退避后 Nak，不丢消息。
+// deadLetter 把消息写入 DLQ 后 Term。投递次数耗尽后的 Nak 不能保证再次收到消息。
 func (c *Consumer) deadLetter(ctx context.Context, d *Delivery, class string, cause error) string {
 	reason := dlqReason(class, cause)
 	if c.spec.DisableDLQ {
-		c.logger.ErrorContext(ctx, "消息无法处理，已丢弃（未启用 DLQ）", "reason", reason, log.Err(cause))
+		c.logger.ErrorContext(ctx, "消息无法处理，申请终止（未启用 DLQ）", "reason", reason, log.Err(cause))
 		if err := d.msg.TermWithReason(reason); err != nil {
-			c.logger.WarnContext(ctx, "Term 失败", log.Err(err))
+			c.logger.WarnContext(ctx, "Term 失败，终止结果未知", "stream", d.Stream(),
+				"seq", d.Sequence(), "delivered", d.NumDelivered(), log.Err(err))
 		}
 		return ResultTerm
 	}
 	raw := &jetstream.RawStreamMsg{Subject: d.Subject, Sequence: d.Sequence(), Header: d.Header, Data: d.Data}
 	dup, err := c.publishDLQ(ctx, d.Stream(), raw, d.NumDelivered(), class, reason)
 	if err != nil {
-		c.logger.ErrorContext(ctx, "写入 DLQ 失败，稍后重试", "reason", reason, log.Err(err))
+		if d.NumDelivered() >= uint64(c.spec.MaxDeliver) { //nolint:gosec // MaxDeliver 已校验为正数
+			c.unconfirmedDLQ(ctx, d.Stream(), d.Sequence(), d.NumDelivered(), dlqStageDelivery, err)
+		} else {
+			c.logger.ErrorContext(ctx, "写入 DLQ 失败，申请重投", "stream", d.Stream(),
+				"seq", d.Sequence(), "delivered", d.NumDelivered(), "reason", reason, log.Err(err))
+		}
 		c.nak(ctx, d, c.spec.Retry.Delay(d.NumDelivered()))
 		return ResultNak
 	}
 	if err := d.msg.TermWithReason(reason); err != nil {
-		c.logger.WarnContext(ctx, "Term 失败，重投后将再次转入 DLQ（由去重窗口吸收）", log.Err(err))
+		c.logger.WarnContext(ctx, "已转入 DLQ 但 Term 失败，终止结果未知", "stream", d.Stream(),
+			"seq", d.Sequence(), "delivered", d.NumDelivered(), log.Err(err))
 	}
 	if dup {
 		// 已由通告补转或上一次投递转入 DLQ：本次只终止消息，不重复计数。
-		c.logger.InfoContext(ctx, "消息此前已转入 DLQ，已终止", "reason", reason, "delivered", d.NumDelivered())
+		c.logger.InfoContext(ctx, "消息此前已转入 DLQ", "reason", reason, "delivered", d.NumDelivered())
 		return ResultTerm
 	}
 	c.logger.ErrorContext(ctx, "消息已转入 DLQ", "reason", reason, "delivered", d.NumDelivered(),
 		"type", d.Type(), log.Err(cause))
 	c.notifyDeadLetter(ctx, class)
 	return ResultDLQ
+}
+
+// unconfirmedDLQ 只报告未取得确认的尝试。即使补转也失败，原写仍可能已成功而回执丢失。
+func (c *Consumer) unconfirmedDLQ(ctx context.Context, stream string, seq, delivered uint64, stage string, err error) {
+	c.conn.metrics.dlqUnconfirmed.WithLabelValues(c.spec.Service, stage).Inc()
+	c.logger.ErrorContext(ctx, "已达投递上限，未确认转入 DLQ，须按源序号对账",
+		"svc", c.spec.Service, "stream", stream, "seq", seq, "delivered", delivered, "stage", stage, log.Err(err))
 }
 
 // notifyDeadLetter 在消息首次写入 DLQ 后调用 OnDeadLetter（未配置时无操作）。
@@ -1004,13 +1031,12 @@ func (c *Consumer) onAdvisory(m *nats.Msg) {
 	}
 	raw, err := s.GetMsg(ctx, adv.StreamSeq)
 	if err != nil {
-		c.logger.ErrorContext(ctx, "取回超过 MaxDeliver 的消息失败", "stream", adv.Stream,
-			"seq", adv.StreamSeq, log.Err(err))
+		c.unconfirmedDLQ(ctx, adv.Stream, adv.StreamSeq, adv.Deliveries, dlqStageAdvisoryRead, err)
 		return
 	}
 	dup, err := c.publishDLQ(ctx, adv.Stream, raw, adv.Deliveries, DLQReasonAdvisory, DLQReasonAdvisory)
 	if err != nil {
-		c.logger.ErrorContext(ctx, "补转 DLQ 失败", "stream", adv.Stream, "seq", adv.StreamSeq, log.Err(err))
+		c.unconfirmedDLQ(ctx, adv.Stream, adv.StreamSeq, adv.Deliveries, dlqStageAdvisoryPublish, err)
 		return
 	}
 	if dup {

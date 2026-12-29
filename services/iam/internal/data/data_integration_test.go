@@ -471,7 +471,7 @@ func TestDataPlaneCatalogUpgrade(t *testing.T) {
 	previous, err := biz.NewCatalog(6, nil, templates, nil, nil)
 	require.NoError(t, err)
 	ctx := t.Context()
-	tenant := e.d.CreateTenant(t, testutil.TenantSpec{})
+	tenant := e.d.CreateTenant(t, testutil.TenantSpec{CatalogBehind: true})
 	resolver := biz.NewRoleResolver(e.tx, data.NewVersionRepo(e.data), data.NewVersionRepo(e.data))
 	syncCatalog := func(cat *biz.Catalog, wantUpdate bool) {
 		t.Helper()
@@ -511,8 +511,8 @@ func TestCatalogSyncIntegration(t *testing.T) {
 	tenants := data.NewTenantReader(e.data)
 	repo := data.NewBuiltinRoleRepo(e.data)
 	syncer := biz.NewCatalogSyncer(e.tx, cat, tenants, repo, e.versions, e.auditor, idgen.V7{}, nil)
-	a := e.d.CreateTenant(t, testutil.TenantSpec{})
-	p := e.d.CreateTenant(t, testutil.TenantSpec{Code: "platform", Plan: "platform", Platform: true})
+	a := e.d.CreateTenant(t, testutil.TenantSpec{CatalogBehind: true})
+	p := e.d.CreateTenant(t, testutil.TenantSpec{Code: "platform", Plan: "platform", Platform: true, CatalogBehind: true})
 	ctx := t.Context()
 
 	failed, err := syncer.SyncAll(ctx)
@@ -542,7 +542,7 @@ func TestCatalogSyncIntegration(t *testing.T) {
 	assert.Contains(t, subjects, "audit.iam.catalog.synced")
 
 	// 编码被自定义角色占用时：该租户同步失败，其余租户不受影响。
-	c := e.d.CreateTenant(t, testutil.TenantSpec{})
+	c := e.d.CreateTenant(t, testutil.TenantSpec{CatalogBehind: true})
 	require.NoError(t, e.d.App.InTx(db.WithTenant(ctx, c.String()), func(ctx context.Context) error {
 		return e.d.App.Conn(ctx).Exec(`INSERT INTO role (id, tenant_id, code, display_name, data_scope, created_by, updated_by)
 VALUES (?, ?, 'tenant_admin', 'x', 'all', 's', 's')`, idgen.New(), c).Error

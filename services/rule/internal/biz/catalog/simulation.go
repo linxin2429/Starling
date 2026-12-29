@@ -39,7 +39,7 @@ func (c *Catalog) trialPlan(ctx context.Context, p Publish) (*ruleengine.Plan, [
 		if v.Spec.Draft.Managed.PolicyID != "" {
 			return nil, nil, ErrManaged
 		}
-		fixed, ds := compile(ctx, p.RuleID, v.Spec, 1)
+		fixed, ds := compile(ctx, p.RuleID, v.Spec, c.engine)
 		return fixed.main, ds, nil
 	}
 	r, err := c.source(ctx, p)
@@ -47,12 +47,7 @@ func (c *Catalog) trialPlan(ctx context.Context, p Publish) (*ruleengine.Plan, [
 		return nil, nil, err
 	}
 	d := r.Draft.Definition
-	plan, ds := ruleengine.Compile(
-		ctx,
-		d,
-		ruleengine.Schema{},
-		ruleengine.Capabilities{Historical: d.Trigger.Historical},
-	)
+	plan, ds := r.Draft.compile(ctx, ruleengine.Capabilities{Historical: d.Trigger.Historical}, c.engine)
 	return plan, ds, nil
 }
 

@@ -13,7 +13,7 @@ func (c *compiler) validateNodes(ctx context.Context) {
 		r := p.def.Reads[i]
 		if r.Kind == Output {
 			f, ok := c.slots["out."+r.Path]
-			if !ok || f.Type != r.Type || f.Unit != r.Unit {
+			if !ok || !c.matchesField(r.Field, f) {
 				c.report("", "reads."+r.Alias, "UNKNOWN_OUTPUT")
 			}
 		}
@@ -131,11 +131,12 @@ func (c *compiler) assignments(id string, a []Assignment, expected map[string]Fi
 	}
 	for i, item := range a {
 		path := "inputs." + item.Key
-		if !ValidProjectionName(item.Key) || i > 0 && a[i-1].Key == item.Key || !item.Type.valid() {
+		if !ValidProjectionName(item.Key) || i > 0 && a[i-1].Key == item.Key ||
+			!item.Type.valid() || !c.validDomain(item.Field) {
 			c.report(id, path, "INVALID_OUTPUT")
 			continue
 		}
-		if f, ok := expected[item.Key]; expected != nil && (!ok || f.Type != item.Type || f.Unit != item.Unit) {
+		if f, ok := expected[item.Key]; expected != nil && (!ok || !c.matchesField(item.Field, f)) {
 			c.report(id, path, "INCOMPATIBLE_RESULT")
 		}
 		if item.Literal != nil {

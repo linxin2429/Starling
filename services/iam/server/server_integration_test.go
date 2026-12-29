@@ -66,21 +66,18 @@ func TestServeEndToEnd(t *testing.T) {
 		})
 	}
 
-	// 准备一个租户：目录同步组件（leader catalog.iam）为它写入内置角色。
+	// 测试租户已是当前目录版本，启动时的目录同步不改动它，因此没有内置角色。
 	tenant := e.db.CreateTenant(t, testutil.TenantSpec{})
 	internal := iamv1.NewInternalServiceClient(e.conn)
 	device := e.device.token(t, &principal.Principal{Type: principal.TypeService, ID: "device"})
-	// 目录同步在启动时已执行过一次；新租户要到下一轮同步才有内置角色。
-	require.Eventually(t, func() bool {
-		_, err := internal.ResolveRolePermissions(withToken(device), &iamv1.ResolveRolePermissionsRequest{
-			TenantId: tenant.String(), Role: "tenant_viewer",
-		})
-		return errorx.CodeOf(grpcx.FromError(err)) == errorx.CodeNotFound
-	}, 10*time.Second, 50*time.Millisecond, "新租户尚未同步时角色不存在")
+	_, err := internal.ResolveRolePermissions(withToken(device), &iamv1.ResolveRolePermissionsRequest{
+		TenantId: tenant.String(), Role: "tenant_viewer",
+	})
+	require.Equal(t, errorx.CodeNotFound, errorx.CodeOf(grpcx.FromError(err)), "登记的调用方通过鉴权，角色不存在")
 
 	// 服务主体调用方白名单：rogue 的 kid 已登记，但不在 internal.callers 中。
 	rogue := e.rogue.token(t, &principal.Principal{Type: principal.TypeService, ID: "rogue"})
-	_, err := internal.ResolveRolePermissions(withToken(rogue), &iamv1.ResolveRolePermissionsRequest{
+	_, err = internal.ResolveRolePermissions(withToken(rogue), &iamv1.ResolveRolePermissionsRequest{
 		TenantId: tenant.String(), Role: "tenant_viewer",
 	})
 	assert.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(grpcx.FromError(err)))
@@ -125,8 +122,8 @@ func TestServeEndToEnd(t *testing.T) {
 
 func TestCatalogSyncComponent(t *testing.T) {
 	d := testutil.NewDB(t, pg, clock.Real())
-	// 先建租户再启动：启动时的同步为它写入内置角色并递增权限版本。
-	tenant := d.CreateTenant(t, testutil.TenantSpec{})
+	// 先建目录版本落后的租户再启动：启动时的同步为它写入内置角色并递增权限版本。
+	tenant := d.CreateTenant(t, testutil.TenantSpec{CatalogBehind: true})
 	e := &testEnv{
 		db:     d,
 		device: newSigner(t, "device", []string{"service"}, authn.AudienceInternalIAM),

@@ -9,7 +9,7 @@
 ```mermaid
 flowchart LR
   A["make next-change-id<br/>新建改动记录（计划）"] --> B["编码 / 文档 / 测试"]
-  B --> C["make ci"]
+  B --> C["按改动自检<br/>make ci"]
   C -->|失败| B
   C -->|通过| D["补写改动记录<br/>实际改动 · 偏差 · 验证结果"]
   D --> E["git commit<br/>lefthook 钩子"]
@@ -19,7 +19,7 @@ flowchart LR
 
 1. **开工前写计划**：执行 `make next-change-id` 取得编号，复制 [改动记录模板](docs/templates/change-record.md) 为 `docs/NNNN-<kebab-case 英文短名>.md`，填写「一、计划」：背景与目标、范围、方案要点、影响面（服务、API、数据库、事件契约、配置、部署）、风险与回滚、验证方式。涉及架构、技术选型或跨服务契约的决策，同时写 ADR（见本文第 6 节）。
 2. **编码**：遵循 [开发规范](docs/standards/README.md)。新增第三方依赖要在改动记录中写明理由与许可证；新增模块按[分层与模块规范](docs/standards/layering.md)第 9 节的步骤登记。
-3. **自检**：执行 `make fmt` 和 `make ci`，全部通过后再进入下一步。改动了数据访问代码的，还要执行 `make test-integration`。
+3. **自检**：执行 `make fmt`，用 `make agent-checks` 查看建议，按 [AGENTS.md 第 2.4 节](AGENTS.md#24-提交与分支)核对实际改动。数据访问、`pkg` 基础设施或消息处理有变化时，先执行 `make test-integration`，再由 `make ci` 合并覆盖率。所有改动都要通过 `make ci`。
 4. **补写记录**：在改动记录的「二、实际改动」中写明变更文件清单（新增 / 修改 / 删除）、与计划的偏差及原因、实际执行的验证命令与结果摘要、遗留问题与后续事项，并把状态改为「已完成」。
 5. **提交**：按本文第 7 节编写提交信息，提交时 lefthook 钩子会自动检查。钩子失败时按提示修复后重新提交，**禁止使用 `--no-verify` 绕过钩子**。
 6. **不推送**：只做本地提交，不推送远端，除非仓库所有者明确要求。
@@ -35,6 +35,7 @@ flowchart LR
 | GNU make | ≥ 4.0 | `make ci` 使用 `--output-sync`；macOS 自带的 make 3.81 不满足，请安装新版 GNU make |
 | bash | ≥ 4 | Makefile 与 `scripts/` 使用 `mapfile`、`compgen` 等特性；macOS 自带的 bash 3.2 不满足 |
 | jq | ≥ 1.6 | `make test-scripts` 校验全栈 CI 的测试结果，`make verify-obs` 解析观测数据 |
+| Java | ≥ 8 | `make tla` 检查设计模型，`make test-tla` 和 `make test-scripts` 运行真实 TLC 自测。日常 `make ci` 无需 Java |
 
 - **网络**：自动下载工具链和依赖需要访问 GOPROXY。国内网络建议执行 `go env -w GOPROXY=https://goproxy.cn,direct`。
 - **操作系统**：Linux 或 macOS；Windows 请在 WSL2 中开发。
@@ -46,20 +47,29 @@ go env GOTOOLCHAIN   # 应输出 auto（或 local+auto）
 go version           # 在仓库根目录执行，输出 go1.27.5 或更高版本（本机版本较低时首次会自动下载 go1.27.5）
 make tools           # 编译全部开发工具到 .cache/tools/bin（go.mod 或自研工具变化时自动重编）
 make hooks           # 安装 lefthook 提交钩子（pre-commit 与 commit-msg）
-make ci              # 跑一遍完整门禁，确认环境可用
+make ci              # 跑一遍本地提交检查，确认环境可用
 ```
 
-开发工具（buf、golangci-lint、gofumpt、goimports、goose、mockgen、gitleaks、govulncheck、go-licenses、api-linter、lefthook、commitlint、protoc 插件、actionlint，以及自研的 archcheck、covercheck、diffcover、protoc-gen-go-errors）统一在独立的 `tools` 模块中固定版本（actionlint 因依赖冲突放在子模块 `tools/actionlint`）；非 Go 工具 git-cliff 由 `scripts/install-git-cliff.sh` 按固定版本与 SHA-256 下载。Makefile 会自动把 `.cache/tools/bin` 加入 `PATH`，无需全局安装。
+开发工具（buf、golangci-lint、gofumpt、goimports、goose、mockgen、gitleaks、govulncheck、go-licenses、api-linter、lefthook、commitlint、protoc 插件、actionlint，以及自研的 archcheck、covercheck、diffcover、protoc-gen-go-errors）统一在独立的 `tools` 模块中固定版本（actionlint 因依赖冲突放在子模块 `tools/actionlint`）；非 Go 工具 git-cliff、tla2tools 分别由 `scripts/install-git-cliff.sh`、`scripts/install-tla.sh` 按固定版本与 SHA-256 下载。Makefile 会自动把 `.cache/tools/bin` 加入 `PATH`，无需全局安装。
+
+关联工作树无需额外配置。单元测试通过 `-trimpath` 复用 Go 编译缓存。CI 用的 Go 工具、Squawk、Hadolint 以及增量文档检查的成功记录保存在 `$(git rev-parse --git-common-dir)/starling-cache/`。每棵工作树仍使用自己的 `.cache/tools/bin/` 和覆盖率目录。完整 `make ci` 重跑测试并全检文档。详见[跨工作树缓存](docs/design/ci-cache.md)。
+
+使用 AI 编码代理时，Claude Code 的审批规则（`.claude/settings.json`）自动生效。Codex 只在信任本项目后加载 `.codex/` 中的审批规则与 hook，其中 hook 还要在 `/hooks` 中审核后才会运行。
+
+Codex 的命令规则按参数前缀匹配。设置 `approval_policy = "never"` 时，命中显式 `prompt` 规则的命令会被拒绝，见 [Codex 0.180.0 的审批实现](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/exec_policy.rs#L225-L231)。遇到拒绝时报告未执行的操作，不换写法重试。未命中规则仍须遵守仓库的确认要求。
 
 ## 4. 常用命令
 
 完整列表执行 `make help` 查看。下表与 Makefile 保持一致。
+
+`make agent-checks` 汇总当前分支自共同祖先以来的改动，以及暂存、未暂存和未跟踪的文件。基线默认用本地 `main`，缺少时用 `origin/main`。只看未提交内容可用 `make agent-checks BASE=HEAD`。清单和目录查询共用消息规则，还会检查服务 Go 文件是否直接导入 `pkg/mq` 或 NATS 客户端。间接改变消息处理、权限和跨服务行为的情况仍需结合代码判断。
 
 | 命令 | 作用 | 当前可用性 |
 |---|---|---|
 | `make tools` | 编译 / 安装全部开发工具到 `.cache/tools/bin` | 可用 |
 | `make hooks` | 安装 lefthook 提交钩子 | 可用 |
 | `make modules` | 列出工作区内全部模块 | 可用 |
+| `make agent-checks` | 按差异列出检查顺序与独立审查提示 | 只读，不执行检查 |
 | `make tidy` | 逐模块 `GOWORK=off go mod tidy`，再执行 `go work sync` | 可用 |
 | `make generate` | 生成全部代码（`proto` + `gogen`） | 可用 |
 | `make check-generated` | 重新生成 proto 代码并检查与工作区一致（漂移检查，CI 使用） | 可用 |
@@ -68,7 +78,9 @@ make ci              # 跑一遍完整门禁，确认环境可用
 | `make lint-ci` | actionlint 检查 `.github/workflows`（安装了 shellcheck 时同时检查 `run` 脚本） | 可用 |
 | `make lint-breaking` | `buf breaking`，与本地分支 `BREAKING_BRANCH`（默认 `main`）对比 | 可用；没有基线或 proto 时跳过 |
 | `make lint-commits` | 逐个校验 `BASE..HEAD`（默认 `main..HEAD`）区间内的提交信息 | 可用 |
-| `make docs-lint` | markdownlint + Mermaid 渲染校验 + 改动记录命名检查 | 可用 |
+| `make docs-lint` | 检查 TLA+ 设计与审查依据、Markdown、Mermaid、改动记录命名和代理规则引用 | 可用 |
+| `make tla` | 用 TLC 检查 `docs/design/tla` 下的[设计模型](docs/standards/documentation.md#51-tla-模型)，`SPEC=<主题>` 只检查一个主题 | 需要 Java。默认并行模块数取可用 CPU 数的一半向上取整，最多 6 个。可用 `TLA_JOBS=1` 串行排查，取值 1～8，每个 JVM 堆上限 512 MiB |
+| `make tla-staged` | 提交钩子核对暂存的设计依据与模型版本 | 需要 Node.js 和 Git，不运行 TLC |
 | `make secrets` | gitleaks 密钥泄露扫描 | 可用 |
 | `make vuln` | govulncheck 漏洞扫描（逐模块；`VULN_DB=<地址>` 指定漏洞库镜像） | 可用 |
 | `make license-check` | go-licenses 许可证检查（禁止 forbidden / restricted 类） | 可用 |
@@ -77,14 +89,16 @@ make ci              # 跑一遍完整门禁，确认环境可用
 | `make cover-check` | 覆盖率门禁：pkg / protocol ≥ 80%，`internal/biz` ≥ 70% | 可用；需先执行 `make test` |
 | `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`；含未提交改动；合并单元与集成测试覆盖率） | 可用；需先执行 `make test`，改动 data 层时再执行 `make test-integration` |
 | `make test-integration` | 集成测试（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） | 可用 |
-| `make ci` | 并行执行 lint、docs-lint、test、test-scripts、secrets，通过后执行 cover-check、cover-diff，**提交前必跑** | 可用；各目标的输出在其结束时整体打印 |
+| `make test-scripts` | 完整脚本自测，可分别运行模型检查器自测 `make test-tla` 和其余自测 `make test-scripts-local` | GitHub test 作业运行完整自测 |
+| `make ci-incremental` | 开发中反复检查。Go 可复用成功测试，保留 `-race`，不洗牌。Markdown 与 Mermaid 可[按内容复用](docs/standards/documentation.md#101-make-docs-lint)。其余检查和两项覆盖率门禁照常执行 | 重新生成 `.cache/cover-incremental`，与完整检查隔离。跨模块文件和外部状态变化时用完整检查，见[缓存限制](docs/standards/testing.md#1-约定与门禁) |
+| `make ci` | 并行执行 lint、docs-lint、test、test-third-party、test-scripts-local、secrets，全部通过后执行 cover-check、cover-diff，**提交前必跑** | 保留设计依据与模型审查记录检查。模型行为单独用 `make tla` 验证，GitHub docs 作业运行全部模型 |
 | `make lint-helm` | [服务模板和配置装载](deploy/helm/starling/README.md) | 需要 Helm 4.3.3 和 Docker Compose v2，离线验证，无需集群 |
 | `make ci-e2e` / `make ci-e2e-clean` | [P1 全栈验收与资源回收](docs/ops/p1-e2e.md) | 仅用于 GitHub 托管运行器，夜间与手动触发 |
 | `make build` | 构建全部服务与应用二进制到 `bin/` | 可用；目前产物为 `iotctl` |
 | `make iotctl` | 只构建 `bin/iotctl` | 可用 |
 | `make docker` | 构建镜像（`SVC=xxx` 只构建单个；`PLATFORMS`、`PUSH`、`IMAGE_REPO` 见 [容器镜像](docs/ops/container-images.md)） | 可用 |
 | `make seed` | 用 iotctl 初始化本地全栈的 TDengine 库并执行种子步骤（`SEED_FLAGS` 透传） | 可用；需先 `make up` |
-| `make e2e` | e2e 测试（`test/e2e`，`-tags e2e`，`E2E_FLAGS` 透传） | 可用；需先 `make up` |
+| `make e2e` | e2e 测试（`test/e2e`，`-tags e2e`，`E2E_FLAGS` 透传） | 先执行 `make up` 与 `make seed`，全量执行须按[全栈验收手册](docs/ops/p1-e2e.md)隔离项目 |
 | `make up` / `make down` | 启动本地全栈并等待全部 healthy / 停止（保留数据卷）；`make up-infra`、`make up-obs` 只启动对应 profile | 可用，见 [本地全栈环境](docs/ops/local-environment.md) |
 | `make ps` / `make logs` | 查看本地全栈状态 / 跟踪日志（`S=服务名`） | 可用 |
 | `make smoke` / `make clean-data` | 本地全栈冒烟验证 / 删除全部数据卷（需 `CONFIRM=1`） | 可用 |

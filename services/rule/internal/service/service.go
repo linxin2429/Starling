@@ -61,6 +61,7 @@ func RegisterMessages(c *errorx.Catalog) {
 		"RULE_REFERENCE_IN_USE":     "The target is still referenced",
 		"RULE_MANAGED":              "This rule is managed by an alarm policy",
 		"RULE_SCOPE_INCOMPLETE":     "Incomplete rule scope or authorization evidence",
+		"RULE_RUNTIME_UNAVAILABLE":  "Rule runtime unavailable on this replica",
 		"RULE_RETRY_UNSAFE":         "The original outcome cannot be retried safely",
 		"RULE_DISPATCH_UNAVAILABLE": "Dispatch unavailable",
 	})

@@ -23,7 +23,8 @@ func wireWorkflow(_ context.Context, w *wiring) error {
 	store := wd.NewStore(wd.Options{
 		DB: w.db, Env: w.env, Cache: w.cache, Clock: clk, Metrics: w.metrics,
 		WorkTenants: &w.tenantSources.Workflow, ArchiveTenants: &w.tenantSources.Archive,
-		Writer: w.outbox, Audit: recorder, Tasks: w.tasks, Targets: w.cfg.RuleCommandTargets,
+		WorkGuard: w.catalog.WorkGuard,
+		Writer:    w.outbox, Audit: recorder, Tasks: w.tasks, Targets: w.cfg.RuleCommandTargets,
 		ReplayPolicy: cfg.ArchiveReplayPolicy, ArchiveBatch: cfg.ArchiveBatch,
 		ArchiveRPCPerSecond: cfg.ArchiveRPCPerSecond, ArchiveReservedBytes: cfg.ArchiveReservedBytes,
 	})

@@ -59,12 +59,20 @@ type Index struct {
 
 // NewIndex 以触发字段而非只读依赖组织候选。传入的列表和选择器切片不会被保留。
 func NewIndex(entries []IndexEntry) (*Index, error) {
+	return Runtime{}.NewIndex(entries)
+}
+
+// NewIndex 在建立任何匹配结果之前核验整份目录。缺能力不能变成负匹配。
+func (r Runtime) NewIndex(entries []IndexEntry) (*Index, error) {
 	index := &Index{entries: slices.Clone(entries), routes: make(map[bucket][]int), direct: make(map[bindingKey][]int)}
 	for i := range index.entries {
 		item := &index.entries[i]
 		if item.Plan == nil || item.BindingID == "" || item.TenantID == "" ||
 			!item.Until.IsZero() && !item.From.Before(item.Until) {
 			return nil, ErrInvalid
+		}
+		if !r.Supports(item.Plan) {
+			return nil, ErrCoverage
 		}
 		bk := bindingKey{item.TenantID, item.BindingID}
 		index.direct[bk] = append(index.direct[bk], i)

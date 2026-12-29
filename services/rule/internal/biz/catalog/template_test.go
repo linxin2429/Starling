@@ -162,18 +162,18 @@ func TestChangedOverrideKeepsOtherEpoch(t *testing.T) {
 	model := fridgeAccess().model
 	makePlan := func(p Policy) (compiled, Binding) {
 		require.NoError(t, p.Template.apply(model, &p))
-		plan, diags := compile(t.Context(), "rule", Spec{Draft: p.Draft, SourceFields: model.Fields}, 1)
+		plan, diags := compile(t.Context(), "rule", Spec{Draft: p.Draft, SourceFields: model.Fields}, ruleengine.Runtime{})
 		require.Empty(t, diags)
 		return plan, Binding{Selector: p.Selector}
 	}
 	plan, b := makePlan(p)
-	first, err := bands(plan, b, nil)
+	first, err := bands(plan, b, nil, bandInputs{})
 	require.NoError(t, err)
 	old := Item{Binding: b, Bands: first, Enabled: true}
 	markStart(&old, time.Unix(10, 0))
 	p.Template.Overrides["B"] = Settings{Threshold: new(7.0), Recovery: new(4.0), RaiseAfter: new(120 * time.Second)}
 	plan, b = makePlan(p)
-	next, err := bands(plan, b, &old)
+	next, err := bands(plan, b, &old, bandInputs{})
 	require.NoError(t, err)
 	newItem := Item{Binding: b, Bands: next, Enabled: true}
 	markStart(&newItem, time.Unix(250, 0))
@@ -187,10 +187,10 @@ func TestCarryWaitingStateAt299Seconds(t *testing.T) {
 	model := fridgeAccess().model
 	prepare := func(old *Item, at time.Time) (compiled, Item) {
 		require.NoError(t, p.Template.apply(model, &p))
-		plan, ds := compile(t.Context(), "rule", Spec{Draft: p.Draft, SourceFields: model.Fields}, 1)
+		plan, ds := compile(t.Context(), "rule", Spec{Draft: p.Draft, SourceFields: model.Fields}, ruleengine.Runtime{})
 		require.Empty(t, ds)
 		b := Binding{Selector: p.Selector}
-		next, err := bands(plan, b, old)
+		next, err := bands(plan, b, old, bandInputs{})
 		require.NoError(t, err)
 		item := Item{Binding: b, Enabled: true, Bands: next}
 		markStart(&item, at)

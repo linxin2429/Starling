@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/linxin2429/Starling/pkg/idgen"
@@ -15,7 +16,13 @@ type compiled struct {
 	variants map[string]*ruleengine.Plan
 }
 
-func compile(ctx context.Context, rule string, s Spec, depth int) (compiled, []ruleengine.Diagnostic) {
+func compile(ctx context.Context, rule string, s Spec, engine ruleengine.Runtime) (compiled, []ruleengine.Diagnostic) {
+	return compileSpec(ctx, rule, s, 1, engine)
+}
+
+func compileSpec(ctx context.Context, rule string, s Spec, depth int,
+	engine ruleengine.Runtime,
+) (compiled, []ruleengine.Diagnostic) {
 	if depth > 4 {
 		return compiled{}, []ruleengine.Diagnostic{{Reason: "RULE_CYCLE"}}
 	}
@@ -32,7 +39,7 @@ func compile(ctx context.Context, rule string, s Spec, depth int) (compiled, []r
 		if child.Spec == nil || child.RuleID == rule {
 			return compiled{}, []ruleengine.Diagnostic{{Reason: "RULE_CYCLE"}}
 		}
-		plan, errs := compile(ctx, child.RuleID, *child.Spec, depth+1)
+		plan, errs := compileSpec(ctx, child.RuleID, *child.Spec, depth+1, engine)
 		if len(errs) != 0 {
 			return compiled{}, errs
 		}
@@ -47,7 +54,14 @@ func compile(ctx context.Context, rule string, s Spec, depth int) (compiled, []r
 		RequireSchema: true, Managed: s.Draft.Managed.PolicyID != "",
 		Historical: s.Draft.Definition.Trigger.Historical,
 	}
-	main, errs := ruleengine.Compile(ctx, s.Draft.Definition, schema, caps)
+	if s.Draft.Definition.FormatVersion == 2 {
+		snapshot, err := s.dependencySnapshot()
+		if err != nil {
+			return compiled{}, []ruleengine.Diagnostic{{Reason: "INVALID_DEPENDENCY_SNAPSHOT"}}
+		}
+		schema.Snapshot = snapshot
+	}
+	main, errs := s.Draft.compileGraph(ctx, schema, caps, engine)
 	if len(errs) > 0 {
 		return compiled{}, errs
 	}
@@ -60,6 +74,29 @@ func compile(ctx context.Context, rule string, s Spec, depth int) (compiled, []r
 		result.variants[device] = p
 	}
 	return result, nil
+}
+
+func (d Draft) compile(ctx context.Context, caps ruleengine.Capabilities,
+	engine ruleengine.Runtime,
+) (*ruleengine.Plan, []ruleengine.Diagnostic) {
+	return d.compileGraph(ctx, ruleengine.Schema{}, caps, engine)
+}
+
+func (d Draft) compileGraph(ctx context.Context, schema ruleengine.Schema, caps ruleengine.Capabilities,
+	engine ruleengine.Runtime,
+) (*ruleengine.Plan, []ruleengine.Diagnostic) {
+	if d.Definition.FormatVersion == 2 {
+		if len(d.Raw) == 0 || d.Managed.PolicyID != "" || len(d.Managed.Variants) != 0 {
+			return nil, []ruleengine.Diagnostic{{Reason: "RULE_DEFINITION_INVALID"}}
+		}
+		return ruleengine.CompileAdvanced(ctx, ruleengine.AdvancedRuleDefinition{
+			Definition: d.Definition, RequiredCapabilities: d.RequiredCapabilities,
+		}, schema, caps, engine)
+	}
+	if len(d.RequiredCapabilities) > 0 {
+		return nil, []ruleengine.Diagnostic{{Reason: "UNSUPPORTED_CAPABILITY"}}
+	}
+	return ruleengine.Compile(ctx, d.Definition, schema, caps)
 }
 
 func (p compiled) plan(device string) *ruleengine.Plan {
@@ -80,36 +117,88 @@ func (i *Item) band(device string) Band {
 	return i.Bands[""]
 }
 
-func bands(plan compiled, b Binding, old *Item) (map[string]Band, error) {
-	keys := map[string]bool{"": true}
+const productBand = "product/"
+
+func (i *Item) objectBand(device, product string) Band {
+	if b, ok := i.Bands[device]; ok {
+		return b
+	}
+	return i.band(productBand + product)
+}
+
+type bandInputs struct {
+	products map[string][32]byte
+	members  []Segment
+}
+
+// 只有产品数和稀疏覆盖数影响持久化大小。来源产品可能在同一绑定内具有不同的范围签名。
+func (in bandInputs) keys(plan compiled, b Binding, old *Item) map[string]string {
+	keys := map[string]string{"": ""}
 	for k := range b.Selector.Overrides {
-		keys[k] = true
+		keys[k] = ""
 	}
 	for k := range plan.variants {
-		keys[k] = true
+		keys[k] = ""
 	}
-	if old != nil {
-		for k := range old.Bands {
-			keys[k] = true
+	if in.products == nil || b.Selector.bound() {
+		if old != nil {
+			old.addDeviceKeys(keys)
+		}
+		return keys
+	}
+	for id := range in.products {
+		if b.Selector.ProductID == "" || b.Selector.ProductID == id {
+			keys[productBand+id] = id
 		}
 	}
+	for i := range in.members {
+		m := &in.members[i]
+		_, explicit := keys[m.Key.ID]
+		// 已退组且撤销覆盖的旧设备键不能遮住重入后的来源产品段。
+		if explicit || old != nil && old.Bands[m.Key.ID].ID != "" {
+			keys[m.Key.ID] = m.Data.ProductID
+		}
+	}
+	return keys
+}
+
+func (i *Item) addDeviceKeys(keys map[string]string) {
+	for k := range i.Bands {
+		if !strings.HasPrefix(k, productBand) {
+			keys[k] = ""
+		}
+	}
+}
+
+func bands(plan compiled, b Binding, old *Item, in bandInputs) (map[string]Band, error) {
+	keys := in.keys(plan, b, old)
 	out := make(map[string]Band, len(keys))
 	for _, k := range slices.Sorted(maps.Keys(keys)) {
 		params, errs := plan.bind(b.Selector, k)
 		if len(errs) > 0 {
 			return nil, invalid("参数覆盖不符合声明")
 		}
+		params.Evidence = in.products[keys[k]]
 		sum := plan.plan(k).StateDigest(params)
-		next := Band{ID: idgen.NewString(), Digest: sum}
-		if old != nil && old.Enabled {
-			if before := old.band(k); before.Digest == sum && sameSelector(old.Binding.Selector, b.Selector) {
+		next := Band{ID: idgen.NewString(), Digest: sum, Evidence: params.Evidence}
+		if old != nil && old.Enabled && sameSelector(old.Binding.Selector, b.Selector) {
+			if before := old.objectBand(k, keys[k]); before.Digest == sum {
 				next = before
 			}
 		}
-		if k != "" && next.Digest == out[""].Digest && next.Since.Equal(out[""].Since) {
+		out[k] = next
+	}
+	for k, product := range keys {
+		if k == "" || strings.HasPrefix(k, productBand) {
 			continue
 		}
-		out[k] = next
+		base := out[""]
+		if product != "" {
+			base = out[productBand+product]
+		}
+		if next := out[k]; next.Digest == base.Digest && next.Since.Equal(base.Since) {
+			delete(out, k)
+		}
 	}
 	return out, nil
 }

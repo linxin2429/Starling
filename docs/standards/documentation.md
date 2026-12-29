@@ -19,6 +19,8 @@
 | 路径 | 内容 | 模板或生成方式 |
 |---|---|---|
 | `AGENTS.md` | 仓库级工作约定，优先级最高 | — |
+| `.claude/rules/*.md` | 只与某些目录有关的代理规则，文件开头的 `paths` 写明适用范围 | — |
+| `.claude/settings.json`、`.codex/` | Claude Code 与 Codex 的命令审批规则，以及提示目录规则的 Codex hook。两边的命令规则同步修改 | — |
 | `README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CHANGELOG.md` | 项目简介、贡献流程、漏洞报告、版本变更说明 | — |
 | `docs/NNNN-*.md` | 改动记录，每次修改一份 | [change-record.md](../templates/change-record.md) |
 | `docs/adr/` | 架构决策记录与 [索引](../adr/README.md) | [adr.md](../templates/adr.md) |
@@ -107,7 +109,7 @@ stateDiagram-v2
 |---|---|
 | `make next-change-id` | 输出下一个改动记录编号 |
 | `make changes` | 列出全部改动记录 |
-| `scripts/check-change-record.sh --names` | 检查命名规则与编号唯一性（`make docs-lint` 的第 3 步） |
+| `scripts/check-change-record.sh --names` | 检查命名规则与编号唯一性（`make docs-lint`） |
 | `scripts/check-change-record.sh --staged` | 提交钩子：检查暂存区是否新增了记录 |
 | `scripts/check-change-record.sh --range <base>..<head>` | CI：检查提交区间内是否新增了记录 |
 
@@ -175,6 +177,33 @@ stateDiagram-v2
   - 状态机：每个有状态的实体一张 `stateDiagram-v2`，例如设备生命周期、告警实例、Job / OTA 执行。
   - 数据模型：PostgreSQL 表与 TDengine 超级表用 `erDiagram`。
 - **维护**：设计文档描述当前状态，随实现演进持续更新；重大取舍另写 ADR，并在设计文档中链接。
+
+### 5.1 TLA+ 模型
+
+- **必须**：功能设计用 TLA+ 建模（[ADR-0068](../adr/0068-tla-plus-for-functional-design.md)），评审之前 `make tla` 通过。只有单表增删改查、查询或展示的功能可以不建模，在设计文档中写明理由。
+- **位置**：`docs/design/tla/<主题>/`。文件开头的注释写明对应的设计章节、代码位置和省略的内容。
+- **配置**：文件名以第一个点之前的部分作为模块名。
+
+  | 文件 | 要求 |
+  |---|---|
+  | `<模块>.cfg` | 每个模块必备，至少检查一条业务性质并通过 |
+  | `<模块>.<场景>.cfg` | 补充场景，至少检查一条业务性质并通过 |
+  | `<模块>.<场景>.violation.cfg` | 去掉关键保护或还原有缺陷的方案。第一行写 `\* 预期反例：<性质名>`，TLC 必须找到违反它的反例 |
+
+- **必须**：同一模块内，正常配置检查的业务性质与预期反例的性质集合相同。类型检查 `TypeOK` 不计入业务性质。编码前可以用 `make tla SPEC=<主题>` 检查。本地 `make ci` 核对设计依据和审查记录，全量模型由独立的 `make tla` 和 GitHub Actions 的 docs 作业执行。
+- **设计文档**：按[模板](../templates/design-doc.md)第 6.1 节写「TLA+ 模型」小节，用相对链接指向具体的 `.tla` 文件，说明检查的性质、参与者数量、状态数和没有覆盖的部分。符合豁免条件时写 `- 不建模：具体理由`。新增设计必填，旧设计在修改功能时补齐。
+- **活性检查**：`SYMMETRY` 可能使 TLC 漏报活性反例。正常配置和反例配置出现这条警告都会失败，纯安全性质可以使用对称性约简。
+- **范围与审查**：改动既有模型或配置可能删除性质、反例或缩小探索范围。由未参与实现的人或代理对比修改前后的参与者、故障、约束和公平性假设。核对缩减的理由和影响，验收标准变化须事先获准。审查通过后，在本次新增的改动记录中按主题填写以下三行，主题取目录名。
+
+  ```text
+  - TLA+ 范围（{主题}）：{变更理由、影响和保留的验证}
+  - TLA+ 独立审查（{主题}）：通过，{审查者及结论依据}
+  - TLA+ 版本（{主题}）：{审查时核对的 SHA-256}
+  ```
+
+- **审查版本**：`make docs-lint` 在缺少有效审查时输出当前主题的版本行。请审查者核对该版本后随结论一并记录。版本由主题下全部 `.tla` 和 `.cfg` 的路径及内容计算，保留缩进、预期反例声明及其是否位于首行，忽略其他空行及普通整行 `\*` 注释。分叉后新增的模型和配置以首次提交为基准，后续改动同样要求审查。版本变化后须复核，自动检查只能核对记录和版本是否匹配，审查者对结论负责。
+- **示例**：[ProductTombstone.tla](../design/tla/product-tombstone/ProductTombstone.tla) 描述建设备与写产品墓碑的加锁，反例配置还原了改动记录 0263 修复的缺陷。
+- 编写步骤与建模要点见 `.claude/rules/design.md`。
 
 ## 6. Runbook
 
@@ -360,17 +389,23 @@ gantt
 - **行长**：不限制（MD013 已关闭），一个段落可以写在一行内。
 - **标点**：中文语句用全角标点；代码、命令、英文术语内部用半角。
 - **HTML**：只允许表格中的 `<br/>` 与 `<!-- 注释 -->`；不使用 `<img>`。
-- **front matter**：只有 ADR 使用 YAML front matter，且不写 `title` 键。
+- **front matter**：只有 ADR 和 `.claude/rules/` 使用 YAML front matter。ADR 不写 `title` 键，规则文件只写 `paths`。
 
 ## 10. 校验与门禁
 
 ### 10.1 make docs-lint
 
-`make docs-lint` 依次执行三步，任何一步失败都会中止：
+`make docs-lint` 依次执行五步，任何一步失败都会中止：
 
-1. `npx --yes markdownlint-cli2@0.24.0`：按 `.markdownlint-cli2.yaml` 检查全部 `**/*.md`，排除 `node_modules`、`bin`、`gen`、`third_party`、`deploy/compose/data`、`.cache`、`tools`。
-2. `./scripts/check-mermaid.sh`：提取全部 Markdown 中以单独一行 ```` ```mermaid ```` 开头的代码块，由 `scripts/render-mermaid.mjs` 用 mermaid-cli 12.0.1 自带的 mermaid 与 Chromium 逐个渲染，同一浏览器页面连续渲染多张图。优先使用 Docker 镜像 `minlag/mermaid-cli:12.0.1`；没有 Docker 时回退到镜像内同版本的 npm 包 `npx @mermaid-js/mermaid-cli@12.0.0`（需要本机能运行 Chromium）。渲染失败、空图或围栏未闭合时输出「文件:行号」与原因。
-3. `./scripts/check-change-record.sh --names`：检查改动记录的命名与编号唯一性。
+1. `scripts/check-tla-docs.mjs`：核对第 5.1 节的模型链接、豁免理由和审查版本。与 `BASE` 的分叉点比较，本地默认用 `main`，没有时用 `origin/main`。PR 用目标分支提交，推送用推送前的提交。工作区含未跟踪的文件，暂存区单独核对。修改未建模的历史设计时提示核对功能范围。提交钩子调用 `make tla-staged` 复核暂存内容，暂存模型的主题版本须与实际运行 TLC 的工作区一致。
+2. `npx --yes markdownlint-cli2@0.24.0`：按 `.markdownlint-cli2.yaml` 检查全部 `**/*.md`，排除 `node_modules`、`bin`、`gen`、`third_party`、`deploy/compose/data`、`.cache`、`tools`。
+3. `./scripts/check-mermaid.sh`：提取全部 Markdown 中以单独一行 ```` ```mermaid ```` 开头的代码块，由 `scripts/render-mermaid.mjs` 用 mermaid-cli 12.0.1 自带的 mermaid 与 Chromium 逐个渲染，同一浏览器页面连续渲染多张图。优先使用 Docker 镜像 `minlag/mermaid-cli:12.0.1`；没有 Docker 时回退到镜像内同版本的 npm 包 `npx @mermaid-js/mermaid-cli@12.0.0`（需要本机能运行 Chromium）。渲染失败、空图或围栏未闭合时输出「文件:行号」与原因。
+4. `./scripts/check-change-record.sh --names`：检查改动记录的命名与编号唯一性。
+5. `./scripts/agent-rules.sh --check`：检查 `.claude/rules/` 的 `paths` 能匹配到文件，以及这些规则和 `AGENTS.md` 引用的路径、make 目标、代码标识符、规则编号、ADR 与改动记录仍然存在。
+
+开发时的 `make ci-incremental` 仍枚举实际工作区（含未跟踪文件），仅第 2、3 步可复用成功记录。同一仓库的工作树共用 Git 公共目录下的 `starling-cache/docs/`，无 Git 元数据的源码副本使用本地 `.cache/docs/`。Markdown 按路径、内容、根配置、Node.js 版本和 npm 安装的工具及依赖锁定信息匹配。没有锁定信息、使用嵌套配置或外部规则时，交给原 CLI 全量检查。Mermaid 每次重新核对围栏，按图源码、检查及渲染脚本和 Docker 镜像 ID 匹配。没有本地镜像或使用 npx 时全量渲染。
+
+运行中修改输入后需重新检查。独立 `make docs-lint`、提交前 `make ci` 和远端作业始终执行全量校验。缓存失效与并发写入的约定见[增量文档检查设计](../design/ci-cache.md)。
 
 markdownlint 在默认规则基础上做了以下调整（`.markdownlint-cli2.yaml`）：
 

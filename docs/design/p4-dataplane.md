@@ -9,7 +9,7 @@
 | 关联 ADR | [0056 设备请求事件](../adr/0056-device-request-events.md)、[0057 多身份计划与报文重算](../adr/0057-multi-subject-plan-and-recompute.md)、[0053 上行完整性](../adr/0053-p3-ingest-evidence.md)、[0036 长任务](../adr/0036-long-running-task-framework.md)、[0047 追踪合并](../adr/0047-batched-message-traces.md) |
 | 上游设计 | [P4 跨服务契约](p4-contracts.md)、[P2 数据面](data-plane.md)、[processor](processor.md)、[data](data.md)、[P3 上行](p3-ingest.md)、[P3 数据](p3-data.md)、[设备接入协议](../protocol/device-protocol-v1.md) |
 | 相邻专题 | [网关](p4-gateway.md)、[设备数据与文件](p4-device-ops.md)、[Jobs](p4-jobs.md)、[OTA](ota.md)、[配额与计量](p4-quota.md)、[清理与注销](p4-purge.md)、[部署与运维](p4-operations.md) |
-| 改动记录 | [0265](../0265-p4-detailed-design.md) |
+| 改动记录 | [0265](../0265-p4-detailed-design.md)、[0300](../0300-tla-findings.md)（重算检查点，DP-8 待实施） |
 
 ## 1. 背景、目标与非目标
 
@@ -736,7 +736,7 @@ TD-25 现在要求 `job_log`、`ota_log` 在状态推进时重写整行，随 DP
 | `DATA_MESSAGE_REPLAY_SOURCE_EMPTY = 54` | `FAILED_PRECONDITION` | 范围内没有保存原文的报文，提示先开启产品调试 |
 | `DATA_MESSAGE_REPLAY_LIMIT_EXCEEDED = 55` | `RESOURCE_EXHAUSTED` | 候选报文超过 20 万条，metadata 带 `limit` 与 `count` |
 
-每个租户同时只能有一个未结束的任务，超出返回 `QUOTA_EXCEEDED`。两个任务处理重叠范围时，后写入者可能来自较旧的脚本版本，限制为一个可以避免这种混合结果。
+每个租户同时只能有一个未结束的任务，超出返回 `QUOTA_EXCEEDED`。这避免两个运行中任务交叉覆盖同一范围。每页独立选取当前发布的脚本与物模型，任务跨页不保证同一版本。需要全程同版时，等待相关发布完成后再创建任务，执行期间暂停换版。
 
 ### 10.3 任务状态
 
@@ -749,7 +749,7 @@ stateDiagram-v2
   queued --> canceled: 取消
   running --> running: 写入一页并推进游标
   running --> succeeded: 没有下一页
-  running --> failed: 同一步 5 次失败，或 1 小时没有推进
+  running --> failed: 计划不符、同一步 5 次失败，或 1 小时没有推进
   running --> canceled: 取消请求在步骤边界生效
   succeeded --> [*]
   failed --> [*]
@@ -778,20 +778,24 @@ sequenceDiagram
   W->>T: 读取 planned 指定的一页原文
   W->>P: RenderUplink
   P-->>W: 规范化事件
-  W->>T: 覆盖写 prop、prop_ext、event
+  W->>W: 核对整页身份、结果摘要和采样区间，不符则停止
+  W->>T: 用已核对的结果覆盖写 prop、prop_ext、event
   W->>T: 按游标读取下一页原文
-  W->>P: RenderUplink，只取采样区间与数量
+  W->>P: RenderUplink，按返回前缀生成下一页计划
   Note over W,G: Apply（一个事务）
   W->>G: 累计本页结果，planned 改为下一页，写下一步消息
 ```
 
 - 一页最多 100 条报文且原文合计不超过 1 MiB，按 `(ts, mid)` 升序，使同一设备较晚的报文最后写入。
-- 下一页在写入前先计算采样区间并存入检查点。任务在写入中途失败或取消时，仍然知道哪些时间可能已被改写。每页因此计算两次，换来的是降采样修复不会遗漏。
-- 进程在写入 TDengine 之后、提交之前退出，下一次重做同一页，覆盖为相同内容，计数不重复。
+- 首步只做计划。以后每步的下一页以 `RenderUplink` 实际返回的非空前缀为界，余项留给后续步骤。对该前缀的原文和规范化结果计算摘要，取覆盖全部潜在写入行的采样区间，连同条数、起止键存入检查点。先纳入可能因保留期而丢弃的行，写入时按第 8 节过滤。
+- 每次重做按相同键范围和条数上限取回原文，重新渲染。**在首行写入前**比对起止键、条数、摘要与区间。原文过期、返回前缀缩短或任一项不符，本次不写入，向 `Apply` 传递失败原因。锁内仍是同一步且未取消时调用 `StepContext.Fail`，不得改用新计划覆盖旧检查点。任务终结后用户可用稳定的脚本重新创建。依赖故障按下述重试处理。
+- 只写本次核对过的内存结果。重算允许脚本使用时间与随机数，锁定版本也不能保证输出相同。进程在 TDengine 部分落盘或写完后、提交前退出，重做仍受同一计划约束，`pkg/lro` 在行锁内复核步骤号，计数只提交一次。
 - `RenderUplink` 返回 `UNAVAILABLE` 或 `RESOURCE_EXHAUSTED` 时该步失败并按退避重试。单条报文被判为错误时计入 `rejected_count` 并继续。
 - 结束时（成功、失败、取消）在终态事务内执行两件事：把 `data_tenant_usage.active_replay_count` 减 1；登记降采样修复。
 
-**降采样修复。** 已写过数据的任务在 `coverage_gap` 插入一行：`incident_id` 为任务 ID，`sources=1`，`product_id` 为任务的产品，区间为已处理与 `planned` 页采样区间的并集，`cause='replay'`，`state='repair'`，`repair_seq` 在锁定租户级 `data_coverage` 行后取 `next_repair_seq + 1`。已有的修复展开（`expandRepair`）据此把相交的小时窗、日窗标记为待重算。直接以 `repair` 状态写入，因此不影响原始数据的可读判断，只会让相交的汇总窗口暂时显示为 `STALE`。区间与超出保留期的窗口仍按 [P3 数据设计](p3-data.md)第 7.2 节处理。
+**降采样修复。** 终态事务以已处理与 `planned` 页的采样区间取外包。只要区间非空就在 `coverage_gap` 插入一行，即使已提交的写入计数仍为零，计划中的页也可能部分落盘。`incident_id` 为任务 ID，`sources=1`，`product_id` 为任务的产品，`cause='replay'`，`state='repair'`，`repair_seq` 在锁定租户级 `data_coverage` 行后取 `next_repair_seq + 1`。已有的修复展开（`expandRepair`）据此把相交的小时窗、日窗标记为待重算。直接以 `repair` 状态写入，因此不影响原始数据的可读判断，只会让相交的汇总窗口暂时显示为 `STALE`。区间与超出保留期的窗口仍按 [P3 数据设计](p3-data.md)第 7.2 节处理。
+
+**DP-8 实施阻断。** 终态先登记范围，所有已发出的 TDengine 写入都已落盘或确定不会生效前，不能认定汇总修复完成。[现有展开逻辑](../../services/data/internal/data/pg/rollup_arrange.go)在展开完成后把事故置为 `resolved`。若最后一笔写入晚于该轮汇总计算，同一修复号不会再次触发计算。任务超时、取消或处理进程退出均无法证明写入已终结。DP-8 实施前须给出可恢复的在途写核对依据，确保旧尝试不能再发起写入，待所有在途写有确定结果后再执行最终修复。尚无此依据时保留未修复状态，不开放重算。
 
 ### 10.5 `RenderUplink`
 
@@ -824,7 +828,7 @@ sequenceDiagram
 | `coverage_gap` | `cause` 的检查约束增加 `replay` |
 | 账号授权 | `data_writer_app` 增加 `data_task` 的 `SELECT` 与 `pkg/lro` 更新任务所写各列的 `UPDATE`，推进、取消与终结共用这一组列；`data_tenant_usage` 的 `SELECT` 与 `active_replay_count`、`updated_at`、`updated_by` 的 `UPDATE`；`coverage_gap` 中 `repair_seq`、`verified_at` 两列的 `INSERT`。data-api 账号已有这些权限，`pkg/lro` 的清理者在 data-api 中把超时任务置为失败时用它登记修复。数据清理由 data-writer 取消导出任务并停用汇总计划，另需的授权见[清理与注销](p4-purge.md)第 9.5 节 |
 
-`params` 保存产品 ID、设备 ID 列表、时间范围与候选总数，100 台设备约 4 KB，低于 `pkg/lro` 的 8 KiB 上限。`checkpoint` 保存游标、`planned`（起止键、条数、采样区间）、累计采样区间与计数。
+`params` 保存产品 ID、设备 ID 列表、时间范围与候选总数，100 台设备约 4 KB，低于 `pkg/lro` 的 8 KiB 上限。`checkpoint` 保存游标、`planned`（起止键、条数、采样区间、结果摘要）、累计采样区间与计数。结果摘要为按顺序对本页每对请求项和响应项的确定性 protobuf 编码计算的 SHA-256，每项前置 4 字节大端长度。只保存摘要，不保存原文、事件或脚本。摘要缺失或不同版本编码不一致时按计划不符处理。
 
 data-writer 增加访问 processor 的 gRPC 客户端，网络策略与证书增加这条边。
 
@@ -919,7 +923,7 @@ M1 为 10 万设备、每秒 1 万条设备事件。以下为推算，未压测�
 
 ### 13.3 与删除的关系
 
-重算任务可能在设备数据清理之后重新写入子表。处理 `purge_requested` 的 data 参与方在删除子表之前，先取消范围相交的重算任务并等待其进入终态。创建任务时拒绝已软删除的设备。迟到的 EVENTS 消息由[清理与注销](p4-purge.md)的写入拦截处理，新增的三种类型使用同一拦截。
+重算任务可能在设备数据清理之后重新写入子表。处理 `purge_requested` 的 data 参与方先取消范围相交的重算任务，等待其进入终态。按[清理与注销第 6 节](p4-purge.md)核实所有写入副本都已装入屏障代、已发出的写入已在存储侧结束后，才可删除子表。创建任务时拒绝已软删除的设备。迟到的 EVENTS 消息和重做的旧计划都须经过墓碑拦截。
 
 ## 14. 安全
 
@@ -1048,10 +1052,16 @@ M1 为 10 万设备、每秒 1 万条设备事件。以下为推算，未压测�
 7. 重算任务：写入后终止、取消、超时失败，核对修复区间覆盖全部已写入的采样时间，汇总窗口重新计算。
 8. 重算期间订阅 UPLINK、EVENTS、`rt.`、`iot.down.*`，没有对应消息。
 9. 向 EVENTS 写入一条补传 PROPERTY，500 个点以 10 毫秒间隔跨过丢弃界限：界限以前的点不写入，其余写入，序号确认，前缀推进，没有新增缺口。
+10. 让计划页只返回前缀，在两次渲染间分别换版改采样小时、同版改值、使原文过期。核对不一致的页未写入。再在复核后换版，写入部分行后退出，重做遇到不同结果时，任务失败且终态修复仍覆盖前一次写入，含累计写入数为零的情况。
+11. 在保留期内预置已经发布过小时和日汇总的活动策略，选一个会改变两种汇总值的样本。保持一笔写入结果未知，让任务先终结、清理者接管并尝试推进修复。旧写未决时汇总不能标为已修复。分别让该写入迟到落盘、确认未生效。记录原始行读回结果、修复号、计算取数与发布代次的先后顺序，按最终原始行独立计算两个窗口并核对查询值。若取数早于迟到落盘，发布指针再晚切换也不能判通过。另测停用策略或更换修订的旧窗口，不能重算时原发布仍标 `STALE`。
 
 **全栈测试**（`test/e2e`）：断网 1 小时后网关补传 50 台子设备并逐条核对；打包上报触发子设备规则一次；设备日志上报后查询；透传子设备经 JSON 打包写入；修正脚本后重算并核对查询结果。
 
 **压测**：M1 基础负载上叠加补传、日志、请求各自上限 30 分钟，核对第 12.2 节的推算、来源证明推进与普通上报的 P99。
+
+### TLA+ 模型
+
+[ReplayPage](tla/edge/ReplayPage.tla) 检查 1 页 1 条原文、2 个采样小时、3 种渲染结果。结果固定时有 14 个不同状态，允许变化时有 74 个。每次写入都与计划一致，进度最多累计一次，终态登记覆盖全部写入小时。模型允许写入结果晚于终态，不覆盖跨页、真实编码或修复执行。若在途写晚于汇总重算完成，单凭区间登记不能证明汇总已更新。DP-8 须另测此顺序，核对在途写结束后对应窗口重新计算。其余模型及反例见[验证附录](tla/edge/README.md#数据面)。
 
 ## 18. 实施任务
 
@@ -1064,7 +1074,7 @@ M1 为 10 万设备、每秒 1 万条设备事件。以下为推算，未压测�
 | DP-5 | processor：请求转发、NTP、设备日志、`control`、`version`、`transfer`、`log` 限速与 `features.device_requests`；NATS 账号 `processor` 发布 `iot.evt.*.req.>`、`iot.evt.*.log.>` 的授权 | DP-2、DP-3，各属主 durable 就绪后打开 | 路由与限速单测；全栈中除 Job、OTA 外的设备请求得到属主应答，`req.job`、`req.ota` 与固件分片由 Jobs、OTA 的任务验收；关闭开关后恢复 501 |
 | DP-6 | processor：计划格式 2 的编码、校验与恢复 | DP-1 | V1～V12；崩溃与版本混合集成测试；P3 计划测试无回归 |
 | DP-7 | processor：第 5.4 节的重复点合并、身份解析、登录核对、拆分、`history`、`pack` 限速与 `features.split_uplink`；修改 layering.md 的 LAY-43。重复点合并复用 `batch/post` 已有的实现（[0270](../0270-merge-duplicate-batch-points.md)） | DP-4、DP-6，[网关](p4-gateway.md)的 GW-8 | 合并重复点的单测；集成测试 1、2、4、6；G2 |
-| DP-8 | 重算：`RenderUplink`、任务接口、步骤执行、降采样修复、权限与审计；`data-task-message-replay` 的五处登记与消费授权，data-writer 调用 processor 的方向与验签公钥，`data_writer_app` 的列授权（第 10.6 节） | DP-3 | 集成测试 7、8；G6；登记表测试通过 |
+| DP-8 | 重算：`RenderUplink`、任务接口、步骤执行、降采样修复、权限与审计；`data-task-message-replay` 的五处登记与消费授权，data-writer 调用 processor 的方向与验签公钥，`data_writer_app` 的列授权（第 10.6 节） | DP-3，解决第 10.4 节在途写阻断项 | 集成测试 7、8、10、11；G6；登记表测试通过 |
 | DP-9 | 部署与观测：本专题授权、调用方向与 durable 登记的 Helm 渲染、授权反例与汇总核对，指标、六条告警、runbook、看板 | DP-5、DP-7、DP-8 | `make lint-helm` 与告警规则测试通过；第 11 节各账号越权发布、订阅与调用均被拒绝；每条告警有 runbook |
 | DP-10 | 全栈与 M1 压测，回填第 12 节实测值 | DP-9 | G3、G4 达到，报告记录三类流的写满时间 |
 

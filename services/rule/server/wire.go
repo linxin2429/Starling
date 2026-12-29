@@ -18,6 +18,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/lro"
 	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/pkg/ratelimit"
+	"github.com/linxin2429/Starling/pkg/ruleengine"
 	"github.com/linxin2429/Starling/services/rule/conf"
 	"github.com/linxin2429/Starling/services/rule/internal/biz/catalog"
 	"github.com/linxin2429/Starling/services/rule/internal/data"
@@ -111,7 +112,8 @@ func (w *wiring) domain() error {
 		Leases: w.leases, Scope: w.device, Devices: w.devices, Products: w.product, Cache: w.products,
 		Commands: commands, Notifications: w.notify, Alarms: w.alarm, Scripts: w.script,
 	}
-	w.catalog = catalog.New(w.store, w.access, a.Clock(), w.identity, w.metrics)
+	w.catalog = catalog.NewWithRuntime(w.store, w.access, a.Clock(), w.identity, w.metrics,
+		ruleengine.Runtime{Advanced: c.AdvancedRules})
 	w.catalog.SetRollout(w.internal, w.external)
 	return nil
 }

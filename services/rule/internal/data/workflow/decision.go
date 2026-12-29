@@ -101,6 +101,15 @@ func (s *Store) commit(
 	if err := catalog.Lock(ctx, ev.TenantID, p.bindings); err != nil {
 		return result, err
 	}
+	// 同一目录代也可能包含未来切换。等待按锁内结算时刻选版，跨过上界须回滚并重选。
+	if in.Wake != nil {
+		now := s.now()
+		for i := range p.bindings {
+			if until := p.bindings[i].ValidUntil; !until.IsZero() && !now.Before(until) {
+				return result, wf.Conflict()
+			}
+		}
+	}
 	applied, err := s.applyEvidence(tx, b, p.id)
 	if err != nil {
 		return result, err

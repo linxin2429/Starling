@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/linxin2429/Starling/pkg/testutil"
@@ -87,6 +88,13 @@ func (s *timedSweep) Watermark(shard int, at time.Time) {
 
 func (n *node) sweep(t *testing.T, r *round, step string) evidence {
 	t.Helper()
+	// 本测试在首轮水位更新时就退出，须先等主库确实到期。推进本地假时钟不会改变 PG 的截止时间。
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var due bool
+		err := n.pool.Platform.Conn(t.Context()).Raw("SELECT clock_timestamp() >= ?", r.Spec.FireAt).Row().Scan(&due)
+		require.NoError(c, err)
+		require.True(c, due)
+	}, 5*time.Second, 50*time.Millisecond)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	shard := r.Spec.Key.Shard(owner, r.Spec.TenantID)

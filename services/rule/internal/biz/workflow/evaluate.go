@@ -166,7 +166,7 @@ func requiresCommit(d *Decision) bool {
 
 func applicable(in Input, before Checkpoint) bool {
 	if in.Activate {
-		return !before.Found
+		return !before.Found && (in.Wake == nil || in.Wake.StateEpoch == before.Snapshot.Key.Epoch)
 	}
 	if in.Wake == nil {
 		return true

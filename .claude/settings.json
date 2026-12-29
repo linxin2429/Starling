@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "ask": [
+      "Bash(git push *)",
+      "Bash(git -C * push*)",
+      "Bash(make *clean-data*)",
+      "Bash(make *load-clean*)",
+      "Bash(make *e2e*)",
+      "Bash(docker volume rm *)",
+      "Bash(docker compose *down*-v*)"
+    ],
+    "deny": [
+      "Bash(docker volume prune *)",
+      "Bash(docker system prune *)",
+      "Read(.env)",
+      "Read(**/deploy/compose/data/secrets/**)",
+      "Edit(**/api/gen/**)",
+      "Edit(**/internal/biz/mock/**)"
+    ]
+  }
+}

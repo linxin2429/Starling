@@ -11,12 +11,43 @@ import (
 )
 
 const (
-	stateHeader   = "rstate/1"
-	cursorHeader  = "rcursor/1"
-	maxCheckpoint = 64 << 10
-	maxQueue      = 128
-	maxHits       = 256
+	stateHeader    = "rstate/1"
+	cursorHeader   = "rcursor/1"
+	stateHeaderV2  = "rstate/2"
+	cursorHeaderV2 = "rcursor/2"
+	maxCheckpoint  = 64 << 10
+	maxQueue       = 128
+	maxHits        = 256
 )
+
+// P3 的载荷中没有版本字段。新格式同时校验头和载荷版本，不能靠替换头跨格式恢复。
+func (p *Plan) checkpointVersion() (int, bool) {
+	switch p.def.FormatVersion {
+	case 1:
+		return 0, true
+	case 2:
+		return 2, true
+	default:
+		return 0, false
+	}
+}
+
+func validCheckpointVersion(version int) bool {
+	return version == 0 || version == 2
+}
+
+func checkpointSum(header string, body []byte) [sha256.Size]byte {
+	if header == stateHeader || header == cursorHeader {
+		return sha256.Sum256(body)
+	}
+	// 新格式将状态和游标的域头也纳入校验，保留旧格式逐字节一致。
+	h := sha256.New()
+	h.Write([]byte(header))
+	h.Write(body)
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return sum
+}
 
 func checkpoint(header string, value any) ([]byte, error) {
 	body, err := json.Marshal(value, json.Deterministic(true), json.OmitZeroStructFields(true))
@@ -26,23 +57,30 @@ func checkpoint(header string, value any) ([]byte, error) {
 	if len(body)+len(header)+sha256.Size > maxCheckpoint {
 		return nil, ErrBudget
 	}
-	sum := sha256.Sum256(body)
-	return append(append([]byte(header), sum[:]...), body...), nil
+	sum := checkpointSum(header, body)
+	out := make([]byte, 0, len(header)+sha256.Size+len(body))
+	out = append(out, header...)
+	out = append(out, sum[:]...)
+	return append(out, body...), nil
 }
 
-func decode(data []byte, header string, dst any) error {
+func decode(data []byte, legacy, advanced string, dst any) (int, error) {
+	header, version := legacy, 0
+	if bytes.HasPrefix(data, []byte(advanced)) {
+		header, version = advanced, 2
+	}
 	offset := len(header) + sha256.Size
 	if len(data) <= offset || len(data) > maxCheckpoint || string(data[:len(header)]) != header {
-		return ErrInvalid
+		return 0, ErrInvalid
 	}
-	sum := sha256.Sum256(data[offset:])
+	sum := checkpointSum(header, data[offset:])
 	if !bytes.Equal(sum[:], data[len(header):offset]) {
-		return ErrInvalid
+		return 0, ErrInvalid
 	}
 	if err := json.Unmarshal(data[offset:], dst, json.RejectUnknownMembers(true)); err != nil {
-		return fmt.Errorf("ruleengine: 非法检查点: %w", err)
+		return 0, fmt.Errorf("ruleengine: 非法检查点: %w", err)
 	}
-	return nil
+	return version, nil
 }
 
 // MarshalBinary 生成含版本标记和载荷校验的有界检查点。
@@ -50,16 +88,20 @@ func (s Snapshot) MarshalBinary() ([]byte, error) {
 	if !s.valid() {
 		return nil, ErrInvalid
 	}
+	if s.FormatVersion == 2 {
+		return checkpoint(stateHeaderV2, s)
+	}
 	return checkpoint(stateHeader, s)
 }
 
 // UnmarshalBinary 在赋值前校验版本、长度、摘要、范围和排序。外层仍需按持久状态头核对身份与修订。
 func (s *Snapshot) UnmarshalBinary(data []byte) error {
 	var next Snapshot
-	if err := decode(data, stateHeader, &next); err != nil {
+	version, err := decode(data, stateHeader, stateHeaderV2, &next)
+	if err != nil {
 		return err
 	}
-	if !next.valid() {
+	if next.FormatVersion != version || !next.valid() {
 		return ErrInvalid
 	}
 	*s = next
@@ -73,17 +115,18 @@ func (key StateKey) valid() bool {
 }
 
 func (s *Snapshot) valid() bool {
-	if !s.Key.valid() || s.ValidFrom.IsZero() || s.Revision < 1 || s.Semantic == [32]byte{} ||
-		s.Generation < 0 {
-		return false
-	}
-	if !s.FireTime.IsZero() && (s.Generation == 0 || s.Closed) {
+	if !validCheckpointVersion(s.FormatVersion) || !s.Key.valid() || s.ValidFrom.IsZero() ||
+		s.Revision < 1 || s.Semantic == [32]byte{} || !s.validTimer() {
 		return false
 	}
 	if !s.validPhase() || len(s.Queue) > maxQueue || len(s.Hits) > maxHits || s.Epoch < 0 {
 		return false
 	}
 	return s.validQueue() && s.validHits() && validReadings(s.Evidence.Values)
+}
+
+func (s *Snapshot) validTimer() bool {
+	return s.Generation >= 0 && (s.FireTime.IsZero() || s.Generation > 0 && !s.Closed)
 }
 
 func (s *Snapshot) validPhase() bool {
@@ -157,16 +200,20 @@ func (c Cursor) MarshalBinary() ([]byte, error) {
 	if !c.valid() {
 		return nil, ErrInvalid
 	}
+	if c.FormatVersion == 2 {
+		return checkpoint(cursorHeaderV2, c)
+	}
 	return checkpoint(cursorHeader, c)
 }
 
 // UnmarshalBinary 验证并恢复游标。恢复时必须另核对原发布计划及动作版本。
 func (c *Cursor) UnmarshalBinary(data []byte) error {
 	var next Cursor
-	if err := decode(data, cursorHeader, &next); err != nil {
+	version, err := decode(data, cursorHeader, cursorHeaderV2, &next)
+	if err != nil {
 		return err
 	}
-	if !next.valid() {
+	if next.FormatVersion != version || !next.valid() {
 		return ErrInvalid
 	}
 	*c = next
@@ -174,7 +221,8 @@ func (c *Cursor) UnmarshalBinary(data []byte) error {
 }
 
 func (c *Cursor) valid() bool {
-	if c.PlanDigest == [32]byte{} || !c.Cause.valid() || c.Steps < 1 || c.Steps > 64 ||
+	if !validCheckpointVersion(c.FormatVersion) || c.PlanDigest == [32]byte{} ||
+		!c.Cause.valid() || c.Steps < 1 || c.Steps > 64 ||
 		c.Deadline.IsZero() || c.EventTime.IsZero() {
 		return false
 	}

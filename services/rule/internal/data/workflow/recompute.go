@@ -3,12 +3,14 @@ package workflow
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"time"
 
 	"gorm.io/gorm"
 
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/lro"
+	"github.com/linxin2429/Starling/services/rule/internal/biz/catalog"
 	wf "github.com/linxin2429/Starling/services/rule/internal/biz/workflow"
 )
 
@@ -23,6 +25,7 @@ type part struct {
 	page           wf.ReadPage
 	total, pending int
 	cause          error
+	waitRuntime    bool
 }
 
 // Prepare 读取原始任务的一页，所有远程调用均在 LRO 业务事务外。
@@ -30,6 +33,7 @@ func (r RecomputeStep) Prepare(ctx context.Context, t *lro.Task) (any, error) {
 	var p part
 	tenant := t.TenantID.String()
 	err := r.Store.transaction(ctx, tenant, func(_ context.Context, tx *gorm.DB) error {
+		p = part{}
 		var row struct {
 			ID, OccurrenceID string
 			DeadlineAt       time.Time
@@ -68,6 +72,10 @@ func (r RecomputeStep) Prepare(ctx context.Context, t *lro.Task) (any, error) {
 	} else {
 		err = r.Engine.RecheckOccurrence(ctx, p.o)
 	}
+	if errors.Is(err, catalog.ErrRuntimeUnavailable) {
+		p.waitRuntime = true
+		return p, nil
+	}
 	if errorx.IsCode(err, errorx.CodePermissionDenied) || errorx.IsCode(err, errorx.CodeFailedPrecondition) {
 		p.cause = err
 		return p, nil
@@ -104,6 +112,14 @@ func (r RecomputeStep) Apply(_ context.Context, tx *gorm.DB, t *lro.Task, prepar
 	now := r.Store.now()
 	if !now.Before(p.o.Deadline) {
 		return sc.Fail(errorx.FailedPrecondition("RULE_CORRECTION_EXPIRED", "更正期限已到"))
+	}
+	if p.waitRuntime {
+		// 缺能力的副本只延后投递，保留原检查点和读取页，避免耗尽本条消息的重投次数。
+		next := now.Add(time.Second)
+		if p.o.Deadline.Before(next) {
+			next = p.o.Deadline
+		}
+		return lro.AdvanceAt(sc, nil, nil, t.ProgressPercent, next)
 	}
 	if p.pending == 0 {
 		return r.publish(tx, p.o, sc, now)

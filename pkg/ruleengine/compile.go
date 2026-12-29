@@ -37,6 +37,12 @@ type compiler struct {
 // Compile 一次性核验声明、图、类型、能力、依赖和最坏预算。
 // 返回非空诊断时没有可执行计划，调用方不得将未完成的草稿发布为可用规则。
 func Compile(ctx context.Context, def Definition, schema Schema, caps Capabilities) (*Plan, []Diagnostic) {
+	return compileGraph(ctx, def, schema, caps, nil)
+}
+
+func compileGraph(ctx context.Context, def Definition, schema Schema, caps Capabilities,
+	advanced *advancedPlan,
+) (*Plan, []Diagnostic) {
 	if ctx.Err() != nil {
 		return nil, []Diagnostic{{Reason: "CANCELED"}}
 	}
@@ -50,7 +56,8 @@ func Compile(ctx context.Context, def Definition, schema Schema, caps Capabiliti
 	applyEnumContracts(&d, schema)
 	normalize(&d)
 	p := &Plan{
-		def: d, nodes: make(map[string]Node), expressions: make(map[string]*expression),
+		advanced: advanced,
+		def:      d, nodes: make(map[string]Node), expressions: make(map[string]*expression),
 		branches:  make(map[branchKey]map[string]string),
 		calendars: make(map[string]calendar), children: make(map[string]*Plan), managed: caps.Managed,
 	}
@@ -74,6 +81,9 @@ func Compile(ctx context.Context, def Definition, schema Schema, caps Capabiliti
 	}
 	c.lifetimes()
 	body := encodeParts(p.def)
+	if advanced != nil {
+		body = append(body, encodeParts(RuntimeV2, advanced.required)...)
+	}
 	if len(body) > maxDefinition {
 		return nil, []Diagnostic{{Reason: "RULE_BUDGET_EXCEEDED"}}
 	}
@@ -87,7 +97,7 @@ func (c *compiler) report(id, path, reason string) {
 
 func (c *compiler) declarations() {
 	d := c.p.def
-	if d.FormatVersion != 1 {
+	if d.FormatVersion != c.p.format() {
 		c.report("", "format_version", "UNSUPPORTED_VERSION")
 	}
 	if !validName(d.EntryID) || len(d.Nodes) == 0 {
@@ -104,14 +114,7 @@ func (c *compiler) declarations() {
 		c.report("", "guard.calendar", "INVALID_CALENDAR")
 	}
 	c.p.calendars[""] = cal
-	for i := range d.Parameters {
-		param := d.Parameters[i]
-		key := "params." + param.Key
-		if _, dup := c.slots[key]; dup || !validParameter(param) {
-			c.report("", "parameters."+param.Key, "INVALID_PARAMETER")
-		}
-		c.slots[key] = param.Field
-	}
+	c.parameters(d.Parameters)
 	devices := make(map[string]bool)
 	for i := range d.Reads {
 		r := d.Reads[i]
@@ -122,6 +125,17 @@ func (c *compiler) declarations() {
 	}
 	if len(devices) > 8 {
 		c.report("", "reads", "RULE_BUDGET_EXCEEDED")
+	}
+}
+
+func (c *compiler) parameters(params []Parameter) {
+	for i := range params {
+		param := &params[i]
+		key := "params." + param.Key
+		if _, dup := c.slots[key]; dup || !validParameter(*param) || !c.validDomain(param.Field) {
+			c.report("", "parameters."+param.Key, "INVALID_PARAMETER")
+		}
+		c.slots[key] = param.Field
 	}
 }
 
@@ -233,7 +247,8 @@ func (c *compiler) propertyTrigger(t Trigger) bool {
 		if !validFieldPath(s) || i > 0 && s == t.Fields[i-1] {
 			return false
 		}
-		if _, ok := c.schema.Fields[s]; !ok && (c.schema.Fields != nil || c.caps.RequireSchema) {
+		f, ok := c.schema.Fields[s]
+		if !ok && (c.schema.Fields != nil || c.caps.RequireSchema) || ok && !c.validDomain(f) {
 			return false
 		}
 	}
@@ -276,7 +291,8 @@ func validSchedule(t Trigger) bool {
 
 func (c *compiler) declareRead(r Read) {
 	path := "reads." + r.Alias
-	if _, dup := c.reads[r.Alias]; dup || !validName(r.Alias) || !r.Type.valid() || r.Type == Resource {
+	if _, dup := c.reads[r.Alias]; dup || !validName(r.Alias) || !c.validDomain(r.Field) ||
+		r.Type == Resource || !r.Type.valid() {
 		c.report("", path, "INVALID_ALIAS")
 		return
 	}
@@ -333,7 +349,7 @@ func (c *compiler) compatible(r Read, fields map[string]Field, closed bool) bool
 
 func (c *compiler) indexNodes() {
 	for _, n := range c.p.def.Nodes {
-		if _, dup := c.p.nodes[n.ID]; dup || !validName(n.ID) || n.Version != 1 || !oneComponent(n) {
+		if _, dup := c.p.nodes[n.ID]; dup || !validName(n.ID) || n.Version != componentVersion || !oneComponent(n) {
 			c.report(n.ID, "nodes", "INVALID_COMPONENT")
 			continue
 		}
@@ -359,7 +375,7 @@ func (c *compiler) indexNodes() {
 
 func (c *compiler) output(id, key string, field Field) {
 	name := "out." + id + "." + key
-	if !validName(key) || !field.Type.valid() {
+	if !validName(key) || !field.Type.valid() || !c.validDomain(field) {
 		c.report(id, "outputs", "INVALID_OUTPUT")
 	}
 	c.slots[name], c.outputs[name] = field, id

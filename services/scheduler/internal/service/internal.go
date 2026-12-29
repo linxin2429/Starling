@@ -20,6 +20,7 @@ import (
 // Registrar 是内部接口所需的批量变更用例。
 type Registrar interface {
 	Schedule(context.Context, string, []biz.Spec) ([]biz.Result, error)
+	ScheduleIntents(context.Context, string, []biz.Intent) ([]biz.Result, error)
 	Cancel(context.Context, string, []biz.Ref) ([]biz.Result, error)
 }
 
@@ -58,12 +59,26 @@ func traceParent(ctx context.Context) string {
 	return h.Get("traceparent")
 }
 
-func parseTenant(i int, s string) (uuid.UUID, error) {
+func parseTenant(s, path string, i int) (uuid.UUID, error) {
 	id, err := uuid.Parse(s)
 	if err != nil || id == uuid.Nil {
-		return uuid.Nil, errorx.InvalidField(fmt.Sprintf("timers[%d].tenant_id", i), "需要非空租户 ID")
+		return uuid.Nil, errorx.InvalidField(fmt.Sprintf(path+".tenant_id", i), "需要非空租户 ID")
 	}
 	return id, nil
+}
+
+func parseTimer(item *schedulerv1.TimerSpec, parent, path string, i int) (biz.Spec, error) {
+	id, err := parseTenant(item.GetTenantId(), path, i)
+	if err != nil {
+		return biz.Spec{}, err
+	}
+	if err := item.GetFireTime().CheckValid(); err != nil {
+		return biz.Spec{}, errorx.InvalidField(fmt.Sprintf(path+".fire_time", i), "到期时间无效")
+	}
+	return biz.Spec{
+		TenantID: id, Key: biz.Key{Kind: item.GetKind(), Name: item.GetKey()}, Version: item.GetVersion(),
+		FireAt: item.GetFireTime().AsTime(), Payload: item.GetPayload(), TraceParent: parent,
+	}, nil
 }
 
 // ScheduleTimers 登记一批可跨租户的定时器，返回同序逐条结果。
@@ -77,16 +92,9 @@ func (s *InternalService) ScheduleTimers(ctx context.Context, req *schedulerv1.S
 	parent := traceParent(ctx)
 	specs := make([]biz.Spec, len(req.GetTimers()))
 	for i, item := range req.GetTimers() {
-		id, err := parseTenant(i, item.GetTenantId())
+		specs[i], err = parseTimer(item, parent, "timers[%d]", i)
 		if err != nil {
 			return nil, err
-		}
-		if err := item.GetFireTime().CheckValid(); err != nil {
-			return nil, errorx.InvalidField(fmt.Sprintf("timers[%d].fire_time", i), "到期时间无效")
-		}
-		specs[i] = biz.Spec{
-			TenantID: id, Key: biz.Key{Kind: item.GetKind(), Name: item.GetKey()}, Version: item.GetVersion(),
-			FireAt: item.GetFireTime().AsTime(), Payload: item.GetPayload(), TraceParent: parent,
 		}
 	}
 	results, err := s.registrar.Schedule(ctx, caller, specs)
@@ -94,7 +102,48 @@ func (s *InternalService) ScheduleTimers(ctx context.Context, req *schedulerv1.S
 		s.denied(caller, schedulerv1.InternalService_ScheduleTimers_FullMethodName, err)
 		return nil, err
 	}
-	out := &schedulerv1.ScheduleTimersResponse{Results: make([]*schedulerv1.ScheduleResult, len(results))}
+	out, err := scheduleResults(results)
+	if err != nil {
+		return nil, err
+	}
+	return &schedulerv1.ScheduleTimersResponse{Results: out}, nil
+}
+
+// ScheduleTimerIntents 透传调用方固定的意图 ID，补齐从已验签主体取得的登记方。
+func (s *InternalService) ScheduleTimerIntents(ctx context.Context, req *schedulerv1.ScheduleTimerIntentsRequest) (
+	*schedulerv1.ScheduleTimerIntentsResponse, error,
+) {
+	caller, err := owner(ctx)
+	if err != nil {
+		return nil, err
+	}
+	parent := traceParent(ctx)
+	intents := make([]biz.Intent, len(req.GetIntents()))
+	for i, item := range req.GetIntents() {
+		id, err := uuid.Parse(item.GetIntentId())
+		if err != nil || id.Version() != 7 || id.Variant() != uuid.RFC4122 || item.GetIntentId() != id.String() {
+			return nil, errorx.InvalidField(fmt.Sprintf("intents[%d].intent_id", i), "需要小写 UUIDv7 意图标识")
+		}
+		spec, err := parseTimer(item.GetTimer(), parent, "intents[%d].timer", i)
+		if err != nil {
+			return nil, err
+		}
+		intents[i] = biz.Intent{IntentID: id, Spec: spec}
+	}
+	results, err := s.registrar.ScheduleIntents(ctx, caller, intents)
+	if err != nil {
+		s.denied(caller, schedulerv1.InternalService_ScheduleTimerIntents_FullMethodName, err)
+		return nil, err
+	}
+	out, err := scheduleResults(results)
+	if err != nil {
+		return nil, err
+	}
+	return &schedulerv1.ScheduleTimerIntentsResponse{Results: out}, nil
+}
+
+func scheduleResults(results []biz.Result) ([]*schedulerv1.ScheduleResult, error) {
+	out := make([]*schedulerv1.ScheduleResult, len(results))
 	for i, r := range results {
 		dst := &schedulerv1.ScheduleResult{CurrentVersion: r.CurrentVersion}
 		switch r.Outcome {
@@ -114,7 +163,7 @@ func (s *InternalService) ScheduleTimers(ctx context.Context, req *schedulerv1.S
 		if r.FireID != uuid.Nil {
 			dst.FireId = r.FireID.String()
 		}
-		out.Results[i] = dst
+		out[i] = dst
 	}
 	return out, nil
 }
@@ -129,7 +178,7 @@ func (s *InternalService) CancelTimers(ctx context.Context, req *schedulerv1.Can
 	}
 	refs := make([]biz.Ref, len(req.GetTimers()))
 	for i, item := range req.GetTimers() {
-		id, err := parseTenant(i, item.GetTenantId())
+		id, err := parseTenant(item.GetTenantId(), "timers[%d]", i)
 		if err != nil {
 			return nil, err
 		}

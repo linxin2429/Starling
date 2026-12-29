@@ -404,8 +404,9 @@ func checkTimerProof(t *testing.T, d *cronFixture) {
 	require.Equal(t, biz.Pending, p.State)
 	digest := sha256.Sum256(c.Payload)
 	require.Equal(t, digest[:], p.PayloadDigest)
-	rows, err := d.due.ListDue(ctx, spec.Key.Shard("rule", c.TenantID), d.clk.Now(), biz.Cursor{}, 10)
+	page, err := d.due.ListDue(ctx, spec.Key.Shard("rule", c.TenantID), time.Time{}, biz.Cursor{}, 10)
 	require.NoError(t, err)
+	rows := page.Rows
 	require.Len(t, rows, 1)
 	_, err = d.due.MarkFired(ctx, []biz.FiredRef{{ID: rows[0].ID, FireID: p.FireID}}, d.clk.Now())
 	require.NoError(t, err)

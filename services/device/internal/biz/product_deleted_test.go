@@ -208,7 +208,7 @@ func TestProductDeletedVerify(t *testing.T) {
 }
 
 // TestProductDeletedCleansInBatches 覆盖清理分支：删除时间限定后写墓碑，窗口为「生效的删除时间减 5 分钟」，每批最多
-// 500 台；某批不足 500 台（模拟并发 DeleteDevice 使外层过滤掉部分行）时仍继续，直到空批才停止；逐台发布三种事件
+// 500 台；不足 500 台或空批复核仍有余项时继续；逐台发布三种事件
 // （CAUSE_PRODUCT_DELETED，操作者 system:device）与审计，每批最后扣减用量；随后统计保留设备并计数。
 func TestProductDeletedCleansInBatches(t *testing.T) {
 	e := newPDEnv(t)
@@ -231,12 +231,19 @@ func TestProductDeletedCleansInBatches(t *testing.T) {
 		e.usage.EXPECT().RemoveDevices(gomock.Any(), testTenant, 2).Return(nil),
 		e.tombstones.EXPECT().Tombstone(gomock.Any(), testTenant, testProduct, "a1B2c3D4e5F", floor).Return(stored, nil),
 		e.window.EXPECT().LockWindowDevices(gomock.Any(), testTenant, testProduct, stored.Add(-biz.ProductDeleteWindow),
+			500).Return(nil, nil),
+		e.window.EXPECT().HasWindowDevices(gomock.Any(), testTenant, testProduct, stored.Add(-biz.ProductDeleteWindow)).
+			Return(true, nil),
+		e.tombstones.EXPECT().Tombstone(gomock.Any(), testTenant, testProduct, "a1B2c3D4e5F", floor).Return(stored, nil),
+		e.window.EXPECT().LockWindowDevices(gomock.Any(), testTenant, testProduct, stored.Add(-biz.ProductDeleteWindow),
 			500).Return(third, nil),
 		e.window.EXPECT().LockDeviceGroups(gomock.Any(), testTenant, deviceIDs(third)).Return(nil),
 		e.usage.EXPECT().RemoveDevices(gomock.Any(), testTenant, 1).Return(nil),
 		e.tombstones.EXPECT().Tombstone(gomock.Any(), testTenant, testProduct, "a1B2c3D4e5F", floor).Return(stored, nil),
 		e.window.EXPECT().LockWindowDevices(gomock.Any(), testTenant, testProduct, stored.Add(-biz.ProductDeleteWindow),
 			500).Return(nil, nil),
+		e.window.EXPECT().HasWindowDevices(gomock.Any(), testTenant, testProduct, stored.Add(-biz.ProductDeleteWindow)).
+			Return(false, nil),
 		e.window.EXPECT().CountRetainedDevices(gomock.Any(), testTenant, testProduct,
 			stored.Add(-biz.ProductDeleteWindow)).Return(int64(3), nil),
 	)
@@ -247,7 +254,7 @@ func TestProductDeletedCleansInBatches(t *testing.T) {
 	res, err := e.uc.Handle(context.Background(), ev)
 	require.NoError(t, err)
 	assert.Equal(t, biz.ProductDeletionResult{DeleteTime: stored, Deleted: 503, Retained: 3}, res)
-	assert.Equal(t, []string{"tx", "tx", "tx", "tx", "ro"}, e.txCalls)
+	assert.Equal(t, []string{"tx", "tx", "tx", "tx", "tx", "ro"}, e.txCalls)
 	assert.Equal(t, map[string]int{biz.ProductDeletionCleaned: 1}, e.metrics.counts)
 	assert.Equal(t, int64(3), e.metrics.retained)
 	assert.Equal(t, map[string]int{"deleted:" + biz.DeleteCauseProductDeleted: 503}, e.devMetrics.counts)
@@ -275,6 +282,8 @@ func TestProductDeletedNothingToClean(t *testing.T) {
 	e.tombstones.EXPECT().Tombstone(gomock.Any(), testTenant, testProduct, ev.ProductKey, ev.DeleteTime).
 		Return(ev.DeleteTime, nil)
 	e.window.EXPECT().LockWindowDevices(gomock.Any(), testTenant, testProduct, gomock.Any(), 500).Return(nil, nil)
+	e.window.EXPECT().HasWindowDevices(gomock.Any(), testTenant, testProduct, ev.DeleteTime.Add(-biz.ProductDeleteWindow)).
+		Return(false, nil)
 	e.window.EXPECT().CountRetainedDevices(gomock.Any(), testTenant, testProduct, gomock.Any()).Return(int64(0), nil)
 	res, err := e.uc.Handle(context.Background(), ev)
 	require.NoError(t, err)
@@ -302,6 +311,14 @@ func TestProductDeletedCleanFailures(t *testing.T) {
 				Return(testNow, nil)
 			e.window.EXPECT().LockWindowDevices(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), 500).
 				Return(nil, errDB)
+		}, 0},
+		{"empty_batch_recheck_failure", func(e *pdEnv) {
+			e.tombstones.EXPECT().Tombstone(gomock.Any(), testTenant, testProduct, gomock.Any(), gomock.Any()).
+				Return(testNow, nil)
+			e.window.EXPECT().LockWindowDevices(gomock.Any(), testTenant, testProduct, gomock.Any(), 500).
+				Return(nil, nil)
+			e.window.EXPECT().HasWindowDevices(gomock.Any(), testTenant, testProduct, testNow.Add(-biz.ProductDeleteWindow)).
+				Return(false, errDB)
 		}, 0},
 		{"group_lock_failure", func(e *pdEnv) {
 			e.tombstones.EXPECT().Tombstone(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
@@ -334,6 +351,7 @@ func TestProductDeletedCleanFailures(t *testing.T) {
 					Return(nil, nil),
 			)
 			e.usage.EXPECT().RemoveDevices(gomock.Any(), testTenant, 1).Return(nil)
+			e.window.EXPECT().HasWindowDevices(gomock.Any(), testTenant, testProduct, gomock.Any()).Return(false, nil)
 			e.window.EXPECT().CountRetainedDevices(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 				Return(int64(0), errDB)
 		}, 1},

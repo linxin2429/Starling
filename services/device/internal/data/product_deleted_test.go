@@ -60,6 +60,8 @@ func TestProductDeletedReposOutsideTx(t *testing.T) {
 	devices := NewDeviceRepo(d)
 	_, err = devices.LockWindowDevices(ctx, id, id, time.Now(), 1)
 	require.ErrorIs(t, err, errNotInTx)
+	_, err = devices.HasWindowDevices(ctx, id, id, time.Now())
+	require.ErrorIs(t, err, errNotInTx)
 	_, err = devices.CountRetainedDevices(ctx, id, id, time.Now())
 	require.ErrorIs(t, err, errNotInTx)
 	require.ErrorIs(t, devices.LockDeviceGroups(ctx, id, []uuid.UUID{id}), errNotInTx)

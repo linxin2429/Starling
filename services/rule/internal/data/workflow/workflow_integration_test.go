@@ -27,6 +27,10 @@ import (
 
 func uid() string { return idgen.New().String() }
 
+func allowWork(context.Context, string) (func(context.Context) error, error) {
+	return func(context.Context) error { return nil }, nil
+}
+
 type testCatalog struct {
 	checkSelection func(wf.Selection)
 	authorize      func(wf.Dispatch) error
@@ -94,7 +98,7 @@ func integrationStoreWithDB(t *testing.T, dbs *testkit.DB) (*Store, *clock.Fake)
 	})
 	s := NewStore(Options{
 		DB: dbs.App, WorkTenants: &sources.Workflow, ArchiveTenants: &sources.Archive,
-		Env: env, Clock: clk, Writer: writer, Audit: rec, ReplayPolicy: 1,
+		Env: env, Clock: clk, Writer: writer, Audit: rec, ReplayPolicy: 1, WorkGuard: allowWork,
 	})
 	s.Tasks, err = lro.NewStore("rule_task", writer, lro.StoreOptions{
 		Service: "rule", Clock: clk,
@@ -119,6 +123,7 @@ func TestWorkflowIntegration(t *testing.T) {
 		run  func(*testing.T, *rig)
 	}{
 		{"manual", manualRun},
+		{"workGuardRetry", workGuardRetry},
 		{"notifyReceiptFlow", notifyReceiptFlow},
 		{"commandOrderingFlow", commandOrderingFlow},
 		{"nestedFlow", nestedFlow},
@@ -129,6 +134,10 @@ func TestWorkflowIntegration(t *testing.T) {
 		{"manifestFlow", manifestFlow},
 		{"sharedRawFlow", sharedRawFlow},
 		{"reviewCancel", reviewCancel},
+		{"productWaits", productWaits},
+		{"cancelWaitPages", cancelWaitPages},
+		{"waitCutover", waitCutover},
+		{"waitAcrossCutover", waitAcrossCutover},
 		{"reviewTransfer", reviewTransfer},
 		{"receiptRace", receiptRace},
 		{"commandFlow", commandFlow},
@@ -149,6 +158,34 @@ func TestWorkflowIntegration(t *testing.T) {
 			tt.run(t, x)
 		})
 	}
+}
+
+func workGuardRetry(t *testing.T, x *rig) {
+	t.Helper()
+	opts := x.db.Options
+	loads, locks, claims := 0, 0, 0
+	opts.WorkGuard = func(ctx context.Context, tenant string) (func(context.Context) error, error) {
+		loads++
+		require.Equal(t, x.tenant, tenant)
+		_, inTx := opts.DB.Tx(ctx)
+		require.False(t, inTx)
+		return func(inner context.Context) error {
+			locks++
+			if _, ok := opts.DB.Tx(inner); !ok || locks > 1 {
+				return wf.Conflict()
+			}
+			return nil
+		}, nil
+	}
+	// 首次领取在事务内遇到序列化冲突。重试时目录已换代，不能再进入领取闭包。
+	err := NewStore(opts).claimTransaction(t.Context(), x.tenant, func(_ context.Context, tx *gorm.DB) error {
+		claims++
+		return tx.Exec(`DO $$ BEGIN RAISE serialization_failure; END $$`).Error
+	})
+	require.ErrorIs(t, err, wf.Conflict())
+	require.Equal(t, 1, loads)
+	require.Equal(t, 2, locks)
+	require.Equal(t, 1, claims)
 }
 
 func newRig(t *testing.T, s *Store, clk *clock.Fake) *rig {

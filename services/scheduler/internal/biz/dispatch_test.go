@@ -23,6 +23,9 @@ type dispatchProbe struct {
 	NearIndex
 	c                            *clock.Fake
 	due                          []*Timer
+	changed                      map[uuid.UUID]bool
+	pgOffset                     time.Duration
+	ackDelay                     time.Duration
 	fail, stale                  uuid.UUID
 	broken                       string
 	sent                         []uuid.UUID
@@ -33,6 +36,7 @@ type dispatchProbe struct {
 	hints                        []int
 	degraded                     bool
 	watermark                    time.Time
+	trimmed                      time.Time
 	results                      map[FiredResult]int
 	delays                       []time.Duration
 	pending                      int64
@@ -70,18 +74,26 @@ func (f *dispatchProbe) Revision() uint64 { return 1 }
 
 func (f *dispatchProbe) Verify(context.Context) error { f.checks++; return f.err("lease") }
 
-func (f *dispatchProbe) ListDue(_ context.Context, _ int, cutoff time.Time, after Cursor, limit int) ([]*Timer, error) {
+func (f *dispatchProbe) ListDue(_ context.Context, _ int, cutoff time.Time, after Cursor, limit int) (DuePage, error) {
 	f.scans = append(f.scans, f.c.Now())
-	var rows []*Timer
+	page := DuePage{Cutoff: cutoff}
+	if after.ID == uuid.Nil {
+		page.LocalCutoff = f.c.Now()
+		page.Cutoff = page.LocalCutoff.Add(f.pgOffset)
+	}
 	for _, row := range f.due {
-		if row.FireAt.After(after.FireAt) && !row.FireAt.After(cutoff) {
-			rows = append(rows, row)
+		if row.FireAt.After(after.FireAt) && !row.FireAt.After(page.Cutoff) {
+			page.Candidates++
+			page.Last = Cursor{FireAt: row.FireAt, ID: row.ID}
+			if !f.changed[row.ID] {
+				page.Rows = append(page.Rows, row)
+			}
 		}
-		if len(rows) == limit {
+		if page.Candidates == limit {
 			break
 		}
 	}
-	return rows, f.err("read")
+	return page, f.err("read")
 }
 
 func (f *dispatchProbe) NextFireTime(context.Context, int) (time.Time, bool, error) {
@@ -108,6 +120,9 @@ func (f *dispatchProbe) MarkFired(_ context.Context, refs []FiredRef, _ time.Tim
 }
 
 func (f *dispatchProbe) Publish(_ context.Context, ts []*Timer) []FireResult {
+	if f.ackDelay > 0 {
+		f.c.Advance(f.ackDelay)
+	}
 	if f.broken == "length" {
 		return nil
 	}
@@ -153,7 +168,11 @@ func (f *dispatchProbe) DeleteEnded(_ context.Context, tenant uuid.UUID, ids []u
 	return int64(old - len(f.expired)), nil
 }
 
-func (f *dispatchProbe) Trim(context.Context, int, time.Time) error { f.trims++; return f.err("trim") }
+func (f *dispatchProbe) Trim(_ context.Context, _ int, cutoff time.Time) error {
+	f.trims++
+	f.trimmed = cutoff
+	return f.err("trim")
+}
 
 func (f *dispatchProbe) Due(context.Context, []int, time.Time) ([]int, error) {
 	f.reads++
@@ -227,6 +246,121 @@ func TestDispatchFailure(t *testing.T) {
 			if broken == "full" {
 				require.Len(t, f.sent, 2)
 			}
+		})
+	}
+}
+
+func TestDispatchChangedCandidates(t *testing.T) {
+	d, f := newDispatchFixture()
+	f.appendDue(5)
+	// 第一页末项被替换，第二页整页失效，两个稳定候选都必须在本轮投递。
+	a, b, c, e, last := f.due[0], f.due[1], f.due[2], f.due[3], f.due[4]
+	f.changed = map[uuid.UUID]bool{b.ID: true, c.ID: true, e.ID: true}
+	start := f.c.Now().Add(-time.Hour)
+	f.watermark = start
+	require.NoError(t, d.scan(t.Context(), &sweep{lease: f, stats: &ShardStats{}}))
+	require.Equal(t, []uuid.UUID{a.FireID, last.FireID}, f.sent)
+	require.Len(t, f.scans, 3)
+	require.Equal(t, 2, f.checks)
+	require.Equal(t, start, f.watermark)
+	require.Zero(t, f.trims)
+
+	f.changed = nil
+	require.NoError(t, d.scan(t.Context(), &sweep{lease: f, stats: &ShardStats{}}))
+	require.Equal(t, []uuid.UUID{b.FireID, c.FireID, e.FireID}, f.sent[2:])
+	require.Equal(t, f.c.Now(), f.watermark)
+	require.Equal(t, 1, f.trims)
+}
+
+func TestDispatchUsesDatabaseTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, f := newDispatchFixture()
+		f.pgOffset = 2 * time.Minute
+		due := f.c.Now().Add(f.pgOffset + 250*time.Millisecond)
+		f.due = []*Timer{{ID: idgen.New(), FireID: idgen.New(), FireAt: due}}
+		stop := runDispatcher(t, d, f)
+		require.Equal(t, f.c.Now().Add(f.pgOffset), f.trimmed)
+		f.advance(249 * time.Millisecond)
+		require.Empty(t, f.sent)
+		f.advance(time.Millisecond)
+		require.Equal(t, due, f.trimmed)
+		require.Equal(t, f.c.Now(), f.watermark)
+		require.Len(t, f.sent, 1)
+		require.Equal(t, ShardStats{Fired: 1}, stop())
+	})
+}
+
+func TestDispatchWatermarkClockSkew(t *testing.T) {
+	for _, skew := range []time.Duration{-2 * time.Minute, 2 * time.Minute} {
+		t.Run(skew.String(), func(t *testing.T) {
+			d, f := newDispatchFixture()
+			f.pgOffset = skew
+			scan := func() error { return d.scan(t.Context(), &sweep{lease: f, stats: &ShardStats{}}) }
+			require.NoError(t, scan())
+			require.Equal(t, f.c.Now().Add(skew), f.trimmed)
+			f.broken = "read"
+			for i := range 2 {
+				f.c.Advance(time.Minute)
+				require.Error(t, scan())
+				require.Equal(t, time.Duration(i+1)*time.Minute, max(0, f.c.Now().Sub(f.watermark)))
+			}
+			require.Equal(t, 1, f.trims)
+			f.broken = ""
+			require.NoError(t, scan())
+			require.Equal(t, f.c.Now(), f.watermark)
+		})
+	}
+}
+
+func TestDispatchDelayAfterSlotWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, f := newDispatchFixture()
+		start := f.c.Now()
+		f.ackDelay = 100 * time.Millisecond
+		for _, offset := range []time.Duration{1900, 1940, 1980} {
+			f.due = append(f.due, &Timer{
+				ID: idgen.New(), FireID: idgen.New(), ScheduledAt: start.Add(-time.Hour),
+				FireAt: start.Add(offset * time.Millisecond),
+			})
+		}
+		// 独占唯一的投递槽，确保本轮已经开始但尚未读取主库时刻。
+		d.slots <- struct{}{}
+		done := make(chan error, 1)
+		go func() { done <- d.scan(t.Context(), &sweep{lease: f, stats: &ShardStats{}}) }()
+		synctest.Wait()
+		f.c.Advance(2 * time.Second)
+		<-d.slots
+		require.NoError(t, <-done)
+		require.Equal(t, []time.Duration{
+			200 * time.Millisecond, 160 * time.Millisecond, 220 * time.Millisecond,
+		}, f.delays)
+		require.Equal(t, start, f.watermark)
+		require.Equal(t, start.Add(2*time.Second), f.trimmed)
+	})
+}
+
+func TestDispatchDueTimeClockSkew(t *testing.T) {
+	for _, skew := range []time.Duration{-2 * time.Minute, 2 * time.Minute} {
+		t.Run(skew.String(), func(t *testing.T) {
+			d, f := newDispatchFixture()
+			f.pgOffset = skew
+			// 第一条是刚登记的过期任务，第二条按计划迟到了 15 秒。
+			start := f.c.Now()
+			cutoff := start.Add(skew)
+			f.due = []*Timer{
+				{ID: idgen.New(), FireID: idgen.New(), FireAt: cutoff.Add(-time.Hour), ScheduledAt: start},
+				{ID: idgen.New(), FireID: idgen.New(), FireAt: cutoff.Add(-15 * time.Second), ScheduledAt: start.Add(-time.Hour)},
+			}
+			f.fail, f.stale = f.due[0].FireID, f.due[1].ID
+			require.NoError(t, d.scan(t.Context(), &sweep{lease: f, stats: &ShardStats{}}))
+			require.Equal(t, start.Add(-15*time.Second), f.watermark)
+			require.Equal(t, []time.Duration{15 * time.Second}, f.delays)
+			require.Zero(t, f.trims)
+			f.fail, f.stale = uuid.Nil, uuid.Nil
+			f.c.Advance(time.Second)
+			require.NoError(t, d.scan(t.Context(), &sweep{lease: f, stats: &ShardStats{}}))
+			require.Equal(t, []time.Duration{time.Second, 16 * time.Second}, f.delays[1:])
+			require.Equal(t, f.c.Now(), f.watermark)
 		})
 	}
 }

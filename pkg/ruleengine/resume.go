@@ -112,7 +112,8 @@ func (p *Plan) Resume(ctx context.Context, cursor Cursor, r Receipt) (Decision, 
 }
 
 func (p *Plan) resumable(c Cursor) bool {
-	if !c.valid() || c.PlanDigest != p.digest || !p.acceptsParameters(c.Params) {
+	version, ok := p.checkpointVersion()
+	if !ok || c.FormatVersion != version || !c.valid() || c.PlanDigest != p.digest || !p.acceptsParameters(c.Params) {
 		return false
 	}
 	for path := range c.Pending {

@@ -52,6 +52,18 @@ type Step struct {
 	Task    Task
 }
 
+const preparationLimit = 5 * time.Minute
+
+// DeferPublication 让缺少运行能力的副本交还原检查点，沿用发布的准备期限。
+func (c *Catalog) DeferPublication(created time.Time) (time.Time, error) {
+	now := c.now()
+	deadline := created.Add(preparationLimit)
+	if !now.Before(deadline) {
+		return time.Time{}, invalid("候选未能在五分钟内完成准备")
+	}
+	return capDispatch(now.Add(time.Second), deadline), nil
+}
+
 // Prepare 在事务外重取授权、依赖和成员范围，重编译已冻结的版本并确认本副本加载完成。
 func (c *Catalog) Prepare(ctx context.Context, tenant, release string) (Prepared, error) {
 	v, err := c.load(ctx, tenant, false, true)
@@ -66,7 +78,7 @@ func (c *Catalog) Prepare(ctx context.Context, tenant, release string) (Prepared
 		if r.Operation != "DISABLE" && !c.allowed(tenant, false) {
 			return Prepared{}, ErrDenied
 		}
-		if c.now().Sub(r.CreatedAt) >= 5*time.Minute {
+		if c.now().Sub(r.CreatedAt) >= preparationLimit {
 			return Prepared{}, invalid("候选未能在五分钟内完成准备")
 		}
 		return c.prepareBatch(ctx, v, r)
@@ -136,7 +148,7 @@ func seeds(v *view, r Release) []Seed {
 		ds := v.scope.objects(i.Binding.Selector, v.LastCutover)
 		for dIndex := range ds {
 			d := &ds[dIndex]
-			if !i.band(d.Key.ID).Since.IsZero() {
+			if !i.objectBand(d.Key.ID, d.Data.ProductID).Since.IsZero() {
 				continue
 			}
 			out = append(
@@ -196,7 +208,7 @@ func (c *Catalog) commitReady(ctx context.Context, p Prepared, m Mark, pos Check
 	if !ready {
 		return Step{Checkpoint: pos, RetryAt: c.now().Add(time.Second)}, nil
 	}
-	if c.now().Sub(r.CreatedAt) >= 5*time.Minute {
+	if c.now().Sub(r.CreatedAt) >= preparationLimit {
 		return Step{}, invalid("发布等待已过期")
 	}
 	at := boundary(m, c.now())
@@ -242,7 +254,7 @@ func (c *Catalog) schedule(ctx context.Context, v *view, r Release, item *Item) 
 		if periodic && scheduled(e.release.Version.Spec.Draft.Definition.Trigger.Kind) {
 			continue
 		}
-		if err := c.unschedule(ctx, e, *item, r.EffectiveAt); err != nil {
+		if err := c.unschedule(ctx, e, *item, r.EffectiveAt, spec.Draft.Definition.FormatVersion); err != nil {
 			return err
 		}
 	}
@@ -271,18 +283,30 @@ func scheduled(kind ruleengine.Source) bool {
 	return kind == ruleengine.Cron || kind == ruleengine.Aggregate
 }
 
-func (c *Catalog) unschedule(ctx context.Context, e entry, next Item, at time.Time) error {
+func (c *Catalog) unschedule(ctx context.Context, e entry, next Item, at time.Time, nextFormat int) error {
 	def := e.release.Version.Spec.Draft.Definition
-	cron := def.Trigger.Kind == ruleengine.Cron || def.Trigger.Kind == ruleengine.Aggregate
-	if !cron && next.Enabled && next.band("").ID == e.item.band("").ID {
-		return nil
-	}
 	b := e.item.Binding
-	return c.runtime.Schedule(ctx, workflow.Binding{
+	prev := workflow.Binding{
 		TenantID: b.TenantID, RuleID: b.RuleID, BindingID: b.ID, BindingRevision: b.Revision,
 		ReleaseID: e.release.ID, VersionID: e.release.Version.ID, Definition: def, Plan: e.plan.main,
 		Grant: e.release.Grant, StateEpoch: e.item.band("").ID,
-	}, at, false)
+	}
+	if scheduled(def.Trigger.Kind) {
+		return c.runtime.Schedule(ctx, prev, at, false)
+	}
+	if def.FormatVersion == 2 || nextFormat == 2 {
+		if next.Enabled && maps.Equal(e.item.Bands, next.Bands) {
+			return nil
+		}
+		// 同一绑定下各产品和单独覆盖的设备可处于不同状态段。
+		prev.StateEpoch = ""
+		prev.KeepWait = func(device, product string) bool {
+			return next.Enabled && e.item.objectBand(device, product).ID == next.objectBand(device, product).ID
+		}
+	} else if next.Enabled && next.band("").ID == prev.StateEpoch {
+		return nil
+	}
+	return c.runtime.Schedule(ctx, prev, at, false)
 }
 
 // Refresh 由每个副本周期调用；唤醒只加速，遗漏广播仍按同一水位补齐。
@@ -352,7 +376,7 @@ func (v *view) previousSeed(s Seed) []workflow.Binding {
 		if !ok || d.ID != s.SegmentID {
 			return nil
 		}
-		band := e.item.band(s.ObjectID)
+		band := e.item.objectBand(s.ObjectID, d.Data.ProductID)
 		if d.Data.Since.After(band.Since) {
 			band.ID = d.ID
 		}

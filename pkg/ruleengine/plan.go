@@ -10,6 +10,7 @@ import (
 
 // Plan 是一个已编译的不可变计划。租户运行态、授权令牌和绑定参数不进入计划。
 type Plan struct {
+	advanced    *advancedPlan
 	def         Definition
 	canonical   []byte
 	digest      [32]byte
@@ -53,8 +54,12 @@ func (p *Plan) Canonical() []byte { return slices.Clone(p.canonical) }
 // Cost 返回展开后的图预算。
 func (p *Plan) Cost() Cost { return p.cost }
 
-// Primary 返回主测点在编译时确定的字段定义，调用方只读。没有主测点或模型信息时为零值。
-func (p *Plan) Primary() Field { return p.primary }
+// Primary 返回主测点在编译时固定的独立副本。没有主测点或模型信息时为零值。
+func (p *Plan) Primary() Field {
+	f := p.primary
+	f.Members = slices.Clone(f.Members)
+	return f
+}
 
 // Definition 返回逻辑图的独立副本，用于回读或派发端审查固定引用。
 func (p *Plan) Definition() Definition {

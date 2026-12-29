@@ -65,6 +65,33 @@ func (cl *Clients) GetAll() map[string]*Client {
 	return m
 }
 
+// 清理只在锁内取快照，避免在遍历连接时调用回调或重复取得读锁。
+func (cl *Clients) disconnected() map[string]*Client {
+	cl.RLock()
+	defer cl.RUnlock()
+	var stopped map[string]*Client
+	for id, c := range cl.internal {
+		if c.StopTime() == 0 {
+			continue
+		}
+		if stopped == nil {
+			stopped = make(map[string]*Client)
+		}
+		stopped[id] = c
+	}
+	return stopped
+}
+
+func (cl *Clients) snapshot() []*Client {
+	cl.RLock()
+	defer cl.RUnlock()
+	all := make([]*Client, 0, len(cl.internal))
+	for _, c := range cl.internal {
+		all = append(all, c)
+	}
+	return all
+}
+
 // Get returns the value of a client if it exists.
 func (cl *Clients) Get(id string) (*Client, bool) {
 	cl.RLock()
@@ -264,7 +291,7 @@ func (cl *Client) ParseConnect(lid string, pk packets.Packet) {
 }
 
 // refreshDeadline refreshes the read/write deadline for the net.Conn connection.
-func (cl *Client) refreshDeadline(keepalive uint16) {
+func (cl *Client) refreshDeadline(keepalive uint16) time.Time {
 	var expiry time.Time // nil time can be used to disable deadline if keepalive = 0
 	if keepalive > 0 {
 		expiry = time.Now().Add(time.Duration(keepalive+(keepalive/2)) * time.Second) // [MQTT-3.1.2-22]
@@ -273,6 +300,7 @@ func (cl *Client) refreshDeadline(keepalive uint16) {
 	if cl.Net.Conn != nil {
 		_ = cl.Net.Conn.SetDeadline(expiry) // [MQTT-3.1.2-22]
 	}
+	return expiry
 }
 
 // NextPacketID returns the next available (unused) packet id for the client.
@@ -375,23 +403,39 @@ func (cl *Client) Read(packetHandler ReadFn) error {
 			return nil
 		}
 
-		cl.refreshDeadline(cl.State.Keepalive)
+		deadline := cl.refreshDeadline(cl.State.Keepalive)
 		fh := new(packets.FixedHeader)
 		err = cl.ReadFixedHeader(fh)
 		if err != nil {
 			return err
 		}
 
-		pk, err := cl.ReadPacket(fh)
-		if err != nil {
-			return err
-		}
-
-		err = packetHandler(cl, pk) // Process inbound packet.
-		if err != nil {
+		if err := cl.readOne(fh, packetHandler, deadline); err != nil {
 			return err
 		}
 	}
+}
+
+// 接入适配器可在分配正文前施加背压。QoS0 沿用独立的非阻塞路径。
+type publishAdmission interface {
+	BeforePublish(context.Context, int, time.Time) error
+	AfterPublish()
+}
+
+func (cl *Client) readOne(fh *packets.FixedHeader, handle ReadFn, deadline time.Time) error {
+	if fh.Type == packets.Publish && fh.Qos > 0 {
+		if guard, ok := cl.Net.Conn.(publishAdmission); ok {
+			if err := guard.BeforePublish(cl.State.open, fh.Remaining, deadline); err != nil {
+				return err
+			}
+			defer guard.AfterPublish()
+		}
+	}
+	pk, err := cl.ReadPacket(fh)
+	if err != nil {
+		return err
+	}
+	return handle(cl, pk)
 }
 
 // Stop instructs the client to shut down all processing goroutines and disconnect.
@@ -472,17 +516,15 @@ func (cl *Client) ReadPacket(fh *packets.FixedHeader) (pk packets.Packet, err er
 
 	pk.ProtocolVersion = cl.Properties.ProtocolVersion // inherit client protocol version for decoding
 	pk.FixedHeader = *fh
-	p := make([]byte, pk.FixedHeader.Remaining)
-	n, err := io.ReadFull(cl.Net.bconn, p)
+	// 每条报文独占缓冲区，解码后的载荷可由异步发布者继续持有。
+	px := make([]byte, pk.FixedHeader.Remaining)
+	n, err := io.ReadFull(cl.Net.bconn, px)
 	if err != nil {
 		return pk, err
 	}
 
 	atomic.AddInt64(&cl.ops.info.BytesReceived, int64(n))
 
-	// Decode the remaining packet values using a fresh copy of the bytes,
-	// otherwise the next packet will change the data of this one.
-	px := append([]byte{}, p[:]...)
 	switch pk.FixedHeader.Type {
 	case packets.Connect:
 		err = pk.ConnectDecode(px)

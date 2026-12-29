@@ -77,11 +77,8 @@ func referenceBranches(mode string, read Reading) ([]Truth, []string) {
 }
 
 func TestDifferentialCandidates(t *testing.T) {
-	for seed := uint64(1); seed <= 100; seed++ {
-		mode := "FIRST"
-		if seed%2 == 0 {
-			mode = "ALL"
-		}
+	// 奇数种子用 FIRST，偶数种子用 ALL。每种模式只需构造一份只读计划和索引。
+	for i, mode := range []string{"FIRST", "ALL"} {
 		d := branches(mode)
 		d.Trigger.Fields = []string{"temperature", "humidity"}
 		p := compileTest(t, d)
@@ -96,13 +93,23 @@ func TestDifferentialCandidates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		checkCandidateSeeds(t, mode, uint64(i+1), entries, idx)
+	}
+}
+
+func checkCandidateSeeds(t *testing.T, mode string, firstSeed uint64, entries []IndexEntry, idx *Index) {
+	t.Helper()
+	p := entries[0].Plan
+	groups := [][]string{nil, {"west"}, {"east"}, {"west", "local"}}
+	keys := [][]string{{"temperature"}, {"humidity"}, {"voltage"}, {"humidity", "temperature"}}
+	for seed := firstSeed; seed <= 100; seed += 2 {
 		rng := rand.New(rand.NewPCG(seed, 17))
 		for i := range 1000 {
 			q := Query{
 				TenantID: []string{"x", "y", "z"}[rng.IntN(3)], Kind: Property,
 				ProductID: []string{"p", "q"}[rng.IntN(2)], DeviceID: []string{"a", "b", "c"}[rng.IntN(3)], At: wall(int64(i)),
-				Groups: [][]string{nil, {"west"}, {"east"}, {"west", "local"}}[rng.IntN(4)],
-				Keys:   [][]string{{"temperature"}, {"humidity"}, {"voltage"}, {"humidity", "temperature"}}[rng.IntN(4)],
+				Groups: groups[rng.IntN(len(groups))],
+				Keys:   keys[rng.IntN(len(keys))],
 			}
 			want := scanReference(entries, q)
 			got, err := idx.Lookup(t.Context(), q)

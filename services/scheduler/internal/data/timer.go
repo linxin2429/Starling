@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
 	"github.com/linxin2429/Starling/services/scheduler/internal/biz"
 )
@@ -201,12 +202,14 @@ func (s *Store) EnqueueFired(ctx context.Context, ts []*biz.Timer) error {
 	if err != nil {
 		return err
 	}
-	for _, t := range ts {
-		if err := s.writer.Add(eventContext(ctx, t.TraceParent), tx, timerEvent(t)); err != nil {
-			return db.MapError(err)
+	err = s.writer.AddBatch(ctx, tx, func(yield func(context.Context, mq.Event) bool) {
+		for _, t := range ts {
+			if !yield(eventContext(ctx, t.TraceParent), timerEvent(t)) {
+				return
+			}
 		}
-	}
-	return nil
+	})
+	return db.MapError(err)
 }
 
 // DeleteEnded 列出清理候选项之后再次校验状态、租户和时间，跳过登记事务持锁的行。

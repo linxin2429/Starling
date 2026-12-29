@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -44,6 +45,9 @@ type harness struct {
 	discard             atomic.Bool
 	processed           atomic.Uint64
 	qos2Finished        atomic.Uint64
+	reservedBytes       atomic.Int64
+	blockRead           atomic.Bool
+	holdAck             atomic.Pointer[chan struct{}]
 	connected, finished chan struct{}
 	messages            chan *biz.Message
 	delivered           chan uuid.UUID
@@ -85,6 +89,7 @@ func harnessWithTransport(t *testing.T, version byte, pipe bool, chain ...*x509.
 		_ = s.Close()
 		wg.Wait()
 		h.callbacks.Wait()
+		require.Zero(t, h.reservedBytes.Load(), "断开后仍持有上行字节额度")
 		require.NoError(t, server.Close())
 		require.NoError(t, h.engine.Close())
 	})
@@ -121,6 +126,17 @@ func (*harness) CanSubscribe(filter string) bool         { return strings.HasPre
 func (*harness) SubscriptionRejected(string, biz.Reason) {}
 func (*harness) CanPublish(name string) bool             { return strings.HasPrefix(name, own) }
 func (h *harness) Delivered(mid uuid.UUID, _ string)     { h.delivered <- mid }
+func (h *harness) ReservePublish(ctx context.Context, size int, deadline time.Time) (func(), error) {
+	if h.blockRead.Load() {
+		ctx, cancel := context.WithDeadline(ctx, deadline)
+		defer cancel()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	h.reservedBytes.Add(int64(size))
+	return func() { h.reservedBytes.Add(-int64(size)) }, nil
+}
+
 func (h *harness) Publish(m *biz.Message, done func(biz.Ack)) biz.Ack {
 	h.processed.Add(1)
 	if !h.discard.Load() {
@@ -145,10 +161,90 @@ func (h *harness) Publish(m *biz.Message, done func(biz.Ack)) biz.Ack {
 		ack.Finish = func() { h.qos2Finished.Add(1) }
 	}
 	if done != nil {
-		h.callbacks.Go(func() { done(ack) })
+		if m.Topic == own+"immediate" {
+			done(biz.Ack{Result: biz.Denied})
+			return biz.Ack{Result: biz.Queued}
+		}
+		h.callbacks.Go(func() {
+			if hold := h.holdAck.Load(); hold != nil {
+				<-*hold
+			}
+			done(ack)
+		})
 		return biz.Ack{Result: biz.Queued}
 	}
 	return ack
+}
+
+func TestPublishWaitDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := harnessWithTransport(t, 5, true)
+		h.blockRead.Store(true)
+		h.establish(connectPacket())
+		p, ok := h.wire.(*peer)
+		require.True(t, ok)
+		defer p.client.Stop(nil)
+		conn := h.client.Net.Conn
+		start := time.Now()
+		require.NoError(t, conn.SetDeadline(start.Add(time.Minute)))
+		<-time.After(10 * time.Second)
+		_, err := conn.Write([]byte{0x32, 100})
+		require.NoError(t, err)
+		require.Equal(t, byte(0x8d), h.read(packets.Disconnect).ReasonCode)
+		require.Equal(t, 45*time.Second, time.Since(start))
+		<-h.finished
+		require.Equal(t, biz.KeepaliveTimeout, h.reason)
+	})
+}
+
+func TestImmediateAckRetainsBody(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := harnessWithTransport(t, 5, true)
+		h.establish(connectPacket())
+		pk := publish(own+"immediate", 1, 1)
+		h.send(pk)
+		synctest.Wait()
+		require.Greater(t, h.reservedBytes.Load(), int64(len(pk.Payload)))
+		require.Equal(t, byte(0x87), h.read(packets.Puback).ReasonCode)
+		synctest.Wait()
+		require.Zero(t, h.reservedBytes.Load())
+	})
+}
+
+func TestPublishByteOwnership(t *testing.T) {
+	h := newHarness(t, 5)
+	ready := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(ready) })
+	t.Cleanup(unblock)
+	h.holdAck.Store(&ready)
+	h.establish(connectPacket())
+	pk := publish(own+"first", 1, 1)
+	pk.FixedHeader.Dup = true
+	h.send(pk)
+	first := <-h.messages
+	require.Equal(t, "1", first.Properties["mqtt.dup"])
+	h.send(publish(own+"second", 1, 2))
+	second := <-h.messages
+	h.send(packets.Packet{FixedHeader: packets.FixedHeader{Type: packets.Pingreq}})
+	h.read(packets.Pingresp)
+	require.Nil(t, second.Properties)
+	require.Greater(t, h.reservedBytes.Load(), int64(len(first.Payload)+len(second.Payload)))
+	unblock()
+	h.read(packets.Puback)
+	h.read(packets.Puback)
+	h.callbacks.Wait()
+	h.send(publish(own+"third", 2, 3))
+	h.read(packets.Pubrec)
+	h.send(publish(own+"third", 2, 3))
+	require.NotZero(t, h.read(packets.Pubrec).ReasonCode)
+	h.send(packets.Packet{FixedHeader: packets.FixedHeader{Type: packets.Pingreq}})
+	h.read(packets.Pingresp)
+	require.Zero(t, h.reservedBytes.Load())
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(h.engine.metrics.AckDuration)
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	require.EqualValues(t, 4, families[0].GetMetric()[0].GetHistogram().GetSampleCount())
 }
 
 func connectPacket() packets.Packet {

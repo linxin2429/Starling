@@ -23,6 +23,8 @@ var (
 	ErrMissing = errorx.NotFound("RULE_NOT_FOUND", "找不到规则资源")
 	// ErrIncomplete 不允许把证据缺失解释为未命中。
 	ErrIncomplete = errorx.FailedPrecondition("RULE_SCOPE_INCOMPLETE", "规则适用范围或授权证据不完整")
+	// ErrRuntimeUnavailable 要求保留原工作，交由能装载当前目录的副本重试。
+	ErrRuntimeUnavailable = errorx.Unavailable("RULE_RUNTIME_UNAVAILABLE", "本副本不能装载当前规则版本")
 	// ErrDenied 拒绝代租户持久授权、权限扩大及已撤销授权。
 	ErrDenied = errorx.PermissionDenied(errorx.ReasonPermissionDenied, "当前主体无权执行该操作")
 	// ErrManaged 拒绝绕过告警服务写入托管规则。
@@ -40,6 +42,7 @@ type Catalog struct {
 	store              Store
 	access             Access
 	runtime            Runtime
+	engine             ruleengine.Runtime
 	clock              clock.Clock
 	replica            string
 	metrics            Metrics
@@ -50,7 +53,15 @@ type Catalog struct {
 
 // New 填充所有事务端口，实例 ID 每次进程启动时独立生成。
 func New(store Store, access Access, clk clock.Clock, replica string, metrics Metrics) *Catalog {
+	return NewWithRuntime(store, access, clk, replica, metrics, ruleengine.Runtime{})
+}
+
+// NewWithRuntime 在装载任何目录前固定本进程的规则能力，不随请求或租户资料改变。
+func NewWithRuntime(store Store, access Access, clk clock.Clock, replica string, metrics Metrics,
+	engine ruleengine.Runtime,
+) *Catalog {
 	return &Catalog{
+		engine:  engine,
 		store:   store,
 		access:  access,
 		clock:   clk,

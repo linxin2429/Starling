@@ -21,6 +21,10 @@
 | e2e、互通、压测、混沌 | `test` 模块，`-tags e2e`。e2e 由 `make e2e` 运行（需先 `make up` 与 `make seed`） | 已提供 [P1 全栈 CI](../ops/p1-e2e.md)，其余按阶段交付 |
 | 测试代码质量 | golangci-lint（`make lint`），`_test.go` 豁免 cyclop、errcheck、funlen、gocognit、gosec、lll、unparam | 已启用 |
 
+开发时可用 `make ci-incremental` 反复验证。仍枚举所有包，保留 `-race`，省去 `-count=1` 和 `-shuffle=on`。Go 按测试程序、参数和能追踪的输入决定是否复用成功结果，命中时输出 `(cached)`。覆盖率由本次 Go 命令写到 `.cache/cover-incremental`，门禁和集成覆盖率合并方式同第 11 节。完整检查使用独立的 `.cache/cover`。
+
+单元测试和第三方 fork 测试都加 `-trimpath`，使不同工作树能复用同一 `GOCACHE` 中的编译结果。堆栈里的源码路径会变成模块路径。集成和端到端测试保留原路径。首次运行可能没有缓存。Go 无法感知所有运行时输入，例如从其他模块直接读取的文件、时间及外部进程状态。修改此类输入、排查竞态或顺序问题时用 `make ci` 强制重跑。提交前仍须通过 `make ci`。
+
 ## 2. 测试分层
 
 | 层级 | 位置 | build tag | 依赖 | 运行方式 | 触发时机 |
@@ -71,6 +75,23 @@ flowchart LR
 - **TEST-15 推荐**：复杂输出（序列化结果、生成的 SQL、协议报文）用 golden 文件：放在 `testdata/` 下，用 `-update` 标志重新生成；更新后的 diff 必须人工审查后再提交。
 - **TEST-16 必须**：需要随机数据时使用固定种子（如 `rand.New(rand.NewPCG(1, 2))`），失败可复现；`-shuffle=on` 打印的种子用于复现执行顺序问题（`-shuffle=<seed>`）。
 - **TEST-17 推荐**：性能敏感路径（编解码、ACL 匹配、规则评估、批量写入的组装）提供基准测试（`for b.Loop()`，Go 1.24 起提供）；性能相关的改动在改动记录中附前后对比数据。
+
+### 4.1 定位测试开销
+
+先从完整检查中选出慢包，再对单个包采样。下面从仓库根目录运行，使用固定乱序种子便于前后比较。输出只留在本次临时目录中，用完清理。
+
+```bash
+mkdir -p tmp
+dir=$(mktemp -d "$PWD/tmp/profile.XXXXXXXX")
+TMPDIR="$dir" go test -race -shuffle=482737 -count=1 -covermode=atomic \
+  -o "$dir/pkg.test" -coverprofile="$dir/cover.out" \
+  -cpuprofile="$dir/cpu" -memprofile="$dir/mem" ./services/iam/internal/biz
+go tool pprof -top -cum "$dir/pkg.test" "$dir/cpu"
+go tool pprof -top -cum -alloc_space "$dir/pkg.test" "$dir/mem"
+go tool pprof -top -cum -alloc_objects "$dir/pkg.test" "$dir/mem"
+```
+
+累计 CPU 采样不含等待，多个核同时工作时会超过实际耗时。沿调用栈区分被测路径和测试准备，用 `-list` 查看具体行。累计分配量和分配次数是采样估算，峰值内存需另测。固定参数对照样本规模、断言、覆盖率和用时，最终再按 TEST-02 复验。
 
 ## 5. Mock 与测试替身
 

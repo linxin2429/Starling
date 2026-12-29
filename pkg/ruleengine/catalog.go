@@ -5,6 +5,9 @@ import (
 	"slices"
 )
 
+// 图格式与组件版本独立演进。两种图当前均使用同一版组件。
+const componentVersion = 1
+
 // Component 给出组件版本、静态出口与发布约束。每次列举返回独立副本。
 type Component struct {
 	Kind, Description                    string
@@ -94,7 +97,7 @@ func Components(caps Capabilities) []Component {
 		out = append(out, c)
 	}
 	for i := range out {
-		out[i].Version = 1
+		out[i].Version = componentVersion
 	}
 	slices.SortFunc(out, func(a, b Component) int { return cmp.Compare(a.Kind, b.Kind) })
 	return out

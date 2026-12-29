@@ -168,6 +168,20 @@ func TestUnicastPreservesConnectionReceipt(t *testing.T) {
 	}
 }
 
+func TestAdmittedWriteMayReturnAfterExpiry(t *testing.T) {
+	t.Parallel()
+	c, p, m := fixture()
+	d := Dispatcher{Sessions: &routes{current: p}, Clock: c}
+	p.onWrite = func() {
+		c.Advance(m.Packet.Expires.Sub(c.Now()) + time.Second)
+	}
+	// 已写出的回执不能因返回迟到改报 EXPIRED。之后到达的同一请求才拒绝准入。
+	require.Equal(t, biz.Written, d.Deliver(t.Context(), m).Result)
+	require.True(t, c.Now().After(m.Packet.Expires))
+	require.Equal(t, biz.Expired, d.Deliver(t.Context(), m).Result)
+	require.Equal(t, 1, p.calls)
+}
+
 func TestReplyStaysOnOriginalConnection(t *testing.T) {
 	t.Parallel()
 	c, p, m := fixture()

@@ -27,6 +27,7 @@ const EnvPrefix = "IOT_RULE_"
 // Config 的两个单元互斥，sink 只有本组 PG、NATS 和回调签名凭据。
 type Config struct {
 	Rollout            rollout.Config       `koanf:"rollout"`
+	AdvancedRules      bool                 `koanf:"advanced_rules"`
 	Units              string               `koanf:"units"`
 	App                app.Config           `koanf:"app"`
 	DB                 db.Config            `koanf:"db"`

@@ -674,6 +674,46 @@
       "targets": [
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (increase(iot_device_security_windows_total[5m]))", "legendFormat": "{{result}}", "exemplar": true, "range": true}
       ]
+    },
+    {"type": "row", "title": "上行排队与设备确认", "id": 64, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 178}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "QoS 1 和 2 预留的入站字节",
+      "description": "每实例共 256 MiB，分区均分。单个分区用满时，实例总量仍可能很低。",
+      "id": 65,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 179},
+      "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "iot_connector_uplink_reserved_bytes", "legendFormat": "{{instance}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "读取与提交前等待 P99",
+      "id": 66,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 179},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le, instance) (rate(iot_connector_uplink_byte_wait_duration_seconds_bucket[5m])))", "legendFormat": "字节额度 · {{instance}}"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "histogram_quantile(0.99, sum by (le, instance) (rate(iot_connector_uplink_admission_duration_seconds_bucket[5m])))", "legendFormat": "提交名额 · {{instance}}", "exemplar": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "固定头读完至 PUBACK 或 PUBREC 写出 P99",
+      "description": "含否定确认和重复 PUBREC。未写出确认的断开另查上行结果和断开原因。设备实收时延需在客户端测量。",
+      "id": 67,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 179},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le, instance) (rate(iot_connector_uplink_ack_duration_seconds_bucket[5m])))", "legendFormat": "{{instance}}"}
+      ]
     }
   ]
 }

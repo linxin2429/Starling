@@ -150,6 +150,7 @@ Starling/
 | Go | 本机 ≥ 1.21 即可 | `GOTOOLCHAIN=auto`（默认）时按 `go.work` 自动下载 go1.27.5；国内网络设置 `GOPROXY=https://goproxy.cn,direct` |
 | Docker | 含 Compose v2 | Mermaid 渲染校验、testcontainers 集成测试、本地全栈 |
 | Node.js | ≥ 20 | `npx` 运行 markdownlint-cli2；没有 Docker 时 Mermaid 校验回退到 npx mermaid-cli |
+| Java | ≥ 8 | 运行 `make tla`、`make test-tla` 或完整脚本自测 `make test-scripts` 时需要 |
 | git、GNU make、bash | bash ≥ 4 | Makefile 与 `scripts/` 脚本 |
 
 全栈脚本和测试结果核对需要 jq。验证部署模板另需 Helm 4.3.3。完整说明见[贡献指南](CONTRIBUTING.md)。
@@ -165,9 +166,9 @@ make help    # 查看全部 make 目标
 
 ### 本地验收
 
-仅在独立、可回收的 Compose 项目中执行全量验收。首次启动会生成本地配置和密钥，后续启动保留已生成的材料。已有环境先核对[端口、目录和升级步骤](docs/ops/local-environment.md)，切勿将示例口令和本机密钥带入共享环境。
+全量验收使用全新检出和可回收的隔离项目。常规复现按[全栈验收手册](docs/ops/p1-e2e.md#本地复现)准备环境。若本轮还要验证周期聚合、定时器重投或租户灰度，从一开始就按 [P3 完整执行](docs/ops/p3-acceptance.md#完整执行)创建 `starling-p3-check` 项目。已有环境先核对[端口、目录和升级步骤](docs/ops/local-environment.md)，切勿将示例口令和本机密钥带入共享环境。
 
-**全量 `make e2e` 最后会注入截断事件，留下来源证明缺口。** 在此之前按 [P3 功能验收](docs/ops/p3-acceptance.md)完成要求连续上行记录的周期聚合、控制和订阅专项。日常开发可单独运行指定用例。
+**全量 `make e2e` 最后会注入截断事件，留下来源证明缺口。** 要求连续上行记录的专项必须在注入前完成。日常开发可单独运行指定用例。
 
 ```bash
 make up UP_TIMEOUT=600
@@ -175,6 +176,7 @@ make partitions
 make seed
 make smoke
 make verify-obs
+# 在这里完成本轮获准的 P3 专项，再执行全量验收
 make e2e E2E_FLAGS='-p 1 -timeout 30m'
 ```
 
@@ -195,8 +197,11 @@ make e2e E2E_FLAGS='-p 1 -timeout 30m'
 | `make lint-helm` | 校验[服务及迁移模板](deploy/helm/starling/README.md)与 Go 配置装配 |
 | `make cover-check` | 覆盖率门禁要求 pkg / protocol / sdk ≥ 80%，biz ≥ 70% |
 | `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`；合并单元与集成测试覆盖率） |
-| `make docs-lint` | markdownlint + Mermaid 渲染校验 + 改动记录命名检查 |
-| `make ci` | 本地提交门禁（lint、docs-lint、test、test-third-party、test-scripts、cover-check、cover-diff、secrets），**提交前必跑** |
+| `make docs-lint` | 检查 TLA+ 设计与审查依据、Markdown、Mermaid、改动记录命名和代理规则引用 |
+| `make tla` | 用 TLC 检查全部设计模型和预期反例，`SPEC=<主题>` 可单独检查一个主题 |
+| `make agent-checks` | 按 Git 差异和消息依赖列出检查顺序，不执行检查。只看未提交改动用 `BASE=HEAD`。业务语义仍需人工核对 |
+| `make ci-incremental` | 开发时快速复查，允许 Go 复用成功测试和对应覆盖率，不随机打乱顺序。按内容复用 Markdown 和 Mermaid 校验结果。适用范围见[贡献指南](CONTRIBUTING.md) |
+| `make ci` | 本地提交门禁（lint、docs-lint、test、test-third-party、test-scripts-local、cover-check、cover-diff、secrets），**提交前必跑**。设计模型单独用 `make tla` 验证 |
 | `make security` | 漏洞、密钥、许可证检查（CI security job 使用） |
 | `make changelog` | git-cliff 生成 CHANGELOG `[Unreleased]` 草稿 |
 | `make tidy` / `make modules` | 逐模块 tidy 并同步工作区 / 列出工作区模块 |
@@ -227,10 +232,13 @@ make e2e E2E_FLAGS='-p 1 -timeout 30m'
 | [安全策略](SECURITY.md) | 漏洞报告方式与安全实践 |
 | [变更日志](CHANGELOG.md) | Keep a Changelog 格式的版本变更 |
 | [服务设计](docs/design/) | 各阶段服务和消息总线的设计、时序、模型与容量假设，P2 的跨服务约定见[数据面契约](docs/design/data-plane.md) |
+| [反例治理待实施清单](docs/design/counterexample-backlog.md) | 22 条反例对应的实施优先级、待审决策、上线条件和验证缺口，附[原始反例](docs/design/tla/findings.md) |
 | [设备 SDK 与模拟器](docs/design/device-sdk.md) | 接入方式、重连、去重、负载场景和数据核对方法 |
 | [P3 详细设计](docs/design/p3.md) | [规则](docs/design/rule.md)、[告警](docs/design/alarm.md)、[通知](docs/design/notify.md)及配套能力，[跨服务契约](docs/design/p3-contracts.md)、[部署与容量](docs/design/p3-operations.md)、[验收设计](docs/design/p3-acceptance.md) |
 | [P4 详细设计](docs/design/p4.md) | [网关与子设备](docs/design/p4-gateway.md)、[设备凭据](docs/design/p4-credentials.md)、[设备数据与文件](docs/design/p4-device-ops.md)、[数据面](docs/design/p4-dataplane.md)、[Jobs](docs/design/p4-jobs.md)、[OTA](docs/design/ota.md)、[IAM](docs/design/p4-iam.md)、[配额与计量](docs/design/p4-quota.md)、[清理与注销](docs/design/p4-purge.md)，[跨服务契约](docs/design/p4-contracts.md)、[部署与运维](docs/design/p4-operations.md)、[验收设计](docs/design/p4-acceptance.md) |
 | [RuleGo 调研](docs/design/rulego-research.md) | P3 规则编排、模板、时间条件、可靠动作与试跑的候选需求，附[复现实验](docs/design/rulego-experiments.md) |
+| [规则引擎后续能力规划](docs/design/rule-roadmap.md) | 对照现有实现，列出流式 SQL、复杂事件处理、编排、回测和设备控制等候选需求、优先级与验收样例，尚未排期 |
+| [规则引擎新增能力详细设计](docs/design/rule-enhancements.md) | 路线图 01～20 的编排与验证、流式求值、分批控制、证据边界和模型检查，待评审 |
 | [设备接入协议](docs/protocol/device-protocol-v1.md) | 协议 v1 和 SDK 约定 |
 | [错误码目录](docs/api/error-codes.md) | 生成的错误码与机器可读原因 |
 | [运维手册](docs/ops/) | 本地环境、[iotctl](docs/ops/iotctl.md)、告警与处置 |

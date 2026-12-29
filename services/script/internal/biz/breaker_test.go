@@ -193,3 +193,71 @@ func TestConcurrentExecute(t *testing.T) {
 	assert.Len(t, u.breakers.entries, 3)
 	assert.Empty(t, u.admission.tenants)
 }
+
+func TestCircuitInflightAndProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := batch(1)
+		u, m := setup(&scriptSession{run: func(context.Context, int) (Result, error) { return failure(), nil }})
+		for range 4 {
+			out, err := u.Execute(t.Context(), b)
+			require.NoError(t, err)
+			require.Equal(t, []Result{failure()}, out)
+		}
+
+		// 让两个槽都通过加载前复核，再控制实际执行结果的返回顺序。
+		started := make(chan chan Result, 2)
+		u.engine = engineFunc(func(context.Context, Key, Function) (Session, error) {
+			return &scriptSession{run: func(ctx context.Context, _ int) (Result, error) {
+				reply := make(chan Result, 1)
+				started <- reply
+				select {
+				case result := <-reply:
+					return result, nil
+				case <-ctx.Done():
+					return Result{}, ctx.Err()
+				}
+			}}, nil
+		})
+		start := func() <-chan error {
+			done := make(chan error, 1)
+			go func() { _, err := u.Execute(t.Context(), b); done <- err }()
+			synctest.Wait()
+			return done
+		}
+		finish := func(result Result) {
+			require.NotEmpty(t, started)
+			reply := <-started
+			reply <- result
+		}
+		fifth, sixth, queued := start(), start(), start()
+		require.Len(t, started, 2)
+		require.Len(t, u.admission.queue, 1)
+		finish(failure())
+		require.ErrorIs(t, <-fifth, ErrCircuitOpen)
+		require.ErrorIs(t, <-queued, ErrCircuitOpen)
+		require.ErrorIs(t, <-start(), ErrCircuitOpen)
+		require.Len(t, started, 1)
+		finish(failure())
+		require.ErrorIs(t, <-sixth, ErrCircuitOpen)
+		counts := make(map[string]int)
+		for _, event := range m.events {
+			counts[event]++
+		}
+		require.Equal(t, 6, counts["run:"+ReasonTimeout])
+		require.Equal(t, 1, counts["open:resource"])
+
+		<-time.After(30*time.Second + time.Nanosecond)
+		probe := start()
+		require.Len(t, started, 1)
+		require.ErrorIs(t, <-start(), ErrCircuitOpen)
+		require.Len(t, started, 1)
+		finish(Result{Status: OK})
+		require.NoError(t, <-probe)
+		require.Contains(t, m.events, "closed")
+		normal := start()
+		require.Len(t, started, 1)
+		finish(Result{Status: OK})
+		require.NoError(t, <-normal)
+		require.Empty(t, u.admission.tenants)
+	})
+}

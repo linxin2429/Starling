@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -117,6 +118,7 @@ type (
 	prepared struct {
 		value   catalog.Prepared
 		failure error
+		retryAt time.Time
 	}
 )
 
@@ -129,6 +131,10 @@ func (p PublishStep) Prepare(ctx context.Context, t *lro.Task) (any, error) {
 		return nil, lro.ErrInvalidTask
 	}
 	v, err := p.Catalog.Prepare(ctx, t.TenantID.String(), args.Release)
+	if errors.Is(err, catalog.ErrRuntimeUnavailable) {
+		at, expired := p.Catalog.DeferPublication(t.CreatedAt)
+		return prepared{retryAt: at, failure: expired}, nil
+	}
 	if errorx.IsCode(err, errorx.CodeInvalidArgument) || errors.Is(err, catalog.ErrDenied) ||
 		errors.Is(err, catalog.ErrMissing) {
 		return prepared{failure: err}, nil
@@ -147,6 +153,9 @@ func (p PublishStep) Apply(ctx context.Context, _ *gorm.DB, t *lro.Task, work an
 	}
 	if x.failure != nil {
 		return sc.Fail(x.failure)
+	}
+	if !x.retryAt.IsZero() {
+		return lro.AdvanceAt(sc, t.Checkpoint, nil, t.ProgressPercent, x.retryAt)
 	}
 	var cursor catalog.Checkpoint
 	if len(t.Checkpoint) > 0 {

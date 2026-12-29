@@ -13,8 +13,7 @@ import (
 	"github.com/linxin2429/Starling/services/device/internal/data"
 )
 
-// 本文件在 T2 的「单租户 100 万设备」数据集（explainSeed）上输出产品删除处理两条设备表查询的 EXPLAIN (ANALYZE, BUFFERS)
-// （PG-37）：窗口内设备的按 id 加锁与保留设备计数。默认跳过，IOT_DEVICE_EXPLAIN=1 时运行；输出记入改动记录 0065。
+// 在单租户 100 万设备数据集上实测窗口加锁、空批复核和保留计数（PG-37）。
 
 func TestProductDeletedExplain(t *testing.T) {
 	if os.Getenv("IOT_DEVICE_EXPLAIN") != "1" {
@@ -35,6 +34,10 @@ func TestProductDeletedExplain(t *testing.T) {
 		since           time.Time
 	}{
 		{"大租户产品 3（5 万台，窗口内 200 台）", explainTenant, uuid.MustParse("40000000-0000-7000-8000-000000000003"), since},
+		{
+			"大租户产品 3（窗口已空）", explainTenant, uuid.MustParse("40000000-0000-7000-8000-000000000003"),
+			base.Add(1000000 * 10 * time.Second),
+		},
 		{"大租户不存在的产品", explainTenant, uuid.MustParse("40000000-0000-7000-8000-000000000099"), since},
 		// 小租户 7 的 2000 台都属于同一产品，创建于 2025-06-01 + g s（g 为全局序号）：取全部设备为保留设备
 		{
@@ -43,9 +46,11 @@ func TestProductDeletedExplain(t *testing.T) {
 		},
 	}
 	for _, c := range cases {
-		window, retained, err := data.ExplainProductDeleted(t.Context(), e.db.App, c.tenant, c.product, c.since, 500)
+		window, remaining, retained, err := data.ExplainProductDeleted(t.Context(), e.db.App,
+			c.tenant, c.product, c.since, 500)
 		require.NoError(t, err, c.name)
 		t.Logf("==== 窗口加锁：%s ====\n%s", c.name, window)
+		t.Logf("==== 空批复核：%s ====\n%s", c.name, remaining)
 		t.Logf("==== 保留设备计数：%s ====\n%s", c.name, retained)
 	}
 }

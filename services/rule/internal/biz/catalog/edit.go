@@ -45,14 +45,9 @@ func (c *Catalog) Rules(ctx context.Context, q Query) ([]Rule, error) {
 		return nil, err
 	}
 	for i := range rows {
-		_, rows[i].Diagnostics = ruleengine.Compile(
-			ctx,
-			rows[i].Draft.Definition,
-			ruleengine.Schema{},
-			ruleengine.Capabilities{
-				Managed: rows[i].Kind == "MANAGED", Historical: rows[i].Draft.Definition.Trigger.Historical,
-			},
-		)
+		_, rows[i].Diagnostics = rows[i].Draft.compile(ctx, ruleengine.Capabilities{
+			Managed: rows[i].Kind == "MANAGED", Historical: rows[i].Draft.Definition.Trigger.Historical,
+		}, c.engine)
 	}
 	return rows, nil
 }
@@ -66,24 +61,18 @@ func (c *Catalog) SaveRule(ctx context.Context, ch Change, r Rule, scripts []Scr
 		utf8.RuneCountInString(r.Description) > 1024 || len(r.Draft.Raw) > 64<<10 {
 		return Rule{}, invalid("规则名称、类别或资料大小不合法")
 	}
+	if err := r.Draft.checkFormat(c.engine.Advanced); err != nil {
+		return Rule{}, err
+	}
+	r.Draft.RequiredCapabilities = slices.Clone(r.Draft.RequiredCapabilities)
 	if err := c.dependenciesVisible(ctx, ch.Actor, r.Draft.Definition); err != nil {
 		return Rule{}, err
 	}
-	if r.ID == "" {
-		r.Stamp = stamp(ch.Actor, c.now())
-	} else {
-		current, err := c.GetRule(ctx, ch.Actor, r.ID)
-		if err != nil {
-			return Rule{}, err
-		}
-		if r.Kind != current.Kind {
-			return Rule{}, invalid("规则类别不可变更")
-		}
-		r.Stamp, err = current.edit(ch, c.now())
-		if err != nil {
-			return Rule{}, err
-		}
+	revision, err := c.draftStamp(ctx, ch, r)
+	if err != nil {
+		return Rule{}, err
 	}
+	r.Stamp = revision
 	if err := scriptDigests(&r.Draft, scripts); err != nil {
 		return Rule{}, err
 	}
@@ -91,13 +80,36 @@ func (c *Catalog) SaveRule(ctx context.Context, ch Change, r Rule, scripts []Scr
 	if err != nil {
 		return Rule{}, err
 	}
-	_, r.Diagnostics = ruleengine.Compile(ctx, r.Draft.Definition, ruleengine.Schema{}, ruleengine.Capabilities{})
+	_, r.Diagnostics = r.Draft.compile(ctx, ruleengine.Capabilities{}, c.engine)
 	return mutate(ctx, c, ch, func(ctx context.Context) (Rule, string, error) {
 		if err := c.store.SaveRule(ctx, r, false); err != nil {
 			return Rule{}, "", err
 		}
 		return r, r.ID, c.store.SaveScripts(ctx, r, protected)
 	})
+}
+
+func (c *Catalog) draftStamp(ctx context.Context, ch Change, r Rule) (Stamp, error) {
+	if r.ID == "" {
+		return stamp(ch.Actor, c.now()), nil
+	}
+	current, err := c.GetRule(ctx, ch.Actor, r.ID)
+	if err != nil {
+		return Stamp{}, err
+	}
+	if r.Kind != current.Kind {
+		return Stamp{}, invalid("规则类别不可变更")
+	}
+	if err := current.Draft.checkFormat(c.engine.Advanced); err != nil {
+		return Stamp{}, err
+	}
+	// PATCH 合并使用的草稿和写入前复核的草稿必须同版。写入时仓储还会按前一修订做条件更新。
+	if current.Draft.Definition.FormatVersion == 2 || r.Draft.Definition.FormatVersion == 2 {
+		if r.Draft.Definition.FormatVersion != 2 || r.Revision != current.Revision {
+			return Stamp{}, ErrConflict
+		}
+	}
+	return current.edit(ch, c.now())
 }
 
 func validName(name string) bool {

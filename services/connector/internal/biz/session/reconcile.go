@@ -1,9 +1,9 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"hash/maphash"
 	"slices"
 	"time"
 
@@ -31,18 +31,19 @@ func (h *Hub) round(ctx context.Context) {
 	if !h.ValidLease() {
 		return
 	}
-	var local []biz.Session
 	links := h.table.all()
+	slices.SortFunc(links, func(a, b *link) int { return cmp.Compare(a.serialIndex, b.serialIndex) })
+	local := make([]biz.Session, 0, len(links))
 	for batch := range slices.Chunk(links, 500) {
 		if !h.ValidLease() {
 			return
 		}
-		online, err := h.reindex(ctx, batch)
+		var err error
+		local, err = h.reindex(ctx, batch, local)
 		if err != nil {
 			h.Log.Failure(ctx, "reindex", err)
 			return
 		}
-		local = append(local, online...)
 	}
 	result = h.compareBatches(ctx, local, &reads)
 	if result == "skipped" {
@@ -100,26 +101,21 @@ func (h *Hub) compareBatches(ctx context.Context, local []biz.Session, reads *ti
 }
 
 // reindex 按固定顺序取得本批涉及的锁，再复核在线状态。避免离线完成后 SADD 把索引成员写回。
-func (h *Hub) reindex(ctx context.Context, links []*link) ([]biz.Session, error) {
+func (h *Hub) reindex(ctx context.Context, links []*link, local []biz.Session) ([]biz.Session, error) {
 	t := h.table
-	locks := make([]int, 0, len(links))
-	for _, l := range links {
-		s := l.Session()
-		hash := maphash.Comparable(t.seed, s.Key)
-		locks = append(locks, int(hash%uint64(len(t.serial))))
-	}
-	slices.Sort(locks)
-	locks = slices.Compact(locks)
-	for _, i := range locks {
-		t.serial[i].Lock()
+	for i, l := range links {
+		if i == 0 || links[i-1].serialIndex != l.serialIndex {
+			t.serial[l.serialIndex].Lock()
+		}
 	}
 	defer func() {
-		for _, i := range locks {
-			t.serial[i].Unlock()
+		for i, l := range links {
+			if i == 0 || links[i-1].serialIndex != l.serialIndex {
+				t.serial[l.serialIndex].Unlock()
+			}
 		}
 	}()
 	keys := make([]biz.Key, 0, len(links))
-	local := make([]biz.Session, 0, len(links))
 	for _, l := range links {
 		s := l.Session()
 		if l.Ready() && t.current(s.Key) == l {

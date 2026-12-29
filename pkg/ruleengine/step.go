@@ -27,6 +27,10 @@ func (p *Plan) Step(ctx context.Context, frame Frame, before Snapshot, in Stimul
 	if err := ctx.Err(); err != nil {
 		return Decision{}, err
 	}
+	version, ok := p.checkpointVersion()
+	if !ok || !before.acceptsVersion(version) {
+		return Decision{}, ErrInvalid
+	}
 	if in.Kind == Observe && !p.Match(in.Envelope) {
 		return Decision{Next: before}, nil
 	}
@@ -42,13 +46,22 @@ func (p *Plan) Step(ctx context.Context, frame Frame, before Snapshot, in Stimul
 		if err := x.stateless(frame, in); err != nil {
 			return Decision{}, err
 		}
-	} else if err := x.advance(ctx, frame, before, in); err != nil {
-		return Decision{}, err
+	} else {
+		before.FormatVersion = version
+		if err := x.advance(ctx, frame, before, in); err != nil {
+			return Decision{}, err
+		}
 	}
 	if x.entry != "" {
 		x.begin(ctx)
+		x.current.FormatVersion = version
 	}
 	return x.finish(ctx)
+}
+
+// 首次激活前宿主只提供键和生效时间，持久状态一律按其原格式接管。
+func (s *Snapshot) acceptsVersion(version int) bool {
+	return s.FormatVersion == version || s.Revision == 0 && s.FormatVersion == 0
 }
 
 func (e Envelope) validCause() bool {

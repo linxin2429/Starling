@@ -286,13 +286,15 @@ sequenceDiagram
 
 首次调用时以任务 ID 写入 `ota_job`（`INSERT … ON CONFLICT DO NOTHING`，已由事件建行时用条件更新补上空缺的参数），保存用途、下载方式、地址有效期与 `extData`，供 `firmware/get` 重新生成同样的通知。写入之后才以 `FOR SHARE` 锁定该行，两个事务因此不会各持共享锁再互相等待更新锁。后续调用的参数与已存不同时返回 `INVALID_ARGUMENT`，任务参数在 command 侧不可变，出现即为程序错误，command 按操作失效暂停任务。
 
+**迟到请求**。锁定模块行后，若请求中任一项的占用截止已过，整批回滚并返回 `DEADLINE_EXCEEDED`（`TIMEOUT`）。若同一执行已有更晚尝试的占用，旧请求整批回滚并返回 `ABORTED`（`CONFLICT`），不覆盖新占用或返回新尝试的地址。这两种情况没有对应的逐项原因（[`UpgradeResult`](../../api/proto/iot/ota/v1/internal_service.proto)）。command 对仍在放行的行按[Jobs 第 5.4 节](p4-jobs.md)的准备结果未知处理。恢复时仅重做尚未截止的当前尝试。
+
 **逐台判定**，对加锁后的模块行按下列顺序取第一个成立的结论：
 
 | 次序 | 条件 | 结论与原因 |
 |---|---|---|
 | 1 | 没有模块行 | `DEFERRED`，`VERSION_NOT_REPORTED` |
 | 2 | 模块行的产品与升级包不同 | `SKIPPED`，`PRODUCT_MISMATCH` |
-| 3 | 同一执行、同一尝试的占用未判定 | `READY`。重新签发地址并更新截止时间，不改变进度 |
+| 3 | 同一执行、同一尝试的占用未判定 | `READY`。重新签发地址，不改变截止时间或进度 |
 | 4 | 占用已判定、结果尚未回报，且不是同一执行更早的尝试 | `DEFERRED`，`RESULT_PENDING` |
 | 5 | 占用未判定且未过截止时间，属于其他执行 | `SKIPPED`，`MODULE_OCCUPIED`，附冲突任务 ID |
 | 6 | 当前版本等于目标 | `ALREADY_APPLIED` |
@@ -302,10 +304,10 @@ sequenceDiagram
 | 10 | 未允许降级，且当前版本不是合法版本串 | `SKIPPED`，`VERSION_NOT_COMPARABLE` |
 | 11 | 其余 | 登记占用，`READY` |
 
-- 第 3 行处理同一尝试的重复调用。command 在两种情况下会以同一 `(execution_id, attempt)` 与 `message_id` 再次调用：放行租约到期后重做，以及设备重新上线后重新通知（[Jobs](p4-jobs.md) 第 5.4、5.7 节）。`deadline_at` 改为本次请求的 `deadline_time`，首次放行为调用时刻加 `execution_timeout` 加 30 秒，重新通知为该次执行的截止时间加 30 秒。
+- 第 3 行处理同一尝试的重复调用。command 放行租约到期后重做、设备重新上线后重新通知，均使用相同的 `(execution_id, attempt)`、`message_id` 和 `deadline_time`。模块截止固定为该次执行截止加 30 秒，重做只换地址，不延长模块占用。
 - 第 4 行保证已判定的结果不会被新任务覆盖。回报通常在 1 秒内完成，60 秒后重试即可通过。重做放行或重新通知遇到这一行时，command 不发送通知，结果随后由回报结算。
 - 第 5 行先于全部与当前版本有关的结论，包括 `ALREADY_APPLIED`，因为正在进行的升级会改变当前版本。例如任务 A 正把设备从 v1 升到 v2，此时创建的回滚任务以 v1 为目标，若先比较版本，会把仍在下载 v2 的设备记为成功。command 对这一结论的处理见 [Jobs](p4-jobs.md) 第 5.4 节。
-- 第 7 行只在两个服务的时钟有偏差，或 command 进程停顿时出现。最短重试间隔为 60 秒，大于占用截止与执行截止之差（正常不超过 50 秒，见 [Jobs](p4-jobs.md) 第 5.4 节），因此 command 开始新尝试时前一次占用已过期或已判定，直接接管。
+- 第 7 行可能出现在时钟偏差、提前失败或旧请求迟到时。正常超时后最短重试间隔 60 秒，大于占用截止与执行截止之差 30 秒。若旧请求仍有效且先取得空闲模块，后续尝试按第 7 行等待。Jobs 对同一设备跨尝试只计算一次阶段名额。
 - 第 11 行遇到已过期而未清除的旧占用时，先以 `EXPIRED` 结束它并写 `OtaModuleRecord`，再登记新占用。
 - 占用时清空 `step`、`started_at` 与 `report_due_at`，保留 `step_*` 次序键。
 
@@ -315,11 +317,15 @@ sequenceDiagram
 
 `firmware/get` 与版本、进度上报共用消费者 `ota-report`，在同一批事务内处理，提交后应答。升级包与任务行只读取不加锁，不影响第 6.2 节的加锁次序：
 
-- 占用未判定、未过截止时间、任务未结束、升级包与签名密钥可用时，应答 200，`data` 与通知的 `params` 相同，下载地址重新签发。首次查询时记录 `started_at`、把阶段改为 `upgrading`，并安排回报 `IN_PROGRESS`。command 据此把放行中的执行转为进行中并开始计时。通知被判为未写出、已退回等待的执行只更新进度，不越过在途上限，再次放行时第 6.2 节第 3 行仍返回 `READY`（[Jobs](p4-jobs.md) 第 5.6 节）。
-- 其他情况应答 200 与空对象。未放行的设备查不到升级，因此不能靠轮询绕过灰度、速率与时间窗口。
+- 占用未判定、未过截止时间、任务未结束、升级包与签名密钥可用时，应答 200，`data` 与通知的 `params` 相同，下载地址重新签发。首次查询时记录 `started_at`、把阶段改为 `upgrading`，并安排回报 `IN_PROGRESS`。按 [ADR-0071 提议](../adr/0071-ota-stage-admission.md)，模块占用提交前 command 已预扣阶段与在途名额。查询可早于 `READY` 应答或通知。回报推进放行中的执行时沿用原截止，通知未写出也不能退还该设备的阶段名额（[Jobs](p4-jobs.md) 第 5.4～5.6 节）。
+- 其他情况应答 200 与空对象。未放行的设备查不到升级。阶段、速率与时间窗口限制放行。暂停、取消提交至 ota 观察到结束的间隔内，已占用的设备仍可能取得升级。
 - `module` 不合法应答 460。处理时刻晚于 `receive_time` 30 秒时不应答。`want_ack=false` 时只更新状态。
 
 应答用 `pkg/downlink` 发布，类别 `SYSTEM_REPLY`、来源 `ota`、QoS0、10 秒过期，`node`、`connection_id` 取自请求，子设备填写 `gateway_id`。发布失败只计数，设备会以同一 `id` 重发。
+
+#### TLA+ 模型
+
+[UpgradeStage](tla/ota/UpgradeStage.tla) 的[名额保留场景](tla/ota/UpgradeStage.charged.cfg)以两台设备、一个名额、一次接管与一次重试检查主动查询和通知的收件人并集、模块占用和阶段计数。TLC 探索 1704 个不同状态。模型保守地保留旧查询机会，不检查签名地址、过期精度、版本比较与实际烧写。见[验证附录](tla/ota/README.md#灰度阶段内可取得升级的设备数)。准备和回报逻辑尚待 OT-7、OT-8 实施。
 
 ### 6.4 结果回报
 
@@ -874,10 +880,10 @@ proto 位于 `api/proto/iot/ota/v1/`，包名 `iot.ota.v1`。主体类型均为 
 | 版本或进度事务提交，消息未确认 | 重投时次序键相等，忽略。`firmware/get` 再次应答，设备按 `id` 识别 |
 | 判定提交，尚未回报 | `report_due_at` 已持久化，新的持有者接续发送 |
 | command 已接受回报，占用未清除 | 重发一次，得到 `APPLIED` 或 `CONFLICT` 后清除 |
-| 占用提交，`READY` 响应丢失 | command 以同一尝试重试，得到 `READY` 与新地址 |
+| 占用提交，`READY` 响应丢失 | command 保留名额，在执行截止前以同一尝试重做，未判定时得到 `READY` 与新地址，已判定时等待回报 |
 | 占用提交后 command 崩溃，未发送通知 | command 恢复后重新准备。设备主动查询也能取到升级 |
 | 回报已发送，应答返回前占用被新的执行接管 | 应答按执行、尝试与 `report_version` 匹配，更新 0 行，新的占用不受影响 |
-| 设备已成功且已回报，延迟的 `PrepareUpgrades` 才到 | 得到 `ALREADY_APPLIED`，command 的执行已是终态，条件更新不生效 |
+| 设备已成功且已回报，延迟的 `PrepareUpgrades` 才到 | 截止内且无其他占用时得到 `ALREADY_APPLIED`，过期时不得新建占用。command 的执行已是终态，条件更新不生效 |
 | 任务结束提交，尚未释放完 | `release_pending` 保留，新的持有者继续 |
 | `verify` 任务任一步骤提交后 | 步骤号去重，从已提交偏移继续 |
 | 删除升级包提交，对象未删除 | `object_sweep_at` 到期后重复删除，对象不存在也视为成功 |
@@ -1043,13 +1049,13 @@ protocol/ota/           签名输入、验签、升级通知参数的结构与�
 2. 部署 ota，创建全部 durable。此时北向可以创建与上传升级包，不能升级设备。
 3. command 打开前，processor 的 `features.device_requests` 打开，ota 开始收到版本上报。
 4. **补齐存量版本**：设备只在上线时上报版本，开关打开之前已在线的设备没有模块行，准备升级得到 `VERSION_NOT_REPORTED`。需要立即升级时，在开关打开后对 connector 再做一次滚动重启，设备按协议 §11.8 退避重连并上报。单租户在线设备超过约 13 万台时分批重启，两批间隔到 `version` 突发额度恢复（第 12.1 节），否则超出的上报会被丢弃。不急时等设备自然重连。
-5. 打开 `features.jobs`，先用一个验证任务走通全程，再开放批量升级。
+5. command 和 ota 全部副本满足[Jobs 第 5.4 节](p4-jobs.md)的占用规则后打开 `features.jobs`，先用一个验证任务走通全程，再开放批量升级。
 
 ### 18.3 回滚
 
 - 迁移只前滚。首个版本没有 N-1，之后按 expand / contract。
 - 停止升级先关闭 `features.jobs`，在途升级继续到终态。关闭 `features.device_requests` 会让 ota 收不到版本上报，在途执行将按超时结束，因此只在 ota 自身造成故障时使用。
-- 回滚 ota 应用版本不影响已占用的行。模块行、任务与升级包的语义变化须先保证旧版本能读取。
+- 模块行、任务与升级包的语义变化须先保证旧版本能读取。若回退至不支持第 6.2 节占用规则的版本，应先终结任务，确认模块占用已释放。
 - device 的 `firmware_version` 可以随时从 `ota_device_module` 重建：由 ota 的 `ota reconcile-device-version` 子命令对指定租户的默认模块重新发布 `OtaModuleRecord`，`revision` 加 1，每秒不超过 100 条，约 0.09 MiB/s。它与批量任务共用共享契约 §11 的 0.14 MiB/s 归档预算，因此在没有批量任务放行时执行，或先把 `jobs.platform_rate_per_minute` 调低到 1200。
 
 ## 19. SDK 与模拟器
@@ -1079,7 +1085,7 @@ SDK 不实现烧写与重启，由应用在处理函数中完成。验签使用�
 | `faults.silent` | 收到通知后不上报进度，保持在线 |
 | `faults.lost` | 开始升级后断线且不再上线 |
 
-各比例之和不超过 1，按场景种子固定分配到设备，分片与重跑得到相同结果。`verify ota` 子命令比对本地记录与北向的执行明细、`ota_log` 与 `firmware_version`，并统计任务暂停时刻之后收到的通知数。
+各比例之和不超过 1，按场景种子固定分配到设备，分片与重跑得到相同结果。`verify ota` 子命令比对本地记录与北向的执行明细、`ota_log` 与 `firmware_version`，按[验收设计第 6.2 节](p4-acceptance.md)分别统计通知和非空 `firmware/get` 应答，按设备去重核对并集。暂停后另列两者的到达次数和收件设备，不能漏掉取消前已取得参数的设备。
 
 ## 20. 实施任务
 
@@ -1097,7 +1103,7 @@ SDK 不实现烧写与重启，由应用在处理函数中完成。验签使用�
 | OT-10 | device：三列、索引、`device-ota` 及其登记、DSL、`Device.firmware_version` | OT-1 | G7，EXPLAIN 走索引，规则范围引用被拒 |
 | OT-11 | 清理参与：第 6.11 节的三级清理与 `ota-dom-purge` 的登记，含第 7.1 节的产品清理迁移 | OT-5、`pkg/purge` | 设备、产品、租户三级清理后残留为 0；产品清理在软删除之后、删除行之前终止并重做，用量只退还一次 |
 | OT-12 | SDK 接口 | OT-2、设备数据专题的 `protocol/chunk` | 单元与互通测试，签名错误拒绝写入；升级中途收到同一升级的新 `jobId` 后，失败上报带新的 `jobId` |
-| OT-13 | 模拟器 OTA 行为与 `verify ota` | OT-12 | 六种故障按种子可复现 |
+| OT-13 | 模拟器 OTA 行为与 `verify ota` | OT-12 | 六种故障按种子可复现。E15 中只查询、只收通知、两者都收到的设备各计一次 |
 | OT-14 | Helm 渲染、`iot-app` 移除 `iot-firmware`、烟测的 NATS 与 S3 反例，并汇总核对 OT-4～OT-11 提交的登记（第 18.1 节） | OT-4～OT-11 | Helm 渲染测试通过，每项授权至少一个被拒绝的反例，`iot-app` 访问 `iot-firmware` 被拒绝 |
 | OT-15 | 指标、规则、SLO、看板、runbook | OT-5～OT-9 | 每条告警有触发测试与 runbook |
 | OT-16 | 集成故障测试、e2e、性能与 CDN 验证，规范修订：messaging-nats 登记第 10.2 节各消费者的投递参数，api-design 的 API-80 登记 `PrepareUpgrades`、`ReportJobExecutions` 不带 `request_id` 的例外（[ADR-0062](../adr/0062-ota-ownership-and-signing.md)），security 的 SEC-32 写明 `MD5` 包没有平台签名、SEC-63 写明由解包方校验，database-postgresql 的 PG-28 清单，observability 指标表 | 全部 | 第 17 节全部用例有执行记录 |

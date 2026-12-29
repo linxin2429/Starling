@@ -99,12 +99,14 @@ type Observation struct {
 // Snapshot 是单对象窗口的完整检查点。首次激活由宿主给出 Key 和 ValidFrom。
 // 仅保留已提交的结果，Generation 在取消后仍保留历史最大值。
 type Snapshot struct {
-	Key       StateKey
-	ValidFrom time.Time
-	Revision  int64
-	Semantic  [32]byte
-	Watermark time.Time
-	Queue     []Observation `json:",omitempty"`
+	// 零值沿用 P3 的 rstate/1，首次提交时由计划确定格式。
+	FormatVersion int `json:",omitzero"`
+	Key           StateKey
+	ValidFrom     time.Time
+	Revision      int64
+	Semantic      [32]byte
+	Watermark     time.Time
+	Queue         []Observation `json:",omitempty"`
 	// PossiblyActive 仅继承旧段尚未确认的实例事实，不能替代新段的进入或恢复证据。
 	PossiblyActive bool
 	// Recovering 标记当前连续段在核实退出条件，与已证实的稳定态分开保存。
@@ -178,6 +180,8 @@ type Receipt struct {
 
 // Cursor 冻结执行的所有活动路径、汇合点和等待回执，支持原版本恢复。
 type Cursor struct {
+	// 零值沿用 P3 的 rcursor/1，恢复时必须与固定版本的计划一致。
+	FormatVersion       int `json:",omitzero"`
 	PlanDigest          [32]byte
 	Cause               Cause
 	EventTime, Deadline time.Time

@@ -16,7 +16,14 @@ type Transactor interface {
 
 // TimerRepo 读写一个租户的定时器，全部方法只在 Transactor 的事务内工作。
 type TimerRepo interface {
+	// ClaimIntents 批量占位，返回已提交的回执。只有首次申请的意图需要结算。
+	ClaimIntents(ctx context.Context, tenant uuid.UUID, owner string, claims []IntentClaim,
+		now time.Time) (map[uuid.UUID]Receipt, error)
+	FinishIntents(ctx context.Context, tenant uuid.UUID, owner string, results []Receipt,
+		now, retainUntil time.Time) error
 	Lock(ctx context.Context, tenant uuid.UUID, owner string, keys []Key) ([]*Timer, error)
+	// DecisionTime 在锁齐已有行之后，采样一次同一主库的实际时刻。
+	DecisionTime(ctx context.Context, tenant uuid.UUID) (time.Time, error)
 	// Insert 返回实际插入的身份；与并发登记冲突的身份不在其中。
 	Insert(ctx context.Context, ts []*Timer) ([]Key, error)
 	Update(ctx context.Context, ts []*Timer) error
@@ -24,14 +31,17 @@ type TimerRepo interface {
 	EnqueueFired(ctx context.Context, ts []*Timer) error
 	CountPending(ctx context.Context, tenant uuid.UUID, owner string, limit int64) (int64, error)
 	DeleteEnded(ctx context.Context, tenant uuid.UUID, ids []uuid.UUID, before time.Time) (int64, error)
+	DeleteReceipts(ctx context.Context, tenant uuid.UUID, ids []uuid.UUID) (int64, error)
 }
 
 // DueStore 按分片跨租户读取与标记（平台账号，第 8.3 节），每个方法自行开启平台模式的事务。
 type DueStore interface {
-	ListDue(ctx context.Context, shard int, cutoff time.Time, after Cursor, limit int) ([]*Timer, error)
+	// ListDue 首次翻页从主库取截止时间，后续页沿用返回的 Cutoff。
+	ListDue(ctx context.Context, shard int, cutoff time.Time, after Cursor, limit int) (DuePage, error)
 	NextFireTime(ctx context.Context, shard int) (time.Time, bool, error)
 	MarkFired(ctx context.Context, fired []FiredRef, now time.Time) ([]uuid.UUID, error)
 	ListEnded(ctx context.Context, shard int, before time.Time, limit int) ([]EndedRef, error)
+	ListExpiredReceipts(ctx context.Context, shard, limit int) ([]EndedRef, error)
 	CountPending(ctx context.Context, shard int) (int64, error)
 }
 

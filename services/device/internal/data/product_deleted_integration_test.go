@@ -4,17 +4,27 @@ package data_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/mq/outbox"
 	"github.com/linxin2429/Starling/services/device/internal/biz"
+	"github.com/linxin2429/Starling/services/device/internal/biz/mock"
+	"github.com/linxin2429/Starling/services/device/internal/data"
 )
 
 // 产品删除处理仓储的集成测试（设计第 6.5、7.3 节，P-N-2）：墓碑只写一次、处理时尚无状态行时直接建墓碑行、墓碑与建设备的
@@ -184,6 +194,118 @@ func TestTombstoneQueuesBeforeLaterCreates(t *testing.T) {
 	r := <-later
 	require.NoError(t, r.err)
 	assert.True(t, r.tombstoned, "后到的建设备事务看到墓碑")
+}
+
+// 先让并发删除持有首批全部候选的行锁。清理语句已取快照并等待后再提交，迫使外层返回空批。
+func TestProductDeletedRechecksEmptyBatch(t *testing.T) {
+	e := newDeviceEnv(t)
+	ctx := t.Context()
+	tenant, product := idgen.New(), idgen.New()
+	const key = "a1B2c3D4e5F"
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	devices := make([]*biz.Device, 502)
+	for i := range devices {
+		devices[i] = newDevice(tenant, product, key, fmt.Sprintf("dev-%04d", i))
+	}
+	require.Len(t, e.insert(t, devices...), len(devices))
+	last, retained := devices[500].ID, devices[501].ID
+	e.exec(t, `UPDATE device SET created_at = CASE id WHEN $1 THEN $2::timestamptz
+WHEN $3 THEN $4::timestamptz ELSE $5::timestamptz END WHERE tenant_id = $6`,
+		last, at, retained, at.Add(-biz.ProductDeleteWindow), at.Add(-time.Minute), tenant)
+	require.NoError(t, e.tx.InTx(ctx, tenant, func(ctx context.Context) error {
+		return e.usage.AddDevices(ctx, tenant, len(devices), len(devices))
+	}))
+
+	ctrl := gomock.NewController(t)
+	products := mock.NewMockDeletedProductVerifier(ctrl)
+	products.EXPECT().VerifyProduct(gomock.Any(), tenant, product).Return(biz.Product{}, biz.ErrProductNotInCatalog)
+	products.EXPECT().VerifyProductKey(gomock.Any(), key).Return(biz.Product{}, biz.ErrProductNotInCatalog)
+	events, auditor := mock.NewMockEventPublisher(ctrl), mock.NewMockAuditor(ctrl)
+	events.EXPECT().Publish(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+	auditor.EXPECT().Record(gomock.Any(), gomock.Any()).Return(nil)
+	clk := clock.NewFake(at)
+	writer := outbox.NewWriter(outbox.WriterOptions{Service: data.ServiceName, Clock: clk, IDs: idgen.V7{}})
+	uc := biz.NewProductDeletedUsecase(biz.ProductDeletedDeps{
+		Tx: e.tx, Products: products, Tombstones: e.states, Devices: e.repo, DeviceRepo: e.repo, Usage: e.usage,
+		Journal: data.NewScopeJournal(e.data, writer), Events: events, Auditor: auditor, Clock: clk,
+		Metrics: (*data.ProductDeletedMetrics)(nil), DeviceMetrics: (*data.DeviceMetrics)(nil),
+	})
+	blocker, err := adminConn(t, e.db).Begin(ctx)
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer func() {
+		if err := blocker.Rollback(ctx); !errors.Is(err, pgx.ErrTxClosed) {
+			assert.NoError(t, err)
+		}
+	}()
+	tag, err := blocker.Exec(ctx, `UPDATE device SET deleted_at = now(), secret_cipher = NULL, key_version = NULL
+WHERE tenant_id = $1 AND product_id = $2 AND id NOT IN ($3, $4)`, tenant, product, last, retained)
+	require.NoError(t, err)
+	require.Equal(t, int64(500), tag.RowsAffected())
+	_, err = blocker.Exec(ctx, `UPDATE device_tenant_usage SET device_count = 2, device_count_v2 = 2
+WHERE tenant_id = $1`, tenant)
+	require.NoError(t, err)
+	var res biz.ProductDeletionResult
+	var handleErr error
+	wg.Go(func() {
+		res, handleErr = uc.Handle(ctx, biz.ProductDeletion{
+			TenantID: tenant, ProductID: product, ProductKey: key, DeleteTime: at,
+		})
+	})
+	e.waitForLockWait(t, 1, "清理尚未等到首批设备行锁")
+	require.NoError(t, blocker.Commit(ctx))
+	wg.Wait()
+	require.NoError(t, handleErr)
+	assert.Equal(t, biz.ProductDeletionResult{DeleteTime: at, Deleted: 1, Retained: 1}, res)
+	var remaining []uuid.UUID
+	require.NoError(t, e.admin.QueryRow(ctx, `SELECT array_agg(id) FROM device
+WHERE tenant_id = $1 AND product_id = $2 AND deleted_at IS NULL`, tenant, product).Scan(&remaining))
+	assert.Equal(t, []uuid.UUID{retained}, remaining, "只保留恰好在窗口下界的设备")
+	var count int
+	require.NoError(t, e.admin.QueryRow(ctx, `SELECT device_count FROM device_tenant_usage WHERE tenant_id = $1`,
+		tenant).Scan(&count))
+	assert.Equal(t, 1, count)
+}
+
+// 空窗口也要等墓碑提交成功。延迟触发器只在提交时失败，不能提前统计保留设备或确认事件。
+func TestProductDeletedEmptyCommitFailure(t *testing.T) {
+	e := newDeviceEnv(t)
+	ctx := t.Context()
+	ev := biz.ProductDeletion{
+		TenantID: idgen.New(), ProductID: idgen.New(), ProductKey: "a1B2c3D4e5F",
+		DeleteTime: time.Now().UTC().Truncate(time.Microsecond),
+	}
+	e.exec(t, `CREATE FUNCTION fail_commit() RETURNS trigger AS $$
+BEGIN RAISE EXCEPTION 'commit rejected'; END $$ LANGUAGE plpgsql`)
+	e.exec(t, `CREATE CONSTRAINT TRIGGER reject_tombstone AFTER INSERT ON device_product_state
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_commit()`)
+	ctrl := gomock.NewController(t)
+	p := mock.NewMockDeletedProductVerifier(ctrl)
+	p.EXPECT().VerifyProduct(gomock.Any(), ev.TenantID, ev.ProductID).Times(2).
+		Return(biz.Product{}, biz.ErrProductNotInCatalog)
+	p.EXPECT().VerifyProductKey(gomock.Any(), ev.ProductKey).Times(2).Return(biz.Product{}, biz.ErrProductNotInCatalog)
+	uc := biz.NewProductDeletedUsecase(biz.ProductDeletedDeps{
+		Tx: e.tx, Products: p, Tombstones: e.states, Devices: e.repo, Clock: clock.NewFake(ev.DeleteTime),
+		Metrics: (*data.ProductDeletedMetrics)(nil),
+	})
+	res, err := uc.Handle(ctx, ev)
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	require.True(t, ok, "提交应失败，实际为 %v", err)
+	assert.Equal(t, "commit rejected", pgErr.Message)
+	assert.Empty(t, res)
+	var rows int
+	require.NoError(t, e.admin.QueryRow(ctx, `SELECT count(*) FROM device_product_state WHERE product_id = $1`,
+		ev.ProductID).Scan(&rows))
+	assert.Zero(t, rows)
+	e.exec(t, "DROP TRIGGER reject_tombstone ON device_product_state")
+	res, err = uc.Handle(ctx, ev)
+	require.NoError(t, err)
+	assert.Equal(t, biz.ProductDeletionResult{DeleteTime: ev.DeleteTime}, res)
+	_, tomb, effective, _ := e.stateRow(t, ev.ProductID)
+	require.NotNil(t, tomb)
+	require.NotNil(t, effective)
+	assert.True(t, ev.DeleteTime.Equal(*effective))
 }
 
 func TestWindowDevicesAndRetained(t *testing.T) {

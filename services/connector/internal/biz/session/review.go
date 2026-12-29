@@ -76,8 +76,10 @@ func (l *link) schedule(immediate bool) {
 	select {
 	case l.hub.reviews <- l:
 		l.reviewing = true
+		// 到期项出堆后等待连接锁时，即时通知可能已把它重新排入。
+		l.hub.due.remove(l)
 	default:
-		l.nextReview = time.Time{}
+		l.hub.due.set(l, l.hub.Clock.Now())
 	}
 }
 
@@ -119,19 +121,24 @@ func (l *link) review(ctx context.Context) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.reviewing = false
+	if l.state != online {
+		return
+	}
+	var next time.Time
 	if !available {
 		h.Metrics.Rechecks.WithLabelValues("device", "unavailable").Inc()
 		l.reviewDelay = min(30*time.Second, max(time.Second, l.reviewDelay*2))
-		l.nextReview = h.Clock.Now().Add(l.reviewDelay)
+		next = h.Clock.Now().Add(l.reviewDelay)
 	} else {
 		h.Metrics.Rechecks.WithLabelValues("device", "unchanged").Inc()
 		l.reviewDelay = 0
-		l.nextReview = h.reviewAt(s)
+		next = h.reviewAt(s)
 	}
 	if l.reviewAgain {
 		l.reviewAgain = false
-		l.nextReview = time.Time{}
+		next = h.Clock.Now()
 	}
+	h.due.set(l, next)
 }
 
 // RunReviews 每次只启动有界数量的回源。队列与全局速率由本节点全部连接共享。
@@ -160,6 +167,18 @@ func (h *Hub) reviewWorker(ctx context.Context) error {
 	}
 }
 
+func (h *Hub) scheduleDue() {
+	now := h.Clock.Now()
+	// 取本轮开始时的空位数，避免与即时通知争用最后一个空位时反复取出同一项。
+	for range cap(h.reviews) - len(h.reviews) {
+		l := h.due.take(now)
+		if l == nil {
+			return
+		}
+		l.schedule(false)
+	}
+}
+
 func (h *Hub) periodicChecks(ctx context.Context) error {
 	ticker := h.Clock.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -168,9 +187,7 @@ func (h *Hub) periodicChecks(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C():
-			for _, l := range h.table.all() {
-				l.schedule(false)
-			}
+			h.scheduleDue()
 			h.Traces.Tick(ctx)
 			h.Metrics.ReconcileAge.Set(h.Clock.Since(*h.lastReconcile.Load()).Seconds())
 			if lease := h.lease.Load(); lease != nil {

@@ -42,10 +42,14 @@ import (
 	"github.com/linxin2429/Starling/services/apigw/internal/service"
 )
 
-// gatewayRoutes 返回由后端登记表构建的路由表（全部已登记后端）。
+// 后端登记表固定，构建出的只读路由表可供并行用例共用。
+var loadGatewayRoutes = sync.OnceValues(func() (*biz.RouteTable, error) {
+	return service.BuildRoutes(backends())
+})
+
 func gatewayRoutes(t *testing.T) *biz.RouteTable {
 	t.Helper()
-	tbl, err := service.BuildRoutes(backends())
+	tbl, err := loadGatewayRoutes()
 	require.NoError(t, err)
 	return tbl
 }
@@ -477,6 +481,7 @@ func internalMethods(t *testing.T) []string {
 	require.Contains(t, rpcs, "/iot.device.v1.InternalService/ReportSecurityWindow")
 	require.Contains(t, rpcs, "/iot.iam.v1.InternalService/ResolveAccessKey")
 	require.Contains(t, rpcs, "/iot.scheduler.v1.InternalService/ScheduleTimers")
+	require.Contains(t, rpcs, "/iot.scheduler.v1.InternalService/ScheduleTimerIntents")
 	require.Contains(t, rpcs, "/iot.script.v1.InternalService/BatchTransformRule")
 	require.Contains(t, rpcs, "/iot.iam.egress.v1.InternalService/ExchangeOidcCode")
 	require.Contains(t, rpcs, "/iot.ota.v1.InternalService/PrepareUpgrades")

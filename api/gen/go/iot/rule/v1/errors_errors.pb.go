@@ -34,6 +34,8 @@ func (x RuleErrorReason) Reason() string {
 		return "RULE_GROUP_PAUSED"
 	case RuleErrorReason_RULE_ERROR_REASON_RULE_DISPATCH_UNAVAILABLE:
 		return "RULE_DISPATCH_UNAVAILABLE"
+	case RuleErrorReason_RULE_ERROR_REASON_RULE_RUNTIME_UNAVAILABLE:
+		return "RULE_RUNTIME_UNAVAILABLE"
 	default:
 		return "UNKNOWN"
 	}
@@ -69,6 +71,8 @@ func (x RuleErrorReason) Code() int32 {
 	case RuleErrorReason_RULE_ERROR_REASON_RULE_GROUP_PAUSED:
 		return 9 // FAILED_PRECONDITION
 	case RuleErrorReason_RULE_ERROR_REASON_RULE_DISPATCH_UNAVAILABLE:
+		return 14 // UNAVAILABLE
+	case RuleErrorReason_RULE_ERROR_REASON_RULE_RUNTIME_UNAVAILABLE:
 		return 14 // UNAVAILABLE
 	default:
 		return 9 // FAILED_PRECONDITION

@@ -680,25 +680,30 @@ sequenceDiagram
     H->>H: Retry（NAK 退避重投）
   else 两次都 PRODUCT_NOT_FOUND
     H->>D: InTx(tenant)：取独占排队锁，INSERT device_product_state … ON CONFLICT DO NOTHING；SELECT … FOR UPDATE
-    H->>D: 墓碑为空时写 tombstone_time = now、product_delete_time = ce-time 限定到 [now − 24h, now]（已有墓碑保持不变）
-    H->>D: 取 created_at > product_delete_time − 5min 且未删除的设备，按 id 排序最多 500 台；整批设备所在的分组按 id 排序 FOR UPDATE；逐台软删除（同第 6.4 节，含分组成员与连接状态）、用量 − n、事件与审计（system:device）
+    H->>D: 墓碑为空时写 tombstone_time = now、product_delete_time = ce-time 限定到 [T − 24h, T]（已有墓碑保持不变）
+    H->>D: 取 created_at > product_delete_time − 5min 且未删除的最早 500 台，按 id 排序加锁；整批设备所在的分组按 id 排序 FOR UPDATE；逐台软删除（同第 6.4 节，含分组成员与连接状态）、用量 − n、事件与审计（system:device）
+    opt 加锁后结果为空
+      H->>D: 用新语句按同一窗口检查是否仍有未删除设备
+    end
     D-->>H: 提交
     loop 仍有窗口内的设备
       H->>D: 下一个事务（同上，每批 500 台）
     end
-    H->>D: 计数窗口之前创建、仍未删除的设备（只读）
+    H->>D: 计数恰在下界或更早创建、仍未删除的设备（只读）
     opt 数量 > 0
-      H->>H: iot_device_product_tombstone_retained_devices 增加该数量，WARN 日志（租户、产品、数量），告警
+      H->>H: iot_device_product_tombstone_retained_devices_total 增加该数量，WARN 日志（租户、产品、数量），告警
     end
     H-->>N: ack
   end
 ```
 
 - **输入校验**：ce-type 不是 `iot.product.product.deleted.v1` 时 ack 并计为 `skipped`；`ce-tenant` 缺失或与 `DomainEvent.tenant_id` 不一致、`aggregate_type` 不是 `product`、`aggregate_id` 不是产品 ID、载荷 `product_key` 不满足 `^[A-Za-z0-9]{8,32}$`、缺少 `ce-time`，都按永久错误进 DLQ（不经核实，不计入 `iot_device_product_deletions_total`）。产品状态行不存在时以载荷的 `product_key` 建行（新行直接带墓碑）；该键在建行前已经过核实（见下一条），不属于任何存活的产品；本库中该键已被另一产品 ID 的状态行占用（只可能是已删除的产品，事件伪造或数据不一致）时不建行、按内部错误重投直至 DLQ，不影响那个产品。
-- **幂等**：以状态实现，不用 inbox：墓碑只写一次（`product_delete_time` 取第一次处理时的 `ce-time`），删除只作用于未删除的窗口内设备，重投只会删除上一次未删完的部分；保留设备的计数在重投时会重复上报，告警按「出现过」判定（`increase > 0`），重复不影响处置。
+- **墓碑只写一次。** `product_delete_time` 固定为首次成功立碑所用的裁剪值。只软删除窗口内未删除的设备，重投沿用原值继续清理，不用 inbox。保留设备的计数在重投时会重复上报，告警按「出现过」判定（`increase > 0`）。
 - **核实**：data-api 持有 `dom.>` 的重放权（MQ-65 补充），墓碑与删除不可逆，因此先向 product 核实（第 14 节 STRIDE「T」）：先按 `ByID(租户, aggregate_id)`，返回 `PRODUCT_NOT_FOUND` 后再按 `ByProductKey(载荷 product_key)`，两次都绕过缓存，都为 `PRODUCT_NOT_FOUND` 才写墓碑。只核实产品 ID 时，伪造的事件可以用随机产品 ID 配上同租户在用产品的 `product_key`，在该产品尚无状态行（还没建过设备）时抢先建一行带墓碑的状态行，占住唯一键 `(tenant_id, product_key)`，使该产品此后无法建设备、DSL 的 `product_key` 解析到伪造的 ID；`product_key` 由 product 分配、全局唯一且不复用，按键核实为 `PRODUCT_NOT_FOUND` 时它只可能属于已删除的产品或从未分配。核实结果「产品仍存在」或「`product_key` 仍属于存活的产品」属于永久错误（重投不会改变），直接进 DLQ，计为 `unverified`。
-- **删除时间的下界**：`ce-time` 来自消息头，核实只能证明产品已删除，不能证明删除时间。产品删除时间取 `ce-time`，但不晚于处理时间、不早于处理时间减 24 小时：伪造很早的 `ce-time` 至多把窗口扩大到最近 24 小时创建的设备（这些设备挂在确已删除的产品下，本来也无法认证）；合法事件在 24 小时之后才被处理（如 DLQ 重放）时窗口变小，窗口外的设备按「保留设备」告警，方向安全。
-- **保留设备**：保留下来的设备挂在已删除、路由已加墓碑的产品下，无法认证（认证上下文对墓碑产品返回 `DEVICE_NOT_FOUND`），在列表中照常可见；告警 `IotDeviceRetainedUnderDeletedProduct` 的 runbook：核对后经 `DeleteDevice` 删除，需要继续使用的设备在新产品下重新创建。
+- **两次核实都不能证明消息头的删除时间。** 核实后、进入清理事务前取时 `T`，将 `ce-time` 限定到 `[T − 24h, T]`，再减 5 分钟得到设备筛选下界。最早可追溯到 `T − 24h − 5min`，恰在边界的设备保留。若首批回滚，重试重新取时。若首次立碑用的 `T` 距原始事件已超过 24 小时，竞态设备也可能落在保留范围。
+- **空批复核。** [查询](../../services/device/internal/data/product_deleted.go)先选最早的 500 台再加锁。若等锁期间这些候选全部被删，返回零行时后面仍可能有设备。[清理循环](../../services/device/internal/biz/product_deleted.go)在空批事务中用下一条 READ COMMITTED 语句按同一租户、产品、未删除条件和冻结窗口执行 `EXISTS`。有余项则提交当前批次，另起下一批。只有复核为空且提交成功才统计保留设备。查询或提交失败走重投。见 [501 台并发回归](../../services/device/internal/data/product_deleted_integration_test.go)。
+- **旧版仍可能提前确认消息。** 新版提交一批后，重投给旧版仍可能漏掉余项。上线前按租户分批核对已有墓碑的产品及其冻结窗口内未删除的设备。停止旧版拉取并等在途批次退出后再复查，覆盖混跑期间旧版已确认的消息。仅替换副本不会自动重投已确认的消息。对这些余项沿用保留设备的人工核实流程，核准处置后复查窗口是否已空。
+- **保留设备仍可列出且占用配额。** 墓碑提交后，device 新查认证上下文返回 `DEVICE_NOT_FOUND`。保留设备未经软删除，不会因此发布 `device.access_revoked`。connector 的产品配置与设备认证缓存仍可能命中旧值，沿用第 6.7 节的失效和主动复核规则。按 [IotDeviceRetainedUnderDeletedProduct 手册](../ops/runbooks/device/iot-device-retained-under-deleted-product.md)核对事件、墓碑与设备创建时间，经租户和产品负责人确认后，只对批准的设备用 `DeleteDevice` 删除。仍有竞态设备就不能判定 P-N-2 通过。需要继续使用的设备在新产品下重新创建。
 - **建设备**：墓碑写入之后，建设备、批量创建与导入的事务在 `FOR SHARE` 时看到墓碑即返回 `DEVICE_PRODUCT_NOT_FOUND`（导入时该步全部行以此失败）。
 - 消费者参数：MaxDeliver 12（有副作用但以状态实现幂等，提高投递次数以容忍 product 约 10 分钟的不可用，第 10 节），AckWait 30s，HandlerTimeout 24s；分批删除使单个事务 < 1s。
 
@@ -896,7 +901,7 @@ sequenceDiagram
 
 这些调用共用按租户的并发名额（每副本 2 个），名额占满时按到达顺序等待至多 200 ms。按设备 ID 解析一次约 2 ms，大量用户同时重连、刷新订阅与重读基线造成的瞬时并发由等待吸收，不影响同租户的指令。名额被慢查询长时间占用，或请求持续超出处理能力时，等不到名额的请求得到 `RATE_LIMITED`，command 与 connector 原样返回北向调用方，data-api 与 push 退避重试。
 
-- 目标四选一：`filter`（DSL）、`group`（分组资源名）、`device_ids`（≤ 1000 个 ID）、`device_names`（某个产品下 ≤ 1000 个设备名，Jobs 的列表 / CSV 目标通常只有设备名）。后两者逐个按范围过滤，不存在、已删除或不可见的静默剔除并在响应中计数 `excluded_count`；产品不存在或属于他租户时全部剔除（`product_key` 与 DSL 一样按本租户的产品状态行解析，没有产品状态行即全部剔除）。墓碑产品仍有产品状态行，其下未删除的设备（第 6.5 节保留的设备）照常返回：设备集合只排除已删除的设备，与 DSL 目标和列表一致，与认证上下文、设备身份把墓碑产品当作不存在不同（保留设备无法认证，按第 6.5 节由 `IotDeviceRetainedUnderDeletedProduct` 告警处置）。动态分组按读取时保存的条件求值，条件无法解析（数据损坏）返回 `INTERNAL`，不归因于请求。
+- 目标四选一：`filter`（DSL）、`group`（分组资源名）、`device_ids`（≤ 1000 个 ID）、`device_names`（某个产品下 ≤ 1000 个设备名，Jobs 的列表 / CSV 目标通常只有设备名）。后两者逐个按范围过滤，不存在、已删除或不可见的静默剔除并在响应中计数 `excluded_count`；产品不存在或属于他租户时全部剔除（`product_key` 与 DSL 一样按本租户的产品状态行解析，没有产品状态行即全部剔除）。墓碑产品仍有产品状态行，其下未删除的设备照常返回，与 DSL 目标和列表一致。device 新查认证上下文或设备身份时把墓碑产品当作不存在，保留设备按第 6.5 节由 `IotDeviceRetainedUnderDeletedProduct` 告警处置。动态分组按读取时保存的条件求值，条件无法解析（数据损坏）返回 `INTERNAL`，不归因于请求。
 - 范围快照由调用方在用户创建 Job / OTA 任务时取自用户主体（`DataScope`、部门、发起者标识 `creator`，即该用户写入资源时的 `created_by`）。device 信任白名单调用方提供的快照（无法核实它来自真实用户），只保证结果不超出快照；调用方须保存并审计快照的来源用户（第 14 节已知缺口）。快照为空（`DATA_SCOPE_UNSPECIFIED`）时 fail closed 返回空集。
 - 键集：DSL 目标与动态分组按 `(created_at, id)`，复用 `idx_device_tenant_id_created_at_id`（设备表没有 `(tenant_id, id)` 索引，按 `id` 排序会退化为跨租户的主键扫描或每页全量排序）；静态分组按成员的 `device_id` 键集（通常复用成员表的唯一索引，计划见第 8.6 节）；ID 与名称列表在 ≤ 1000 个条目内按列表顺序分页。顺序稳定、可续跑，但调用方不得依赖具体排序；单页 ≤ 1000，一次 Job 的全量遍历由调用方逐页拉取。页大小按本接口的默认值与上限规范化（`page_size=0` 取 1000、1000 不被截断），本接口用同一签名密钥另建一个带 P-D2 构造选项 `pagination.WithPageSizeLimits(1000, 1000)` 的 Codec，不套用管理列表的 20 / 500（T6 验收）。令牌摘要包含租户、目标种类与目标的规范形式（DSL 的规范形式、分组 ID、ID 或名称列表）以及范围快照（范围、排序后的部门 ID、`creator`），令牌中的位置按目标种类为 `(created_at, id)`、成员的 `device_id` 或列表下标。
 
@@ -1057,13 +1062,18 @@ sequenceDiagram
 
 ### 7.1 设备
 
+图中按事务提交后可见的 `Device.state` 画出状态变化，另列删除终态。首批可直接提交休眠或离线。任一有效状态都能激活设备，迟到的同代上线只能提前激活时间，不能覆盖休眠或离线。不同批次和不同会话可以乱序提交，按第 5.3 节的 `(epoch, rank)` 取大，省略显示状态不变的更新。
+
 ```mermaid
 stateDiagram-v2
   [*] --> 未激活: CreateDevice / BatchCreateDevices / 导入
-  未激活 --> 在线: 首个状态事件（写入激活时间）
+  未激活 --> 在线: 首次提交 ONLINE
+  未激活 --> 休眠: 首次提交 SLEEPING
+  未激活 --> 离线: 首次提交 OFFLINE
   在线 --> 离线: OFFLINE（已由 processor 防抖）
   离线 --> 在线: ONLINE（更大的 epoch）
-  在线 --> 休眠: SLEEPING（同一 epoch）
+  在线 --> 休眠: SLEEPING
+  离线 --> 休眠: SLEEPING（更大的 epoch）
   休眠 --> 在线: ONLINE（更大的 epoch）
   休眠 --> 离线: OFFLINE
   未激活 --> 禁用: DisableDevice
@@ -1071,9 +1081,12 @@ stateDiagram-v2
   离线 --> 禁用: DisableDevice
   休眠 --> 禁用: DisableDevice
   禁用 --> 未激活: EnableDevice（从未激活）
-  禁用 --> 离线: EnableDevice（已激活，按连接状态显示）
+  禁用 --> 在线: EnableDevice（当前在线）
+  禁用 --> 休眠: EnableDevice（当前休眠）
+  禁用 --> 离线: EnableDevice（已激活，连接离线或无连接行）
   未激活 --> 已删除: DeleteDevice
   离线 --> 已删除: DeleteDevice
+  休眠 --> 已删除: DeleteDevice
   禁用 --> 已删除: DeleteDevice
   在线 --> 已删除: DeleteDevice（踢线）
   已删除 --> [*]
@@ -1083,7 +1096,7 @@ stateDiagram-v2
   end note
 ```
 
-休眠的设备同样可以删除（图中省略）；已删除是终态，同名设备再创建时是新的 `deviceId`。
+已删除是终态，同名设备再创建时是新的 `deviceId`。
 
 ### 7.2 导入导出任务
 
@@ -1125,6 +1138,21 @@ stateDiagram-v2
     建设备、导入在 FOR SHARE 时看到墓碑即拒绝
   end note
 ```
+
+#### TLA+ 模型
+
+[ProductTombstone](tla/product-tombstone/ProductTombstone.tla) 描述一个产品上的三个建设备请求与一个写墓碑事务。请求可反复到来。已开始的事务在后续动作持续可执行时会继续推进。
+
+- 现行加锁顺序下共 712 个状态。未读到墓碑的建设备事务提交前，墓碑不会写入（`NoCreateAfterTombstone`）。写墓碑一旦排队，最终会完成（`TombstoneCompletes`）。
+- 滚动升级场景共 282 个状态。只有一个建设备请求使用排队锁，此时只检查前一条安全性质。
+- 去掉行锁会破坏滚动升级期间的安全性质。去掉建设备的排队锁会使写者一直等待，弱公平性允许写者反复错过短暂空档。
+- [旧方案对照](tla/product-tombstone/OverlapControl.tla) 单独假设写者不会无限次错过空档。一个建设备请求可反复到来，此时活性通过（16 个状态）。增加到两个时仍违反 `TombstoneCompletes`，共享锁可以持续重叠。此假设只用于区分成因，现行方案的检查不依赖它。
+- 模型省略锁超时、事务回滚和其他表的锁。实际锁等待和排队顺序由 [PostgreSQL 集成测试](../../services/device/internal/data/product_deleted_integration_test.go) 验证。
+
+[删除与连接状态验证附录](tla/registry/README.md) 补充以下模型。
+
+- [DeletionWindow](tla/registry/DeletionWindow.tla) 的一个产品、至多两台设备验证重投不改窗口（39 个状态）。原始窗口清空只在首批及时的对照下通过（42 个状态）。[DeletionSettlement](tla/registry/DeletionSettlement.tla) 用至多四台设备、一个清理者和并发删除者，在 1,104 个状态检查裁剪、窗口外保护、确认前清空窗口及上报告警。成功批次持续发生时窗口最终清空。未验证真实行锁、告警送达和人工核准。
+- [DeviceStatus](tla/registry/DeviceStatus.tla) 检查一台设备、两个 epoch、四个可重投的事件（2,112 个状态）。乱序提交仍取最大状态与最早激活时间，删除后迟到事件不能复活连接。未要求先提交上线，未模拟事件生成和真实数据库。
 
 ## 8. 数据模型
 

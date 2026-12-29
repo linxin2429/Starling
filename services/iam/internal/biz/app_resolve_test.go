@@ -16,7 +16,6 @@ import (
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
-	"github.com/linxin2429/Starling/services/iam/internal/data/catalog"
 )
 
 // AK 解析的测试数据：租户 A 的 AK、密文与解密后的 SK；appResolveDeptC 为部门 A 的子部门。
@@ -75,7 +74,7 @@ func newAppResolveEnv(t *testing.T) *appResolveEnv {
 
 // resolver 以 e 的依赖构造解析器（metrics 可为 nil）。
 func (e *appResolveEnv) resolver(metrics biz.AccessKeyMetrics) *biz.AccessKeyResolver {
-	cat, err := catalog.Load()
+	cat, err := loadEmbeddedCatalog()
 	require.NoError(e.t, err)
 	return biz.NewAccessKeyResolver(biz.AccessKeyResolverDeps{
 		Tx: e.tx, Tenants: e.tenants, Features: biz.NewFeatureGate(cat, e.tenants), Apps: e.apps, Keys: e.keys,

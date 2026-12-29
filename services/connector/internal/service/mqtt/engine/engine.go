@@ -86,7 +86,8 @@ func (*Engine) ID() string { return "starling" }
 func (*Engine) Provides(b byte) bool {
 	switch b {
 	case mqtt.OnConnect, mqtt.OnConnectAuthenticate, mqtt.OnSessionEstablished,
-		mqtt.OnPacketRead, mqtt.OnPacketEncode, mqtt.OnPacketProcessed, mqtt.OnDisconnect, mqtt.OnACLCheck,
+		mqtt.OnPacketRead, mqtt.OnPacketEncode, mqtt.OnPacketProcessed, mqtt.OnPacketSent,
+		mqtt.OnDisconnect, mqtt.OnACLCheck,
 		mqtt.OnSubscribe, mqtt.OnSubscribed, mqtt.OnPublish, mqtt.OnQosComplete, mqtt.OnQosPublish:
 		return true
 	}
@@ -117,6 +118,8 @@ type peer struct {
 	stop                                sync.Once
 	subacks                             []byte
 	inbound                             *biz.Message
+	publishStart                        time.Time
+	releaseInput                        func()
 	finishPublish                       func()
 	send                                sync.Mutex
 	receiptsMu                          sync.Mutex

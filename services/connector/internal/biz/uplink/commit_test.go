@@ -9,7 +9,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/services/connector/conf"
@@ -34,6 +36,7 @@ func (*publisher) Trace(context.Context, *biz.Trace) <-chan error { return nil }
 
 type env struct {
 	*Service
+	reg     *prometheus.Registry
 	clk     *clock.Fake
 	sent    chan write
 	stream  *Stream
@@ -47,13 +50,14 @@ func setup(t *testing.T) *env {
 	cfg.Uplink.InflightPerConnection = 8
 	cfg.Uplink.QoS0Inflight = 4
 	clk := clock.NewFake(time.Unix(1, 0))
-	metrics := telemetry.New(prometheus.NewRegistry())
+	reg := prometheus.NewRegistry()
+	metrics := telemetry.New(reg)
 	parts := NewPartitions(4, cfg.ConnEvents, cfg.Uplink.StallAfter, clk, metrics)
 	pub := &publisher{sent: make(chan write, 128)}
 	tasks := biz.NewTasks()
 	t.Cleanup(tasks.Stop)
 	svc := New(cfg.Uplink, parts, pub, clk, tasks, metrics)
-	return &env{Service: svc, clk: clk, sent: pub.sent, stream: svc.NewStream(), results: make(chan biz.Ack, 20)}
+	return &env{Service: svc, reg: reg, clk: clk, sent: pub.sent, stream: svc.NewStream(), results: make(chan biz.Ack, 20)}
 }
 
 func (e *env) message(part byte) *biz.Envelope {
@@ -64,6 +68,95 @@ func (e *env) message(part byte) *biz.Envelope {
 }
 
 func (e *env) done(a biz.Ack) { e.results <- a }
+
+func TestInputIsolationAndCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := setup(t)
+		s.input[0] = semaphore.NewWeighted(10)
+		first, err := s.ReserveInput(t.Context(), uuid.Nil, 9, time.Time{})
+		require.NoError(t, err)
+		wait, cancel := context.WithCancel(t.Context())
+		blocked := make(chan error, 1)
+		go func() {
+			_, err := s.ReserveInput(wait, uuid.Nil, 2, time.Time{})
+			blocked <- err
+		}()
+		synctest.Wait()
+		require.Empty(t, blocked)
+		other, err := s.ReserveInput(t.Context(), uuid.UUID{1}, 4, time.Time{})
+		require.NoError(t, err)
+		require.Equal(t, 13.0, testutil.ToFloat64(s.metrics.PublishBytes))
+		cancel()
+		require.ErrorIs(t, <-blocked, context.Canceled)
+		_, err = s.ReserveInput(t.Context(), uuid.Nil, 2, time.Now().Add(time.Second))
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		first()
+		other()
+		retry, err := s.ReserveInput(t.Context(), uuid.Nil, 10, time.Time{})
+		require.NoError(t, err)
+		retry()
+		require.Zero(t, testutil.ToFloat64(s.metrics.PublishBytes))
+	})
+}
+
+func TestPublishBurst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := setup(t)
+		cfg := conf.DefaultConfig()
+		parts := NewPartitions(8, cfg.ConnEvents, cfg.Uplink.StallAfter, s.clk, s.metrics)
+		svc := New(cfg.Uplink, parts, s.publisher, s.clk, s.tasks, s.metrics)
+		const size, count = 64 << 10, 1024
+		ready := make(chan func(), count)
+		for range count {
+			go func() {
+				release, err := svc.ReserveInput(t.Context(), uuid.Nil, size, time.Time{})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				ready <- release
+			}()
+		}
+		synctest.Wait()
+		require.Len(t, ready, count/2)
+		require.Equal(t, float64(32<<20), testutil.ToFloat64(s.metrics.PublishBytes))
+		for range count {
+			(<-ready)()
+		}
+		require.Zero(t, testutil.ToFloat64(s.metrics.PublishBytes))
+	})
+}
+
+func TestAdmissionDuration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := setup(t)
+		for range cap(s.regular.parts[0]) {
+			require.True(t, s.regular.Try(0))
+		}
+		event := s.message(0)
+		go s.stream.Submit(t.Context(), event, s.done)
+		synctest.Wait()
+		s.clk.Advance(250 * time.Millisecond)
+		require.Empty(t, s.sent)
+		s.regular.Release(0)
+		w := <-s.sent
+		synctest.Wait()
+		s.clk.Advance(5 * time.Millisecond)
+		w.finish <- nil
+		require.Equal(t, biz.Committed, (<-s.results).Result)
+		s.regular.Release(0)
+		families, err := s.reg.Gather()
+		require.NoError(t, err)
+		durations := make(map[string]float64)
+		for _, family := range families {
+			if family.GetType().String() == "HISTOGRAM" {
+				durations[family.GetName()] = family.GetMetric()[0].GetHistogram().GetSampleSum()
+			}
+		}
+		require.InDelta(t, 0.005, durations["iot_connector_uplink_commit_duration_seconds"], 1e-9)
+		require.InDelta(t, 0.25, durations["iot_connector_uplink_admission_duration_seconds"], 1e-9)
+	})
+}
 
 func TestOrderedAcks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

@@ -71,6 +71,22 @@ func TestConfiguration(t *testing.T) {
 	require.NoError(t, c.Validate())
 }
 
+func TestIntentPermissionRequiresExplicitGrant(t *testing.T) {
+	t.Parallel()
+	c := localConfig(t)
+	for _, cfg := range []Config{DefaultConfig(), c} {
+		for caller, permissions := range cfg.Internal.Callers {
+			require.NotContains(t, permissions, PermScheduleIntents, caller)
+		}
+	}
+	for _, caller := range []string{"processor", "command", "rule", "alarm"} {
+		c.Internal.Callers[caller] = []string{PermScheduleIntents}
+		require.NoError(t, c.Validate(), caller)
+	}
+	c.Internal.Callers["data"] = []string{PermScheduleIntents}
+	require.ErrorContains(t, c.Validate(), "internal.callers.data")
+}
+
 func TestValidation(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

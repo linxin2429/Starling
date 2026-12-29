@@ -33,6 +33,7 @@ type Metrics struct {
 	paused         *prometheus.GaugeVec
 	streamPaused   *prometheus.GaugeVec
 	dlq            *prometheus.CounterVec
+	dlqUnconfirmed *prometheus.CounterVec
 	ensureErrors   *prometheus.CounterVec
 	publishSeconds *prometheus.HistogramVec
 	publishErrors  *prometheus.CounterVec
@@ -91,6 +92,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Namespace: ns, Subsystem: sub, Name: "dlq_messages_total",
 			Help: "转入 DLQ 的消息数。",
 		}, []string{"svc", "consumer", "reason"}),
+		dlqUnconfirmed: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: ns, Subsystem: sub, Name: "dlq_unconfirmed_total",
+			Help: "最后一投或通告补转未能确认转入 DLQ 的次数，同一源消息可计多次。",
+		}, []string{"svc", "stage"}),
 		ensureErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: ns, Subsystem: sub, Name: "consumer_ensure_errors_total",
 			Help: "确保 durable 失败的次数（查询 stream 或 durable、缺口回调、创建或更新），失败后按退避重试。",
@@ -148,6 +153,7 @@ func (m *Metrics) registerAll(reg prometheus.Registerer) {
 	m.paused = register(reg, m.paused)
 	m.streamPaused = register(reg, m.streamPaused)
 	m.dlq = register(reg, m.dlq)
+	m.dlqUnconfirmed = register(reg, m.dlqUnconfirmed)
 	m.ensureErrors = register(reg, m.ensureErrors)
 	m.publishSeconds = register(reg, m.publishSeconds)
 	m.publishErrors = register(reg, m.publishErrors)

@@ -48,6 +48,8 @@ type Parameter struct {
 type Parameters struct {
 	Values  map[string]Value
 	Sources map[string]string
+	// Evidence 为宿主冻结的本绑定观测签名，不能由规则参数或表达式指定。
+	Evidence [32]byte `json:",omitzero"`
 }
 
 // Source 是宿主已经核实的事件种类。
@@ -304,6 +306,7 @@ type Schema struct {
 	Targets      map[string]Target
 	RuleID       string
 	Dependencies map[string][]string
+	Snapshot     DependencySnapshot
 }
 
 // Capabilities 是宿主授予的编译能力。Enabled 非空时采用显式白名单。

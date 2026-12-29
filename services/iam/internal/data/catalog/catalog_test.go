@@ -3,6 +3,7 @@ package catalog
 import (
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -48,9 +49,11 @@ var templateDigests = map[int]string{
 // 所有控制台角色模板都包含它）。
 const menuReadExempt = "iam:menu:read"
 
+var loadEmbeddedCatalog = sync.OnceValues(Load)
+
 func load(t *testing.T) *biz.Catalog {
 	t.Helper()
-	c, err := Load()
+	c, err := loadEmbeddedCatalog()
 	require.NoError(t, err)
 	return c
 }
@@ -222,7 +225,7 @@ func TestMenusReconcileWithProto(t *testing.T) {
 func TestProtoPermissionsScanScheduler(t *testing.T) {
 	t.Parallel()
 	external, internal := protoPermissions(t)
-	for _, code := range []string{"scheduler:timer:schedule", "scheduler:timer:cancel"} {
+	for _, code := range []string{"scheduler:timer:schedule", "scheduler:timer:scheduleIntents", "scheduler:timer:cancel"} {
 		assert.Contains(t, internal, code)
 		assert.NotContains(t, external, code)
 	}

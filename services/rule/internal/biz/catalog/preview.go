@@ -60,6 +60,10 @@ func (c *Catalog) prepare(ctx context.Context, p Publish) (candidate, error) {
 		return c.togglePlan(ctx, p, r, bindings)
 	}
 	if p.VersionID != "" {
+		// 指定旧版本回退前也必须确认当前高级草稿，不能借旧版本跳过能力确认。
+		if err := p.confirm(r.Draft, c.engine.Advanced); err != nil {
+			return candidate{}, err
+		}
 		version, err := one(c.store.Versions(ctx, Query{Actor: p.Actor, RuleID: r.ID, ID: p.VersionID, Limit: 1}))
 		if err != nil {
 			return candidate{}, err
@@ -115,6 +119,9 @@ func needsScope(r Rule, bindings []Binding) bool {
 }
 
 func (c *Catalog) assess(ctx context.Context, p Publish, r Rule, bindings []Binding) (candidate, error) {
+	if err := p.confirm(r.Draft, c.engine.Advanced); err != nil {
+		return candidate{}, err
+	}
 	start := c.clock.Now()
 	if c.metrics != nil {
 		defer func() { c.metrics.Engine(ctx, "compile", c.clock.Since(start)) }()
@@ -136,7 +143,7 @@ func (c *Catalog) assess(ctx context.Context, p Publish, r Rule, bindings []Bind
 		return x, err
 	}
 	x.References = x.spec.References
-	x.plan, x.Diagnostics = compile(ctx, r.ID, x.spec, 1)
+	x.plan, x.Diagnostics = compile(ctx, r.ID, x.spec, c.engine)
 	if len(x.Diagnostics) > 0 {
 		return x, nil
 	}
@@ -144,7 +151,7 @@ func (c *Catalog) assess(ctx context.Context, p Publish, r Rule, bindings []Bind
 	if err := checkBudget(v, x); err != nil {
 		return x, err
 	}
-	if err := x.impacts(later(c.now(), v.LastCutover)); err != nil {
+	if err := x.impacts(later(c.now(), v.LastCutover), p, c.engine.Advanced); err != nil {
 		return x, err
 	}
 	x.Digest, err = x.checksum()
@@ -183,32 +190,41 @@ func (x *candidate) checksum() ([32]byte, error) {
 	})
 }
 
-func (x *candidate) impacts(at time.Time) error {
+func (x *candidate) impacts(at time.Time, p Publish, advanced bool) error {
+	products, err := x.spec.productEvidence()
+	if err != nil {
+		return err
+	}
 	for bIndex := range x.bindings {
 		b := &x.bindings[bIndex]
-		existing := x.view.latest(b.ID)
-		next, err := bands(x.plan, *b, existing)
+		prior, existing := x.view.live(b.ID)
+		if prior != nil {
+			if err := p.confirm(prior.Version.Spec.Draft, advanced); err != nil {
+				return err
+			}
+		}
+		current := x.view.scope.objects(b.Selector, at)
+		next, err := bands(x.plan, *b, existing, bandInputs{products: products, members: current})
 		if err != nil {
 			return err
 		}
 		item := Item{Binding: *b, Enabled: true, Bands: next}
-		impact := x.impact(at, item, existing)
+		impact := x.impact(at, item, existing, current)
 		x.Impact = append(x.Impact, impact)
 		x.items = append(x.items, item)
 	}
 	return nil
 }
 
-func (x *candidate) impact(at time.Time, item Item, existing *Item) Impact {
+func (x *candidate) impact(at time.Time, item Item, existing *Item, current []Segment) Impact {
 	b := item.Binding
 	impact := Impact{BindingID: b.ID, Revision: b.Revision}
-	current := x.view.scope.objects(b.Selector, at)
 	affected := make(map[string]bool)
 	for dIndex := range current {
 		d := &current[dIndex]
 		id := d.Key.ID
 		affected[id] = true
-		if item.band(id).Since.IsZero() {
+		if item.objectBand(id, d.Data.ProductID).Since.IsZero() {
 			impact.Reset++
 		} else {
 			impact.Reused++
