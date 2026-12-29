@@ -12,6 +12,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
 // TestEventsPartitionLoss 不订阅 core 事件。删除流后该分区无响应者，与 NATS 选主时的发布失败一致。
@@ -46,9 +47,7 @@ func TestEventsPartitionLoss(t *testing.T) {
 		require.NoError(t, err)
 		f.circuit(t, "events", false)
 		require.EqualValues(t, 200, f.trace(t, e.Mid).Code)
-		info, err := recipient.Info(t.Context())
-		require.NoError(t, err)
-		require.EqualValues(t, 1, info.NumPending)
+		mqtest.WaitPending(t, recipient, 1)
 		n := deliveriesAfter(t, up, before.Delivered.Consumer)
 		require.GreaterOrEqual(t, n, uint64(2))
 		require.LessOrEqual(t, n, uint64(6))

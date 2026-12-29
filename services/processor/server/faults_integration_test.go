@@ -16,6 +16,7 @@ import (
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
 func (f *flow) checkModelRecovery(t *testing.T) {
@@ -38,9 +39,7 @@ func (f *flow) checkModelRecovery(t *testing.T) {
 	p := f.event(t, mq.EventTypeProp, idgen.Derive(uuid.MustParse(e.Mid), 1).String())
 	require.EqualValues(t, 55, p.GetProperty().Points[0].Value.GetIntValue())
 	require.EqualValues(t, 2, f.trace(t, e.Mid).EventCount)
-	info, err := verifier.Info(t.Context())
-	require.NoError(t, err)
-	require.EqualValues(t, 2, info.NumPending)
+	mqtest.WaitPending(t, verifier, 2)
 	f.verifyEmptyDLQ(t)
 }
 

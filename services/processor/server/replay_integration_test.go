@@ -19,6 +19,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/session"
+	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
 // TestModelReplay 保留真实 DLQ 的正文和 ce-id，模拟模型修复后由新副本接手重放。
@@ -53,9 +54,7 @@ func TestModelReplay(t *testing.T) {
 	attr := f.event(t, mq.EventTypeProp, idgen.Derive(uuid.MustParse(e.Mid), 1).String())
 	require.EqualValues(t, 55, attr.GetProperty().GetPoints()[0].GetValue().GetIntValue())
 	require.EqualValues(t, 2, f.trace(t, e.Mid).EventCount)
-	info, err := events.Info(t.Context())
-	require.NoError(t, err)
-	require.EqualValues(t, 2, info.NumPending)
+	mqtest.WaitPending(t, events, 2)
 }
 
 func TestResendBeforeOriginal(t *testing.T) {
@@ -128,9 +127,7 @@ func TestInterruptedCommit(t *testing.T) {
 	require.Equal(t, reply.Payload, f.downlink(t, 2).Payload)
 	require.Nil(t, f.find(subj, e.Mid, 3))
 	require.Nil(t, f.find(mq.TraceSubject(part), e.Mid, 2))
-	info, err := events.Info(t.Context())
-	require.NoError(t, err)
-	require.EqualValues(t, 1, info.NumPending)
+	mqtest.WaitPending(t, events, 1)
 	f.verifyEmptyDLQ(t)
 }
 

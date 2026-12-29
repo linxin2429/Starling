@@ -1,6 +1,7 @@
 // Package mqtest 提供消息相关测试的辅助工具（不计入覆盖率，TEST-06）：
 //
 //   - RunServer：进程内启动开启 JetStream 的 NATS 服务器，单元测试无需 Docker；
+//   - WaitPending：等待并核对消费者的待投递数；
 //   - Proxy：可随时切断与恢复的 TCP 代理，用于模拟断网；
 //   - 集成测试（-tags integration）使用的 testcontainers 容器见 containers.go，镜像版本统一取自 testutil/images.go。
 package mqtest
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // RunServer 在进程内启动开启 JetStream 的 NATS 服务器（随机端口、临时存储目录），返回客户端地址。
@@ -42,6 +44,34 @@ func RunServer(tb testing.TB) string {
 		s.WaitForShutdown()
 	})
 	return s.ClientURL()
+}
+
+// WaitPending 等待消费者的待投递数达到 want，并核对没有多出的消息。
+// 服务端先回复发布确认，再由另一个协程更新已有消费者的计数，因此收到确认后立即查询可能读到旧值。
+func WaitPending(tb testing.TB, c jetstream.Consumer, want uint64) *jetstream.ConsumerInfo {
+	tb.Helper()
+	ctx, cancel := context.WithTimeout(tb.Context(), 5*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	var last uint64
+	for {
+		info, err := c.Info(ctx)
+		if err != nil {
+			tb.Fatalf("mqtest: 查询消费者（待投递 %d，期望 %d）: %v", last, want, err)
+		}
+		if last = info.NumPending; last == want {
+			return info
+		}
+		if last > want {
+			tb.Fatalf("mqtest: 消费者 %s 待投递 %d，期望 %d", info.Name, last, want)
+		}
+		select {
+		case <-ctx.Done():
+			tb.Fatalf("mqtest: 消费者 %s 待投递 %d，期望 %d", info.Name, last, want)
+		case <-ticker.C:
+		}
+	}
 }
 
 // Proxy 是可切断的 TCP 代理：Cut 断开全部现有连接并拒绝新连接，Restore 恢复转发；Hang 使现有连接停止转发但不断开。

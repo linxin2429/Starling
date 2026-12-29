@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
 func TestRecheckDeadline(t *testing.T) {
@@ -62,9 +63,7 @@ func TestEncodingDeadline(t *testing.T) {
 	_, err = js.UpdateStream(t.Context(), retry)
 	require.NoError(t, err)
 	require.Equal(t, "binary-ack", string(f.downlink(t, 2).Payload))
-	info, err := events.Info(t.Context())
-	require.NoError(t, err)
-	require.EqualValues(t, 2, info.NumPending)
+	mqtest.WaitPending(t, events, 2)
 	require.Nil(t, f.find(mq.EventSubject(part, mq.EventTypeProp, f.tenant, f.product), e.Mid, 2))
 	f.verifyEmptyDLQ(t)
 }

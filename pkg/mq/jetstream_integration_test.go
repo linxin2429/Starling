@@ -62,9 +62,7 @@ func checkLostInterest(t *testing.T, env *testEnv) {
 		return a
 	}
 	first := publish("first")
-	info, err := original.Info(ctx)
-	require.NoError(t, err)
-	require.Equal(t, uint64(1), info.NumPending)
+	info := mqtest.WaitPending(t, original, 1)
 	// 仅退出写入实例时，原 durable 的创建时刻和待投位置仍然存在。
 	require.NoError(t, writerConn.Close(ctx))
 	bound, err := stream.Consumer(ctx, writer)

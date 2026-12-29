@@ -16,6 +16,7 @@ import (
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
 // 每个窗口只有一条新消息，连续 10 轮取 durable 投递序号增量的最大值。
@@ -147,9 +148,7 @@ func (f *flow) checkFull(t *testing.T) {
 		uplink()
 		timer()
 	}
-	info, err := member.Info(t.Context())
-	require.NoError(t, err)
-	require.EqualValues(t, 20, info.NumPending)
+	mqtest.WaitPending(t, member, 20)
 	f.verifyEmptyDLQ(t)
 }
 

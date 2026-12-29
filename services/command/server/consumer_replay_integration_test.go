@@ -24,6 +24,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 	"github.com/linxin2429/Starling/protocol/alink"
 	"github.com/linxin2429/Starling/services/command/internal/biz"
 )
@@ -292,9 +293,7 @@ func (e *stack) commandResults(t *testing.T, conn *db.DB, events jetstream.Consu
 		return row.Scan(&stored, &published) == nil && stored >= previous+total && published == stored
 	}, 15*time.Second, 50*time.Millisecond, "等待原始 cmd 事件全部发布")
 	require.Equal(t, previous+total, stored)
-	info, err := events.Info(ctx)
-	require.NoError(t, err)
-	require.EqualValues(t, total, info.NumPending)
+	mqtest.WaitPending(t, events, uint64(total))
 	byCommand := make(map[string][]*eventv1.CommandRecord)
 	for range total {
 		record := e.readCommandEvent(t, conn, events, subject)

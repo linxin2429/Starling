@@ -16,6 +16,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/session"
+	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
 func (f *flow) disconnect(age time.Duration) *eventv1.UplinkEnvelope {
@@ -98,9 +99,7 @@ func (f *flow) checkSchedulerFaults(t *testing.T) {
 	subject := mq.EventSubject(part, mq.EventTypeStatus, f.tenant, f.product)
 	one, two := f.wait(t, subject, e.Mid, 1), f.wait(t, subject, e.Mid, 2)
 	require.Equal(t, one.Data, two.Data)
-	info, err := verifier.Info(t.Context())
-	require.NoError(t, err)
-	require.EqualValues(t, 2, info.NumPending)
+	mqtest.WaitPending(t, verifier, 2)
 }
 
 func (f *flow) checkInternalFailure(t *testing.T) {

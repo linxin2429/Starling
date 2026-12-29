@@ -14,6 +14,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
 // publishTasks 首条带重放头，其他消息正常发布。
@@ -108,10 +110,9 @@ func checkConsumerPause(t *testing.T, env *testEnv) {
 			publishTasks(t, conn, 2)
 		}
 	}
-	info, err := other.Info(ctx)
-	require.NoError(t, err)
+	// 暂停期间不继续拉取，后发布的 2 条留在流中。
+	info := mqtest.WaitPending(t, other, 2)
 	assert.Equal(t, 4, info.NumAckPending)
-	assert.Equal(t, uint64(2), info.NumPending, "暂停期间不继续拉取")
 	c.Resume()
 	c.Resume()
 	eventuallyStreamCount(t, conn.js, StreamTasks, 0)
@@ -184,8 +185,9 @@ func TestConsumerPauseExit(t *testing.T) {
 	assert.Zero(t, handled(env, spec.Durable, ResultNak), "暂停退出时不主动 Nak")
 	other, err := conn.js.Consumer(ctx, StreamTasks, spec.Durable)
 	require.NoError(t, err)
-	assert.Equal(t, 3, other.CachedInfo().NumAckPending)
-	assert.Equal(t, uint64(1), other.CachedInfo().NumPending, "只接收暂停前已经发起的拉取")
+	// 只接收暂停前已经发起的拉取，第 4 条留在流中。
+	info := mqtest.WaitPending(t, other, 1)
+	assert.Equal(t, 3, info.NumAckPending)
 	got := map[uint64]uint64{}
 	for range 4 {
 		msg, err := other.Next(jetstream.FetchMaxWait(3 * time.Second))

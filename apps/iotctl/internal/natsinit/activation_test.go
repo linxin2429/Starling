@@ -12,6 +12,7 @@ import (
 	"github.com/linxin2429/Starling/apps/iotctl/internal/natsinit"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/ingest"
+	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
 const (
@@ -82,14 +83,14 @@ func TestP3Activation(t *testing.T) {
 	for _, durable := range []string{"rule-eval", "data-writer-tdengine"} {
 		c, err := js.Consumer(ctx, b.Events[1].Name, durable)
 		require.NoError(t, err)
-		require.Equal(t, uint64(1), c.CachedInfo().NumPending)
+		mqtest.WaitPending(t, c, 1)
 	}
 	// 首次属性必须保留到最新值写者上线，不能靠历史写者代替确认。
 	_, err = js.Publish(ctx, "iot.evt.1.prop.t.p", []byte("prop"))
 	require.NoError(t, err)
 	latest, err := js.Consumer(ctx, b.Events[1].Name, "data-writer-latest")
 	require.NoError(t, err)
-	require.Equal(t, uint64(1), latest.CachedInfo().NumPending)
+	mqtest.WaitPending(t, latest, 1)
 	_, err = natsinit.Init(ctx, js, 1, p)
 	require.NoError(t, err)
 	results, err := natsinit.Status(ctx, js, p)

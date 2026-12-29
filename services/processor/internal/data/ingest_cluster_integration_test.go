@@ -220,9 +220,7 @@ func TestIngestClusterPartialPublish(t *testing.T) {
 		require.Zero(t, pub.Partition)
 	}
 	require.Equal(t, partial[0].Sequence, confirmed[0].Sequence)
-	info, err := interest.Info(ctx)
-	require.NoError(t, err)
-	require.EqualValues(t, maxOutputs, info.NumPending)
+	mqtest.WaitPending(t, interest, maxOutputs)
 	complete := biz.Completion{Position: *h.e.Delivery, MaxEventSeq: []int64{confirmed[len(confirmed)-1].Sequence, 0}}
 	require.NoError(t, restarted.Confirm(ctx, []biz.Completion{complete})[0])
 	h.checkReceiptAndGuard(t, conn, p)

@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
 type retrySample struct {
@@ -239,9 +240,7 @@ func (s retrySample) checkStored(t *testing.T, f *flow, events jetstream.Consume
 	require.EqualValues(t, 200, tr.GetCode())
 	require.EqualValues(t, 1, tr.GetEventCount())
 	// 模拟消息不进设备去重窗口。用真实流的记录数排除相同 mid 重投期间重复存储。
-	info, err := events.Info(t.Context())
-	require.NoError(t, err)
-	require.EqualValues(t, want, info.NumPending)
+	mqtest.WaitPending(t, events, uint64(want))
 	part := mq.Partition(f.device, 2)
 	trace, err := f.conn.JetStream().Stream(t.Context(), mq.PartitionStreamName(mq.StreamTrace, part))
 	require.NoError(t, err)
