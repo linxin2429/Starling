@@ -235,6 +235,7 @@ make e2e E2E_FLAGS='-p 1 -timeout 30m'
 | [P3 详细设计](docs/design/p3.md) | [规则](docs/design/rule.md)、[告警](docs/design/alarm.md)、[通知](docs/design/notify.md)及配套能力，[跨服务契约](docs/design/p3-contracts.md)、[部署与容量](docs/design/p3-operations.md)、[验收设计](docs/design/p3-acceptance.md) |
 | [P4 详细设计](docs/design/p4.md) | [网关与子设备](docs/design/p4-gateway.md)、[设备凭据](docs/design/p4-credentials.md)、[设备数据与文件](docs/design/p4-device-ops.md)、[数据面](docs/design/p4-dataplane.md)、[Jobs](docs/design/p4-jobs.md)、[OTA](docs/design/ota.md)、[IAM](docs/design/p4-iam.md)、[配额与计量](docs/design/p4-quota.md)、[清理与注销](docs/design/p4-purge.md)，[跨服务契约](docs/design/p4-contracts.md)、[部署与运维](docs/design/p4-operations.md)、[验收设计](docs/design/p4-acceptance.md) |
 | [RuleGo 调研](docs/design/rulego-research.md) | P3 规则编排、模板、时间条件、可靠动作与试跑的候选需求，附[复现实验](docs/design/rulego-experiments.md) |
+| [规则引擎后续能力规划](docs/design/rule-roadmap.md) | 对照现有实现，列出流式 SQL、复杂事件处理、编排、回测和设备控制等候选需求、优先级与验收样例，尚未排期 |
 | [设备接入协议](docs/protocol/device-protocol-v1.md) | 协议 v1 和 SDK 约定 |
 | [错误码目录](docs/api/error-codes.md) | 生成的错误码与机器可读原因 |
 | [运维手册](docs/ops/) | 本地环境、[iotctl](docs/ops/iotctl.md)、告警与处置 |
