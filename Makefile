@@ -426,20 +426,15 @@ cover-diff: $(TOOLS_BIN)/diffcover ## 变更行覆盖率门禁（相对 BASE 的
 	@diffcover -base '$(BASE)' -dir $(COVER_DIR) -dir $(COVER_IT_DIR) -module-root $(MODULE_ROOT) \
 		-min $(COVER_DIFF_MIN) $(if $(SUMMARY),-summary '$(SUMMARY)')
 
-# SHARD=<序号>/<总数> 只运行一个分片。模块按序号轮流分配，新增模块自动归入其中一个分片
-SHARD ?=
-IT_MODULE_DIRS = $(if $(SHARD),$(shell $(GO) list -m -f '{{.Dir}}' 2>/dev/null | \
-	awk -v shard='$(SHARD)' 'BEGIN { split(shard, s, "/") } (NR - 1) % s[2] == s[1] - 1'),$(MODULE_DIRS))
-
-# -coverpkg=./... 让集成测试的覆盖率记到被测的整个模块（例如 data 层仓储），供 cover-diff 合并
+# 只接受命令行明确选择的模块，避免环境中的同名变量缩小验收范围。
 .PHONY: test-integration
-test-integration: ## 集成测试（-tags integration，依赖 Docker；SHARD=1/3 只运行一个分片；覆盖率输出到 .cache/cover-integration）
-	@test -n "$(IT_MODULE_DIRS)" || { echo "✗ 没有可运行的模块，SHARD 的格式为 <序号>/<总数>，例如 1/3"; exit 1; }
-	@rm -rf $(COVER_IT_DIR) && mkdir -p $(COVER_IT_DIR)
-	@for d in $(IT_MODULE_DIRS); do \
-		name=$$(echo $${d#$(ROOT)/} | tr '/' '_'); echo ">> test-integration $${d#$(ROOT)/}"; \
-		(cd $$d && $(GO) test -race -count=1 -tags integration -covermode=atomic -coverpkg=./... \
-			-coverprofile=$(COVER_IT_DIR)/$$name.out ./...); done
+test-integration: private export GO := $(GO)
+test-integration: private export COVER_IT_DIR := $(COVER_IT_DIR)
+test-integration: ## 同机全仓集成串行。开发可用 MODULES='pkg services/data'，CI 可用 SHARD=1/3
+ifneq ($(filter environment,$(origin SHARD) $(origin MODULES)),)
+	@echo "请清除环境中的 SHARD 和 MODULES，在 make 命令行指定分片" >&2; exit 1
+endif
+	@python3 -B scripts/integration.py
 
 .PHONY: spike-tdengine
 spike-tdengine: ## 技术验证④：TDengine STMT2 吞吐与语义（-tags spike，依赖 Docker，约 6 分钟；结果见 ADR-0019）

@@ -25,13 +25,17 @@
 
 单元测试和第三方 fork 测试都加 `-trimpath`，使不同工作树能复用同一 `GOCACHE` 中的编译结果。堆栈里的源码路径会变成模块路径。集成和端到端测试保留原路径。首次运行可能没有缓存。Go 无法感知所有运行时输入，例如从其他模块直接读取的文件、时间及外部进程状态。修改此类输入、排查竞态或顺序问题时用 `make ci` 强制重跑。提交前仍须通过 `make ci`。
 
+开发时优先用 `make test-integration MODULES='services/data services/rule'`。模块名是相对仓库根目录的路径，按工作区顺序去重执行。`make agent-checks` 根据直接改动提示模块，跨模块的消费者和测试由提交者补充。也可以用 `make test-integration SHARD=1/3` 按模块序号轮流分片。两种选择互斥，只能在 make 命令行指定，环境中残留选项会报错。所有集成测试均带 `-count=1`。
+
+同机全仓集成串行运行，含 `SHARD=1/1` 和选中全部模块的命令。同一工作树的局部验证也要等待正在执行的集成测试。完成独立审查和修改后，需要集成验收的改动先运行无分片的 `make test-integration`，通过后单独运行完整 `make ci`。
+
 ## 2. 测试分层
 
 | 层级 | 位置 | build tag | 依赖 | 运行方式 | 触发时机 |
 |---|---|---|---|---|---|
 | 单元 | 被测包内的 `*_test.go` | 无 | 无外部依赖（mock、fake） | `make test` | 每次提交前（`make ci`） |
 | fuzz | 被测包内的 `FuzzXxx` | 无 | 无 | 种子语料随 `make test` 运行；长时运行见第 7 节 | 每次提交；长时 fuzz 定时运行（CI 规划） |
-| 集成 | 包内的 `*_integration_test.go`；跨模块的放 `test/integration` | `integration` | Docker：PostgreSQL、Valkey、NATS、TDengine、SeaweedFS | `make test-integration` | 改动 data 层或 `pkg` 基础设施包时提交前必跑；CI |
+| 集成 | 包内的 `*_integration_test.go`；跨模块的放 `test/integration` | `integration` | Docker：PostgreSQL、Valkey、NATS、TDengine、SeaweedFS | `make test-integration` | 改动数据访问、`pkg` 基础设施包或消息处理时提交前必跑；CI |
 | 契约 | `api/`（proto 与事件样例） | 无 | buf、api-linter | `make lint-proto`、`make lint-breaking`、`make check-generated` | 改动 proto 时 |
 | e2e | `test/e2e` | `e2e` | compose 全栈 + simulator + REST 客户端 | `make e2e`（连接参数由 `deploy/compose/.env` 映射为 `IOT_E2E_*`） | P1 夜间与手动验收，主干合并后自动运行仍在规划中 |
 | 互通 | `test/interop` | `e2e` | Leshan、Anjay、GB28181、paho | 按目录运行（第 9 节） | P0 技术验证；P6、P9 验收；协议相关变更 |
@@ -42,9 +46,10 @@
 
 ```mermaid
 flowchart LR
-  DEV["本地开发"] -->|"make test"| UT["单元测试 + fuzz 种子语料"]
-  DEV -->|"make test-integration"| IT["集成测试（testcontainers）"]
-  UT --> CI["make ci<br/>lint · docs-lint · test · cover-check<br/>cover-diff · secrets"]
+  DEV["本地开发"] --> UT["按需增量检查和模块分片"]
+  UT --> REVIEW["完成必要的独立审查与修改"]
+  REVIEW -->|"涉及集成验收"| IT["make test-integration<br/>全仓集成"]
+  REVIEW -->|"无需集成验收"| CI["make ci<br/>含单元测试、fuzz 种子与覆盖率门禁"]
   IT --> CI
   CI --> COMMIT["本地提交"]
   COMMIT --> PIPE["CI（GitHub Actions）<br/>单元 · 集成 · 契约 · 变更行覆盖率 · 安全扫描"]
@@ -182,7 +187,7 @@ cd test && IOT_TEST_SUITE=interop go test -count=1 -tags e2e ./interop/...
   - 统计范围：只统计非测试、非生成的 Go 文件，排除 `_test.go`、`testdata/`、`testutil/`，以及带 `// Code generated ... DO NOT EDIT.` 文件头的生成代码（含 mockgen、protoc 的产物）；
   - 判定：变更行落在任一已执行的语句块内为已覆盖，只落在未执行的语句块内为未覆盖，不在任何语句块行范围内的行（函数签名、块外的注释与空行、类型与变量声明）不计入，语句块范围内的注释行随语句块统计；没有可统计的变更语句时直接通过；
   - 覆盖率来源：合并 `.cache/cover`（`make test`）与 `.cache/cover-integration`（`make test-integration`，存在时）两个目录，同一语句块任一来源执行过即为已覆盖。Go 1.22 起，没有测试的包也会以执行次数 0 写入覆盖率文件，因此**只由集成测试覆盖的代码（data 层仓储、消息消费者等）不会被豁免**：本地改动这类代码时，先执行 `make test-integration` 再执行 `make cover-diff`（否则这些行计为未覆盖）；CI 的 cover-diff job 总是合并两份覆盖率。集成测试的 `-coverpkg=./...` 只统计本模块，`test/integration` 中跨模块的测试不计入被测模块的覆盖率；
-  - `.cache/cover-integration` 由最近一次 `make test-integration` 生成、不会自动失效：之后又修改了代码时，其中的行号可能已经过时，以 CI 结果为准，或重新执行 `make test-integration`；
+  - 每轮集成开始执行测试前清理旧结果，所选模块全部通过后才发布到 `.cache/cover-integration`。一次选多个模块会保留这一批的覆盖率，分多次运行只保留最后一批。使用 `COVER_IT_DIR` 时给集成和门禁指定同一个专用目录，目录内只放覆盖率文件。代码变更后行号可能过时，应重新运行。开发分片不能代替提交前的全仓验收。远端按同一提交汇总三个作业的产物；
   - 有变更但不在任何覆盖率文件中的文件（例如所在模块未参与测试、被构建约束排除）会单独列出、不计入分母，评审时逐一确认；
   - CI 中把报告追加到 GitHub Step Summary（`SUMMARY=$GITHUB_STEP_SUMMARY`），按文件列出未覆盖的行号。
 

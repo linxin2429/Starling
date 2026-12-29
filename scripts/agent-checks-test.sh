@@ -92,3 +92,17 @@ result=$(BASE=HEAD check)
 [[ "$result" != *"SPEC="* ]]
 [[ $(awk '/^make / {print $2}' <<<"$result") == $'tla\ntest-tla\nci' ]]
 echo "✓ 修改 TLC 检查器时提示完整模型检查与脚本自测，即使只改了一个主题"
+
+printf 'go 1.21\nuse (\n ./pkg\n ./services/data\n ./services/device\n)\n' >go.work
+git add .
+git commit -qm tools
+mkdir -p services/{data,device}/internal/data
+touch services/{data,device}/internal/data/store.go
+result=$(BASE=HEAD check)
+[[ "$result" == *"开发时先运行 make test-integration MODULES='services/data services/device'"* ]] || {
+  echo "✗ 缺少改动模块的开发分片建议" >&2
+  exit 1
+}
+[[ "$result" == *"独立审查"*$'\nmake test-integration  '*$'\nmake ci  '* ]]
+[[ $(awk '/^make / {print $2}' <<<"$result") == $'test-integration\nci' ]]
+echo "✓ 开发优先验证改动模块，审查与修改后仍须全仓集成和完整 CI"

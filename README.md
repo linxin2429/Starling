@@ -152,6 +152,7 @@ Starling/
 | Node.js | ≥ 20 | `npx` 运行 markdownlint-cli2；没有 Docker 时 Mermaid 校验回退到 npx mermaid-cli |
 | Java | ≥ 8 | 运行 `make tla`、`make test-tla` 或完整脚本自测 `make test-scripts` 时需要 |
 | git、GNU make、bash | bash ≥ 4 | Makefile 与 `scripts/` 脚本 |
+| Python 3 | ≥ 3.7 | 集成测试与调度自测，只使用标准库 |
 
 全栈脚本和测试结果核对需要 jq。验证部署模板另需 Helm 4.3.3。完整说明见[贡献指南](CONTRIBUTING.md)。
 

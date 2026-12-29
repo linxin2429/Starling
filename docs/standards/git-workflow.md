@@ -22,7 +22,8 @@
 flowchart LR
   A["从 main 拉出短期分支<br/>或直接在本地 main 上修改"] --> B["make next-change-id<br/>新建改动记录（计划）"]
   B --> C["编码 / 文档 / 测试"]
-  C --> D["make ci"]
+  C --> R["按需执行集成分片<br/>完成必要的独立审查与修改"]
+  R --> D["按改动执行提交检查<br/>最后单独运行 make ci"]
   D -->|失败| C
   D -->|通过| E["补写改动记录<br/>实际改动 / 验证结果"]
   E --> F["git commit<br/>pre-commit 与 commit-msg 钩子"]
@@ -297,12 +298,13 @@ sequenceDiagram
 ## 7. 提交前检查清单
 
 - [ ] 改动记录已新增，「实际改动」已补全（文件清单、偏差、验证结果、遗留问题），状态为「已完成」
-- [ ] `make ci` 通过（lint、docs-lint、test、test-third-party、test-scripts-local、cover-check、cover-diff、secrets）
+- [ ] 必要的独立审查、修改和复核已完成
 - [ ] 涉及功能设计时已按[文档规范第 5.1 节](documentation.md#51-tla-模型)单独运行 `make tla`
-- [ ] 改动了数据访问代码或外部依赖时，`make test-integration` 通过
+- [ ] 改动了数据访问、`pkg` 基础设施、消息处理或外部依赖时，无分片的 `make test-integration` 通过
 - [ ] 改动了 proto 时，`make lint-breaking` 没有意料之外的破坏性变更
 - [ ] 生成代码已用 `make generate` 重新生成，并与源文件一起提交
 - [ ] 新增第三方依赖已在改动记录中写明理由与许可证
+- [ ] 最后单独运行 `make ci` 通过（lint、docs-lint、test、test-third-party、test-scripts-local、cover-check、cover-diff、secrets）
 - [ ] 暂存区里没有二进制、密钥和本地配置
 - [ ] 提交信息符合第 4 节
 

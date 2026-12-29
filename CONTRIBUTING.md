@@ -9,7 +9,8 @@
 ```mermaid
 flowchart LR
   A["make next-change-id<br/>新建改动记录（计划）"] --> B["编码 / 文档 / 测试"]
-  B --> C["按改动自检<br/>make ci"]
+  B --> G["验证受影响模块<br/>按需独立审查与修改"]
+  G --> C["按改动执行提交检查<br/>最后运行 make ci"]
   C -->|失败| B
   C -->|通过| D["补写改动记录<br/>实际改动 · 偏差 · 验证结果"]
   D --> E["git commit<br/>lefthook 钩子"]
@@ -19,7 +20,7 @@ flowchart LR
 
 1. **开工前写计划**：执行 `make next-change-id` 取得编号，复制 [改动记录模板](docs/templates/change-record.md) 为 `docs/NNNN-<kebab-case 英文短名>.md`，填写「一、计划」：背景与目标、范围、方案要点、影响面（服务、API、数据库、事件契约、配置、部署）、风险与回滚、验证方式。涉及架构、技术选型或跨服务契约的决策，同时写 ADR（见本文第 6 节）。
 2. **编码**：遵循 [开发规范](docs/standards/README.md)。新增第三方依赖要在改动记录中写明理由与许可证；新增模块按[分层与模块规范](docs/standards/layering.md)第 9 节的步骤登记。
-3. **自检**：执行 `make fmt`，用 `make agent-checks` 查看建议，按 [AGENTS.md 第 2.4 节](AGENTS.md#24-提交与分支)核对实际改动。数据访问、`pkg` 基础设施或消息处理有变化时，先执行 `make test-integration`，再由 `make ci` 合并覆盖率。所有改动都要通过 `make ci`。
+3. **自检与审查**。执行 `make fmt`，用 `make agent-checks` 查看建议。开发时按影响范围选择集成分片，完成必要的独立审查、修改和复核后，按 [AGENTS.md 第 2.4 节](AGENTS.md#24-提交与分支)执行提交检查。数据访问、`pkg` 基础设施或消息处理有变化时，先运行无分片的 `make test-integration`。所有改动最后都要单独通过 `make ci`。
 4. **补写记录**：在改动记录的「二、实际改动」中写明变更文件清单（新增 / 修改 / 删除）、与计划的偏差及原因、实际执行的验证命令与结果摘要、遗留问题与后续事项，并把状态改为「已完成」。
 5. **提交**：按本文第 7 节编写提交信息，提交时 lefthook 钩子会自动检查。钩子失败时按提示修复后重新提交，**禁止使用 `--no-verify` 绕过钩子**。
 6. **不推送**：只做本地提交，不推送远端，除非仓库所有者明确要求。
@@ -34,6 +35,7 @@ flowchart LR
 | git | 近期版本 | 提交钩子由 lefthook 管理 |
 | GNU make | ≥ 4.0 | `make ci` 使用 `--output-sync`；macOS 自带的 make 3.81 不满足，请安装新版 GNU make |
 | bash | ≥ 4 | Makefile 与 `scripts/` 使用 `mapfile`、`compgen` 等特性；macOS 自带的 bash 3.2 不满足 |
+| Python | ≥ 3.7，命令为 `python3` | 集成测试与调度自测使用标准库 `fcntl.flock`，无需安装包 |
 | jq | ≥ 1.6 | `make test-scripts` 校验全栈 CI 的测试结果，`make verify-obs` 解析观测数据 |
 | Java | ≥ 8 | `make tla` 检查设计模型，`make test-tla` 和 `make test-scripts` 运行真实 TLC 自测。日常 `make ci` 无需 Java |
 
@@ -88,7 +90,7 @@ Codex 的命令规则按参数前缀匹配。设置 `approval_policy = "never"` 
 | `make test` | 单元测试（`-race -shuffle=on`，工作区全部模块，另含 tools 模块中自研工具的测试），覆盖率输出到 `.cache/cover` | 可用 |
 | `make cover-check` | 覆盖率门禁：pkg / protocol ≥ 80%，`internal/biz` ≥ 70% | 可用；需先执行 `make test` |
 | `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`；含未提交改动；合并单元与集成测试覆盖率） | 可用；需先执行 `make test`，改动 data 层时再执行 `make test-integration` |
-| `make test-integration` | 集成测试（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） | 可用 |
+| `make test-integration` | 全仓集成测试，同机依次运行。开发用 `make test-integration MODULES='services/data services/rule'`，也支持数字分片 `SHARD=1/3` | 依赖 Docker。每次仅保留[本轮集成覆盖率](docs/standards/testing.md#1-约定与门禁) |
 | `make test-scripts` | 完整脚本自测，可分别运行模型检查器自测 `make test-tla` 和其余自测 `make test-scripts-local` | GitHub test 作业运行完整自测 |
 | `make ci-incremental` | 开发中反复检查。Go 可复用成功测试，保留 `-race`，不洗牌。Markdown 与 Mermaid 可[按内容复用](docs/standards/documentation.md#101-make-docs-lint)。其余检查和两项覆盖率门禁照常执行 | 重新生成 `.cache/cover-incremental`，与完整检查隔离。跨模块文件和外部状态变化时用完整检查，见[缓存限制](docs/standards/testing.md#1-约定与门禁) |
 | `make ci` | 并行执行 lint、docs-lint、test、test-third-party、test-scripts-local、secrets，全部通过后执行 cover-check、cover-diff，**提交前必跑** | 保留设计依据与模型审查记录检查。模型行为单独用 `make tla` 验证，GitHub docs 作业运行全部模型 |
