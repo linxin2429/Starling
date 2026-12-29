@@ -134,3 +134,22 @@ func TestCatalogUpgradeGrantContinuity(t *testing.T) {
 	assert.True(t, renew(nil).Results[0].Allowed)
 	assert.Contains(t, e.outboxSubjects(t), "audit.iam.grant_epoch.advanced")
 }
+
+// 服务启动后首轮目录同步的时刻不确定，可能落在用例建租户与写入模板角色之间。默认的测试租户须与开通完成的租户一样
+// 处于当前目录版本，同步不改动它，模板角色才能由用例自行写入。
+func TestCatalogSyncSkipsFixtureTenant(t *testing.T) {
+	e := newUserEnv(t)
+	c, err := catalog.Load()
+	require.NoError(t, err)
+	builtin := data.NewBuiltinRoleRepo(e.data)
+	syncer := biz.NewCatalogSyncer(e.tx, c, data.NewTenantReader(e.data), builtin, e.versions, e.auditor, idgen.V7{}, nil)
+
+	changed, err := syncer.SyncTenant(t.Context(), e.tenant)
+	require.NoError(t, err)
+	assert.False(t, changed, "默认的测试租户不应被目录同步改动")
+	require.NoError(t, e.run(t.Context(), func(ctx context.Context) error {
+		return builtin.InsertBuiltinRole(ctx, e.tenant, biz.NewBuiltinRole{
+			ID: idgen.New(), Code: biz.TemplateTenantAdmin, DisplayName: "管理员", DataScope: biz.DataScopeAll,
+		})
+	}))
+}
