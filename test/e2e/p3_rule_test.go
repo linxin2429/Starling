@@ -5,6 +5,7 @@ package e2e
 import (
 	"net/http"
 	"net/url"
+	"os"
 	"testing"
 	"time"
 	"uuid"
@@ -69,7 +70,9 @@ func (r *p3Rule) preview(t *testing.T) string {
 	t.Helper()
 	r.validate(t)
 	var preview rulev1.PreviewRuleResponse
-	r.owner.p3Post(t, r.rule.GetName()+":preview", &rulev1.PreviewRuleRequest{Etag: r.rule.GetEtag()}, &preview)
+	r.owner.p3Post(t, r.rule.GetName()+":preview", &rulev1.PreviewRuleRequest{
+		Etag: r.rule.GetEtag(), CapabilityDigest: r.rule.GetCapabilityDigest(),
+	}, &preview)
 	require.True(t, preview.GetValid(), "当前定义预检未通过，诊断 %v", preview.GetDiagnostics())
 	require.Len(t, preview.GetPreviewDigest(), 64)
 	require.Len(t, preview.GetImpacts(), 1)
@@ -116,7 +119,10 @@ func (r *p3Rule) awaitTask(t *testing.T, task *rulev1.RulePublishTask) {
 func (r *p3Rule) publish(t *testing.T) {
 	t.Helper()
 	r.task = &rulev1.RulePublishTask{}
-	req := &rulev1.PublishRuleRequest{Etag: r.rule.GetEtag(), PreviewDigest: r.preview(t), Reason: "验证固定版本与绑定修订", RequestId: uuid.NewV4().String()}
+	req := &rulev1.PublishRuleRequest{
+		Etag: r.rule.GetEtag(), PreviewDigest: r.preview(t), CapabilityDigest: r.rule.GetCapabilityDigest(),
+		Reason: "验证固定版本与绑定修订", RequestId: uuid.NewV4().String(),
+	}
 	r.owner.p3Post(t, r.rule.GetName()+":publish", req, r.task)
 	r.awaitTask(t, r.task)
 	require.NotEmpty(t, r.task.GetRelease())
@@ -209,6 +215,53 @@ func (r *p3Rule) drop(t *testing.T) {
 	drop(r.binding.GetName(), r.binding.GetEtag())
 	r.owner.call(t, http.MethodGet, "/api/v1/"+r.rule.GetName(), nil).decodePrivate(t, r.rule)
 	drop(r.rule.GetName(), r.rule.GetEtag())
+}
+
+// TestP3RuleRuntimeAdmission 默认检查第二版写入被拒。隔离环境显式启用时只执行无动作的手动图。
+func TestP3RuleRuntimeAdmission(t *testing.T) {
+	project := os.Getenv("IOT_E2E_P3_ADVANCED_RULES")
+	if project != "" {
+		p3IsolatedProject(t, project)
+	}
+	g := newGateway(t)
+	_, owner := g.tenantAdmin(t)
+	spec := p3Stop(&rulev1.RuleTrigger{Source: &rulev1.RuleTrigger_Manual{Manual: &emptypb.Empty{}}})
+	d := spec.GetDefinition()
+	spec.Definition = nil
+	spec.AdvancedDefinition = &rulev1.AdvancedRuleDefinition{
+		FormatVersion: 2, RequiredCapabilities: []string{"runtime/2"},
+		EntryId: d.GetEntryId(), Trigger: d.GetTrigger(), Nodes: d.GetNodes(),
+	}
+	if project == "" {
+		denied := owner.call(t, http.MethodPost, "/api/v1/rules", spec)
+		require.Equal(t, http.StatusForbidden, denied.status, denied.body.Reason)
+		require.Equal(t, errorx.ReasonPermissionDenied, denied.body.Reason)
+		return
+	}
+	r := owner.p3CreateRule(t, spec, &rulev1.RuleBinding{DisplayName: "第二版手动验收"})
+	require.Nil(t, r.rule.GetDefinition())
+	require.Equal(t, []string{"runtime/2"}, r.rule.GetAdvancedDefinition().GetRequiredCapabilities())
+	digest := r.rule.GetCapabilityDigest()
+	require.Len(t, digest, 64)
+	missing := owner.call(t, http.MethodPost, "/api/v1/"+r.rule.GetName()+":preview",
+		&rulev1.PreviewRuleRequest{Etag: r.rule.GetEtag()})
+	require.Equal(t, http.StatusConflict, missing.status, missing.body.Reason)
+	require.Equal(t, errorx.ReasonConflict, missing.body.Reason)
+	r.trial(t)
+	r.publish(t)
+	var version rulev1.RuleVersion
+	owner.call(t, http.MethodGet, "/api/v1/"+r.task.GetVersion(), nil).decodePrivate(t, &version)
+	require.Equal(t, digest, version.GetCapabilityDigest())
+	require.Nil(t, version.GetDefinition())
+	require.Equal(t, "done", version.GetAdvancedDefinition().GetEntryId())
+	var run rulev1.RuleExecution
+	owner.p3Post(t, r.rule.GetName()+":run", &rulev1.RunRuleRequest{
+		InputJson: "{}", RequestId: uuid.NewV4().String(),
+	}, &run)
+	result := r.execution(t, run.GetName())
+	require.Zero(t, result.GetActionCount())
+	r.archive(t, result)
+	r.remove(t)
 }
 
 // TestP3RuleLifecycle 验证草稿并发保护、纯试跑、预览和切换、同请求重试、任务本人可见性及 TD 归档。
