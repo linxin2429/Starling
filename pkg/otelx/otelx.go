@@ -101,17 +101,14 @@ func Tracer(name string) trace.Tracer {
 	return otel.Tracer(name)
 }
 
+// newResource 在 SDK 默认资源上追加平台属性，同名时以平台属性为准。沿用默认资源的 schema URL，
+// 避免 SDK 升级 semconv 后两者版本不同而无法合并。
 func newResource(r Resource) *resource.Resource {
-	attrs := resource.NewWithAttributes(semconv.SchemaURL,
+	base := resource.Default()
+	return resource.NewWithAttributes(base.SchemaURL(), append(base.Attributes(),
 		semconv.ServiceName(r.Service),
 		semconv.ServiceVersion(r.Version),
 		semconv.DeploymentEnvironmentNameKey.String(r.Env),
 		semconv.ServiceInstanceID(r.Instance),
-	)
-	merged, err := resource.Merge(resource.Default(), attrs)
-	if err != nil {
-		// 不同 schema URL 冲突时退化为仅使用平台属性。
-		return attrs
-	}
-	return merged
+	)...)
 }

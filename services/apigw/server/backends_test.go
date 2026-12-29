@@ -491,6 +491,7 @@ func internalMethods(t *testing.T) []string {
 
 // TestPatchMaskOnlyFromQuery 校验 API-31：每个 PATCH 接口的掩码只取自查询参数 updateMask。省略时后端收到空掩码，由后端只更新
 // 有值的字段，因此请求体可以携带 etag；若网关从请求体推断掩码，etag 会进入掩码而被后端以 INVALID_ARGUMENT 拒绝。
+// 后端按 snake_case 的字段名匹配，camelCase 路径由网关转换。
 func TestPatchMaskOnlyFromQuery(t *testing.T) {
 	t.Parallel()
 	h, backend, _ := routedGateway(t)
@@ -499,7 +500,10 @@ func TestPatchMaskOnlyFromQuery(t *testing.T) {
 		if r.Method != http.MethodPatch {
 			continue
 		}
-		for query, want := range map[string]string{"": "", "?updateMask=a,b": "a,b"} {
+		for query, want := range map[string]string{
+			"": "", "?updateMask=a,b": "a,b", "?updateMask=*": "*",
+			"?updateMask=user.displayName,time_zone": "user.display_name,time_zone",
+		} {
 			for _, body := range []string{"{}", `{"etag":"\"1\""}`} {
 				req := httptest.NewRequestWithContext(context.Background(), r.Method, samplePath(r.Template)+query,
 					strings.NewReader(body))

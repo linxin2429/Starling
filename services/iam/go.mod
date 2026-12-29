@@ -6,7 +6,7 @@ require (
 	buf.build/go/protovalidate v1.4.1
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/google/uuid v1.6.0
-	github.com/jackc/pgx/v5 v5.14.0
+	github.com/jackc/pgx/v5 v5.14.1
 	github.com/linxin2429/Starling/api v0.0.0-00010101000000-000000000000
 	github.com/linxin2429/Starling/pkg v0.0.0-00010101000000-000000000000
 	github.com/nats-io/nats.go v1.56.0
@@ -120,7 +120,7 @@ require (
 	go.uber.org/atomic v1.12.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	golang.org/x/crypto v0.61.0 // indirect
-	golang.org/x/exp v0.0.0-20261109185158-a52e3aef5920 // indirect
+	golang.org/x/exp v0.0.0-20261201173642-769317750722 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect

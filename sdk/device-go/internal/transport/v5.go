@@ -132,10 +132,10 @@ func (v *v5) Subscribe(ctx context.Context, filters []string) ([]byte, error) {
 func (v *v5) Publish(ctx context.Context, name string, payload []byte, qos byte) (Await, error) {
 	p := &packets.Publish{Topic: name, Payload: payload, QoS: qos, Properties: &packets.Properties{}}
 	// 使用与 Client 相同的 Paho 会话分配报文标识符。按顺序同步写出，只并发等待确认。
-	var reply chan packets.ControlPacket
+	var reply <-chan packets.ControlPacket
 	if qos > 0 {
-		reply = make(chan packets.ControlPacket, 1)
-		if err := v.session.AddToSession(ctx, p, reply); err != nil {
+		var err error
+		if reply, err = v.session.AddToSession(ctx, p); err != nil {
 			return nil, networkError(err)
 		}
 	}
@@ -153,7 +153,7 @@ func (v *v5) Publish(ctx context.Context, name string, payload []byte, qos byte)
 		case response := <-reply:
 			return ackCode(response)
 		case <-v.Done():
-			// Paho 在 clean start 断线时会清空整个在途表，不向响应通道发送结束标志。
+			// 断线时 Paho 以零值响应结束在途表。服务端在 CONNACK 中延长会话过期时间时，Paho 保留在途表，不发送响应。
 			select {
 			case response := <-reply:
 				return ackCode(response)
