@@ -403,7 +403,7 @@ gantt
 4. `./scripts/check-change-record.sh --names`：检查改动记录的命名与编号唯一性。
 5. `./scripts/agent-rules.sh --check`：检查 `.claude/rules/` 的 `paths` 能匹配到文件，以及这些规则和 `AGENTS.md` 引用的路径、make 目标、代码标识符、规则编号、ADR 与改动记录仍然存在。
 
-开发时的 `make ci-incremental` 仍枚举实际工作区（含未跟踪文件），仅第 2、3 步可复用当前工作树 `.cache/docs/` 内的成功记录。Markdown 按路径、内容、根配置、Node.js 版本和 npm 安装的工具及依赖锁定信息匹配。没有锁定信息、使用嵌套配置或外部规则时，交给原 CLI 全量检查。Mermaid 每次重新核对围栏，按图源码、检查及渲染脚本和 Docker 镜像 ID 匹配。没有本地镜像或使用 npx 时全量渲染。
+开发时的 `make ci-incremental` 仍枚举实际工作区（含未跟踪文件），仅第 2、3 步可复用成功记录。同一仓库的工作树共用 Git 公共目录下的 `starling-cache/docs/`，无 Git 元数据的源码副本使用本地 `.cache/docs/`。Markdown 按路径、内容、根配置、Node.js 版本和 npm 安装的工具及依赖锁定信息匹配。没有锁定信息、使用嵌套配置或外部规则时，交给原 CLI 全量检查。Mermaid 每次重新核对围栏，按图源码、检查及渲染脚本和 Docker 镜像 ID 匹配。没有本地镜像或使用 npx 时全量渲染。
 
 运行中修改输入后需重新检查。独立 `make docs-lint`、提交前 `make ci` 和远端作业始终执行全量校验。缓存失效与并发写入的约定见[增量文档检查设计](../design/ci-cache.md)。
 

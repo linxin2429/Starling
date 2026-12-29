@@ -29,7 +29,7 @@ for file in services/*/internal/data/migrations/*.sql; do
 done
 mkdir -p "$work/.cache/tools/bin" "$work/scripts" "$work/deploy/docker"
 cp Makefile .hadolint.yaml "$work"
-cp scripts/install-deploy-lint.sh "$work/scripts/"
+cp scripts/install-{deploy-lint,cache}.sh "$work/scripts/"
 cp deploy/docker/Dockerfile "$work/deploy/docker/"
 ln "$root/.cache/tools/bin/squawk" "$work/.cache/tools/bin/squawk"
 ln "$root/.cache/tools/bin/hadolint" "$work/.cache/tools/bin/hadolint"

@@ -110,6 +110,21 @@ for stage in writeFileSync renameSync; do
   [[ -z $(find .cache/docs -name 'Markdown.*' -print -quit) ]]
 done
 expect $'a.md retry\n'
+# 独立仓库不能看到已有记录。关联工作树只检查改过的文件。
+git init -q -b main
+git add -f -- scripts node_modules .markdownlint-cli2.yaml a.md sub/b.md
+git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit -qm fixture
+git worktree add -q --detach linked
+expect $'a.md retry\nb.md second\n'
+(
+  cd linked
+  expect ''
+  echo other >sub/b.md
+  expect $'b.md other\n'
+  echo bad >a.md
+  if check; then echo '✗ 不能复用其他工作树中不同内容的结果'; exit 1; fi
+)
+expect $'b.md second\n'
 echo '{"globs":["**/*.md"],"ignores":["**/.markdownlint*"],"config":{}}' >.markdownlint-cli2.yaml
 echo '{}' >sub/.markdownlint.json
 expect $'full\n'

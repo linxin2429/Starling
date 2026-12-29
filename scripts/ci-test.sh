@@ -8,7 +8,7 @@ trap 'rm -r -- "$work"' EXIT
 cp Makefile "$work/"
 cd "$work"
 mkdir -p pkg sdk/device-go tools/actionlint third_party/mochi-mqtt .cache/cover .cache/tools/bin scripts
-touch tools/{,actionlint/}go.{mod,sum} .cache/tools/bin/.stamp .cache/cover/stale.out
+touch tools/{,actionlint/}go.{mod,sum} scripts/install-{cache,go-tools}.sh .cache/tools/bin/.stamp .cache/cover/stale.out
 # 隔离外层 make 的路径与变量覆盖，避免清理到真实的覆盖率目录。
 unset FAIL_LIST FAIL_TEST
 fixture_make() {
@@ -106,7 +106,7 @@ for mode in ci ci-incremental; do
   : >checks
   : >checked
   if ! fixture_make "$mode" MAKE=submake >log 2>&1 ||
-      [[ $(wc -l <tests) != 4 || $(grep -c '^test -race ' tests) != 4 ||
+      [[ $(wc -l <tests) != 4 || $(grep -c '^test -race -trimpath ' tests) != 4 ||
          $(grep -c -- '-shuffle=on' tests) != "$shuffle" || $(grep -c -- '-count=1' tests) != "$count" ||
          $(grep -c -- "-covermode=atomic .*\.cache/$dir/" tests) != 3 || $(grep -Fc -- '-coverpkg=./...' tests) != 1 ]] ||
       ! diff -u <(printf '%s\n' docs-lint lint secrets test-scripts-local) <(LC_ALL=C sort checks) ||

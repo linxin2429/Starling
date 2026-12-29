@@ -13,7 +13,8 @@ GO          ?= go
 MODULE_ROOT := github.com/linxin2429/Starling
 CACHE_DIR   := $(ROOT)/.cache
 TOOLS_BIN   := $(CACHE_DIR)/tools/bin
-# 只有增量入口的子 make 复用 Go 成功测试缓存。两个阶段读写同一目录，不覆盖提交门禁的结果。
+# 单元测试裁剪源码路径，让 Go 在工作树之间复用编译结果。只有增量入口复用成功测试。
+override UNIT_BUILD := -race -trimpath
 ifeq ($(origin CI_RUN)/$(CI_RUN),command line/ci-incremental)
 COVER_DIR   := $(CACHE_DIR)/cover-incremental
 override UNIT_FLAGS :=
@@ -163,13 +164,10 @@ help: ## 显示全部目标
 
 ##@ 工具
 
-$(TOOLS_BIN)/.stamp: tools/go.mod tools/go.sum $(shell find tools/cmd tools/internal -name '*.go' 2>/dev/null) \
+$(TOOLS_BIN)/.stamp: scripts/install-go-tools.sh scripts/install-cache.sh tools/go.mod tools/go.sum $(shell find tools/cmd tools/internal -name '*.go' 2>/dev/null) \
 		$(foreach d,$(ISOLATED_TOOL_DIRS),tools/$(d)/go.mod tools/$(d)/go.sum)
-	@mkdir -p $(TOOLS_BIN)
-	@echo ">> 编译开发工具 -> $(TOOLS_BIN)"
-	@cd tools && GOWORK=off $(GO) build -trimpath -o $(TOOLS_BIN)/ $(TOOL_PKGS)
-	@if [ -d tools/cmd ]; then cd tools && GOWORK=off $(GO) build -trimpath -o $(TOOLS_BIN)/ $(OWN_TOOL_PKGS); fi
-	@for d in $(ISOLATED_TOOL_DIRS); do (cd tools/$$d && GOWORK=off $(GO) build -trimpath -o $(TOOLS_BIN)/ tool); done
+	@echo ">> 安装开发工具 -> $(TOOLS_BIN)"
+	@GO="$(GO)" ISOLATED_TOOL_DIRS="$(ISOLATED_TOOL_DIRS)" ./scripts/install-go-tools.sh "$(TOOLS_BIN)" $(TOOL_PKGS) $(OWN_TOOL_PKGS)
 	@touch $@
 
 # 只需要单个工具的目标（lint-commits、cover-diff）单独编译该工具，CI 中无需编译全部工具
@@ -382,16 +380,16 @@ test-cover-init:
 	@rm -rf $(COVER_DIR) && mkdir -p $(COVER_DIR)
 
 test-workspace: test-cover-init
-	@echo ">> test 工作区全部模块"; $(GO) test -race $(UNIT_FLAGS) -covermode=atomic \
+	@echo ">> test 工作区全部模块"; $(GO) test $(UNIT_BUILD) $(UNIT_FLAGS) -covermode=atomic \
 		-coverprofile=$(COVER_DIR)/workspace.out $(call unit_pkgs,$(MODULE_PKGS))
 
 test-sdk-tools: test-cover-init
 	@# SDK 的覆盖率按整个模块统计，-coverpkg=./... 只能限定到单个模块，因此单独执行
 	@for d in $(filter $(ROOT)/sdk/%,$(MODULE_DIRS)); do \
 		name=$$(echo $${d#$(ROOT)/} | tr '/' '_'); echo ">> test $${d#$(ROOT)/}"; \
-		(cd $$d && $(GO) test -race $(UNIT_FLAGS) -covermode=atomic -coverpkg=./... \
+		(cd $$d && $(GO) test $(UNIT_BUILD) $(UNIT_FLAGS) -covermode=atomic -coverpkg=./... \
 			-coverprofile=$(COVER_DIR)/$$name.out ./...); done
-	@echo ">> test tools"; cd tools && GOWORK=off $(GO) test -race $(UNIT_FLAGS) -covermode=atomic \
+	@echo ">> test tools"; cd tools && GOWORK=off $(GO) test $(UNIT_BUILD) $(UNIT_FLAGS) -covermode=atomic \
 		-coverprofile=$(COVER_DIR)/tools.out ./cmd/... ./internal/...
 
 # 保留上游 go.mod 的语言版本，仅固定执行测试的工具链。含 fuzz 种子，不把 fork 加入 go.work 或覆盖率统计。
@@ -399,7 +397,7 @@ test-sdk-tools: test-cover-init
 test-third-party: ## 独立测试本地 mochi fork（-race，ADR-0020）
 	@echo ">> test third_party/mochi-mqtt"
 	@toolchain=$$($(GO) env GOVERSION); cd third_party/mochi-mqtt && \
-		GOWORK=off GOTOOLCHAIN="$$toolchain" $(GO) test -race $(FORK_FLAGS) ./...
+		GOWORK=off GOTOOLCHAIN="$$toolchain" $(GO) test $(UNIT_BUILD) $(FORK_FLAGS) ./...
 
 # 只有模型检查器的自测需要 Java。新增脚本默认随本地 ci 执行。
 SCRIPT_CHECKS := $(addprefix check-,$(filter-out scripts/check-tla-test.sh,$(wildcard scripts/*-test.sh)))

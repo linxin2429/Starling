@@ -1,5 +1,5 @@
 // 仅供 ci-incremental。每批成功后原子替换清单，另一个进程晚发布最多造成下次未命中。
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync,
@@ -17,9 +17,14 @@ function digest(...inputs) {
 
 const script = new URL(import.meta.url);
 const sourceVersion = digest(readFileSync(script), process.version);
+// 只在仓库根目录共享，避免源码副本借用外层仓库的缓存。
+const cache = existsSync(".git")
+  ? join(execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    { encoding: "utf8" }).trimEnd(), "starling-cache/docs")
+  : ".cache/docs";
 
 async function batch(name, environment, items, check) {
-  const file = `.cache/docs/${name}`;
+  const file = join(cache, name);
   const old = new Set(existsSync(file) ? readFileSync(file, "utf8").split("\n") : []);
   const version = digest(sourceVersion, ...environment);
   const keys = items.map(item => digest(version, item.path ?? "", item.content));
@@ -28,8 +33,9 @@ async function batch(name, environment, items, check) {
   if (!pending.length) return 0;
 
   // 校验期间只使用虚拟目录名，进程被中断不会留下未完成的清单。
-  const staged = file + "." + randomUUID();
-  const status = await check(pending, staged);
+  const suffix = "." + randomUUID();
+  const staged = file + suffix;
+  const status = await check(pending, ".cache/docs/" + name + suffix);
   if (status !== 0) return status;
   if (digest(readFileSync(script), process.version) !== sourceVersion) throw new Error("缓存脚本发生变化，请重新检查");
   mkdirSync(dirname(file), { recursive: true });

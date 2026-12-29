@@ -102,3 +102,15 @@ check '拒绝未闭合的围栏' docker fail 'b.md:1 Mermaid 围栏未闭合' ''
 check '增量拒绝未闭合的围栏' docker fail 'b.md:1 Mermaid 围栏未闭合' '' --incremental
 printf '%s\n' '```' '```mermaid' 'graph D' '```' >c.md
 check '不能跨文件闭合围栏' docker fail 'b.md:1 Mermaid 围栏未闭合' '' --incremental
+
+git init -q -b main
+git add -f -- scripts a.md
+git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit -qm fixture
+git worktree add -q --detach .worktree/linked
+rm b.md c.md
+check '同仓库首次检查' docker pass '校验 2' $'docker\ngraph A\ngraph B' --incremental
+(
+  cd .worktree/linked
+  check '关联工作树复用已渲染的图' docker pass '复用 2' '' --incremental
+  check '关联工作树全检仍渲染' docker pass '通过（2 个图）' $'docker\ngraph A\ngraph B'
+)
