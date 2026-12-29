@@ -44,7 +44,7 @@ jobs:
           # git-cliff 需要完整历史与 tag
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.work
           cache-dependency-path: "**/go.sum"
@@ -67,7 +67,7 @@ jobs:
       # 只扫描发布物 bin/（syft 读取 Go 二进制内嵌的构建信息）；不扫描仓库根目录，
       # 否则 .cache/tools/bin 中的开发工具、tools 与 test 模块的依赖都会混入 SBOM
       - name: 生成 SBOM（syft，SPDX JSON，只含发布的二进制）
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           syft-version: v1.57.0
           path: bin
@@ -80,7 +80,7 @@ jobs:
           cd "${DIST}"
           sha256sum -- * > checksums.txt
           cat checksums.txt
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.4
       - name: cosign 无密钥签名校验和文件

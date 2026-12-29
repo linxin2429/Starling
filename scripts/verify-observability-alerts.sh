@@ -98,7 +98,7 @@ YAML
 chmod 644 "$work/prometheus.yaml"
 start_component samples -v "$work/samples:/samples:ro" busybox:1.38.0-musl httpd -f -p 8080 -h /samples
 source_id=${containers[0]}
-start_component mailpit axllent/mailpit:v1.33.1
+start_component mailpit axllent/mailpit:v1.34.0
 start_component alertmanager -v "$root/alertmanager:/config:ro" prom/alertmanager:v0.34.2 \
   --config.file=/config/alertmanager.yaml --cluster.listen-address=
 start_component prometheus -v "$work/prometheus.yaml:/config/prometheus.yaml:ro" \

@@ -337,7 +337,7 @@ services:
   nats:
     # 使用同版本的 alpine 变体：默认镜像基于 scratch，没有可用于 healthcheck 的命令
     networks: [default, rule-outbound]
-    image: nats:2.15.2-alpine
+    image: nats:2.15.4-alpine
     profiles: [infra]
     restart: unless-stopped
     logging: *logging
@@ -662,7 +662,7 @@ services:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
 
   mailpit:
-    image: axllent/mailpit:v1.33.1
+    image: axllent/mailpit:v1.34.0
     profiles: [observability]
     restart: unless-stopped
     logging: *logging
@@ -681,22 +681,21 @@ services:
       test: ["CMD", "/mailpit", "readyz"]
 
   postgres-exporter:
-    image: prometheuscommunity/postgres-exporter:v0.20.1
+    image: prometheuscommunity/postgres-exporter:v0.21.1
     profiles: [observability]
     restart: unless-stopped
     logging: *logging
     environment:
-      DATA_SOURCE_URI: postgres:5432/postgres?sslmode=disable
       DATA_SOURCE_USER: iot_monitor
       DATA_SOURCE_PASS: ${IOT_PG_MONITOR_PASSWORD:?缺少 IOT_PG_MONITOR_PASSWORD}
-    command: ["--log.format=json"]
+    command: ["--log.format=json", "--datasource.uri=postgres:5432/postgres?sslmode=disable"]
     healthcheck:
       <<: *healthcheck-defaults
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9187/metrics"]
 
   redis-exporter:
     # alpine 变体带 wget，用于 healthcheck
-    image: oliver006/redis_exporter:v1.97.0-alpine
+    image: oliver006/redis_exporter:v1.99.0-alpine
     profiles: [observability]
     restart: unless-stopped
     logging: *logging
@@ -2335,7 +2334,7 @@ services:
       IOT_S3_DEVICE_SECRET_KEY: ${IOT_S3_DEVICE_SECRET_KEY:?缺少 IOT_S3_DEVICE_SECRET_KEY}
 
   telemetrygen:
-    image: ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.165.0
+    image: ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.166.0
     profiles: [tools]
     logging: *logging
 

@@ -23,7 +23,7 @@ const composeProject = "iot-spike-mqtt"
 // reportEnv 指定基准报告（Markdown）的输出文件；为空时只写入测试日志。
 const reportEnv = "IOT_SPIKE_MQTT_REPORT"
 
-// spikeDeps 是全部技术验证用例共用的容器：nats:2.15.2（-js）与 valkey/valkey:8.1.11。
+// spikeDeps 是全部技术验证用例共用的容器：nats:2.15.4（-js）与 valkey/valkey:8.1.11。
 var spikeDeps struct {
 	natsURL string
 	rdb     *redis.Client
