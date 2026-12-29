@@ -60,6 +60,12 @@ applies .claude/rules/a.md services/iam/internal/data/pg/new.go
 applies .claude/rules/a.md "$REPO/services/iam/internal/data/repo.go"
 applies .claude/rules/a.md services/iam/internal/data
 applies .claude/rules/a.md ./services/
+applies .claude/rules/a.md services/iam/./internal/../internal/data/new.go
+[[ $(cd services/iam && ../../scripts/agent-rules.sh ./internal/data/sub/new.go) == "$REPO/.claude/rules/a.md" ]]
+if GIT_DIR=missing ./scripts/agent-rules.sh services/iam/internal/data >/dev/null 2>&1; then
+  echo "  ✗ 读取目录失败应返回错误"
+  exit 1
+fi
 applies "" services/iam/internal/data/migrations/1.sql
 applies "" services/a/b/internal/data/repo.go
 applies "" pkg/db/tx.go
@@ -71,14 +77,28 @@ fi
 echo "  ✓ 没有适用规则时给出说明"
 
 # 会话在仓库根目录启动时，worktree 中的文件带有 .worktree/<名称>/ 前缀
-git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init
+git add .claude/rules/a.md scripts/agent-rules.sh
+git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q -m init
 git worktree add -q .worktree/feat -b feat
 mkdir -p .worktree/feat/services/new/internal/data
 touch .worktree/feat/services/new/internal/data/repo.go
-applies .claude/rules/a.md .worktree/feat/services/new/internal/data/repo.go
-applies .claude/rules/a.md .worktree/feat/services/new
-applies .claude/rules/a.md "$REPO/.worktree/feat"
+branch_rule=.worktree/feat/.claude/rules/a.md
+applies "$branch_rule" .worktree/feat/services/new/internal/data/repo.go
+applies "$branch_rule" .worktree/feat/services/new
+applies "$branch_rule" "$REPO/.worktree/feat"
 applies "" .worktree/feat/pkg/db/tx.go
+(cd .worktree/feat && rule '分支。' 'pkg/db/**')
+applies "" .worktree/feat/services/new/internal/data/repo.go
+applies "$branch_rule" .worktree/feat/pkg/db/tx.go
+git worktree add -q .worktree/other -b other
+(cd .worktree/other && rule '另一个分支。' 'docs/**')
+(
+  cd .worktree/feat
+  applies .claude/rules/a.md pkg/db/tx.go
+  applies "$REPO/.claude/rules/a.md" ../../services/iam/internal/data/repo.go
+  applies "$REPO/.worktree/other/.claude/rules/a.md" ../other/docs/design/test.md
+  applies "" "$WORK/docs/design/test.md"
+)
 
 # hook <期望的规则文件，没有时为空> <cwd> <补丁> <用例名>
 hook() {
@@ -88,7 +108,7 @@ hook() {
     ./scripts/agent-rules.sh --hook 2>&1)
   if [[ -n "$want" ]]; then
     jq -e --arg want "$want" '.hookSpecificOutput
-      | .hookEventName == "PreToolUse" and (.additionalContext | contains($want))' <<<"$got" >/dev/null || got="错误：$got"
+      | .hookEventName == "PreToolUse" and (.additionalContext | split("\n")[1:] == ($want | split("\n")))' <<<"$got" >/dev/null || got="错误：$got"
   fi
   if [[ "$got" == 错误* || (-z "$want" && -n "$got") ]]; then
     echo "  ✗ $4，应提示「$want」，实际「$got」"
@@ -105,7 +125,20 @@ hook .claude/rules/a.md "$REPO" "*** Begin Patch
 +b
 *** End Patch" "hook 提示被修改文件的规则"
 hook .claude/rules/a.md "$REPO" "*** Add File: $REPO/$data/new.go" "hook 识别绝对路径"
-hook .claude/rules/a.md "$REPO/services/iam" "*** Update File: internal/data/repo.go" "hook 按会话目录解析相对路径"
+hook "$REPO/.claude/rules/a.md" "$REPO/services/iam" "*** Update File: internal/data/repo.go" "hook 按会话目录解析相对路径"
+hook "$REPO/.claude/rules/a.md" "$REPO/services/iam" "*** Add File: ./internal/data/sub/new.go" "子目录中使用 ./ 新建文件"
+hook "$REPO/.claude/rules/a.md" "$REPO/services/iam" "*** Delete File: ../../$data/repo.go" "子目录中使用 ../ 删除文件"
+hook "" "$REPO" "*** Update File: $data/../../../../pkg/db/tx.go" "跨目录后按实际目标匹配"
+hook ".claude/rules/a.md"$'\n'"$branch_rule" "$REPO" "*** Update File: $data/repo.go
+*** Move to: .worktree/feat/pkg/db/tx.go" "跨工作树移动时同时返回两个版本的规则"
+(
+  cd .worktree/feat
+  hook "$REPO/.claude/rules/a.md"$'\n'"$REPO/.worktree/other/.claude/rules/a.md" "$PWD" \
+    "*** Update File: ../../$data/repo.go
+*** Move to: ../other/docs/design/test.md" "分支树启动的 hook 可识别主树和同级工作树"
+)
+[[ $(./scripts/agent-rules.sh "$data/repo.go" .worktree/feat/pkg/db/tx.go "$data/new.go") == \
+  ".claude/rules/a.md"$'\n'"$branch_rule" ]]
 hook .claude/rules/a.md "$REPO" "*** Update File: pkg/db/tx.go
 *** Move to: $data/tx.go" "hook 识别移动后的路径"
 hook "" "$REPO" "*** Update File: pkg/db/tx.go

@@ -166,9 +166,9 @@ make help    # 查看全部 make 目标
 
 ### 本地验收
 
-仅在独立、可回收的 Compose 项目中执行全量验收。首次启动会生成本地配置和密钥，后续启动保留已生成的材料。已有环境先核对[端口、目录和升级步骤](docs/ops/local-environment.md)，切勿将示例口令和本机密钥带入共享环境。
+全量验收使用全新检出和可回收的隔离项目。常规复现按[全栈验收手册](docs/ops/p1-e2e.md#本地复现)准备环境。若本轮还要验证周期聚合、定时器重投或租户灰度，从一开始就按 [P3 完整执行](docs/ops/p3-acceptance.md#完整执行)创建 `starling-p3-check` 项目。已有环境先核对[端口、目录和升级步骤](docs/ops/local-environment.md)，切勿将示例口令和本机密钥带入共享环境。
 
-**全量 `make e2e` 最后会注入截断事件，留下来源证明缺口。** 在此之前按 [P3 功能验收](docs/ops/p3-acceptance.md)完成要求连续上行记录的周期聚合、控制和订阅专项。日常开发可单独运行指定用例。
+**全量 `make e2e` 最后会注入截断事件，留下来源证明缺口。** 要求连续上行记录的专项必须在注入前完成。日常开发可单独运行指定用例。
 
 ```bash
 make up UP_TIMEOUT=600
@@ -176,6 +176,7 @@ make partitions
 make seed
 make smoke
 make verify-obs
+# 在这里完成本轮获准的 P3 专项，再执行全量验收
 make e2e E2E_FLAGS='-p 1 -timeout 30m'
 ```
 
@@ -198,6 +199,7 @@ make e2e E2E_FLAGS='-p 1 -timeout 30m'
 | `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`；合并单元与集成测试覆盖率） |
 | `make docs-lint` | 检查 TLA+ 设计与审查依据、Markdown、Mermaid、改动记录命名和代理规则引用 |
 | `make tla` | 用 TLC 检查全部设计模型和预期反例，`SPEC=<主题>` 可单独检查一个主题 |
+| `make agent-checks` | 按 Git 路径列出检查顺序，不执行命令。只看未提交改动用 `BASE=HEAD`。业务语义仍需人工核对 |
 | `make ci` | 本地提交门禁（tla、lint、docs-lint、test、test-third-party、test-scripts、cover-check、cover-diff、secrets），**提交前必跑** |
 | `make security` | 漏洞、密钥、许可证检查（CI security job 使用） |
 | `make changelog` | git-cliff 生成 CHANGELOG `[Unreleased]` 草稿 |

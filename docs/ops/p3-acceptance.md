@@ -12,7 +12,7 @@
 
 ## 完整执行
 
-仅在全新的隔离工作区执行。示例按同一源码版本枚举并运行，日志保存在仓库忽略的私有目录。失败即停止，保留排查所需的证据。
+仅在全新的隔离工作区执行，确认本机 Docker 中没有同名项目、卷或占用的端口。[全栈验收手册](p1-e2e.md)说明了截断事件注入前的项目名和端口检查。示例按同一源码版本枚举并运行，日志保存在仓库忽略的私有目录。失败即停止，保留排查所需的证据。
 
 ```bash
 set -euo pipefail
@@ -20,6 +20,10 @@ umask 077
 mkdir -p tmp
 reports=$(mktemp -d "$PWD/tmp/p3-e2e.XXXXXX")
 export TMPDIR="$reports"
+export COMPOSE_PROJECT_NAME=starling-p3-check
+test ! -e deploy/compose/.env && test ! -e deploy/compose/data || exit 1
+sed "s/^COMPOSE_PROJECT_NAME=.*/COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME/" \
+  deploy/compose/.env.example >deploy/compose/.env
 make env
 make up UP_TIMEOUT=600
 make partitions
@@ -27,6 +31,7 @@ make seed
 make seed
 make smoke
 make verify-obs
+# 在这里按下文执行本轮获准的周期聚合等专项，恢复常规验收配置后继续
 make e2e E2E_FLAGS='-json -p 1 -list ^Test' >"$reports/list.json" 2>&1
 make e2e E2E_FLAGS='-json -p 1' >"$reports/run.json" 2>&1
 ./scripts/check-e2e-results.sh "$reports/list.json" "$reports/run.json"

@@ -181,7 +181,7 @@ done
 
 ## 7. 隔离环境复核与证据
 
-在独立检出中使用独立的开发 secret 目录、工程名、端口与卷。先按[本地环境手册](local-environment.md#10-多套环境并存)准备能复现 P1 的测试环境。沿用该隔离工程的既有卷和密钥，按 `deploy/compose/.env.example` 补齐新增配置，保留原值。仅更换 `COMPOSE_PROJECT_NAME` 无法隔离同一检出下的 `deploy/compose/data/secrets`。禁止在共享环境执行带种子写入、真实设备操作或故障注入的演练。
+在独立检出中使用独立的开发 secret 目录、工程名、端口与卷。先按[本地环境手册](local-environment.md#10-多套环境并存)准备能复现 P1 的测试环境，建项目时就按[全栈验收手册](p1-e2e.md#本地复现)设置隔离项目名。沿用该隔离工程的既有卷和密钥，按 `deploy/compose/.env.example` 补齐新增配置，保留原值。仅更换 `COMPOSE_PROJECT_NAME` 无法隔离同一检出下的 `deploy/compose/data/secrets`。禁止在共享环境执行带种子写入、真实设备操作或故障注入的演练。
 
 ```bash
 set -euo pipefail

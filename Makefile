@@ -215,6 +215,11 @@ gogen: tools ## 各模块执行 go generate（mock 等）
 
 ##@ 质量门禁
 
+.PHONY: agent-checks
+agent-checks: export BASE := $(BASE)
+agent-checks: ## 按 Git 差异列出本次检查与审查提示（只读，可指定 BASE）
+	@node scripts/agent-checks.mjs
+
 .PHONY: fmt
 fmt: tools ## 格式化（gofumpt + goimports）
 	@for d in $(MODULE_DIRS); do (cd $$d && golangci-lint fmt ./...); done

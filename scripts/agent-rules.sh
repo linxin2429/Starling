@@ -6,6 +6,7 @@
 set -euo pipefail
 shopt -s nullglob
 
+caller=$PWD
 cd "$(dirname "$0")/.."
 
 readonly RULES_DIR=.claude/rules
@@ -43,51 +44,71 @@ to_regex() {
   echo "^$out\$"
 }
 
+# 补丁可能新建尚不存在的目录，按路径分量消去 . 和 ..，不要求目标已存在。
+normalize() {
+  local part result=""
+  local -a parts
+  IFS=/ read -ra parts <<<"$1"
+  for part in "${parts[@]}"; do
+    case "$part" in
+      ''|.) ;;
+      ..) result=${result%/*} ;;
+      *) result+="/$part" ;;
+    esac
+  done
+  printf '%s\n' "${result:-/}"
+}
+
 lookup() {
-  local rule pattern path tree targets="" found=""
+  local base=$1 rule pattern path tree files roots root
+  shift
+  local -A targets=()
+  local -a trees=()
+  roots=$(git -c core.quotePath=false worktree list --porcelain | sed -n 's/^worktree //p') || return 1
   for path in "$@"; do
-    path=${path#"$PWD"/}
-    path=${path#./}
-    tree=.
-    # worktree 与主工作树目录结构相同，去掉前缀再匹配
-    if [[ "$path" =~ ^(\.worktree/[^/]+)(/(.*))?$ ]]; then
-      tree=${BASH_REMATCH[1]}
-      path=${BASH_REMATCH[3]:-.}
-    fi
+    [[ "$path" == /* ]] || path="$base/$path"
+    path=$(normalize "$path")
+    # 嵌套工作树按最长目录前缀归属，允许从任一分支查询同仓库的其他树。
+    tree=""
+    while IFS= read -r root; do
+      [[ "$path/" == "$root/"* && ${#root} -gt ${#tree} ]] && tree=$root
+    done <<<"$roots"
+    [[ -n "$tree" ]] || continue
+    path=${path#"$tree"}
+    path=${path#/}
+    path=${path:-.}
+    [[ ${targets[$tree]+set} ]] || trees+=("$tree")
     if [[ -d "$tree/$path" ]]; then
       # 目录按其下的文件匹配，包括尚未提交的文件
-      targets+=$(git -C "$tree" ls-files --cached --others --exclude-standard -- "$path")$'\n'
+      files=$(git -C "$tree" -c core.quotePath=false --literal-pathspecs ls-files --cached --others --exclude-standard -- "$path") || return 1
+      targets[$tree]+="$files"$'\n'
     else
-      targets+=$path$'\n'
+      targets[$tree]+=$path$'\n'
     fi
   done
-  for rule in "$RULES_DIR"/*.md; do
-    while IFS= read -r pattern; do
-      if grep -qE "$(to_regex "$pattern")" <<<"$targets"; then
-        echo "$rule"
-        found=1
-        break
-      fi
-    done < <(patterns "$rule")
+  for tree in "${trees[@]}"; do
+    for rule in "$tree/$RULES_DIR"/*.md; do
+      while IFS= read -r pattern; do
+        if grep -qE "$(to_regex "$pattern")" <<<"${targets[$tree]}"; then
+          printf '%s\n' "${rule#"$base"/}"
+          break
+        fi
+      done < <(patterns "$rule")
+    done
   done
-  [[ -n "$found" ]] || echo "没有适用的目录规则" >&2
 }
 
 # hook：从标准输入读取 Codex 的 hook 输入，只提示，不拦截。无法解析时以非零状态退出，Codex 会显示原因并继续
 hook() {
-  local input cwd list path rules
+  local input cwd list rules
   local paths=()
   input=$(cat)
-  cwd=$(jq -er '.cwd' <<<"$input")
+  cwd=$(jq -er '.cwd | select(type == "string" and startswith("/"))' <<<"$input")
   list=$(jq -er '.tool_input.command' <<<"$input" |
     sed -nE 's/^\*\*\* ((Add|Update|Delete) File|Move to): (.+)$/\3/p')
-  while IFS= read -r path; do
-    [[ -n "$path" ]] || continue
-    [[ "$path" == /* ]] || path=$cwd/$path
-    paths+=("$path")
-  done <<<"$list"
-  [[ ${#paths[@]} -gt 0 ]] || return 0
-  rules=$(lookup "${paths[@]}" 2>/dev/null)
+  [[ -n "$list" ]] || return 0
+  mapfile -t paths <<<"$list"
+  rules=$(lookup "$cwd" "${paths[@]}")
   [[ -n "$rules" ]] || return 0
   jq -n --arg rules "$rules" '{hookSpecificOutput: {
     hookEventName: "PreToolUse",
@@ -174,5 +195,8 @@ case "${1:-}" in
     echo "✓ 代理规则检查通过（${#rules[@]} 份规则与 AGENTS.md）"
     ;;
   --hook) hook ;;
-  *) lookup "$@" ;;
+  *)
+    rules=$(lookup "$caller" "$@")
+    if [[ -n "$rules" ]]; then printf '%s\n' "$rules"; else echo "没有适用的目录规则" >&2; fi
+    ;;
 esac

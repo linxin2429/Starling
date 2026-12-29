@@ -4,7 +4,7 @@
 # 配置文件名以第一个点之前的部分作为模块名：
 #   <模块>.cfg、<模块>.<场景>.cfg                      必须通过
 #   <模块>.violation.cfg、<模块>.<场景>.violation.cfg  必须找到开头「\* 预期反例：<性质名>」写明的反例
-# 每个模块都需要默认配置，各通过配置都要检查业务性质。反例按模块匹配，不跨模块共用。
+# 每个模块都需要默认配置，正常场景的业务性质与预期反例按模块双向核对。
 # 只有通过的配置时，约束写得过松或动作从未发生也会显示通过。
 set -euo pipefail
 shopt -s nullglob
@@ -122,6 +122,10 @@ check_module() {
     [[ -z "$name" ]] || grep -qxF -- "$name" <<<"$shown" ||
       report "$spec 的 $name 没有对应的反例配置，不能证明模型会发现违反它的情况"
   done < <(sort -u <<<"$required")
+  while IFS= read -r name; do
+    [[ -z "$name" ]] || grep -qxF -- "$name" <<<"$required" ||
+      report "$spec 的 $name 仅出现在反例中，正常配置必须检查同一业务性质（TypeOK 不计）"
+  done < <(sort -u <<<"$shown")
 }
 
 failed=0

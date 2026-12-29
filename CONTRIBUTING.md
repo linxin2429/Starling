@@ -9,7 +9,7 @@
 ```mermaid
 flowchart LR
   A["make next-change-id<br/>新建改动记录（计划）"] --> B["编码 / 文档 / 测试"]
-  B --> C["make ci"]
+  B --> C["按改动自检<br/>make ci"]
   C -->|失败| B
   C -->|通过| D["补写改动记录<br/>实际改动 · 偏差 · 验证结果"]
   D --> E["git commit<br/>lefthook 钩子"]
@@ -19,7 +19,7 @@ flowchart LR
 
 1. **开工前写计划**：执行 `make next-change-id` 取得编号，复制 [改动记录模板](docs/templates/change-record.md) 为 `docs/NNNN-<kebab-case 英文短名>.md`，填写「一、计划」：背景与目标、范围、方案要点、影响面（服务、API、数据库、事件契约、配置、部署）、风险与回滚、验证方式。涉及架构、技术选型或跨服务契约的决策，同时写 ADR（见本文第 6 节）。
 2. **编码**：遵循 [开发规范](docs/standards/README.md)。新增第三方依赖要在改动记录中写明理由与许可证；新增模块按[分层与模块规范](docs/standards/layering.md)第 9 节的步骤登记。
-3. **自检**：执行 `make fmt` 和 `make ci`，全部通过后再进入下一步。改动了数据访问代码的，还要执行 `make test-integration`。
+3. **自检**：执行 `make fmt`，用 `make agent-checks` 查看建议，按 [AGENTS.md 第 2.4 节](AGENTS.md#24-提交与分支)核对实际改动。数据访问、`pkg` 基础设施或消息处理有变化时，先执行 `make test-integration`，再由 `make ci` 合并覆盖率。所有改动都要通过 `make ci`。
 4. **补写记录**：在改动记录的「二、实际改动」中写明变更文件清单（新增 / 修改 / 删除）、与计划的偏差及原因、实际执行的验证命令与结果摘要、遗留问题与后续事项，并把状态改为「已完成」。
 5. **提交**：按本文第 7 节编写提交信息，提交时 lefthook 钩子会自动检查。钩子失败时按提示修复后重新提交，**禁止使用 `--no-verify` 绕过钩子**。
 6. **不推送**：只做本地提交，不推送远端，除非仓库所有者明确要求。
@@ -54,15 +54,20 @@ make ci              # 跑一遍完整门禁，确认环境可用
 
 使用 AI 编码代理时，Claude Code 的审批规则（`.claude/settings.json`）自动生效。Codex 只在信任本项目后加载 `.codex/` 中的审批规则与 hook，其中 hook 还要在 `/hooks` 中审核后才会运行。
 
+Codex 的命令规则按参数前缀匹配。设置 `approval_policy = "never"` 时，命中显式 `prompt` 规则的命令会被拒绝，见 [Codex 0.180.0 的审批实现](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/exec_policy.rs#L225-L231)。遇到拒绝时报告未执行的操作，不换写法重试。未命中规则仍须遵守仓库的确认要求。
+
 ## 4. 常用命令
 
 完整列表执行 `make help` 查看。下表与 Makefile 保持一致。
+
+`make agent-checks` 汇总当前分支自共同祖先以来的改动，以及暂存、未暂存和未跟踪的文件。基线默认用本地 `main`，缺少时用 `origin/main`。只看未提交内容可用 `make agent-checks BASE=HEAD`。清单只根据路径提示，消息处理、权限变更和跨服务影响等还要结合代码判断。
 
 | 命令 | 作用 | 当前可用性 |
 |---|---|---|
 | `make tools` | 编译 / 安装全部开发工具到 `.cache/tools/bin` | 可用 |
 | `make hooks` | 安装 lefthook 提交钩子 | 可用 |
 | `make modules` | 列出工作区内全部模块 | 可用 |
+| `make agent-checks` | 按差异列出检查顺序与独立审查提示 | 只读，不执行检查 |
 | `make tidy` | 逐模块 `GOWORK=off go mod tidy`，再执行 `go work sync` | 可用 |
 | `make generate` | 生成全部代码（`proto` + `gogen`） | 可用 |
 | `make check-generated` | 重新生成 proto 代码并检查与工作区一致（漂移检查，CI 使用） | 可用 |
@@ -88,7 +93,7 @@ make ci              # 跑一遍完整门禁，确认环境可用
 | `make iotctl` | 只构建 `bin/iotctl` | 可用 |
 | `make docker` | 构建镜像（`SVC=xxx` 只构建单个；`PLATFORMS`、`PUSH`、`IMAGE_REPO` 见 [容器镜像](docs/ops/container-images.md)） | 可用 |
 | `make seed` | 用 iotctl 初始化本地全栈的 TDengine 库并执行种子步骤（`SEED_FLAGS` 透传） | 可用；需先 `make up` |
-| `make e2e` | e2e 测试（`test/e2e`，`-tags e2e`，`E2E_FLAGS` 透传） | 可用；需先 `make up` |
+| `make e2e` | e2e 测试（`test/e2e`，`-tags e2e`，`E2E_FLAGS` 透传） | 先执行 `make up` 与 `make seed`，全量执行须按[全栈验收手册](docs/ops/p1-e2e.md)隔离项目 |
 | `make up` / `make down` | 启动本地全栈并等待全部 healthy / 停止（保留数据卷）；`make up-infra`、`make up-obs` 只启动对应 profile | 可用，见 [本地全栈环境](docs/ops/local-environment.md) |
 | `make ps` / `make logs` | 查看本地全栈状态 / 跟踪日志（`S=服务名`） | 可用 |
 | `make smoke` / `make clean-data` | 本地全栈冒烟验证 / 删除全部数据卷（需 `CONFIRM=1`） | 可用 |

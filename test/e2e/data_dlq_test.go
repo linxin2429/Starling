@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"testing"
@@ -28,6 +29,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 	device "github.com/linxin2429/Starling/sdk/device-go"
+	"github.com/linxin2429/Starling/test/internal/p3check"
 )
 
 const (
@@ -37,6 +39,7 @@ const (
 
 // TestDataDLQOverGateway 在独立验收项目内核对合法属性重放、截断事件拒绝、跨租户权限和原租户审计。
 func TestDataDLQOverGateway(t *testing.T) {
+	target := dlqTarget(t)
 	g := newGateway(t)
 	tn, owner := g.tenantAdmin(t)
 	admin := g.padm(t)
@@ -48,7 +51,7 @@ func TestDataDLQOverGateway(t *testing.T) {
 		require.EqualValues(t, 1, replay.GetReplayCount())
 		require.False(t, replay.GetDuplicate())
 	})
-	bad := g.invalidEventDLQ(t, tn, owner, admin)
+	bad := g.invalidEventDLQ(t, tn, owner, admin, target)
 	for _, entry := range []struct {
 		action string
 		item   *datav1.DlqMessage
@@ -67,9 +70,17 @@ func TestDataDLQOverGateway(t *testing.T) {
 	}
 }
 
-func (g *gateway) invalidEventDLQ(t *testing.T, tn e2eTenant, owner tenantAPI, admin map[string]string) *datav1.DlqMessage {
+func dlqTarget(t *testing.T) string {
 	t.Helper()
-	event, ack := publishInvalidEvent(t, uuid.MustParse(tn.id))
+	e := requireEnv(t, "HOST", "NATS_PORT")
+	id, err := p3check.DLQTarget(t.Context(), os.Getenv("COMPOSE_PROJECT_NAME"), e["HOST"], e["NATS_PORT"])
+	require.NoError(t, err)
+	return id
+}
+
+func (g *gateway) invalidEventDLQ(t *testing.T, tn e2eTenant, owner tenantAPI, admin map[string]string, target string) *datav1.DlqMessage {
+	t.Helper()
+	event, ack := publishInvalidEvent(t, uuid.MustParse(tn.id), target)
 	mid := event.ID.String()
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -223,7 +234,7 @@ func (g *gateway) requireDLQGone(t *testing.T, admin map[string]string, path str
 	require.Equal(t, "DLQ_MESSAGE_NOT_FOUND", r.body.Reason)
 }
 
-func dataBus(t *testing.T) *mq.Conn {
+func dataBus(t *testing.T, opts ...mq.Option) *mq.Conn {
 	t.Helper()
 	e := requireEnv(t, "HOST", "NATS_PORT", "NATS_USER", "NATS_PASSWORD")
 	cfg := mq.DefaultConfig()
@@ -231,16 +242,17 @@ func dataBus(t *testing.T) *mq.Conn {
 	cfg.Servers = []string{"nats://" + net.JoinHostPort(e["HOST"], e["NATS_PORT"])}
 	cfg.User, cfg.Password = e["NATS_USER"], e["NATS_PASSWORD"]
 	ctx := probeCtx(t)
-	c, err := mq.Connect(ctx, cfg)
+	c, err := mq.Connect(ctx, cfg, opts...)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, c.Close(context.WithoutCancel(ctx))) })
 	return c
 }
 
 // 合法信封携带截断的 protobuf。只发 event，P3 的规则消费者也会接收，需分别核对并排空死信。
-func publishInvalidEvent(t *testing.T, tenant uuid.UUID) (mq.Event, mq.PubAck) {
+func publishInvalidEvent(t *testing.T, tenant uuid.UUID, target string) (mq.Event, mq.PubAck) {
 	t.Helper()
-	c := dataBus(t)
+	// 验证后若断连，禁止自动重连到接管同一端口的新容器。
+	c := dataBus(t, mq.WithNATSOptions(nats.NoReconnect()))
 	// data-writer 启动时异步创建持久消费者。EVENTS 使用 Interest 保留策略，必须先等它就绪。
 	ready := probeCtx(t)
 	require.EventuallyWithT(t, func(check *assert.CollectT) {
@@ -251,6 +263,7 @@ func publishInvalidEvent(t *testing.T, tenant uuid.UUID) (mq.Event, mq.PubAck) {
 		Subject: mq.EventSubject(0, mq.EventTypeEvent, tenant, idgen.New()), Type: mq.CETypeEventReported,
 		ID: idgen.New(), Tenant: tenant, Data: []byte{0x0a, 0x03, 0xff},
 	}
+	require.Equal(t, target, dlqTarget(t), "验收期间 NATS 容器已更换，停止注入")
 	ack, err := mq.NewPublisher(c, mq.PublisherOptions{Service: "processor"}).Publish(probeCtx(t), ev)
 	require.NoError(t, err)
 	require.False(t, ack.Duplicate)

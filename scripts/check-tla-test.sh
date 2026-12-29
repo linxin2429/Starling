@@ -134,4 +134,14 @@ cfg b N.cfg "$PASS" "" "TypeOK Safe"
 expect fail "N.tla 的 Safe 没有对应的反例配置" "同名性质不能跨模块共用反例" b
 cfg b N.violation.cfg "$SAFE" Safe "TypeOK Safe"
 expect pass "N.violation.cfg 按预期找到反例 Safe" "两个模块各自验证同名性质" b
+
+cfg b M.stuck.violation.cfg "$LIVE" Live "TypeOK Safe" Live
+expect fail "M.tla 的 Live 仅出现在反例中" "正常方案漏查了仍有反例的活性" b
+cfg b N.live.cfg "$PASS" "" "TypeOK Safe" Live
+cfg b N.stuck.violation.cfg "$LIVE" Live "TypeOK Safe" Live
+expect fail "M.tla 的 Live 仅出现在反例中" "其他模块的正常配置不能代替本模块" b
+cfg b M.live.cfg "$PASS" "" "TypeOK Safe" Live
+expect pass "M.live.cfg 通过" "同模块的补充场景也可验证反例性质" b
+cfg b M.type.violation.cfg "$TYPE" TypeOK "TypeOK"
+expect fail "TypeOK" "类型错误不能作为预期反例" b
 exit "$failed"

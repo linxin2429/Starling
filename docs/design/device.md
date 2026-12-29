@@ -1132,7 +1132,8 @@ stateDiagram-v2
 
 - 现行加锁顺序下共 712 个状态。未读到墓碑的建设备事务提交前，墓碑不会写入（`NoCreateAfterTombstone`）。写墓碑一旦排队，最终会完成（`TombstoneCompletes`）。
 - 滚动升级场景共 282 个状态。只有一个建设备请求使用排队锁，此时只检查前一条安全性质。
-- 去掉行锁会破坏滚动升级期间的安全性质。去掉建设备的排队锁会让两个请求轮流持有共享锁，写墓碑可以一直等待。
+- 去掉行锁会破坏滚动升级期间的安全性质。去掉建设备的排队锁会使写者一直等待，弱公平性允许写者反复错过短暂空档。
+- [旧方案对照](tla/product-tombstone/OverlapControl.tla) 单独假设写者不会无限次错过空档。一个建设备请求可反复到来，此时活性通过（16 个状态）。增加到两个时仍违反 `TombstoneCompletes`，共享锁可以持续重叠。此假设只用于区分成因，现行方案的检查不依赖它。
 - 模型省略锁超时、事务回滚和其他表的锁。实际锁等待和排队顺序由 [PostgreSQL 集成测试](../../services/device/internal/data/product_deleted_integration_test.go) 验证。
 
 ## 8. 数据模型
