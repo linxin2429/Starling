@@ -294,7 +294,7 @@ sequenceDiagram
 ## 7. 提交前检查清单
 
 - [ ] 改动记录已新增，「实际改动」已补全（文件清单、偏差、验证结果、遗留问题），状态为「已完成」
-- [ ] `make ci` 通过（lint、docs-lint、test、cover-check、cover-diff、secrets）
+- [ ] `make ci` 通过（tla、lint、docs-lint、test、test-third-party、test-scripts、cover-check、cover-diff、secrets）
 - [ ] 改动了数据访问代码或外部依赖时，`make test-integration` 通过
 - [ ] 改动了 proto 时，`make lint-breaking` 没有意料之外的破坏性变更
 - [ ] 生成代码已用 `make generate` 重新生成，并与源文件一起提交
@@ -333,7 +333,7 @@ sequenceDiagram
   | job | 内容 | PR 上额外执行 |
   |---|---|---|
   | lint | `make lint check-generated`、[`make lint-helm`](../../deploy/helm/starling/README.md)（工具经 `.github/actions/setup-tools` 缓存后 `make tools`）（golangci-lint、buf lint / format、api-linter、archcheck、actionlint、[Squawk、Hadolint](../ops/deployment-lint.md)、生成代码漂移） | `make lint-breaking BREAKING_BRANCH=<目标分支>` |
-  | docs | `make docs-lint` | `scripts/check-change-record.sh --range origin/<目标分支>...HEAD`；`make lint-commits BASE=origin/<目标分支>` |
+  | docs | `make docs-lint`、`make tla` | `scripts/check-change-record.sh --range origin/<目标分支>...HEAD`；`make lint-commits BASE=origin/<目标分支>` |
   | test | `make test cover-check`，上传覆盖率产物 `coverage` | — |
   | integration | 分三个 job 并行执行 `make test-integration SHARD=<序号>/3`，各自上传覆盖率产物 `coverage-integration-<序号>` | — |
   | cover-diff | 仅 PR：依赖 test 与 integration，下载全部覆盖率产物 | `make cover-diff BASE=origin/<目标分支>`（合并单元与集成测试覆盖率），报告写入 Step Summary |

@@ -109,7 +109,7 @@ stateDiagram-v2
 |---|---|
 | `make next-change-id` | 输出下一个改动记录编号 |
 | `make changes` | 列出全部改动记录 |
-| `scripts/check-change-record.sh --names` | 检查命名规则与编号唯一性（`make docs-lint` 的第 3 步） |
+| `scripts/check-change-record.sh --names` | 检查命名规则与编号唯一性（`make docs-lint`） |
 | `scripts/check-change-record.sh --staged` | 提交钩子：检查暂存区是否新增了记录 |
 | `scripts/check-change-record.sh --range <base>..<head>` | CI：检查提交区间内是否新增了记录 |
 
@@ -186,11 +186,19 @@ stateDiagram-v2
 
   | 文件 | 要求 |
   |---|---|
-  | `<模块>.cfg`、`<模块>.<场景>.cfg` | 必须通过 |
+  | `<模块>.cfg` | 每个模块必备，至少检查一条业务性质并通过 |
+  | `<模块>.<场景>.cfg` | 补充场景，至少检查一条业务性质并通过 |
   | `<模块>.<场景>.violation.cfg` | 去掉关键保护或还原有缺陷的方案。第一行写 `\* 预期反例：<性质名>`，TLC 必须找到违反它的反例 |
 
-- **必须**：除类型检查 `TypeOK` 外，每条性质都有对应的反例配置，用来证明模型能发现违反它的情况。
-- **设计文档**：按[模板](../templates/design-doc.md)第 6.1 节写明检查的性质、参与者数量、状态数和没有覆盖的部分。
+- **必须**：类型检查 `TypeOK` 不计入业务性质。每条业务性质在同一模块下都有对应的反例配置。编码前可以用 `make tla SPEC=<主题>` 检查，`make ci` 和 GitHub Actions 运行全部模型。
+- **设计文档**：按[模板](../templates/design-doc.md)第 6.1 节写「TLA+ 模型」小节，用相对链接指向具体的 `.tla` 文件，说明检查的性质、参与者数量、状态数和没有覆盖的部分。符合豁免条件时写 `- 不建模：具体理由`。新增设计必填，旧设计在修改功能时补齐。
+- **范围与审查**：改动既有模型或配置可能删除性质、反例或缩小探索范围。由未参与实现的人或代理对比修改前后的参与者、故障、约束和公平性假设。核对缩减的理由和影响，验收标准变化须事先获准。审查通过后，在本次新增的改动记录中按主题分别填写以下两行，主题取目录名。自动检查只核对记录是否齐全，审查者对结论负责。
+
+  ```text
+  - TLA+ 范围（{主题}）：{变更理由、影响和保留的验证}
+  - TLA+ 独立审查（{主题}）：通过，{审查者及结论依据}
+  ```
+
 - **示例**：[ProductTombstone.tla](../design/tla/product-tombstone/ProductTombstone.tla) 描述建设备与写产品墓碑的加锁，反例配置还原了改动记录 0263 修复的缺陷。
 - 编写步骤与建模要点见 `.claude/rules/design.md`。
 
@@ -384,12 +392,13 @@ gantt
 
 ### 10.1 make docs-lint
 
-`make docs-lint` 依次执行四步，任何一步失败都会中止：
+`make docs-lint` 依次执行五步，任何一步失败都会中止：
 
-1. `npx --yes markdownlint-cli2@0.24.0`：按 `.markdownlint-cli2.yaml` 检查全部 `**/*.md`，排除 `node_modules`、`bin`、`gen`、`third_party`、`deploy/compose/data`、`.cache`、`tools`。
-2. `./scripts/check-mermaid.sh`：提取全部 Markdown 中以单独一行 ```` ```mermaid ```` 开头的代码块，由 `scripts/render-mermaid.mjs` 用 mermaid-cli 12.0.1 自带的 mermaid 与 Chromium 逐个渲染，同一浏览器页面连续渲染多张图。优先使用 Docker 镜像 `minlag/mermaid-cli:12.0.1`；没有 Docker 时回退到镜像内同版本的 npm 包 `npx @mermaid-js/mermaid-cli@12.0.0`（需要本机能运行 Chromium）。渲染失败、空图或围栏未闭合时输出「文件:行号」与原因。
-3. `./scripts/check-change-record.sh --names`：检查改动记录的命名与编号唯一性。
-4. `./scripts/agent-rules.sh --check`：检查 `.claude/rules/` 的 `paths` 能匹配到文件，以及这些规则和 `AGENTS.md` 引用的路径、make 目标、代码标识符、规则编号、ADR 与改动记录仍然存在。
+1. `scripts/check-tla-docs.mjs`：核对第 5.1 节的模型链接、豁免理由和审查记录。与 `BASE` 的分叉点比较，包括未跟踪的文件。本地默认用 `main`，没有时用 `origin/main`。PR 用目标分支提交，推送用推送前的提交。修改或删除既有 `.tla`、`.cfg` 时检查审查记录，忽略空行和普通的 `\*` 注释行。
+2. `npx --yes markdownlint-cli2@0.24.0`：按 `.markdownlint-cli2.yaml` 检查全部 `**/*.md`，排除 `node_modules`、`bin`、`gen`、`third_party`、`deploy/compose/data`、`.cache`、`tools`。
+3. `./scripts/check-mermaid.sh`：提取全部 Markdown 中以单独一行 ```` ```mermaid ```` 开头的代码块，由 `scripts/render-mermaid.mjs` 用 mermaid-cli 12.0.1 自带的 mermaid 与 Chromium 逐个渲染，同一浏览器页面连续渲染多张图。优先使用 Docker 镜像 `minlag/mermaid-cli:12.0.1`；没有 Docker 时回退到镜像内同版本的 npm 包 `npx @mermaid-js/mermaid-cli@12.0.0`（需要本机能运行 Chromium）。渲染失败、空图或围栏未闭合时输出「文件:行号」与原因。
+4. `./scripts/check-change-record.sh --names`：检查改动记录的命名与编号唯一性。
+5. `./scripts/agent-rules.sh --check`：检查 `.claude/rules/` 的 `paths` 能匹配到文件，以及这些规则和 `AGENTS.md` 引用的路径、make 目标、代码标识符、规则编号、ADR 与改动记录仍然存在。
 
 markdownlint 在默认规则基础上做了以下调整（`.markdownlint-cli2.yaml`）：
 

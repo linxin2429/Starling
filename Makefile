@@ -288,7 +288,8 @@ lint-arch: tools ## 模块依赖与分层规则检查
 	@archcheck -root $(ROOT)
 
 .PHONY: docs-lint
-docs-lint: ## 文档检查（markdownlint + Mermaid 渲染校验 + 改动记录命名 + 代理规则引用）
+docs-lint: ## 文档检查（TLA+ 设计与审查依据、markdownlint、Mermaid、改动记录命名、代理规则引用）
+	@node scripts/check-tla-docs.mjs "$(BASE)"
 	@npx --yes markdownlint-cli2@0.24.0
 	@./scripts/check-mermaid.sh
 	@./scripts/check-change-record.sh --names
@@ -296,7 +297,7 @@ docs-lint: ## 文档检查（markdownlint + Mermaid 渲染校验 + 改动记录�
 
 .PHONY: tla
 tla: tools-tla ## 用 TLC 检查 docs/design/tla 下的设计模型（需要 Java；SPEC=<主题> 只检查一个，ADR-0068）
-	@./scripts/check-tla.sh "$(TOOLS_BIN)/tla2tools.jar" $(SPEC)
+	@./scripts/check-tla.sh "$(TOOLS_BIN)/tla2tools.jar" "$(SPEC)"
 
 .PHONY: secrets
 secrets: tools ## 密钥泄露扫描（gitleaks）
@@ -393,6 +394,7 @@ spike-tdengine: ## 技术验证④：TDengine STMT2 吞吐与语义（-tags spik
 # 耗时最长的 test 排在最前，最先开始
 .PHONY: ci
 ci: ## 本地等价 CI 门禁（提交前必跑）
+	@$(MAKE) tla SPEC=
 	@$(MAKE) -j4 --output-sync=target test docs-lint lint test-third-party test-scripts secrets
 	@$(MAKE) cover-check cover-diff
 

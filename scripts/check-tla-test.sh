@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# check-tla.sh 的自测（make test-scripts）。用替身 java 按配置中的「\* 返回 <退出码> <输出>」模拟 TLC，不依赖 Java。
+# 配置分词使用真实 TLC。状态探索按配置中的「\* 返回 <退出码> <输出>」模拟。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -11,10 +11,13 @@ REPO="$WORK/repo"
 TLA="$REPO/docs/design/tla"
 mkdir -p "$REPO/scripts" "$TLA" "$WORK/bin" "$WORK/nojava"
 cp "$ROOT/scripts/check-tla.sh" "$REPO/scripts/"
-touch "$WORK/tla2tools.jar"
+jar="$ROOT/.cache/tools/bin/tla2tools.jar"
+REAL_JAVA=$(command -v java)
+export REAL_JAVA
 
 cat >"$WORK/bin/java" <<'EOF'
 #!/usr/bin/env bash
+if [[ " $* " == *" tlc2.tool.impl.ModelConfig "* ]]; then exec "$REAL_JAVA" "$@"; fi
 while [[ $# -gt 0 ]]; do
   if [[ "$1" == -config ]]; then
     echo "12 states generated, 7 distinct states found, 0 states left on queue."
@@ -53,13 +56,15 @@ cfg() {
 }
 
 # expect <pass|fail> <输出中应包含的文字> <用例名> [主题]
+failed=0
 expect() {
   local want="$1" text="$2" name="$3" got=pass out
-  out=$(PATH="${JAVA_DIR:-$WORK/bin}:$PATH" "$REPO/scripts/check-tla.sh" "$WORK/tla2tools.jar" "${@:4}" 2>&1) || got=fail
+  out=$(PATH="${JAVA_DIR:-$WORK/bin}:$PATH" "$REPO/scripts/check-tla.sh" "$jar" "${@:4}" 2>&1) || got=fail
   if [[ "$got" != "$want" || "$out" != *"$text"* ]]; then
     echo "  ✗ $name（期望 $want 且包含「$text」，实际 $got）"
     echo "$out"
-    exit 1
+    failed=1
+    return
   fi
   echo "  ✓ $name"
 }
@@ -108,3 +113,25 @@ expect fail "没有必须通过的配置" "只有反例配置" b
 
 cfg b N.cfg "$PASS" "" "TypeOK Safe"
 expect fail "N.tla 不存在" "配置没有对应的模块" b
+
+topic b
+cfg b M.cfg "$PASS" "" "TypeOK"
+expect fail "M.cfg 没有业务性质" "只有类型检查" b
+cfg b M.rolling.cfg "$PASS" "" "TypeOK Safe"
+cfg b M.violation.cfg "$SAFE" Safe "TypeOK Safe"
+expect fail "M.cfg 没有业务性质" "场景配置不能代替默认配置检查业务性质" b
+printf '%s\n' '\* 返回 0' 'SPECIFICATION Spec' '(*' 'INVARIANT Safe' 'CONSTANT Guard = TRUE' '*)' 'INVARIANT TypeOK' >"$TLA/b/M.cfg"
+expect fail "M.cfg 没有业务性质" "块注释中的性质不能满足检查" b
+unlink "$TLA/b/M.cfg"
+expect fail "缺少默认配置" "只有滚动升级和反例" b
+
+cfg b M.cfg "$PASS" "" "TypeOK Safe"
+echo '(* safety *)' >>"$TLA/b/M.cfg"
+expect pass "找到反例 Safe" "块注释不会增加待验证性质" b
+touch "$TLA/b/N.tla"
+expect fail "N.tla 缺少默认配置" "同主题内还有未检查的模块" b
+cfg b N.cfg "$PASS" "" "TypeOK Safe"
+expect fail "N.tla 的 Safe 没有对应的反例配置" "同名性质不能跨模块共用反例" b
+cfg b N.violation.cfg "$SAFE" Safe "TypeOK Safe"
+expect pass "N.violation.cfg 按预期找到反例 Safe" "两个模块各自验证同名性质" b
+exit "$failed"

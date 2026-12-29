@@ -4,7 +4,7 @@
 # 配置文件名以第一个点之前的部分作为模块名：
 #   <模块>.cfg、<模块>.<场景>.cfg                      必须通过
 #   <模块>.violation.cfg、<模块>.<场景>.violation.cfg  必须找到开头「\* 预期反例：<性质名>」写明的反例
-# 必须通过的配置检查的每条性质（TypeOK 除外）都要有反例配置，证明模型能发现违反它的情况。
+# 每个模块都需要默认配置，各通过配置都要检查业务性质。反例按模块匹配，不跨模块共用。
 # 只有通过的配置时，约束写得过松或动作从未发生也会显示通过。
 set -euo pipefail
 shopt -s nullglob
@@ -47,15 +47,18 @@ run_tlc() {
     -workers auto -metadir "$meta" -config "$1$3" "$1$2.tla" >"$work/out" 2>&1
 }
 
-# names <配置> <INVARIANT|PROPERT>：列出配置中的不变量或时序性质
+# 复用 TLC 的分词器以处理嵌套块注释和字符串。v1.7.4 的 ModelConfig 将每个词单独写到 stderr。
 names() {
-  awk -v kind="^$2" '
-    { sub(/\\\*.*/, ""); first = 1 }
-    $1 ~ /^[A-Z_]+$/ && $1 ~ /^(SPEC|INIT|NEXT|CONST|INVARIANT|PROPERT|ACTION|SYMMETRY|VIEW|CHECK|ALIAS|POST)/ {
-      on = ($1 ~ kind); first = 2
-    }
-    on { for (i = first; i <= NF; i++) print $i }
-  ' "$1"
+  if ! java -XX:-UsePerfData -Djava.io.tmpdir="$work" -cp "$jar" tlc2.tool.impl.ModelConfig "$1" 2>"$work/tokens"; then
+    cat "$work/tokens" >&2
+    fail "$1 无法读取配置"
+  fi
+  awk -v kind="${2:-all}" '
+    /^INVARIANTS?$/ { on = (kind == "all"); next }
+    /^PROPERT(Y|IES)$/ { on = 1; next }
+    /^(SPECIFICATION|INIT|NEXT|CONSTANTS?|CONSTRAINTS?|ACTION_CONSTRAINTS?|SYMMETRY|VIEW|CHECK_DEADLOCK|TYPE|TYPE_CONSTRAINT)$/ { on = 0 }
+    on { print }
+  ' "$work/tokens"
 }
 
 # violated <性质名> <配置> <退出码>：TLC 找到的反例是否就是指定的性质。
@@ -63,14 +66,14 @@ names() {
 violated() {
   case "$3" in
     12) grep -qE "(Invariant|Action property) $1 is violated" "$work/out" ;;
-    13) [[ "$(names "$2" PROPERT)" == "$1" ]] ;;
+    13) [[ "$(names "$2" properties)" == "$1" ]] ;;
     *) return 1 ;;
   esac
 }
 
 check_violation() {
   local path=$1 code=$2 expected
-  expected=$(sed -nE 's/^\\\* 预期反例：([A-Za-z_][A-Za-z0-9_]*)$/\1/p' "$path" | head -n 1)
+  expected=$(sed -nE '1s/^\\\* 预期反例：([A-Za-z_][A-Za-z0-9_]*)$/\1/p' "$path")
   if [[ -z "$expected" ]]; then
     report "$path 须在开头写明「\\* 预期反例：<性质名>」"
   elif violated "$expected" "$path" "$code"; then
@@ -87,24 +90,27 @@ check_violation() {
   fi
 }
 
-failed=0
-for dir in "${dirs[@]}"; do
-  passing=0
-  required=""
-  shown=""
-  for path in "$dir"*.cfg; do
+check_module() {
+  local spec=$1 module path cfg code states properties name required="" shown=""
+  module=${spec##*/}
+  module=${module%.tla}
+  if [[ ! -f "$dir$module.cfg" ]]; then
+    report "$spec 缺少默认配置 $module.cfg（没有必须通过的配置）"
+    return
+  fi
+  for path in "$dir$module.cfg" "$dir$module".*.cfg; do
     cfg=${path##*/}
-    module=${cfg%%.*}
-    [[ -f "$dir$module.tla" ]] || fail "$path 对应的 $module.tla 不存在"
     code=0
     run_tlc "$dir" "$module" "$cfg" || code=$?
     if [[ "$cfg" == *.violation.cfg ]]; then
       check_violation "$path" "$code"
       continue
     fi
-    passing=$((passing + 1))
-    required+="$(names "$path" INVARIANT)"$'\n'"$(names "$path" PROPERT)"$'\n'
-    if [[ "$code" == 0 ]]; then
+    properties=$(names "$path" | awk '$0 != "TypeOK"')
+    required+="$properties"$'\n'
+    if [[ "$code" == 0 && -z "$properties" ]]; then
+      report "$path 没有业务性质（TypeOK 只检查类型）"
+    elif [[ "$code" == 0 ]]; then
       states=$(sed -nE 's/^[0-9,]+ states generated, ([0-9,]+) distinct states found.*/\1/p' "$work/out" | tail -n 1)
       echo "✓ $path 通过（${states:-未知} 个不同状态）"
     else
@@ -112,10 +118,23 @@ for dir in "${dirs[@]}"; do
       report "$path 未通过（TLC 退出码 $code）"
     fi
   done
-  [[ $passing -gt 0 ]] || report "$dir 没有必须通过的配置"
   while IFS= read -r name; do
-    [[ -z "$name" || "$name" == TypeOK ]] || grep -qxF -- "$name" <<<"$shown" ||
-      report "$dir 的 $name 没有对应的反例配置，不能证明模型会发现违反它的情况"
+    [[ -z "$name" ]] || grep -qxF -- "$name" <<<"$shown" ||
+      report "$spec 的 $name 没有对应的反例配置，不能证明模型会发现违反它的情况"
   done < <(sort -u <<<"$required")
+}
+
+failed=0
+for dir in "${dirs[@]}"; do
+  for path in "$dir"*.cfg; do
+    cfg=${path##*/}
+    module=${cfg%%.*}
+    [[ -f "$dir$module.tla" ]] || fail "$path 对应的 $module.tla 不存在"
+  done
+  specs=("$dir"*.tla)
+  [[ ${#specs[@]} -gt 0 ]] || fail "$dir 没有模型"
+  for spec in "${specs[@]}"; do
+    check_module "$spec"
+  done
 done
 exit "$failed"

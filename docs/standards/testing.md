@@ -40,7 +40,7 @@
 flowchart LR
   DEV["本地开发"] -->|"make test"| UT["单元测试 + fuzz 种子语料"]
   DEV -->|"make test-integration"| IT["集成测试（testcontainers）"]
-  UT --> CI["make ci<br/>lint · docs-lint · test · cover-check<br/>cover-diff · secrets"]
+  UT --> CI["make ci<br/>tla · lint · docs-lint · test · cover-check<br/>cover-diff · secrets"]
   IT --> CI
   CI --> COMMIT["本地提交"]
   COMMIT --> PIPE["CI（GitHub Actions）<br/>单元 · 集成 · 契约 · 变更行覆盖率 · 安全扫描"]

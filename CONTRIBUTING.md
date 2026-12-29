@@ -35,7 +35,7 @@ flowchart LR
 | GNU make | ≥ 4.0 | `make ci` 使用 `--output-sync`；macOS 自带的 make 3.81 不满足，请安装新版 GNU make |
 | bash | ≥ 4 | Makefile 与 `scripts/` 使用 `mapfile`、`compgen` 等特性；macOS 自带的 bash 3.2 不满足 |
 | jq | ≥ 1.6 | `make test-scripts` 校验全栈 CI 的测试结果，`make verify-obs` 解析观测数据 |
-| Java | ≥ 8 | 只有编写设计模型时需要，用于 `make tla` |
+| Java | ≥ 8 | `make tla` 和 `make ci` 使用 TLC 检查设计模型，`make test-scripts` 用同一分词器测试配置 |
 
 - **网络**：自动下载工具链和依赖需要访问 GOPROXY。国内网络建议执行 `go env -w GOPROXY=https://goproxy.cn,direct`。
 - **操作系统**：Linux 或 macOS；Windows 请在 WSL2 中开发。
@@ -71,8 +71,8 @@ make ci              # 跑一遍完整门禁，确认环境可用
 | `make lint-ci` | actionlint 检查 `.github/workflows`（安装了 shellcheck 时同时检查 `run` 脚本） | 可用 |
 | `make lint-breaking` | `buf breaking`，与本地分支 `BREAKING_BRANCH`（默认 `main`）对比 | 可用；没有基线或 proto 时跳过 |
 | `make lint-commits` | 逐个校验 `BASE..HEAD`（默认 `main..HEAD`）区间内的提交信息 | 可用 |
-| `make docs-lint` | markdownlint + Mermaid 渲染校验 + 改动记录命名检查 + 代理规则引用检查 | 可用 |
-| `make tla` | 用 TLC 检查 `docs/design/tla` 下的[设计模型](docs/standards/documentation.md#51-tla-模型)（`SPEC=<主题>` 只检查一个） | 需要 Java，不属于 `make ci` |
+| `make docs-lint` | 检查 TLA+ 设计与审查依据、Markdown、Mermaid、改动记录命名和代理规则引用 | 可用 |
+| `make tla` | 用 TLC 检查 `docs/design/tla` 下的[设计模型](docs/standards/documentation.md#51-tla-模型)（`SPEC=<主题>` 只检查一个） | 需要 Java |
 | `make secrets` | gitleaks 密钥泄露扫描 | 可用 |
 | `make vuln` | govulncheck 漏洞扫描（逐模块；`VULN_DB=<地址>` 指定漏洞库镜像） | 可用 |
 | `make license-check` | go-licenses 许可证检查（禁止 forbidden / restricted 类） | 可用 |
@@ -81,7 +81,7 @@ make ci              # 跑一遍完整门禁，确认环境可用
 | `make cover-check` | 覆盖率门禁：pkg / protocol ≥ 80%，`internal/biz` ≥ 70% | 可用；需先执行 `make test` |
 | `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`；含未提交改动；合并单元与集成测试覆盖率） | 可用；需先执行 `make test`，改动 data 层时再执行 `make test-integration` |
 | `make test-integration` | 集成测试（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） | 可用 |
-| `make ci` | 并行执行 lint、docs-lint、test、test-scripts、secrets，通过后执行 cover-check、cover-diff，**提交前必跑** | 可用；各目标的输出在其结束时整体打印 |
+| `make ci` | 先检查全部 TLA+ 模型，再并行执行 lint、docs-lint、test、test-third-party、test-scripts、secrets，通过后执行 cover-check、cover-diff，**提交前必跑** | 可用；各目标的输出在其结束时整体打印 |
 | `make lint-helm` | [服务模板和配置装载](deploy/helm/starling/README.md) | 需要 Helm 4.3.3 和 Docker Compose v2，离线验证，无需集群 |
 | `make ci-e2e` / `make ci-e2e-clean` | [P1 全栈验收与资源回收](docs/ops/p1-e2e.md) | 仅用于 GitHub 托管运行器，夜间与手动触发 |
 | `make build` | 构建全部服务与应用二进制到 `bin/` | 可用；目前产物为 `iotctl` |

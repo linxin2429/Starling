@@ -1126,6 +1126,15 @@ stateDiagram-v2
   end note
 ```
 
+#### TLA+ 模型
+
+[ProductTombstone](tla/product-tombstone/ProductTombstone.tla) 描述一个产品上的三个建设备请求与一个写墓碑事务。请求可反复到来。已开始的事务在后续动作持续可执行时会继续推进。
+
+- 现行加锁顺序下共 712 个状态。未读到墓碑的建设备事务提交前，墓碑不会写入（`NoCreateAfterTombstone`）。写墓碑一旦排队，最终会完成（`TombstoneCompletes`）。
+- 滚动升级场景共 282 个状态。只有一个建设备请求使用排队锁，此时只检查前一条安全性质。
+- 去掉行锁会破坏滚动升级期间的安全性质。去掉建设备的排队锁会让两个请求轮流持有共享锁，写墓碑可以一直等待。
+- 模型省略锁超时、事务回滚和其他表的锁。实际锁等待和排队顺序由 [PostgreSQL 集成测试](../../services/device/internal/data/product_deleted_integration_test.go) 验证。
+
 ## 8. 数据模型
 
 ### 8.1 实体关系
