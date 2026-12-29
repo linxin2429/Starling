@@ -19,13 +19,14 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	InternalService_ScheduleTimers_FullMethodName      = "/iot.scheduler.v1.InternalService/ScheduleTimers"
-	InternalService_CancelTimers_FullMethodName        = "/iot.scheduler.v1.InternalService/CancelTimers"
-	InternalService_GetTimer_FullMethodName            = "/iot.scheduler.v1.InternalService/GetTimer"
-	InternalService_UpsertCron_FullMethodName          = "/iot.scheduler.v1.InternalService/UpsertCron"
-	InternalService_DisableCron_FullMethodName         = "/iot.scheduler.v1.InternalService/DisableCron"
-	InternalService_GetCron_FullMethodName             = "/iot.scheduler.v1.InternalService/GetCron"
-	InternalService_ListCronOccurrences_FullMethodName = "/iot.scheduler.v1.InternalService/ListCronOccurrences"
+	InternalService_ScheduleTimers_FullMethodName       = "/iot.scheduler.v1.InternalService/ScheduleTimers"
+	InternalService_ScheduleTimerIntents_FullMethodName = "/iot.scheduler.v1.InternalService/ScheduleTimerIntents"
+	InternalService_CancelTimers_FullMethodName         = "/iot.scheduler.v1.InternalService/CancelTimers"
+	InternalService_GetTimer_FullMethodName             = "/iot.scheduler.v1.InternalService/GetTimer"
+	InternalService_UpsertCron_FullMethodName           = "/iot.scheduler.v1.InternalService/UpsertCron"
+	InternalService_DisableCron_FullMethodName          = "/iot.scheduler.v1.InternalService/DisableCron"
+	InternalService_GetCron_FullMethodName              = "/iot.scheduler.v1.InternalService/GetCron"
+	InternalService_ListCronOccurrences_FullMethodName  = "/iot.scheduler.v1.InternalService/ListCronOccurrences"
 )
 
 // InternalServiceClient is the client API for InternalService service.
@@ -43,41 +44,58 @@ const (
 type InternalServiceClient interface {
 	// ScheduleTimers 批量登记一次性定时器：逐条按（owner, tenant_id, kind, key）upsert，结果与请求同序。
 	// 每个身份保留最高版本（定时器到期或取消后保留 24 小时），逐条按以下规则处理：
-	// 无记录时创建，结果 CREATED；version 小于最高版本，或等于最高版本且该版本已到期或已取消时不生效，结果 SUPERSEDED
+	// 无记录时创建，结果 CREATED；version 小于最高版本，或等于最高版本且该版本已标记完成或已取消时不生效，结果 SUPERSEDED
 	//（迟到的登记不会复活定时器）；version 等于最高版本且未结束时，fire_time 与 payload 都相同返回 UNCHANGED（同一 fire_id，
 	// 重试幂等），不同则替换为 REPLACED（新 fire_id）；version 大于最高版本时替换为 REPLACED（新 fire_id）。
 	// fire_time 早于现在的定时器立即到期。配额逐条判定：会使该（owner, tenant_id）未结束定时器超过上限（默认 1,000,000）
 	// 的条目结果为 QUOTA_EXCEEDED 且不生效，同批其他条目照常处理，一个租户超限不影响同批的其他租户。上限按有时限的计数近似
 	// 判定（ADR-0044），误差见 docs/design/data-plane.md 第 8.2 节。
-	// 按（owner, tenant_id, kind, key）与版本幂等，可安全重试。整个调用的总 deadline 由调用方设定（processor 为 1 s）；
+	// 旧入口只在同一身份每版内容固定时支持按版本重试。同版改内容后，迟到的重试会覆盖后继并生成新 ID。
+	// 旧入口不补投同版替换前已到期的 ID，扫描已经取得的旧 ID 仍可能投递。整个调用的总 deadline 由调用方设定（processor 为 1 s）；
 	// pkg/grpcx 只对 UNAVAILABLE 透明重试（最多 3 次尝试，含首次，都在该 deadline 内完成）；DEADLINE_EXCEEDED 不自动重试。
 	// 各调用方的预算、重试与降级见 docs/design/data-plane.md 第 8.1 节。
 	// 不设 audit（安全规范 SEC-120 的数据面内部变更例外）：调用不由用户发起，只承载离线防抖、指令超时与补发等平台内部
 	// 数据面状态，重连尖峰时约 1700 次/秒，逐次写业务审计没有审计价值；owner 只取调用方服务身份，按调用方、方法与结果计数，
 	// 对拒绝的调用与调用量突增告警。用户发起的业务变更（如下发指令）由上游服务在自己的北向方法上审计。
-	// 不带 request_id，属 API-80 的内部天然幂等批量方法例外（ADR-0040）：重试幂等由（owner, tenant_id, kind, key）加版本
-	// 保证，一批可跨租户，按「租户 + 方法 + request_id」去重（API-81）不适用。scheduler 按 tenant_id 把一批分组，每组在一个
-	// 租户事务内执行（RLS）；任一组失败时整批返回 UNAVAILABLE，此时其他租户组可能已经提交，调用方整批重试，已提交的条目
-	// 返回 UNCHANGED 或 SUPERSEDED，结果确定。
+	// 不带 request_id，按 API-80 登记为内部批量方法例外（ADR-0040）。每个租户组在独立事务内执行（RLS）。
+	// 任一组存储失败时整批返回 UNAVAILABLE，其他组可能已提交。只有符合上述重试前提且仍保留版本水位时，
+	// 重试已提交条目才可依赖 UNCHANGED 或 SUPERSEDED。
 	// 错误：整批请求非法返回 INVALID_ARGUMENT（metadata field.timers[i].…，含 fire_time 晚于现在加 7 天再加 1 小时，调用方
 	// 按 field.timers[i] 定位并隔离出错的条目）；存储不可用返回 UNAVAILABLE；调用方未登记返回 PERMISSION_DENIED。
 	// 调用方白名单：processor、command、rule、alarm。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ScheduleTimers(ctx context.Context, in *ScheduleTimersRequest, opts ...grpc.CallOption) (*ScheduleTimersResponse, error)
+	// ScheduleTimerIntents 按逐条登记意图去重。与 ScheduleTimers 共用配额。调用方须单独授予 scheduler:timer:scheduleIntents，
+	// 只允许对 processor、command、rule、alarm 显式授权，默认均不授权。只有旧登记权限的服务返回 PERMISSION_DENIED。
+	// 不逐次写业务审计（SEC-120）。本方法只承载高频内部定时状态，上游负责用户操作审计。按调用方、方法与结果计数，
+	// 对拒绝和调用量突增告警。owner 取自服务主体，tenant_id 仅用于确定租户事务、配额和到期消息归属。
+	// 按租户分组提交，同组按输入顺序裁决。每个租户事务在锁齐定时器后以 PG 主库时刻裁决到期。
+	// 新意图的 fire_time 截断到 UTC 微秒后，晚于裁决时刻加 7 天再加 1 小时即拒绝（field.intents[i].timer.fire_time）。
+	// 在受理窗口内以相同内容重试已提交意图，按回执处理，不再判定到期上限。
+	// 替换已到期且尚未结束的行时，包括同版改内容，在同一事务为原 fire_id 补投。不同 ID 可能均投递，消费方须复核业务状态。
+	// 逐条意图标识代替批级 request_id（API-80、API-83 的待审例外，ADR-0076）。按（tenant_id, owner, intent_id）
+	// 与定时器、补投一起持久化回执。同一意图重试不再写定时器或补投。原 fire_id 仍为当前待投行时返回 UNCHANGED，
+	// 否则返回 SUPERSEDED。QUOTA_EXCEEDED 不写回执，允许重新申请。
+	// 标识超出受理窗口或同标识内容不符返回 INVALID_ARGUMENT，存储失败返回 UNAVAILABLE。其他租户组可能已提交，
+	// 对仍可受理的条目重试须沿用原意图。禁止将超窗的未决操作换号重发。旧服务不支持时不得退回 ScheduleTimers。
+	// 现有调用方切换须另行评审。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+	ScheduleTimerIntents(ctx context.Context, in *ScheduleTimerIntentsRequest, opts ...grpc.CallOption) (*ScheduleTimerIntentsResponse, error)
 	// CancelTimers 批量取消定时器，逐条按版本条件处理，结果与请求同序。
 	// processor、command 不带 max_version 时无条件取消该身份未结束的定时器；带 max_version 时只取消版本不大于 max_version 的定时器，并把最高版本
 	// 提升到不小于 max_version（之后版本不大于 max_version 的登记返回 SUPERSEDED），存在更高版本的定时器时保留它。
-	// 已过计划到期时刻、尚未投递的定时器被取消时结果仍为 CANCELED，原 fire_id 的到期消息照常投递一次；被更高版本的登记取代
+	// 已过计划到期时刻、尚未投递的定时器被取消时结果仍为 CANCELED，原 fire_id 的到期消息仍会补投；被更高版本的登记取代
 	// 时相同。
 	// rule、alarm 必须显式带正数 max_version。
 	// processor 在 CONNECT(e) 时以 max_version = e − 1 取消离线防抖，使迟到的 DISCONNECT 登记不再生效。
-	// 幂等，可安全重试。整个调用的总 deadline 由调用方设定（processor 为 1 s）；pkg/grpcx 只对 UNAVAILABLE 透明重试（最多
+	// 固定 max_version 可避免重试取消更高版本。无条件取消每次作用于当前行，重试可能取消后继。
+	// 整个调用的总 deadline 由调用方设定（processor 为 1 s）；pkg/grpcx 只对 UNAVAILABLE 透明重试（最多
 	// 3 次尝试，含首次，都在该 deadline 内完成）；DEADLINE_EXCEEDED 不自动重试。各调用方的预算、重试与降级见
 	// docs/design/data-plane.md 第 8.1 节。
 	// 不设 audit，理由同 ScheduleTimers（安全规范 SEC-120 的数据面内部变更例外）。
-	// 不带 request_id，属 API-80 的内部天然幂等批量方法例外（ADR-0040）：重试幂等由（owner, tenant_id, kind, key）加版本
-	// 条件保证，按租户分组执行与部分提交后的重试语义同 ScheduleTimers。
+	// 不带 request_id，按 API-80 登记为内部批量方法例外（ADR-0040）。按租户分组提交，部分提交时仍受上述重试条件限制。
 	// 错误：整批请求非法返回 INVALID_ARGUMENT（metadata field.timers[i].…）；存储不可用返回 UNAVAILABLE；调用方未登记返回
 	// PERMISSION_DENIED。调用方白名单：processor、command、rule、alarm。
 	// (-- api-linter: core::0127::http-annotation=disabled
@@ -121,6 +139,16 @@ func (c *internalServiceClient) ScheduleTimers(ctx context.Context, in *Schedule
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ScheduleTimersResponse)
 	err := c.cc.Invoke(ctx, InternalService_ScheduleTimers_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) ScheduleTimerIntents(ctx context.Context, in *ScheduleTimerIntentsRequest, opts ...grpc.CallOption) (*ScheduleTimerIntentsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ScheduleTimerIntentsResponse)
+	err := c.cc.Invoke(ctx, InternalService_ScheduleTimerIntents_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -202,41 +230,58 @@ func (c *internalServiceClient) ListCronOccurrences(ctx context.Context, in *Lis
 type InternalServiceServer interface {
 	// ScheduleTimers 批量登记一次性定时器：逐条按（owner, tenant_id, kind, key）upsert，结果与请求同序。
 	// 每个身份保留最高版本（定时器到期或取消后保留 24 小时），逐条按以下规则处理：
-	// 无记录时创建，结果 CREATED；version 小于最高版本，或等于最高版本且该版本已到期或已取消时不生效，结果 SUPERSEDED
+	// 无记录时创建，结果 CREATED；version 小于最高版本，或等于最高版本且该版本已标记完成或已取消时不生效，结果 SUPERSEDED
 	//（迟到的登记不会复活定时器）；version 等于最高版本且未结束时，fire_time 与 payload 都相同返回 UNCHANGED（同一 fire_id，
 	// 重试幂等），不同则替换为 REPLACED（新 fire_id）；version 大于最高版本时替换为 REPLACED（新 fire_id）。
 	// fire_time 早于现在的定时器立即到期。配额逐条判定：会使该（owner, tenant_id）未结束定时器超过上限（默认 1,000,000）
 	// 的条目结果为 QUOTA_EXCEEDED 且不生效，同批其他条目照常处理，一个租户超限不影响同批的其他租户。上限按有时限的计数近似
 	// 判定（ADR-0044），误差见 docs/design/data-plane.md 第 8.2 节。
-	// 按（owner, tenant_id, kind, key）与版本幂等，可安全重试。整个调用的总 deadline 由调用方设定（processor 为 1 s）；
+	// 旧入口只在同一身份每版内容固定时支持按版本重试。同版改内容后，迟到的重试会覆盖后继并生成新 ID。
+	// 旧入口不补投同版替换前已到期的 ID，扫描已经取得的旧 ID 仍可能投递。整个调用的总 deadline 由调用方设定（processor 为 1 s）；
 	// pkg/grpcx 只对 UNAVAILABLE 透明重试（最多 3 次尝试，含首次，都在该 deadline 内完成）；DEADLINE_EXCEEDED 不自动重试。
 	// 各调用方的预算、重试与降级见 docs/design/data-plane.md 第 8.1 节。
 	// 不设 audit（安全规范 SEC-120 的数据面内部变更例外）：调用不由用户发起，只承载离线防抖、指令超时与补发等平台内部
 	// 数据面状态，重连尖峰时约 1700 次/秒，逐次写业务审计没有审计价值；owner 只取调用方服务身份，按调用方、方法与结果计数，
 	// 对拒绝的调用与调用量突增告警。用户发起的业务变更（如下发指令）由上游服务在自己的北向方法上审计。
-	// 不带 request_id，属 API-80 的内部天然幂等批量方法例外（ADR-0040）：重试幂等由（owner, tenant_id, kind, key）加版本
-	// 保证，一批可跨租户，按「租户 + 方法 + request_id」去重（API-81）不适用。scheduler 按 tenant_id 把一批分组，每组在一个
-	// 租户事务内执行（RLS）；任一组失败时整批返回 UNAVAILABLE，此时其他租户组可能已经提交，调用方整批重试，已提交的条目
-	// 返回 UNCHANGED 或 SUPERSEDED，结果确定。
+	// 不带 request_id，按 API-80 登记为内部批量方法例外（ADR-0040）。每个租户组在独立事务内执行（RLS）。
+	// 任一组存储失败时整批返回 UNAVAILABLE，其他组可能已提交。只有符合上述重试前提且仍保留版本水位时，
+	// 重试已提交条目才可依赖 UNCHANGED 或 SUPERSEDED。
 	// 错误：整批请求非法返回 INVALID_ARGUMENT（metadata field.timers[i].…，含 fire_time 晚于现在加 7 天再加 1 小时，调用方
 	// 按 field.timers[i] 定位并隔离出错的条目）；存储不可用返回 UNAVAILABLE；调用方未登记返回 PERMISSION_DENIED。
 	// 调用方白名单：processor、command、rule、alarm。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ScheduleTimers(context.Context, *ScheduleTimersRequest) (*ScheduleTimersResponse, error)
+	// ScheduleTimerIntents 按逐条登记意图去重。与 ScheduleTimers 共用配额。调用方须单独授予 scheduler:timer:scheduleIntents，
+	// 只允许对 processor、command、rule、alarm 显式授权，默认均不授权。只有旧登记权限的服务返回 PERMISSION_DENIED。
+	// 不逐次写业务审计（SEC-120）。本方法只承载高频内部定时状态，上游负责用户操作审计。按调用方、方法与结果计数，
+	// 对拒绝和调用量突增告警。owner 取自服务主体，tenant_id 仅用于确定租户事务、配额和到期消息归属。
+	// 按租户分组提交，同组按输入顺序裁决。每个租户事务在锁齐定时器后以 PG 主库时刻裁决到期。
+	// 新意图的 fire_time 截断到 UTC 微秒后，晚于裁决时刻加 7 天再加 1 小时即拒绝（field.intents[i].timer.fire_time）。
+	// 在受理窗口内以相同内容重试已提交意图，按回执处理，不再判定到期上限。
+	// 替换已到期且尚未结束的行时，包括同版改内容，在同一事务为原 fire_id 补投。不同 ID 可能均投递，消费方须复核业务状态。
+	// 逐条意图标识代替批级 request_id（API-80、API-83 的待审例外，ADR-0076）。按（tenant_id, owner, intent_id）
+	// 与定时器、补投一起持久化回执。同一意图重试不再写定时器或补投。原 fire_id 仍为当前待投行时返回 UNCHANGED，
+	// 否则返回 SUPERSEDED。QUOTA_EXCEEDED 不写回执，允许重新申请。
+	// 标识超出受理窗口或同标识内容不符返回 INVALID_ARGUMENT，存储失败返回 UNAVAILABLE。其他租户组可能已提交，
+	// 对仍可受理的条目重试须沿用原意图。禁止将超窗的未决操作换号重发。旧服务不支持时不得退回 ScheduleTimers。
+	// 现有调用方切换须另行评审。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+	ScheduleTimerIntents(context.Context, *ScheduleTimerIntentsRequest) (*ScheduleTimerIntentsResponse, error)
 	// CancelTimers 批量取消定时器，逐条按版本条件处理，结果与请求同序。
 	// processor、command 不带 max_version 时无条件取消该身份未结束的定时器；带 max_version 时只取消版本不大于 max_version 的定时器，并把最高版本
 	// 提升到不小于 max_version（之后版本不大于 max_version 的登记返回 SUPERSEDED），存在更高版本的定时器时保留它。
-	// 已过计划到期时刻、尚未投递的定时器被取消时结果仍为 CANCELED，原 fire_id 的到期消息照常投递一次；被更高版本的登记取代
+	// 已过计划到期时刻、尚未投递的定时器被取消时结果仍为 CANCELED，原 fire_id 的到期消息仍会补投；被更高版本的登记取代
 	// 时相同。
 	// rule、alarm 必须显式带正数 max_version。
 	// processor 在 CONNECT(e) 时以 max_version = e − 1 取消离线防抖，使迟到的 DISCONNECT 登记不再生效。
-	// 幂等，可安全重试。整个调用的总 deadline 由调用方设定（processor 为 1 s）；pkg/grpcx 只对 UNAVAILABLE 透明重试（最多
+	// 固定 max_version 可避免重试取消更高版本。无条件取消每次作用于当前行，重试可能取消后继。
+	// 整个调用的总 deadline 由调用方设定（processor 为 1 s）；pkg/grpcx 只对 UNAVAILABLE 透明重试（最多
 	// 3 次尝试，含首次，都在该 deadline 内完成）；DEADLINE_EXCEEDED 不自动重试。各调用方的预算、重试与降级见
 	// docs/design/data-plane.md 第 8.1 节。
 	// 不设 audit，理由同 ScheduleTimers（安全规范 SEC-120 的数据面内部变更例外）。
-	// 不带 request_id，属 API-80 的内部天然幂等批量方法例外（ADR-0040）：重试幂等由（owner, tenant_id, kind, key）加版本
-	// 条件保证，按租户分组执行与部分提交后的重试语义同 ScheduleTimers。
+	// 不带 request_id，按 API-80 登记为内部批量方法例外（ADR-0040）。按租户分组提交，部分提交时仍受上述重试条件限制。
 	// 错误：整批请求非法返回 INVALID_ARGUMENT（metadata field.timers[i].…）；存储不可用返回 UNAVAILABLE；调用方未登记返回
 	// PERMISSION_DENIED。调用方白名单：processor、command、rule、alarm。
 	// (-- api-linter: core::0127::http-annotation=disabled
@@ -278,6 +323,9 @@ type UnimplementedInternalServiceServer struct{}
 
 func (UnimplementedInternalServiceServer) ScheduleTimers(context.Context, *ScheduleTimersRequest) (*ScheduleTimersResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ScheduleTimers not implemented")
+}
+func (UnimplementedInternalServiceServer) ScheduleTimerIntents(context.Context, *ScheduleTimerIntentsRequest) (*ScheduleTimerIntentsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ScheduleTimerIntents not implemented")
 }
 func (UnimplementedInternalServiceServer) CancelTimers(context.Context, *CancelTimersRequest) (*CancelTimersResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CancelTimers not implemented")
@@ -332,6 +380,24 @@ func _InternalService_ScheduleTimers_Handler(srv interface{}, ctx context.Contex
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(InternalServiceServer).ScheduleTimers(ctx, req.(*ScheduleTimersRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_ScheduleTimerIntents_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ScheduleTimerIntentsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ScheduleTimerIntents(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ScheduleTimerIntents_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ScheduleTimerIntents(ctx, req.(*ScheduleTimerIntentsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -454,6 +520,10 @@ var InternalService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ScheduleTimers",
 			Handler:    _InternalService_ScheduleTimers_Handler,
+		},
+		{
+			MethodName: "ScheduleTimerIntents",
+			Handler:    _InternalService_ScheduleTimerIntents_Handler,
 		},
 		{
 			MethodName: "CancelTimers",

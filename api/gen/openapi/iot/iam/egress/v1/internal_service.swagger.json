@@ -1,0 +1,21 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "iot/iam/egress/v1/internal_service.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "InternalService",
+      "description": "InternalService 是独立部署的 iam-egress，仅接收 iam 以专用密钥签发、受众为 iot-internal-iam-egress 的服务身份。\ntenant_id、provider_id 仅用于限流、日志和私网策略选择。地址只经 pkg/egress 访问，私网许可只读部署配置。\n凭据不落盘、不写日志和追踪。失败只传递固定阶段与原因，不暴露响应正文、地址或证书。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {},
+  "definitions": {}
+}

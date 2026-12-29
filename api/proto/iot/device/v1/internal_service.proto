@@ -7,6 +7,10 @@ import "google/api/field_behavior.proto";
 import "google/api/resource.proto";
 import "google/protobuf/timestamp.proto";
 import "iot/common/v1/annotations.proto";
+import "iot/common/v1/purge.proto";
+import "iot/common/v1/usage.proto";
+import "iot/device/v1/device_operations.proto";
+import "iot/device/v1/registration.proto";
 import "iot/device/v1/rule_scope.proto";
 import "iot/device/v1/types.proto";
 
@@ -18,6 +22,31 @@ import "iot/device/v1/types.proto";
 // 带 scope 的方法信任白名单内调用方提供的数据范围快照（device 无法核实它来自真实用户），只保证结果不超出快照。
 // 设计见第 6.5、6.7、6.11、6.12 节及 P3 接入设计第 3、4 节。
 service InternalService {
+  // BatchGetTenantUsage 仅供 data 采样。返回 devices_per_tenant、file_storage_bytes_per_tenant，文件字节含预留及删除中的对象。
+  // 无计数记录时略过对应租户，任一租户读取失败时整批报错。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0231::plural-method-name=disabled
+  //     aip.dev/not-precedent: 用量是按租户汇总的内部统计快照，七个提供方使用相同的方法名和消息，不开放 HTTP 映射。 --)
+  rpc BatchGetTenantUsage(iot.common.v1.BatchGetTenantUsageRequest) returns (iot.common.v1.BatchGetTenantUsageResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "device:tenantUsage:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // SummarizeDevices 仅供 data 读取调用者可见的设备数量。统计限制在租户、数据范围与可选产品列表的交集内。
+  // 单租户并发最多 2 个，查询超过 3 秒返回 TIMEOUT。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 服务内核实设备可见范围后返回计数，不经 apigw 直接访问。 --)
+  rpc SummarizeDevices(SummarizeDevicesRequest) returns (SummarizeDevicesResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceSummary:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
   // CountProductDevices 返回租户内某个产品下未删除的设备数，供 product 删除产品前确认没有设备（product 设计 D13）。
   // 产品不存在或已删除时返回 0（不报错）。调用方白名单：product。
   // (-- api-linter: core::0127::http-annotation=disabled
@@ -45,6 +74,42 @@ service InternalService {
   rpc ResolveDeviceAuthContext(ResolveDeviceAuthContextRequest) returns (DeviceAuthContext) {
     option (iot.common.v1.auth) = {
       permission: "device:deviceAuthContext:resolve"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // BatchResolveSubDevices 仅供 processor 按产品与设备名核实子设备身份和归属，不返回凭据。
+  // 读取主库，按请求顺序逐项返回，调用超时 500 ms。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 服务间的只读批量查询，不暴露 HTTP 路由。 --)
+  rpc BatchResolveSubDevices(BatchResolveSubDevicesRequest) returns (BatchResolveSubDevicesResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "device:subDevice:resolve"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // CheckAttachedProducts 仅供 connector 核对网关是否有指定产品的子设备以授权广播订阅。
+  // 读取主库，按请求顺序逐项返回，调用超时 500 ms。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 服务间只读查询，不暴露 HTTP 路由。 --)
+  rpc CheckAttachedProducts(CheckAttachedProductsRequest) returns (CheckAttachedProductsResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "device:subDevice:check"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // BatchGetDeviceGateways 仅供 alarm 在同一主库快照读取设备的当前网关与网关产品。
+  // 按请求顺序逐项返回，调用超时 500 ms。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 服务间的只读批量查询，不暴露 HTTP 路由。 --)
+  rpc BatchGetDeviceGateways(BatchGetDeviceGatewaysRequest) returns (BatchGetDeviceGatewaysResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceGateway:read"
       internal: true
       principal_types: [PRINCIPAL_TYPE_SERVICE]
     };
@@ -89,6 +154,56 @@ service InternalService {
     };
   }
 
+  // AuthorizeDeviceRegistration 仅供 connector 校验 IP 与产品限速、过期时间、nonce 和产品签名。
+  // 占用 nonce 后不可重试，调用时限 2 秒。失败后设备须重新生成过期时间与随机串。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+  rpc AuthorizeDeviceRegistration(AuthorizeDeviceRegistrationRequest) returns (AuthorizeDeviceRegistrationResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "device:registration:authorize"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // RegisterDevice 仅供 connector 在验签且确认租户启用后调用，时限 3 秒，不自动重试。
+  // 行锁内复核设备与注册资格，未激活设备每次成功注册都会获得新密钥，旧密钥立即失效。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+  rpc RegisterDevice(RegisterDeviceRequest) returns (RegisterDeviceResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "device:registration:execute"
+      internal: true
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ProvisionDevice 仅供 connector 在租户 CA 校验通过后调用，时限 1 秒。
+  // 按名称取得或创建 JITP 设备，禁用的设备拒绝接入。同名设备存在时返回原 ID。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+  rpc ProvisionDevice(ProvisionDeviceRequest) returns (ProvisionDeviceResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "device:provision:execute"
+      internal: true
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // BatchGetDeviceStatus 仅供 pki 在证书轮换时按租户和设备 ID 复核身份。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0231::plural-method-name=disabled
+  //     aip.dev/not-precedent: 核实多台设备各自的状态，返回同序投影，不经 apigw 暴露。 --)
+  rpc BatchGetDeviceStatus(BatchGetDeviceStatusRequest) returns (BatchGetDeviceStatusResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceStatus:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
   // ListRuleScope 分段扫描规则目录。仅 rule 可用，首次从设备开始，续页同时传回 next_section 和 next_page_token。
   // 本方法返回多个异构集合的分段切片，协议按 3 MiB 限制编码大小，截止时间为 2 秒。
   // (-- api-linter: core::0127::http-annotation=disabled
@@ -125,6 +240,55 @@ service InternalService {
     };
   }
 
+  // WriteRuleShadow 只允许 rule 写入期望值。按租户、action_id 幂等，内容不符返回 CONFLICT。
+  // 执行记录由 rule 保存，device 只登记幂等结果。超时 3 秒，结果不明先查询 GetRuleShadowWrite。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0136::response-message-name=disabled
+  //     aip.dev/not-precedent: 仅内部调用，写入和结果查询共用首次写入的记录。 --)
+  rpc WriteRuleShadow(WriteRuleShadowRequest) returns (RuleShadowWrite) {
+    option (iot.common.v1.auth) = {
+      permission: "device:ruleShadow:write"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // GetRuleShadowWrite 只允许 rule 按动作 ID 查询首次写入结果。超时 1 秒，无记录返回 NOT_FOUND。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0131::method-signature=disabled
+  //     aip.dev/not-precedent: 仅内部调用，按租户和动作 ID 查询幂等记录。 --)
+  rpc GetRuleShadowWrite(GetRuleShadowWriteRequest) returns (RuleShadowWrite) {
+    option (iot.common.v1.auth) = {
+      permission: "device:ruleShadow:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // WriteJobShadow 只允许 command 写入 1～200 台设备的期望值，按租户、execution_id 逐项幂等。
+  // 审计由 command 在创建任务时写入。单个租户一次事务，按请求顺序返回部分成功结果，超时 3 秒。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 仅内部调用，不提供北向路由。 --)
+  rpc WriteJobShadow(WriteJobShadowRequest) returns (WriteJobShadowResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "device:jobShadow:write"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // BuildConfigPush 只允许 command 获取当前生效版本的推送参数，可在 refresh_time 前共用。
+  // 配置未生效返回 DEVICE_PRODUCT_CONFIG_STATE_INVALID。超时 3 秒。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 仅内部调用，不提供北向路由。 --)
+  rpc BuildConfigPush(BuildConfigPushRequest) returns (BuildConfigPushResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "device:configPush:build"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
   // ReportSecurityWindow 仅供 connector 上报已知租户的不可变分钟汇总。重试必须使用同一请求 ID 与计数。
   // 不含用户、IP、密钥、设备明细。按 SEC-120 留存窗口和去重证据、记录质量指标，不为每个桶重复写业务审计。
   // (-- api-linter: core::0127::http-annotation=disabled
@@ -136,6 +300,108 @@ service InternalService {
       principal_types: [PRINCIPAL_TYPE_SERVICE]
     };
   }
+
+  // ResolvePurge 供设备批次清理参与方（data、command、alarm、rule、pki、ota）回源核实范围、阶段与轮次。
+  // 只按服务身份核实调用方。清理不存在或与租户不符均返回 PURGE_NOT_FOUND。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 仅供清理参与方调用，不经 apigw 暴露。 --)
+  rpc ResolvePurge(iot.common.v1.ResolvePurgeRequest) returns (iot.common.v1.ResolvePurgeResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "device:purge:resolve"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ReportPurge 供相同的设备批次清理参与方上报进度与回执。按清理编号、轮次和调用方幂等。
+  // 租户不符或记录不存在返回 PURGE_NOT_FOUND，轮次不符返回 PURGE_ROUND_MISMATCH。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 仅供清理参与方调用，不经 apigw 暴露。 --)
+  rpc ReportPurge(iot.common.v1.ReportPurgeRequest) returns (iot.common.v1.ReportPurgeResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "device:purge:report"
+      internal: true
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ListTenantDeviceIds 按 ID 升序分页返回设备 ID，含软删除的行，不含已物理删除的行。
+  // 仅供 data、command 在租户清理时按键删除缓存，不得用作用户查询接口。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部清理接口不经 apigw 暴露。 --)
+  rpc ListTenantDeviceIds(ListTenantDeviceIdsRequest) returns (ListTenantDeviceIdsResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceTarget:list"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+}
+
+// SummarizeDevicesRequest 请求统计一个租户内调用者可见的设备。
+message SummarizeDevicesRequest {
+  option (buf.validate.message).cel = {
+    id: "summarize_devices.read_scope"
+    message: "设备统计只允许按原数据范围或读取授权统计"
+    expression: "!has(this.scope) || this.scope.action in [0, 1]"
+  };
+
+  // 租户 UUID，取自经认证的调用者。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 调用者的数据范围快照。含资源授权时仅允许按 READ 操作合并范围。
+  TargetScope scope = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 为真时额外按产品分组。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: group_by_product 沿用统计分组契约中固定的布尔字段名。 --)
+  bool group_by_product = 3 [(google.api.field_behavior) = OPTIONAL];
+  // 只统计所选产品，不填则统计范围内全部产品。
+  repeated string product_ids = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 100
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+}
+
+// SummarizeDevicesResponse 的总数基于完整范围，不受分组截断影响。
+message SummarizeDevicesResponse {
+  // 可见设备总数。
+  int64 total = 1;
+  // 已激活设备数。
+  int64 activated = 2;
+  // 已禁用设备数。
+  int64 disabled = 3;
+  // 在线设备数。
+  int64 online = 4;
+  // 仅在请求按产品分组时返回，按设备总数降序，最多 1000 组。
+  repeated ProductDeviceSummary products = 5 [(buf.validate.field).repeated.max_items = 1000];
+  // 分组数超过上限时为真，调用方可显式传入 product_ids 缩小范围。
+  bool truncated = 6;
+}
+
+// ProductDeviceSummary 是单个产品下的可见设备计数。
+message ProductDeviceSummary {
+  // 产品 UUID。
+  string product_id = 1 [(buf.validate.field).string.uuid = true];
+  // 设备总数。
+  int64 total = 2;
+  // 已激活设备数。
+  int64 activated = 3;
+  // 已禁用设备数。
+  int64 disabled = 4;
+  // 在线设备数。
+  int64 online = 5;
 }
 
 // CountProductDevicesRequest 查询产品设备数的请求。
@@ -188,6 +454,11 @@ message DeviceAuthContext {
   int64 revision = 6;
   // 凭证版本：创建时为 1，每次重置 deviceSecret 加 1；connector 签发的 HTTP / CoAP 令牌绑定它，不一致即失效（设备协议 §2.8）。
   int64 credential_revision = 7;
+  // 所属网关设备 ID，与 revision 取自同一次读取。未挂载时为空。
+  string gateway_id = 8 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
 }
 
 // DeviceIdList 是设备 ID 列表。
@@ -229,6 +500,12 @@ message DeviceNameList {
 
 // ResolveDeviceTargetsRequest 解析设备集合的请求。
 message ResolveDeviceTargetsRequest {
+  option (buf.validate.message).cel = {
+    id: "resolve_device_targets_request.candidates"
+    message: "候选设备仅能与 filter 或 group 同用"
+    expression: "this.candidate_device_ids.size() == 0 || has(this.filter) || has(this.group)"
+  };
+
   // 租户 ID（UUID 标准形式）。
   string tenant_id = 1 [
     (google.api.field_behavior) = REQUIRED,
@@ -277,6 +554,18 @@ message ResolveDeviceTargetsRequest {
   ];
   // 仅 data 使用明确设备 ID 列表且开启强复核时可请求同一快照的状态。
   bool include_connectivity = 11 [(google.api.field_behavior) = OPTIONAL];
+  // Jobs 复核的候选设备 ID，至多 500 个，仅与 filter 或 group 同用。
+  // 与目标条件在同一查询中取交集，候选列表计入分页令牌的目标摘要。空列表不限定。
+  repeated string candidate_device_ids = 12 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 500
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
 }
 
 // DeviceTarget 是设备集合中的一台设备。
@@ -304,6 +593,8 @@ message ResolveDeviceTargetsResponse {
   string next_page_token = 2;
   // 只用于 device_ids 与 device_names 目标：本页处理的条目中不存在、已删除或不在范围内而被剔除的个数；其他目标为 0。
   int32 excluded_count = 3;
+  // 仅分组目标的首页返回。分组定义与本页设备来自同一快照，供任务创建前核对。
+  DeviceTargetGroup group = 4;
 }
 
 // ResolveDeviceIdentityRequest 查询设备身份的请求。
@@ -338,4 +629,207 @@ message ResolveDeviceIdentityResponse {
   string device_id = 2;
   // 设备是否已禁用。
   bool disabled = 3;
+}
+
+// BatchResolveSubDevicesRequest 查询网关代理的子设备。
+message BatchResolveSubDevicesRequest {
+  // Key 是子设备的产品与设备名组合。
+  message Key {
+    // 产品标识。
+    string product_key = 1 [
+      (google.api.field_behavior) = REQUIRED,
+      (buf.validate.field).string.pattern = "^[A-Za-z0-9]{8,32}$"
+    ];
+    // 设备名称。
+    string device_name = 2 [
+      (google.api.field_behavior) = REQUIRED,
+      (buf.validate.field).string.pattern = "^[A-Za-z0-9_@:-]{4,64}$"
+    ];
+  }
+
+  // 经认证的网关所属租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 网关设备 ID，取自上行信封。
+  string gateway_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 子设备身份，每批 1～50 台。
+  repeated Key devices = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 50
+    }
+  ];
+}
+
+// BatchResolveSubDevicesResponse 返回无密钥的身份核对结果。
+message BatchResolveSubDevicesResponse {
+  // Result 对应一台子设备。
+  message Result {
+    option (buf.validate.message).cel = {
+      id: "sub_device.identity"
+      message: "只为找到的子设备返回身份、状态和修订"
+      expression: "this.found ? this.device_id != '' && this.product_id != '' && this.revision > 0 : this.device_id == '' && this.product_id == '' && !this.attached && !this.enabled && this.revision == 0"
+    };
+
+    // 子设备是否存在于该租户。
+    bool found = 1;
+    // 子设备 ID，未找到时为空。
+    string device_id = 2 [
+      (buf.validate.field).string.uuid = true,
+      (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+    ];
+    // 产品 ID，未找到时为空。
+    string product_id = 3 [
+      (buf.validate.field).string.uuid = true,
+      (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+    ];
+    // 是否挂载在请求指定的网关下。
+    bool attached = 4;
+    // 设备是否启用。
+    bool enabled = 5;
+    // 设备修订，供缓存失效使用。
+    int64 revision = 6;
+  }
+
+  // 各子设备的判定，与请求顺序一一对应。
+  repeated Result results = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 50
+  }];
+}
+
+// CheckAttachedProductsRequest 查询各产品在网关下是否有子设备。
+message CheckAttachedProductsRequest {
+  // 租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 网关设备 ID。
+  string gateway_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 产品标识，每次最多 50 个。
+  repeated string product_keys = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 50
+      items: {
+        string: {pattern: "^[A-Za-z0-9]{8,32}$"}
+      }
+    }
+  ];
+}
+
+// CheckAttachedProductsResponse 返回产品与网关的关系。
+message CheckAttachedProductsResponse {
+  // 产品在该网关下至少有一台子设备时为真，与请求中的产品顺序一一对应。
+  repeated bool attached = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 50
+  }];
+}
+
+// BatchGetDeviceGatewaysRequest 查询指定租户的设备归属。
+// (-- api-linter: core::0231::request-parent-field=disabled
+//     api-linter: core::0231::request-names-field=disabled
+//     api-linter: core::0231::request-unknown-fields=disabled
+//     aip.dev/not-precedent: alarm 以租户 ID 和设备 ID 批量复核归属，不使用北向资源名。 --)
+message BatchGetDeviceGatewaysRequest {
+  // 租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 设备 ID，每批至多 1000 台。
+  repeated string device_ids = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 1000
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+}
+
+// DeviceGateway 对应一台设备的归属，未找到时其余字段为空。
+message DeviceGateway {
+  option (buf.validate.message).cel = {
+    id: "device_gateway.membership"
+    message: "网关与网关产品须同时给出，未找到的设备没有归属和修订"
+    expression: "this.found ? (this.gateway_id == '') == (this.gateway_product_id == '') && this.revision > 0 : this.gateway_id == '' && this.gateway_product_id == '' && this.revision == 0"
+  };
+
+  // 设备是否存在于该租户。
+  bool found = 1;
+  // 网关设备 ID，未挂载时为空。
+  string gateway_id = 2 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 网关产品 ID，未挂载时为空。
+  string gateway_product_id = 3 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 设备修订。
+  int64 revision = 4;
+}
+
+// BatchGetDeviceGatewaysResponse 返回设备的网关归属快照。
+message BatchGetDeviceGatewaysResponse {
+  // 各设备的归属，与请求顺序一一对应。
+  repeated DeviceGateway results = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 1000
+  }];
+}
+
+// ListTenantDeviceIdsRequest 取租户清理所需的一页设备标识。
+// (-- api-linter: core::0132::request-parent-required=disabled
+//     api-linter: core::0132::request-required-fields=disabled
+//     api-linter: core::0132::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 内部清理按租户扫描，租户 ID 必填且无需父资源名。 --)
+message ListTenantDeviceIdsRequest {
+  // 待清理的租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 每页条数，0 取 1000。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 1000
+    }
+  ];
+  // 上一页返回的不透明令牌，绑定租户，不匹配时返回 INVALID_ARGUMENT。
+  string page_token = 3 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// ListTenantDeviceIdsResponse 仅返回设备 ID，不含设备名与认证信息。
+// (-- api-linter: core::0132::response-unknown-fields=disabled
+//     aip.dev/not-precedent: 按键清理仅需 ID 字符串列表，避免传输设备资源。 --)
+message ListTenantDeviceIdsResponse {
+  // 本页设备 ID，按 ID 升序排列。
+  repeated string device_ids = 1 [(buf.validate.field).repeated = {
+    max_items: 1000
+    unique: true
+    items: {
+      string: {uuid: true}
+    }
+  }];
+  // 下一页令牌，为空表示已经到达末页。
+  string next_page_token = 2;
 }

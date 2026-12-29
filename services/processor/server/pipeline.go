@@ -60,7 +60,7 @@ func (w *wiring) publisher(gates []*biz.Gate) *data.Publisher {
 		stream.StallTimeout, stream.MinFreeRatio)
 	sr := data.NewStreams(w.conn, retry, []string{mq.StreamScriptRetry}, stream.StallTimeout, stream.MinFreeRatio)
 	w.app.Add(ev, sr)
-	down := downlink.NewClient(w.conn, downlink.ClientOptions{})
+	down := downlink.NewClient(w.conn, downlink.ClientOptions{Service: "processor"})
 	pub := data.NewPublisher(w.pub, down, w.app.Clock(), ev, sr, w.metrics)
 	// app 先等待所有消费者退出，再逆序清理。此处必须晚于 nats 的登记，
 	// 否则连接开始 drain 时会先撤下 JetStream 异步回执的订阅。

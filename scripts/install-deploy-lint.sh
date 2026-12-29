@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 独立开发工具。版本、官方 Release 资产名与 SHA-256 一起固定，缓存命中也必须复核。
 set -euo pipefail
+source scripts/install-cache.sh
 
 tool=${1:?用法 install-deploy-lint.sh squawk|hadolint 目标目录}
 bin=${2:?缺少目标目录}
@@ -25,26 +26,32 @@ case "$tool-$(uname -s)-$arch" in
   *) echo "$tool 无此平台的已验证版本" >&2; exit 1 ;;
 esac
 
-verify_digest() {
-  local digest
-  if command -v sha256sum >/dev/null; then
-    digest=$(sha256sum <"$1") || return 1
-  else
-    digest=$(shasum -a 256 <"$1") || return 1
-  fi
-  [[ ${digest%% *} == "$sha" ]]
-}
-
 target="$bin/$tool"
-if [[ -f "$target" && ! -L "$target" && -x "$target" ]] && verify_digest "$target"; then
-  exit 0
+cache=$(ci_cache_root)/download/$sha
+if [[ -f "$target" && ! -L "$target" && -x "$target" ]]; then
+  digest=$(tool_digest "$target")
+  if [[ $digest == "$sha" ]]; then
+    if [[ ! -f $cache ]]; then publish_tool "$target" "$cache"; fi
+    exit 0
+  fi
+fi
+mkdir -p "$bin"
+work=$(mktemp -d "$bin/.install-deploy-lint.XXXXXXXX")
+trap 'rm -r -- "$work"' EXIT
+if [[ -f $cache ]]; then
+  cp "$cache" "$work/$tool"
+  digest=$(tool_digest "$work/$tool")
+  if [[ $digest == "$sha" ]]; then
+    chmod 0755 "$work/$tool"
+    mv "$work/$tool" "$bin/"
+    exit 0
+  fi
 fi
 echo ">> 安装 $tool $version ($asset)"
-mkdir -p "$bin" tmp
-work=$(mktemp -d "$PWD/tmp/install-deploy-lint.XXXXXXXX")
-trap 'rm -r -- "$work"' EXIT
 curl --fail --silent --show-error --location --proto '=https' --retry 3 --connect-timeout 20 --max-time 600 \
   "https://github.com/$repo/releases/download/$version/$asset" -o "$work/$tool"
-verify_digest "$work/$tool" || { echo "$asset SHA-256 校验失败" >&2; exit 1; }
+digest=$(tool_digest "$work/$tool")
+[[ $digest == "$sha" ]] || { echo "$asset SHA-256 校验失败" >&2; exit 1; }
 chmod 0755 "$work/$tool"
-mv "$work/$tool" "$target"
+publish_tool "$work/$tool" "$cache"
+mv "$work/$tool" "$bin/"

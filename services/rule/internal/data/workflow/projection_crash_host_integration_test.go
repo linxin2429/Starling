@@ -90,7 +90,7 @@ func (a *projectionAccess) store(t *testing.T, pools *testkit.DB, clk *clock.Fak
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, vk.Close()) })
 	return NewStore(Options{
-		DB: pools.App, Env: env, Clock: clk, Cache: vk, ReplayPolicy: 1,
+		DB: pools.App, Env: env, Clock: clk, Cache: vk, ReplayPolicy: 1, WorkGuard: allowWork,
 		Writer: outbox.NewWriter(outbox.WriterOptions{Service: "rule", Clock: clk}),
 	})
 }

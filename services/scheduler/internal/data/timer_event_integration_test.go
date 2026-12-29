@@ -49,8 +49,9 @@ func checkPublication(t *testing.T, d *pgFixture) {
 	got, err := reg.Schedule(ctx, "processor", []biz.Spec{spec})
 	require.NoError(t, err)
 	shard := spec.Key.Shard("processor", spec.TenantID)
-	rows, err := d.due.ListDue(ctx, shard, d.clk.Now(), biz.Cursor{}, 10)
+	page, err := d.due.ListDue(ctx, shard, time.Time{}, biz.Cursor{}, 10)
 	require.NoError(t, err)
+	rows := page.Rows
 	require.Len(t, rows, 1)
 	r := rows[0]
 	// 两个持有者同时发布同一页，PubAck 后都没有标记，接管者能以相同 ID 重发。

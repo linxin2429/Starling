@@ -231,7 +231,7 @@
                 },
                 "inhibition": {
                   "$ref": "#/definitions/iot.alarm.v1.AlarmInhibition",
-                  "title": "单层显式父离线抑制。"
+                  "title": "单层父设备离线抑制，可按网关归属自动确定父子关系。"
                 },
                 "desiredRevision": {
                   "type": "string",
@@ -779,21 +779,23 @@
         },
         "parentDeviceId": {
           "type": "string",
-          "title": "父设备。"
+          "title": "显式父设备 ID，仅 by_gateway 为假时必填。"
         },
         "childDeviceIds": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "title": "受该父设备抑制的子设备。"
+          "title": "受该父设备抑制的子设备，仅 by_gateway 为假时必填。"
+        },
+        "byGateway": {
+          "type": "boolean",
+          "title": "按网关归属自动确定父子关系，缺省沿用显式列表。"
         }
       },
-      "title": "AlarmInhibition 单层显式父子关系。",
+      "title": "AlarmInhibition 通过显式列表或当前网关归属确定单层父子关系。",
       "required": [
-        "parentPolicyId",
-        "parentDeviceId",
-        "childDeviceIds"
+        "parentPolicyId"
       ]
     },
     "iot.alarm.v1.AlarmKind": {
@@ -961,7 +963,7 @@
         },
         "inhibition": {
           "$ref": "#/definitions/iot.alarm.v1.AlarmInhibition",
-          "title": "单层显式父离线抑制。"
+          "title": "单层父设备离线抑制，可按网关归属自动确定父子关系。"
         },
         "desiredRevision": {
           "type": "string",

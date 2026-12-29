@@ -1,0 +1,72 @@
+syntax = "proto3";
+
+package iot.command.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "iot/command/v1/job.proto";
+
+// JobChangedPayload 是 dom.command.job.changed 的 DomainEvent 载荷（iot.command.job.changed.v1）。
+// 每次创建任务或变更任务级状态时发布。aggregate_id 为 job_id，aggregate_version 为 revision。
+// ota 只按更高修订登记升级包引用或释放占用，验证成功须排除设备原本已是目标版本的情况。
+message JobChangedPayload {
+  option (buf.validate.message).cel = {
+    id: "job_changed.paused"
+    message: "只有暂停中的任务必须且可以提供暂停原因"
+    expression: "(this.state == 4) == (this.pause_reason != 0)"
+  };
+  option (buf.validate.message).cel = {
+    id: "job_changed.product"
+    message: "只有作业通知和影子写入可以跨产品"
+    expression: "this.type in [3, 5] || this.product_id != ''"
+  };
+  option (buf.validate.message).cel = {
+    id: "job_changed.upgrade"
+    message: "升级任务必须指定模块，其他任务不得指定模块或验证用途"
+    expression: "this.type == 6 ? this.module != '' : (this.purpose == 1 && this.module == '')"
+  };
+  option (buf.validate.message).cel = {
+    id: "job_changed.reference"
+    message: "升级任务须引用升级包，配置推送须引用同一产品的配置，其他任务不得带引用"
+    expression: "this.type == 6 ? this.ref.matches('^otaPackages/[0-9a-f-]{36}$') : (this.type == 4 ? (this.ref.startsWith('products/' + this.product_id + '/configs/') && this.ref.matches('^products/[0-9a-f-]{36}/configs/[0-9a-f-]{36}$')) : this.ref == '')"
+  };
+
+  // 任务 ID。
+  string job_id = 1 [(buf.validate.field).string.uuid = true];
+  // 操作种类。
+  Job.Type type = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 用途，非升级任务固定为 DEPLOY。
+  JobOtaUpgrade.Purpose purpose = 3 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 升级包或产品配置的资源名，其他操作为空。
+  string ref = 4;
+  // 目标产品 ID，跨产品任务为空。
+  string product_id = 5 [
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 升级模块名，包括 default，非升级任务为空。
+  string module = 6 [
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9._-]{1,64}$"
+  ];
+  // 变更后的任务状态。
+  Job.State state = 7 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 暂停原因，未暂停时为未指定。
+  Job.PauseReason pause_reason = 8 [(buf.validate.field).enum.defined_only = true];
+  // 与本次状态一致的逐设备统计。
+  JobStats counts = 9 [(buf.validate.field).required = true];
+  // 任务修订，从 1 开始。重复、乱序或跳号以较高修订为准。
+  int64 revision = 10 [(buf.validate.field).int64.gt = 0];
+}

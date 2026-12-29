@@ -5,6 +5,7 @@ package registry
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	tcvalkey "github.com/testcontainers/testcontainers-go/modules/valkey"
@@ -37,6 +39,7 @@ func TestRegistry(t *testing.T) {
 			t.Run("lease", func(t *testing.T) { testLease(t, r) })
 			t.Run("tenant", func(t *testing.T) { testTenant(t, r) })
 			t.Run("unknown", func(t *testing.T) { testUnknown(t, r, addr, mode == "cluster") })
+			t.Run("late-claim", func(t *testing.T) { testLateClaim(t, r, addr, mode == "cluster") })
 		})
 	}
 }
@@ -78,16 +81,27 @@ type dialer func(context.Context, string, string) (net.Conn, error)
 
 func newRedis(t *testing.T, addr endpoint, cluster bool, dial dialer) *cache.Client {
 	t.Helper()
+	return newRedisWithTimeout(t, addr, cluster, dial, 0)
+}
+
+func newRedisWithTimeout(t *testing.T, addr endpoint, cluster bool, dial dialer, timeout time.Duration) *cache.Client {
+	t.Helper()
 	var c redis.UniversalClient
 	if cluster {
 		c = redis.NewClusterClient(&redis.ClusterOptions{
 			Addrs: []string{addr.host}, Username: "connector", Password: addr.password, Dialer: dial, MaxRetries: 3, MaxRedirects: 5,
+			ReadTimeout: timeout, WriteTimeout: timeout, DialTimeout: timeout, PoolTimeout: timeout,
+			ContextTimeoutEnabled: timeout > 0,
 			ClusterSlots: func(context.Context) ([]redis.ClusterSlot, error) {
 				return []redis.ClusterSlot{{Start: 0, End: cache.SlotCount - 1, Nodes: []redis.ClusterNode{{Addr: addr.host}}}}, nil
 			},
 		})
 	} else {
-		c = redis.NewClient(&redis.Options{Addr: addr.host, Username: "connector", Password: addr.password, Dialer: dial, MaxRetries: 3})
+		c = redis.NewClient(&redis.Options{
+			Addr: addr.host, Username: "connector", Password: addr.password, Dialer: dial, MaxRetries: 3,
+			ReadTimeout: timeout, WriteTimeout: timeout, DialTimeout: timeout, PoolTimeout: timeout,
+			ContextTimeoutEnabled: timeout > 0,
+		})
 	}
 	t.Cleanup(func() { require.NoError(t, c.Close()) })
 	return &cache.Client{UniversalClient: c}
@@ -325,15 +339,21 @@ func testTenant(t *testing.T, r *Registry) {
 	require.ErrorIs(t, isolated.MarkSynced(ctx, now), ErrDurability)
 }
 
-// 读取登记成功应答后才向 go-redis 报出断链，确保检测的是已执行的命令。
+// 读取首个应答后才向 go-redis 报出断链，确保检测的是已执行的命令。
 type loseReply struct {
 	net.Conn
-	claims  *atomic.Int32
+	target  *atomic.Pointer[replyTarget]
 	pending atomic.Bool
 }
 
+type replyTarget struct {
+	match    []byte
+	attempts atomic.Int32
+}
+
 func (c *loseReply) Write(p []byte) (int, error) {
-	if bytes.Contains(p, []byte("redis.call('TIME')")) && c.claims.Add(1) == 1 {
+	target := c.target.Load()
+	if target != nil && bytes.Contains(p, target.match) && target.attempts.Add(1) == 1 {
 		c.pending.Store(true)
 	}
 	return c.Conn.Write(p)
@@ -342,28 +362,68 @@ func (c *loseReply) Write(p []byte) (int, error) {
 func (c *loseReply) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 && c.pending.Swap(false) {
+		if err := c.Close(); err != nil {
+			return 0, err
+		}
 		return 0, io.ErrUnexpectedEOF
 	}
 	return n, err
 }
 
 func testUnknown(t *testing.T, r *Registry, addr endpoint, cluster bool) {
-	var attempts atomic.Int32
+	var target atomic.Pointer[replyTarget]
 	fault := newRedis(t, addr, cluster, func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := new(net.Dialer).DialContext(ctx, network, address)
 		if err != nil {
 			return nil, err
 		}
-		return &loseReply{Conn: conn, claims: &attempts}, nil
+		return &loseReply{Conn: conn, target: &target}, nil
 	})
-	other := New(fault, r.durable, r.cfg, r.clock)
-	s := freshSession(t)
+	cfg := r.cfg
+	cfg.OpTimeout = 5 * time.Second
+	other := New(fault, r.durable, cfg, r.clock)
 	ctx := t.Context()
-	_, err := other.Claim(ctx, s, r.Generation(s.Key))
-	require.Error(t, err)
-	require.Equal(t, int32(1), attempts.Load())
+	lose := func(name, match string, run func() error) {
+		t.Helper()
+		current := &replyTarget{match: []byte(match)}
+		target.Store(current)
+		err := run()
+		target.Store(nil)
+		assert.Equal(t, int32(1), current.attempts.Load(), name)
+		assert.True(t, errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed), "%s: %v", name, err)
+	}
+	s := freshSession(t)
+	s.Node = "unknown"
+	renew := func() error {
+		_, err := other.Renew(ctx, s.Node, s.ConnectTime, time.Minute)
+		return err
+	}
+	lose("renew", renewScript, renew)
+	require.Equal(t, int64(1), r.client.Exists(ctx, leaseKey(s.Node)).Val())
+	lose("node-index", "\r\nzadd\r\n", renew)
+	require.NoError(t, r.client.ZScore(ctx, session.NodeIndexKey(), s.Node).Err())
+	lose("index", "\r\nsadd\r\n", func() error { return other.Index(ctx, s.Node, []biz.Key{s.Key}) })
+	require.True(t, r.client.SIsMember(ctx, session.NodeSessionsKey(s.Node), s.ClientID()).Val())
+	lose("claim", claimScript, func() error {
+		_, err := other.Claim(ctx, s, r.Generation(s.Key))
+		return err
+	})
 	rows, err := r.LookupMany(ctx, []biz.Key{s.Key})
 	require.NoError(t, err)
 	require.True(t, rows[0].Found)
-	require.NoError(t, r.Release(ctx, rows[0].Session))
+	s = rows[0].Session
+	require.NoError(t, r.client.Del(ctx, key(s.Key)).Err())
+	lose("reconcile", reconcileScript, func() error {
+		_, err := other.Reconcile(ctx, s)
+		return err
+	})
+	require.Equal(t, s.ConnectionID(), r.client.HGet(ctx, key(s.Key), "conn").Val())
+	lose("release", releaseScript, func() error { return other.Release(ctx, s) })
+	require.ErrorIs(t, r.client.HGet(ctx, key(s.Key), "conn").Err(), redis.Nil)
+	require.True(t, r.client.SIsMember(ctx, session.NodeSessionsKey(s.Node), s.ClientID()).Val())
+	lose("unindex", "\r\nsrem\r\n", func() error { return other.Release(ctx, s) })
+	present, err := r.client.SIsMember(ctx, session.NodeSessionsKey(s.Node), s.ClientID()).Result()
+	require.NoError(t, err)
+	require.False(t, present)
+	require.NoError(t, r.Retire(ctx, s.Node))
 }

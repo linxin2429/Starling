@@ -14,6 +14,7 @@
 package iamv1
 
 import (
+	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
@@ -48,6 +49,8 @@ const (
 	// 无会话用户被禁用或删除、租户权益收缩，授权代次已推进（递增 perm_version）。
 	// 各副本使既有授权租约和在途复核失效，不改变其他用户的登录会话。
 	PermissionChangedPayload_REASON_GRANT_EPOCH_CHANGED PermissionChangedPayload_Reason = 6
+	// 创建、撤销或清理到期资源授权。只重新解析可见资源，不使令牌与授权租约失效。
+	PermissionChangedPayload_REASON_RESOURCE_GRANT_CHANGED PermissionChangedPayload_Reason = 7
 )
 
 // Enum value maps for PermissionChangedPayload_Reason.
@@ -60,6 +63,7 @@ var (
 		4: "REASON_DEPARTMENT_TREE_CHANGED",
 		5: "REASON_ROLE_TEMPLATE_CHANGED",
 		6: "REASON_GRANT_EPOCH_CHANGED",
+		7: "REASON_RESOURCE_GRANT_CHANGED",
 	}
 	PermissionChangedPayload_Reason_value = map[string]int32{
 		"REASON_UNSPECIFIED":              0,
@@ -69,6 +73,7 @@ var (
 		"REASON_DEPARTMENT_TREE_CHANGED":  4,
 		"REASON_ROLE_TEMPLATE_CHANGED":    5,
 		"REASON_GRANT_EPOCH_CHANGED":      6,
+		"REASON_RESOURCE_GRANT_CHANGED":   7,
 	}
 )
 
@@ -97,6 +102,91 @@ func (x PermissionChangedPayload_Reason) Number() protoreflect.EnumNumber {
 // Deprecated: Use PermissionChangedPayload_Reason.Descriptor instead.
 func (PermissionChangedPayload_Reason) EnumDescriptor() ([]byte, []int) {
 	return file_iot_iam_v1_events_proto_rawDescGZIP(), []int{3, 0}
+}
+
+// Change 凭据或职务变化类型。
+type UserCredentialChangedPayload_Change int32
+
+const (
+	// 未指定。
+	UserCredentialChangedPayload_CHANGE_UNSPECIFIED UserCredentialChangedPayload_Change = 0
+	// 口令已重置。
+	UserCredentialChangedPayload_CHANGE_PASSWORD_RESET UserCredentialChangedPayload_Change = 1
+	// 已绑定验证器。
+	UserCredentialChangedPayload_CHANGE_MFA_ENROLLED UserCredentialChangedPayload_Change = 2
+	// 管理员已重置绑定。
+	UserCredentialChangedPayload_CHANGE_MFA_RESET UserCredentialChangedPayload_Change = 3
+	// 已停用验证器。
+	UserCredentialChangedPayload_CHANGE_MFA_DISABLED UserCredentialChangedPayload_Change = 4
+	// 已使用一个恢复码。
+	UserCredentialChangedPayload_CHANGE_RECOVERY_CODE_USED UserCredentialChangedPayload_Change = 5
+	// 已重新生成恢复码。
+	UserCredentialChangedPayload_CHANGE_RECOVERY_CODES_REGENERATED UserCredentialChangedPayload_Change = 6
+	// 已关联外部身份。
+	UserCredentialChangedPayload_CHANGE_IDENTITY_LINKED UserCredentialChangedPayload_Change = 7
+	// 已解除外部身份关联。
+	UserCredentialChangedPayload_CHANGE_IDENTITY_UNLINKED UserCredentialChangedPayload_Change = 8
+	// 已任命安全管理员或审计员。
+	UserCredentialChangedPayload_CHANGE_OFFICER_APPOINTED UserCredentialChangedPayload_Change = 9
+	// 已免去安全管理员或审计员职务。
+	UserCredentialChangedPayload_CHANGE_OFFICER_DISMISSED UserCredentialChangedPayload_Change = 10
+)
+
+// Enum value maps for UserCredentialChangedPayload_Change.
+var (
+	UserCredentialChangedPayload_Change_name = map[int32]string{
+		0:  "CHANGE_UNSPECIFIED",
+		1:  "CHANGE_PASSWORD_RESET",
+		2:  "CHANGE_MFA_ENROLLED",
+		3:  "CHANGE_MFA_RESET",
+		4:  "CHANGE_MFA_DISABLED",
+		5:  "CHANGE_RECOVERY_CODE_USED",
+		6:  "CHANGE_RECOVERY_CODES_REGENERATED",
+		7:  "CHANGE_IDENTITY_LINKED",
+		8:  "CHANGE_IDENTITY_UNLINKED",
+		9:  "CHANGE_OFFICER_APPOINTED",
+		10: "CHANGE_OFFICER_DISMISSED",
+	}
+	UserCredentialChangedPayload_Change_value = map[string]int32{
+		"CHANGE_UNSPECIFIED":                0,
+		"CHANGE_PASSWORD_RESET":             1,
+		"CHANGE_MFA_ENROLLED":               2,
+		"CHANGE_MFA_RESET":                  3,
+		"CHANGE_MFA_DISABLED":               4,
+		"CHANGE_RECOVERY_CODE_USED":         5,
+		"CHANGE_RECOVERY_CODES_REGENERATED": 6,
+		"CHANGE_IDENTITY_LINKED":            7,
+		"CHANGE_IDENTITY_UNLINKED":          8,
+		"CHANGE_OFFICER_APPOINTED":          9,
+		"CHANGE_OFFICER_DISMISSED":          10,
+	}
+)
+
+func (x UserCredentialChangedPayload_Change) Enum() *UserCredentialChangedPayload_Change {
+	p := new(UserCredentialChangedPayload_Change)
+	*p = x
+	return p
+}
+
+func (x UserCredentialChangedPayload_Change) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (UserCredentialChangedPayload_Change) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_iam_v1_events_proto_enumTypes[1].Descriptor()
+}
+
+func (UserCredentialChangedPayload_Change) Type() protoreflect.EnumType {
+	return &file_iot_iam_v1_events_proto_enumTypes[1]
+}
+
+func (x UserCredentialChangedPayload_Change) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use UserCredentialChangedPayload_Change.Descriptor instead.
+func (UserCredentialChangedPayload_Change) EnumDescriptor() ([]byte, []int) {
+	return file_iot_iam_v1_events_proto_rawDescGZIP(), []int{4, 0}
 }
 
 // Reason 令牌失效的原因。
@@ -164,11 +254,11 @@ func (x TokenRevokedPayload_Reason) String() string {
 }
 
 func (TokenRevokedPayload_Reason) Descriptor() protoreflect.EnumDescriptor {
-	return file_iot_iam_v1_events_proto_enumTypes[1].Descriptor()
+	return file_iot_iam_v1_events_proto_enumTypes[2].Descriptor()
 }
 
 func (TokenRevokedPayload_Reason) Type() protoreflect.EnumType {
-	return &file_iot_iam_v1_events_proto_enumTypes[1]
+	return &file_iot_iam_v1_events_proto_enumTypes[2]
 }
 
 func (x TokenRevokedPayload_Reason) Number() protoreflect.EnumNumber {
@@ -177,7 +267,7 @@ func (x TokenRevokedPayload_Reason) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use TokenRevokedPayload_Reason.Descriptor instead.
 func (TokenRevokedPayload_Reason) EnumDescriptor() ([]byte, []int) {
-	return file_iot_iam_v1_events_proto_rawDescGZIP(), []int{4, 0}
+	return file_iot_iam_v1_events_proto_rawDescGZIP(), []int{5, 0}
 }
 
 // Change 变化类型。
@@ -237,11 +327,11 @@ func (x AppChangedPayload_Change) String() string {
 }
 
 func (AppChangedPayload_Change) Descriptor() protoreflect.EnumDescriptor {
-	return file_iot_iam_v1_events_proto_enumTypes[2].Descriptor()
+	return file_iot_iam_v1_events_proto_enumTypes[3].Descriptor()
 }
 
 func (AppChangedPayload_Change) Type() protoreflect.EnumType {
-	return &file_iot_iam_v1_events_proto_enumTypes[2]
+	return &file_iot_iam_v1_events_proto_enumTypes[3]
 }
 
 func (x AppChangedPayload_Change) Number() protoreflect.EnumNumber {
@@ -250,7 +340,7 @@ func (x AppChangedPayload_Change) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AppChangedPayload_Change.Descriptor instead.
 func (AppChangedPayload_Change) EnumDescriptor() ([]byte, []int) {
-	return file_iot_iam_v1_events_proto_rawDescGZIP(), []int{8, 0}
+	return file_iot_iam_v1_events_proto_rawDescGZIP(), []int{9, 0}
 }
 
 // TenantCreatedPayload 对应 dom.iam.tenant.created（iot.iam.tenant.created.v1）：租户已创建。
@@ -263,7 +353,7 @@ type TenantCreatedPayload struct {
 	Code string `protobuf:"bytes,1,opt,name=code,proto3" json:"code,omitempty"`
 	// 显示名。
 	DisplayName string `protobuf:"bytes,2,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
-	// 套餐编码。
+	// 套餐资源名，如 plans/standard。历史消息可只含套餐编码。
 	Plan string `protobuf:"bytes,3,opt,name=plan,proto3" json:"plan,omitempty"`
 	// 存储档位。
 	StorageTier StorageTier `protobuf:"varint,4,opt,name=storage_tier,json=storageTier,proto3,enum=iot.iam.v1.StorageTier" json:"storage_tier,omitempty"`
@@ -338,15 +428,15 @@ func (x *TenantCreatedPayload) GetFeatures() []string {
 	return nil
 }
 
-// TenantUpdatedPayload 对应 dom.iam.tenant.updated（iot.iam.tenant.updated.v1）：租户套餐、功能开关或显示名变更。
+// TenantUpdatedPayload 对应 dom.iam.tenant.updated（iot.iam.tenant.updated.v1）：租户套餐、覆盖值、存储档位或显示名变更。
 // aggregate_version 为租户 revision，订阅方必须只接受版本更大的事件。关闭 open_api 时 iam 另发布 app_id 为空的 dom.iam.app.changed。
 type TenantUpdatedPayload struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 套餐编码（变更后）。
+	// 变更后的套餐资源名，如 plans/standard。历史消息可只含套餐编码。
 	Plan string `protobuf:"bytes,1,opt,name=plan,proto3" json:"plan,omitempty"`
 	// 生效的功能编码（变更后）。
 	Features []string `protobuf:"bytes,2,rep,name=features,proto3" json:"features,omitempty"`
-	// 发生变化的字段路径，如 plan、feature_overrides。
+	// 发生变化的字段路径。plan、quota_overrides 触发限额缓存失效，storage_tier 触发档位对账。
 	ChangedFields []string `protobuf:"bytes,3,rep,name=changed_fields,json=changedFields,proto3" json:"changed_fields,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -474,10 +564,10 @@ func (x *TenantStateChangedPayload) GetTenantEpoch() int64 {
 	return 0
 }
 
-// PermissionChangedPayload 对应 dom.iam.permission.changed（iot.iam.permission.changed.v1）：租户的权限版本或部门树版本已递增。
+// PermissionChangedPayload 对应 dom.iam.permission.changed（iot.iam.permission.changed.v1）：租户的权限、部门树或资源授权版本已递增。
 // 每个使用 pkg/authz 的服务副本都要收到（core 订阅广播，ADR-0026）：perm_version 变大时调用
 // Authorizer.ObserveVersion(tenant, perm_version)；org_tree_version 变大时清除该租户的部门展开缓存。
-// aggregate 为 tenant_authz，aggregate_version 为 0：两个版本各自单调，消费者对每个版本取最大值合并，重复与乱序都安全。
+// aggregate 为 tenant_authz，aggregate_version 为 0：三个版本各自单调，消费者对每个版本取最大值合并，重复与乱序都安全。
 // 单次跳变超过订阅端上限（默认 1000）时只清缓存、不提升版本，并记 WARN 与指标（防误发或伪造的超大版本造成持续拒绝）。
 type PermissionChangedPayload struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -489,8 +579,10 @@ type PermissionChangedPayload struct {
 	RoleCodes []string `protobuf:"bytes,3,rep,name=role_codes,json=roleCodes,proto3" json:"role_codes,omitempty"`
 	// 租户当前部门树版本（未变化时为当前值）。
 	OrgTreeVersion int64 `protobuf:"varint,4,opt,name=org_tree_version,json=orgTreeVersion,proto3" json:"org_tree_version,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// 租户资源授权版本，旧事件为零，消费者只接受更高版本。
+	ResourceGrantVersion int64 `protobuf:"varint,5,opt,name=resource_grant_version,json=resourceGrantVersion,proto3" json:"resource_grant_version,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *PermissionChangedPayload) Reset() {
@@ -551,6 +643,81 @@ func (x *PermissionChangedPayload) GetOrgTreeVersion() int64 {
 	return 0
 }
 
+func (x *PermissionChangedPayload) GetResourceGrantVersion() int64 {
+	if x != nil {
+		return x.ResourceGrantVersion
+	}
+	return 0
+}
+
+// UserCredentialChangedPayload 对应 dom.iam.user.credential_changed（iot.iam.user.credential_changed.v1）。
+// notify 按事件 ID 去重，只向本人通知变化类型和时间，不携带凭据或个人联系方式。
+type UserCredentialChangedPayload struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 受影响的用户 ID。
+	UserId string `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	// 变化类型。
+	Change UserCredentialChangedPayload_Change `protobuf:"varint,2,opt,name=change,proto3,enum=iot.iam.v1.UserCredentialChangedPayload_Change" json:"change,omitempty"`
+	// 变化发生时间。
+	// (-- api-linter: core::0142::time-field-names=disabled
+	//     api-linter: core::0140::prepositions=disabled
+	//     aip.dev/not-precedent: P4 共享契约第 7.2 节固定凭据通知载荷的字段名为 occurred_at。 --)
+	OccurredAt    *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=occurred_at,json=occurredAt,proto3" json:"occurred_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UserCredentialChangedPayload) Reset() {
+	*x = UserCredentialChangedPayload{}
+	mi := &file_iot_iam_v1_events_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UserCredentialChangedPayload) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UserCredentialChangedPayload) ProtoMessage() {}
+
+func (x *UserCredentialChangedPayload) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_events_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UserCredentialChangedPayload.ProtoReflect.Descriptor instead.
+func (*UserCredentialChangedPayload) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_events_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *UserCredentialChangedPayload) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *UserCredentialChangedPayload) GetChange() UserCredentialChangedPayload_Change {
+	if x != nil {
+		return x.Change
+	}
+	return UserCredentialChangedPayload_CHANGE_UNSPECIFIED
+}
+
+func (x *UserCredentialChangedPayload) GetOccurredAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.OccurredAt
+	}
+	return nil
+}
+
 // TokenRevokedPayload 对应 dom.iam.token.revoked（iot.iam.token.revoked.v1）：某用户的部分访问令牌失效。
 // apigw 消费（durable apigw-dom-token，写入 apigw 自有的吊销表），判定不比较时间（不依赖 iat 与时钟）：
 //   - refresh_allowed 为 false（注销、强制下线、改密、禁用、删除、重放、超额挤下线）：session_ids 列出全部被吊销的会话，
@@ -579,7 +746,7 @@ type TokenRevokedPayload struct {
 
 func (x *TokenRevokedPayload) Reset() {
 	*x = TokenRevokedPayload{}
-	mi := &file_iot_iam_v1_events_proto_msgTypes[4]
+	mi := &file_iot_iam_v1_events_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -591,7 +758,7 @@ func (x *TokenRevokedPayload) String() string {
 func (*TokenRevokedPayload) ProtoMessage() {}
 
 func (x *TokenRevokedPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_events_proto_msgTypes[4]
+	mi := &file_iot_iam_v1_events_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -604,7 +771,7 @@ func (x *TokenRevokedPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TokenRevokedPayload.ProtoReflect.Descriptor instead.
 func (*TokenRevokedPayload) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_events_proto_rawDescGZIP(), []int{4}
+	return file_iot_iam_v1_events_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *TokenRevokedPayload) GetUserId() string {
@@ -659,7 +826,7 @@ type UserCreatedPayload struct {
 
 func (x *UserCreatedPayload) Reset() {
 	*x = UserCreatedPayload{}
-	mi := &file_iot_iam_v1_events_proto_msgTypes[5]
+	mi := &file_iot_iam_v1_events_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -671,7 +838,7 @@ func (x *UserCreatedPayload) String() string {
 func (*UserCreatedPayload) ProtoMessage() {}
 
 func (x *UserCreatedPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_events_proto_msgTypes[5]
+	mi := &file_iot_iam_v1_events_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -684,7 +851,7 @@ func (x *UserCreatedPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserCreatedPayload.ProtoReflect.Descriptor instead.
 func (*UserCreatedPayload) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_events_proto_rawDescGZIP(), []int{5}
+	return file_iot_iam_v1_events_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *UserCreatedPayload) GetUserId() string {
@@ -729,7 +896,7 @@ type UserDeletedPayload struct {
 
 func (x *UserDeletedPayload) Reset() {
 	*x = UserDeletedPayload{}
-	mi := &file_iot_iam_v1_events_proto_msgTypes[6]
+	mi := &file_iot_iam_v1_events_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -741,7 +908,7 @@ func (x *UserDeletedPayload) String() string {
 func (*UserDeletedPayload) ProtoMessage() {}
 
 func (x *UserDeletedPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_events_proto_msgTypes[6]
+	mi := &file_iot_iam_v1_events_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -754,7 +921,7 @@ func (x *UserDeletedPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserDeletedPayload.ProtoReflect.Descriptor instead.
 func (*UserDeletedPayload) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_events_proto_rawDescGZIP(), []int{6}
+	return file_iot_iam_v1_events_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *UserDeletedPayload) GetUserId() string {
@@ -785,7 +952,7 @@ type DepartmentDeletedPayload struct {
 
 func (x *DepartmentDeletedPayload) Reset() {
 	*x = DepartmentDeletedPayload{}
-	mi := &file_iot_iam_v1_events_proto_msgTypes[7]
+	mi := &file_iot_iam_v1_events_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -797,7 +964,7 @@ func (x *DepartmentDeletedPayload) String() string {
 func (*DepartmentDeletedPayload) ProtoMessage() {}
 
 func (x *DepartmentDeletedPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_events_proto_msgTypes[7]
+	mi := &file_iot_iam_v1_events_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -810,7 +977,7 @@ func (x *DepartmentDeletedPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DepartmentDeletedPayload.ProtoReflect.Descriptor instead.
 func (*DepartmentDeletedPayload) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_events_proto_rawDescGZIP(), []int{7}
+	return file_iot_iam_v1_events_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *DepartmentDeletedPayload) GetDepartmentId() string {
@@ -846,7 +1013,7 @@ type AppChangedPayload struct {
 
 func (x *AppChangedPayload) Reset() {
 	*x = AppChangedPayload{}
-	mi := &file_iot_iam_v1_events_proto_msgTypes[8]
+	mi := &file_iot_iam_v1_events_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -858,7 +1025,7 @@ func (x *AppChangedPayload) String() string {
 func (*AppChangedPayload) ProtoMessage() {}
 
 func (x *AppChangedPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_events_proto_msgTypes[8]
+	mi := &file_iot_iam_v1_events_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -871,7 +1038,7 @@ func (x *AppChangedPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AppChangedPayload.ProtoReflect.Descriptor instead.
 func (*AppChangedPayload) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_events_proto_rawDescGZIP(), []int{8}
+	return file_iot_iam_v1_events_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *AppChangedPayload) GetAppId() string {
@@ -900,7 +1067,7 @@ var File_iot_iam_v1_events_proto protoreflect.FileDescriptor
 const file_iot_iam_v1_events_proto_rawDesc = "" +
 	"\n" +
 	"\x17iot/iam/v1/events.proto\x12\n" +
-	"iot.iam.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x16iot/iam/v1/types.proto\"\xb9\x01\n" +
+	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x16iot/iam/v1/types.proto\"\xb9\x01\n" +
 	"\x14TenantCreatedPayload\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\tR\x04code\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12\x12\n" +
@@ -915,13 +1082,14 @@ const file_iot_iam_v1_events_proto_rawDesc = "" +
 	"\bdisabled\x18\x01 \x01(\bR\bdisabled\x12;\n" +
 	"\vchange_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"changeTime\x12!\n" +
-	"\ftenant_epoch\x18\x03 \x01(\x03R\vtenantEpoch\"\xb6\x03\n" +
+	"\ftenant_epoch\x18\x03 \x01(\x03R\vtenantEpoch\"\x98\x04\n" +
 	"\x18PermissionChangedPayload\x12!\n" +
 	"\fperm_version\x18\x01 \x01(\x03R\vpermVersion\x12C\n" +
 	"\x06reason\x18\x02 \x01(\x0e2+.iot.iam.v1.PermissionChangedPayload.ReasonR\x06reason\x12\x1d\n" +
 	"\n" +
 	"role_codes\x18\x03 \x03(\tR\troleCodes\x12(\n" +
-	"\x10org_tree_version\x18\x04 \x01(\x03R\x0eorgTreeVersion\"\xe8\x01\n" +
+	"\x10org_tree_version\x18\x04 \x01(\x03R\x0eorgTreeVersion\x12=\n" +
+	"\x16resource_grant_version\x18\x05 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\x14resourceGrantVersion\"\x8b\x02\n" +
 	"\x06Reason\x12\x16\n" +
 	"\x12REASON_UNSPECIFIED\x10\x00\x12#\n" +
 	"\x1fREASON_ROLE_PERMISSIONS_CHANGED\x10\x01\x12\"\n" +
@@ -929,7 +1097,27 @@ const file_iot_iam_v1_events_proto_rawDesc = "" +
 	"\x13REASON_ROLE_DELETED\x10\x03\x12\"\n" +
 	"\x1eREASON_DEPARTMENT_TREE_CHANGED\x10\x04\x12 \n" +
 	"\x1cREASON_ROLE_TEMPLATE_CHANGED\x10\x05\x12\x1e\n" +
-	"\x1aREASON_GRANT_EPOCH_CHANGED\x10\x06\"\xff\x03\n" +
+	"\x1aREASON_GRANT_EPOCH_CHANGED\x10\x06\x12!\n" +
+	"\x1dREASON_RESOURCE_GRANT_CHANGED\x10\a\"\x9d\x04\n" +
+	"\x1cUserCredentialChangedPayload\x12!\n" +
+	"\auser_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06userId\x12S\n" +
+	"\x06change\x18\x02 \x01(\x0e2/.iot.iam.v1.UserCredentialChangedPayload.ChangeB\n" +
+	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\x06change\x12C\n" +
+	"\voccurred_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\n" +
+	"occurredAt\"\xbf\x02\n" +
+	"\x06Change\x12\x16\n" +
+	"\x12CHANGE_UNSPECIFIED\x10\x00\x12\x19\n" +
+	"\x15CHANGE_PASSWORD_RESET\x10\x01\x12\x17\n" +
+	"\x13CHANGE_MFA_ENROLLED\x10\x02\x12\x14\n" +
+	"\x10CHANGE_MFA_RESET\x10\x03\x12\x17\n" +
+	"\x13CHANGE_MFA_DISABLED\x10\x04\x12\x1d\n" +
+	"\x19CHANGE_RECOVERY_CODE_USED\x10\x05\x12%\n" +
+	"!CHANGE_RECOVERY_CODES_REGENERATED\x10\x06\x12\x1a\n" +
+	"\x16CHANGE_IDENTITY_LINKED\x10\a\x12\x1c\n" +
+	"\x18CHANGE_IDENTITY_UNLINKED\x10\b\x12\x1c\n" +
+	"\x18CHANGE_OFFICER_APPOINTED\x10\t\x12\x1c\n" +
+	"\x18CHANGE_OFFICER_DISMISSED\x10\n" +
+	"\"\xff\x03\n" +
 	"\x13TokenRevokedPayload\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1f\n" +
 	"\vsession_ids\x18\x02 \x03(\tR\n" +
@@ -988,35 +1176,39 @@ func file_iot_iam_v1_events_proto_rawDescGZIP() []byte {
 	return file_iot_iam_v1_events_proto_rawDescData
 }
 
-var file_iot_iam_v1_events_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_iot_iam_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_iot_iam_v1_events_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
+var file_iot_iam_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_iot_iam_v1_events_proto_goTypes = []any{
-	(PermissionChangedPayload_Reason)(0), // 0: iot.iam.v1.PermissionChangedPayload.Reason
-	(TokenRevokedPayload_Reason)(0),      // 1: iot.iam.v1.TokenRevokedPayload.Reason
-	(AppChangedPayload_Change)(0),        // 2: iot.iam.v1.AppChangedPayload.Change
-	(*TenantCreatedPayload)(nil),         // 3: iot.iam.v1.TenantCreatedPayload
-	(*TenantUpdatedPayload)(nil),         // 4: iot.iam.v1.TenantUpdatedPayload
-	(*TenantStateChangedPayload)(nil),    // 5: iot.iam.v1.TenantStateChangedPayload
-	(*PermissionChangedPayload)(nil),     // 6: iot.iam.v1.PermissionChangedPayload
-	(*TokenRevokedPayload)(nil),          // 7: iot.iam.v1.TokenRevokedPayload
-	(*UserCreatedPayload)(nil),           // 8: iot.iam.v1.UserCreatedPayload
-	(*UserDeletedPayload)(nil),           // 9: iot.iam.v1.UserDeletedPayload
-	(*DepartmentDeletedPayload)(nil),     // 10: iot.iam.v1.DepartmentDeletedPayload
-	(*AppChangedPayload)(nil),            // 11: iot.iam.v1.AppChangedPayload
-	(StorageTier)(0),                     // 12: iot.iam.v1.StorageTier
-	(*timestamppb.Timestamp)(nil),        // 13: google.protobuf.Timestamp
+	(PermissionChangedPayload_Reason)(0),     // 0: iot.iam.v1.PermissionChangedPayload.Reason
+	(UserCredentialChangedPayload_Change)(0), // 1: iot.iam.v1.UserCredentialChangedPayload.Change
+	(TokenRevokedPayload_Reason)(0),          // 2: iot.iam.v1.TokenRevokedPayload.Reason
+	(AppChangedPayload_Change)(0),            // 3: iot.iam.v1.AppChangedPayload.Change
+	(*TenantCreatedPayload)(nil),             // 4: iot.iam.v1.TenantCreatedPayload
+	(*TenantUpdatedPayload)(nil),             // 5: iot.iam.v1.TenantUpdatedPayload
+	(*TenantStateChangedPayload)(nil),        // 6: iot.iam.v1.TenantStateChangedPayload
+	(*PermissionChangedPayload)(nil),         // 7: iot.iam.v1.PermissionChangedPayload
+	(*UserCredentialChangedPayload)(nil),     // 8: iot.iam.v1.UserCredentialChangedPayload
+	(*TokenRevokedPayload)(nil),              // 9: iot.iam.v1.TokenRevokedPayload
+	(*UserCreatedPayload)(nil),               // 10: iot.iam.v1.UserCreatedPayload
+	(*UserDeletedPayload)(nil),               // 11: iot.iam.v1.UserDeletedPayload
+	(*DepartmentDeletedPayload)(nil),         // 12: iot.iam.v1.DepartmentDeletedPayload
+	(*AppChangedPayload)(nil),                // 13: iot.iam.v1.AppChangedPayload
+	(StorageTier)(0),                         // 14: iot.iam.v1.StorageTier
+	(*timestamppb.Timestamp)(nil),            // 15: google.protobuf.Timestamp
 }
 var file_iot_iam_v1_events_proto_depIdxs = []int32{
-	12, // 0: iot.iam.v1.TenantCreatedPayload.storage_tier:type_name -> iot.iam.v1.StorageTier
-	13, // 1: iot.iam.v1.TenantStateChangedPayload.change_time:type_name -> google.protobuf.Timestamp
+	14, // 0: iot.iam.v1.TenantCreatedPayload.storage_tier:type_name -> iot.iam.v1.StorageTier
+	15, // 1: iot.iam.v1.TenantStateChangedPayload.change_time:type_name -> google.protobuf.Timestamp
 	0,  // 2: iot.iam.v1.PermissionChangedPayload.reason:type_name -> iot.iam.v1.PermissionChangedPayload.Reason
-	1,  // 3: iot.iam.v1.TokenRevokedPayload.reason:type_name -> iot.iam.v1.TokenRevokedPayload.Reason
-	2,  // 4: iot.iam.v1.AppChangedPayload.change:type_name -> iot.iam.v1.AppChangedPayload.Change
-	5,  // [5:5] is the sub-list for method output_type
-	5,  // [5:5] is the sub-list for method input_type
-	5,  // [5:5] is the sub-list for extension type_name
-	5,  // [5:5] is the sub-list for extension extendee
-	0,  // [0:5] is the sub-list for field type_name
+	1,  // 3: iot.iam.v1.UserCredentialChangedPayload.change:type_name -> iot.iam.v1.UserCredentialChangedPayload.Change
+	15, // 4: iot.iam.v1.UserCredentialChangedPayload.occurred_at:type_name -> google.protobuf.Timestamp
+	2,  // 5: iot.iam.v1.TokenRevokedPayload.reason:type_name -> iot.iam.v1.TokenRevokedPayload.Reason
+	3,  // 6: iot.iam.v1.AppChangedPayload.change:type_name -> iot.iam.v1.AppChangedPayload.Change
+	7,  // [7:7] is the sub-list for method output_type
+	7,  // [7:7] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_iot_iam_v1_events_proto_init() }
@@ -1030,8 +1222,8 @@ func file_iot_iam_v1_events_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_iam_v1_events_proto_rawDesc), len(file_iot_iam_v1_events_proto_rawDesc)),
-			NumEnums:      3,
-			NumMessages:   9,
+			NumEnums:      4,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

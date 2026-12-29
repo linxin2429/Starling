@@ -26,6 +26,8 @@ const (
 	EnvPrefix = "IOT_SCHEDULER_"
 	// PermSchedule 是批量登记权限。
 	PermSchedule = "scheduler:timer:schedule"
+	// PermScheduleIntents 允许按稳定意图登记，与旧入口分别授权。
+	PermScheduleIntents = "scheduler:timer:scheduleIntents"
 	// PermCancel 是批量取消权限。
 	PermCancel = "scheduler:timer:cancel"
 	// PermReadTimer 是一次性等待核对权限。
@@ -155,11 +157,14 @@ func (c Config) validateCallers() error {
 	pt := c.PrincipalToken
 	// 配置只能收紧每个登记方的权限。停用业务准入不撤销核对、停用或旧计划投递能力。
 	allowed := map[string][]string{
-		"processor": {PermSchedule, PermCancel},
-		"command":   {PermSchedule, PermCancel},
-		"rule":      {PermSchedule, PermCancel, PermReadTimer, PermUpsertCron, PermDisableCron, PermReadCron},
-		"alarm":     {PermSchedule, PermCancel, PermReadTimer},
+		"processor": {PermSchedule, PermScheduleIntents, PermCancel},
+		"command":   {PermSchedule, PermScheduleIntents, PermCancel},
+		"alarm":     {PermSchedule, PermScheduleIntents, PermCancel, PermReadTimer},
 		"data":      {PermUpsertCron, PermDisableCron, PermReadCron},
+		"rule": {
+			PermSchedule, PermScheduleIntents, PermCancel, PermReadTimer,
+			PermUpsertCron, PermDisableCron, PermReadCron,
+		},
 	}
 	needsKey := c.Cron.Enabled
 	services := make(map[string]bool, len(pt.Keys))

@@ -2,8 +2,8 @@
 # 每个 action 节点对应一个权限码；page 节点的权限为页面可见所需的读权限；directory 节点只用于分组。
 # platform_only 的节点只对平台租户可见，其权限码不能授予普通租户的角色；feature 非空时租户未开通该功能则节点不可见。
 # 一致性由 catalog_test.go 保证：proto 中每个非内部方法的权限码都必须出现在某个节点上（iam:menu:read 除外，
-# 它是控制台加载菜单树所需的根节点隐式权限），节点上的每个权限码都必须能在 proto 中找到。
-# 已登记 iam、product、device、pki、connector、processor、command 和 data。script 与 scheduler 仅提供内部方法。
+# 它是控制台加载菜单树所需的根节点隐式权限），节点权限须在 proto 或业务层附加权限清单中登记。
+# 平台总览、租户清理与跨租户用量沿 platform 继承平台专用标记。固件部署由 command 在创建和恢复任务时附加校验。
 menus:
   - code: platform
     kind: directory
@@ -24,6 +24,8 @@ menus:
           - {code: platform-tenant-update, kind: action, name: {zh: 编辑, en: "Edit"}, permission: iam:tenant:update, sort_order: 20}
           - {code: platform-tenant-disable, kind: action, name: {zh: 停用, en: "Disable"}, permission: iam:tenant:disable, sort_order: 30}
           - {code: platform-tenant-enable, kind: action, name: {zh: 启用, en: "Enable"}, permission: iam:tenant:enable, sort_order: 40}
+          - {code: platform-tenant-delete, kind: action, name: {zh: 注销, en: "Request deletion"}, permission: iam:tenant:delete, sort_order: 50}
+          - {code: platform-tenant-undelete, kind: action, name: {zh: 撤回注销, en: "Withdraw deletion"}, permission: iam:tenant:undelete, sort_order: 60}
       - code: platform-plan
         kind: page
         name: {zh: 套餐, en: "Plans"}
@@ -51,6 +53,24 @@ menus:
         children:
           - {code: platform-downlink-script-circuit-open, kind: action, name: {zh: 打开, en: "Open"}, permission: command:scriptCircuit:open, sort_order: 10}
           - {code: platform-downlink-script-circuit-reset, kind: action, name: {zh: 重置, en: "Reset"}, permission: command:scriptCircuit:reset, sort_order: 20}
+      - code: platform-overview
+        kind: page
+        name: {zh: 平台总览, en: "Platform overview"}
+        permission: iam:platformOverview:read
+        path: /platform/overview
+        sort_order: 50
+      - code: platform-tenant-purge
+        kind: page
+        name: {zh: 租户清理进度, en: "Tenant purge status"}
+        permission: iam:tenantPurge:read
+        path: /platform/tenant-purges
+        sort_order: 60
+      - code: platform-tenant-usage
+        kind: page
+        name: {zh: 租户用量, en: "Tenant usage"}
+        permission: data:tenantUsage:read
+        path: /platform/tenant-usage
+        sort_order: 70
   - code: system
     kind: directory
     name: {zh: 系统管理, en: "System"}
@@ -74,6 +94,9 @@ menus:
           - {code: system-user-unlock, kind: action, name: {zh: 解锁, en: "Unlock"}, permission: iam:user:unlock, sort_order: 70}
           - {code: system-user-force-logout, kind: action, name: {zh: 强制下线, en: "Force logout"}, permission: iam:user:forceLogout, sort_order: 80}
           - {code: system-user-assign-role, kind: action, name: {zh: 分配角色, en: "Assign roles"}, permission: iam:user:assignRole, sort_order: 90}
+          - {code: system-user-reset-mfa, kind: action, name: {zh: 重置多因素认证, en: "Reset MFA"}, permission: iam:user:resetMfa, sort_order: 100}
+          - {code: system-officer-appoint, kind: action, name: {zh: 任命安全或审计管理员, en: "Appoint officer"}, permission: iam:officer:appoint, sort_order: 110}
+          - {code: system-officer-dismiss, kind: action, name: {zh: 免去安全或审计管理员, en: "Dismiss officer"}, permission: iam:officer:dismiss, sort_order: 120}
       - code: system-department
         kind: page
         name: {zh: 部门, en: "Departments"}
@@ -140,6 +163,35 @@ menus:
         sort_order: 60
         children:
           - {code: system-security-policy-update, kind: action, name: {zh: 编辑, en: "Edit"}, permission: iam:securityPolicy:update, sort_order: 10}
+      - code: system-identity-provider
+        kind: page
+        name: {zh: 身份源, en: "Identity providers"}
+        permission: iam:identityProvider:read
+        path: /system/identity-providers
+        sort_order: 70
+        children:
+          - {code: system-identity-provider-create, kind: action, name: {zh: 新建, en: "Create"}, permission: iam:identityProvider:create, sort_order: 10}
+          - {code: system-identity-provider-update, kind: action, name: {zh: 编辑, en: "Edit"}, permission: iam:identityProvider:update, sort_order: 20}
+          - {code: system-identity-provider-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: iam:identityProvider:delete, sort_order: 30}
+          - {code: system-identity-provider-test, kind: action, name: {zh: 测试连接, en: "Test connection"}, permission: iam:identityProvider:test, sort_order: 40}
+      - code: system-resource-grant
+        kind: page
+        name: {zh: 资源授权, en: "Resource grants"}
+        permission: iam:resourceGrant:read
+        path: /system/resource-grants
+        sort_order: 80
+        children:
+          - {code: system-resource-grant-create, kind: action, name: {zh: 新建, en: "Create"}, permission: iam:resourceGrant:create, sort_order: 10}
+          - {code: system-resource-grant-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: iam:resourceGrant:delete, sort_order: 20}
+      - code: system-user-import-task
+        kind: page
+        name: {zh: 用户导入任务, en: "User import tasks"}
+        permission: iam:userImportTask:read
+        path: /system/user-import-tasks
+        sort_order: 90
+        children:
+          - {code: system-user-import-task-create, kind: action, name: {zh: 新建, en: "Create"}, permission: iam:userImportTask:create, sort_order: 10}
+          - {code: system-user-import-task-cancel, kind: action, name: {zh: 取消, en: "Cancel"}, permission: iam:userImportTask:cancel, sort_order: 20}
   - code: audit
     kind: directory
     name: {zh: 日志审计, en: "Audit"}
@@ -160,6 +212,24 @@ menus:
         path: /audit/login-logs
         icon: login-log
         sort_order: 20
+      - code: audit-log-export-task
+        kind: page
+        name: {zh: 审计日志导出任务, en: "Audit log export tasks"}
+        permission: iam:auditLogExportTask:read
+        path: /audit/audit-log-export-tasks
+        sort_order: 30
+        children:
+          - {code: audit-log-export-task-create, kind: action, name: {zh: 新建, en: "Create"}, permission: iam:auditLogExportTask:create, sort_order: 10}
+          - {code: audit-log-export-task-cancel, kind: action, name: {zh: 取消, en: "Cancel"}, permission: iam:auditLogExportTask:cancel, sort_order: 20}
+      - code: audit-login-log-export-task
+        kind: page
+        name: {zh: 登录日志导出任务, en: "Login log export tasks"}
+        permission: iam:loginLogExportTask:read
+        path: /audit/login-log-export-tasks
+        sort_order: 40
+        children:
+          - {code: audit-login-log-export-task-create, kind: action, name: {zh: 新建, en: "Create"}, permission: iam:loginLogExportTask:create, sort_order: 10}
+          - {code: audit-login-log-export-task-cancel, kind: action, name: {zh: 取消, en: "Cancel"}, permission: iam:loginLogExportTask:cancel, sort_order: 20}
   # product 设计第 9.4 节：品类的写操作平台专用；物模型、Topic 类与解析脚本是产品详情页的页签；内部权限码不上菜单
   - code: product
     kind: directory
@@ -270,6 +340,22 @@ menus:
               - {code: device-command-invoke-service, kind: action, name: {zh: 调用服务, en: "Invoke service"}, permission: command:service:invoke, sort_order: 30}
               - {code: device-command-send-message, kind: action, name: {zh: 发送自定义报文, en: "Send message"}, permission: command:message:send, sort_order: 40}
               - {code: device-command-cancel, kind: action, name: {zh: 取消, en: "Cancel"}, permission: command:command:cancel, sort_order: 50}
+          - code: device-topology
+            kind: page
+            name: {zh: 子设备归属, en: "Gateway topology"}
+            permission: device:topology:read
+            path: /device/devices/:device/topology
+            sort_order: 100
+            children:
+              - {code: device-topology-update, kind: action, name: {zh: 挂载或解除, en: "Attach or detach"}, permission: device:topology:update, sort_order: 10}
+          - code: device-shadow
+            kind: page
+            name: {zh: 设备影子, en: "Device shadow"}
+            permission: device:deviceShadow:read
+            path: /device/devices/:device/shadow
+            sort_order: 110
+            children:
+              - {code: device-shadow-update, kind: action, name: {zh: 更新期望值, en: "Update desired state"}, permission: device:deviceShadow:update, sort_order: 10}
       - code: device-group
         kind: page
         name: {zh: 分组, en: "Device groups"}
@@ -312,6 +398,36 @@ menus:
         sort_order: 50
         children:
           - {code: device-broadcast-create, kind: action, name: {zh: 发起广播, en: "Create"}, permission: command:broadcast:create, sort_order: 10}
+      - code: device-product-config
+        kind: page
+        name: {zh: 远程配置, en: "Product configurations"}
+        permission: device:productConfig:read
+        path: /device/product-configs
+        sort_order: 60
+        children:
+          - {code: device-product-config-create, kind: action, name: {zh: 新建, en: "Create"}, permission: device:productConfig:create, sort_order: 10}
+          - {code: device-product-config-publish, kind: action, name: {zh: 发布, en: "Publish"}, permission: device:productConfig:publish, sort_order: 20}
+          - {code: device-product-config-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: device:productConfig:delete, sort_order: 30}
+      - code: device-file
+        kind: page
+        name: {zh: 设备文件, en: "Device files"}
+        permission: device:deviceFile:read
+        path: /device/files
+        sort_order: 70
+        children:
+          - {code: device-file-download, kind: action, name: {zh: 下载, en: "Download"}, permission: device:deviceFile:download, sort_order: 10}
+          - {code: device-file-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: device:deviceFile:delete, sort_order: 20}
+      - code: device-job
+        kind: page
+        name: {zh: 批量任务, en: "Jobs"}
+        permission: command:job:read
+        path: /device/jobs
+        sort_order: 80
+        children:
+          - {code: device-job-create, kind: action, name: {zh: 新建, en: "Create"}, permission: command:job:create, sort_order: 10}
+          - {code: device-job-pause, kind: action, name: {zh: 暂停, en: "Pause"}, permission: command:job:pause, sort_order: 20}
+          - {code: device-job-resume, kind: action, name: {zh: 恢复, en: "Resume"}, permission: command:job:resume, sort_order: 30}
+          - {code: device-job-cancel, kind: action, name: {zh: 取消, en: "Cancel"}, permission: command:job:cancel, sort_order: 40}
   - code: pki
     kind: directory
     name: {zh: 证书管理, en: "Certificate management"}
@@ -329,6 +445,18 @@ menus:
           - {code: pki-device-certificate-issue, kind: action, name: {zh: 签发, en: "Issue"}, permission: pki:deviceCertificate:issue, sort_order: 10}
           - {code: pki-device-certificate-generate, kind: action, name: {zh: 代生成, en: "Generate"}, permission: pki:deviceCertificate:generate, sort_order: 20}
           - {code: pki-device-certificate-revoke, kind: action, name: {zh: 吊销, en: "Revoke"}, permission: pki:deviceCertificate:revoke, sort_order: 30}
+      - code: pki-tenant-ca
+        kind: page
+        name: {zh: 租户 CA, en: "Tenant CAs"}
+        permission: pki:tenantCa:read
+        path: /pki/tenant-cas
+        sort_order: 20
+        children:
+          - {code: pki-tenant-ca-create, kind: action, name: {zh: 新建, en: "Create"}, permission: pki:tenantCa:create, sort_order: 10}
+          - {code: pki-tenant-ca-update, kind: action, name: {zh: 编辑, en: "Edit"}, permission: pki:tenantCa:update, sort_order: 20}
+          - {code: pki-tenant-ca-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: pki:tenantCa:delete, sort_order: 30}
+          - {code: pki-tenant-ca-verify, kind: action, name: {zh: 验证持有证明, en: "Verify ownership"}, permission: pki:tenantCa:verify, sort_order: 40}
+          - {code: pki-tenant-ca-import-crl, kind: action, name: {zh: 导入吊销列表, en: "Import CRL"}, permission: pki:tenantCa:importCrl, sort_order: 50}
   - code: data
     kind: directory
     name: {zh: 数据查询, en: "Data"}
@@ -366,6 +494,55 @@ menus:
           - {code: data-data-export-task-cancel, kind: action, name: {zh: 取消, en: "Cancel"}, permission: data:dataExportTask:cancel, sort_order: 10}
           - {code: data-data-export-task-create, kind: action, name: {zh: 新建, en: "Create"}, permission: data:dataExportTask:create, sort_order: 20}
           - {code: data-data-export-task-generate-download-url, kind: action, name: {zh: 生成下载地址, en: "Generate download URL"}, permission: data:dataExportTask:generateDownloadUrl, sort_order: 30}
+      - code: data-device-log
+        kind: page
+        name: {zh: 设备日志, en: "Device logs"}
+        permission: data:deviceLog:read
+        path: /data/device-logs
+        sort_order: 100
+      - code: data-job-log
+        kind: page
+        name: {zh: 任务执行流水, en: "Job execution logs"}
+        permission: data:jobLog:read
+        path: /data/job-logs
+        sort_order: 110
+      - code: data-ota-log
+        kind: page
+        name: {zh: 升级流水, en: "OTA logs"}
+        permission: data:otaLog:read
+        path: /data/ota-logs
+        sort_order: 120
+      - code: data-message-replay-task
+        kind: page
+        name: {zh: 报文重算任务, en: "Message replay tasks"}
+        permission: data:messageReplayTask:read
+        path: /data/message-replay-tasks
+        sort_order: 130
+        children:
+          - {code: data-message-replay-task-create, kind: action, name: {zh: 新建, en: "Create"}, permission: data:messageReplayTask:create, sort_order: 10}
+          - {code: data-message-replay-task-cancel, kind: action, name: {zh: 取消, en: "Cancel"}, permission: data:messageReplayTask:cancel, sort_order: 20}
+      - code: data-usage
+        kind: page
+        name: {zh: 用量, en: "Usage"}
+        permission: data:usage:read
+        path: /data/usage
+        sort_order: 140
+      - code: data-statistics
+        kind: page
+        name: {zh: 统计, en: "Statistics"}
+        permission: data:statistics:read
+        path: /data/statistics
+        sort_order: 150
+      - code: data-dashboard
+        kind: page
+        name: {zh: 仪表盘, en: "Dashboards"}
+        permission: data:dashboard:read
+        path: /data/dashboards
+        sort_order: 160
+        children:
+          - {code: data-dashboard-create, kind: action, name: {zh: 新建, en: "Create"}, permission: data:dashboard:create, sort_order: 10}
+          - {code: data-dashboard-update, kind: action, name: {zh: 编辑, en: "Edit"}, permission: data:dashboard:update, sort_order: 20}
+          - {code: data-dashboard-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: data:dashboard:delete, sort_order: 30}
   - code: platform-ops
     kind: directory
     name: {zh: 平台运维, en: "Platform operations"}
@@ -709,3 +886,33 @@ menus:
           - {code: notify-template-reject, kind: action, name: {zh: 驳回, en: "Reject"}, permission: notify:template:reject, sort_order: 50}
           - {code: notify-template-submit, kind: action, name: {zh: 提交, en: "Submit"}, permission: notify:template:submit, sort_order: 60}
           - {code: notify-template-update, kind: action, name: {zh: 编辑, en: "Update"}, permission: notify:template:update, sort_order: 70}
+  - code: ota
+    kind: directory
+    name: {zh: 固件升级, en: "OTA"}
+    icon: ota
+    sort_order: 120
+    children:
+      - code: ota-package
+        kind: page
+        name: {zh: 升级包, en: "Upgrade packages"}
+        permission: ota:package:read
+        path: /ota/packages
+        sort_order: 10
+        children:
+          - {code: ota-package-create, kind: action, name: {zh: 新建, en: "Create"}, permission: ota:package:create, sort_order: 10}
+          - {code: ota-package-update, kind: action, name: {zh: 编辑, en: "Edit"}, permission: ota:package:update, sort_order: 20}
+          - {code: ota-package-delete, kind: action, name: {zh: 删除, en: "Delete"}, permission: ota:package:delete, sort_order: 30}
+          - {code: ota-package-download, kind: action, name: {zh: 下载, en: "Download"}, permission: ota:package:download, sort_order: 40}
+          - {code: ota-package-deploy, kind: action, name: {zh: 部署升级包, en: "Deploy"}, permission: ota:package:deploy, sort_order: 50}
+      - code: ota-device-module
+        kind: page
+        name: {zh: 设备模块, en: "Device modules"}
+        permission: ota:deviceModule:read
+        path: /ota/device-modules
+        sort_order: 20
+      - code: ota-signing-key
+        kind: page
+        name: {zh: 签名密钥, en: "Signing keys"}
+        permission: ota:signingKey:read
+        path: /ota/signing-keys
+        sort_order: 30

@@ -1,12 +1,14 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"buf.build/go/protovalidate"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,6 +43,74 @@ func svcTargets(from, to int) []biz.DeviceTarget {
 // allScopeReq 是数据范围为全部的快照。
 func allScopeReq() *devicev1.TargetScope {
 	return &devicev1.TargetScope{DataScope: iamv1.DataScope_DATA_SCOPE_ALL}
+}
+
+// TestTargetScopeGrantValidation 确保旧请求仍按原范围解析，只有明确的主体能携带角色和授权动作。
+func TestTargetScopeGrantValidation(t *testing.T) {
+	t.Parallel()
+	v, err := protovalidate.New()
+	require.NoError(t, err)
+	user, app := "user:"+convID.String(), "app:"+convOrg.String()
+	roles := make([]string, 51)
+	for i := range roles {
+		roles[i] = fmt.Sprintf("role_%02d", i)
+	}
+	const read = iamv1.ResourceGrantAction_RESOURCE_GRANT_ACTION_READ
+	for _, tc := range []struct {
+		name, subject string
+		roles         []string
+		action        iamv1.ResourceGrantAction
+		valid         bool
+	}{
+		{"旧快照", "", nil, 0, true},
+		{"未指定动作", user, roles[:1], 0, true},
+		{"用户读取", user, nil, read, true},
+		{"应用控制", app, roles[:50], iamv1.ResourceGrantAction_RESOURCE_GRANT_ACTION_CONTROL, true},
+		{"资料更新", user, roles[:1], iamv1.ResourceGrantAction_RESOURCE_GRANT_ACTION_UPDATE, true},
+		{"缺少主体", "", nil, read, false},
+		{"只有角色", "", roles[:1], 0, false},
+		{"服务主体", "service:" + convID.String(), nil, read, false},
+		{"错误标识", "user:" + strings.Repeat("-", 36), nil, read, false},
+		{"角色超限", app, roles, read, false},
+		{"重复角色", app, []string{"role_a", "role_a"}, read, false},
+		{"无效角色", app, []string{"*"}, read, false},
+		{"未知动作", user, nil, 4, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scope := &devicev1.TargetScope{
+				DataScope: iamv1.DataScope_DATA_SCOPE_SELF, Creator: cmp.Or(tc.subject, user),
+				Subject: tc.subject, RoleCodes: tc.roles, Action: tc.action,
+			}
+			err := v.Validate(scope)
+			if tc.valid {
+				require.NoError(t, err)
+			} else {
+				require.ErrorAs(t, err, new(*protovalidate.ValidationError))
+			}
+		})
+	}
+}
+
+// TestJobShadowRejectsResourceGrants 限制批量写入只按快照中的原有数据范围判断。
+func TestJobShadowRejectsResourceGrants(t *testing.T) {
+	t.Parallel()
+	user := "user:" + convID.String()
+	req := &devicev1.WriteJobShadowRequest{
+		TenantId: convTenant.String(), JobId: convID.String(),
+		Desired: []byte(`{"level":1}`),
+		Items:   []*devicev1.JobShadowItem{{ExecutionId: convID.String(), DeviceId: convOrg.String()}},
+		Scope:   &devicev1.TargetScope{DataScope: iamv1.DataScope_DATA_SCOPE_SELF, Creator: user},
+	}
+	require.NoError(t, protovalidate.Validate(req))
+	for _, scope := range []*devicev1.TargetScope{
+		{Subject: user},
+		{Subject: user, RoleCodes: []string{"tenant_admin"}},
+		{Subject: user, Action: iamv1.ResourceGrantAction_RESOURCE_GRANT_ACTION_CONTROL},
+	} {
+		require.NoError(t, protovalidate.Validate(scope))
+		req.Scope = scope
+		require.ErrorAs(t, protovalidate.Validate(req), new(*protovalidate.ValidationError))
+	}
 }
 
 func filterReq(filter string, size int32, token string) *devicev1.ResolveDeviceTargetsRequest {

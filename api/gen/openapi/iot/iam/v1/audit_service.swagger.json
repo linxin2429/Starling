@@ -303,6 +303,12 @@
           "type": "string",
           "title": "本记录为跨租户副本时，原记录的资源名（auditLogs/{id}，位于 tenant 所指租户）；原记录本身为空。",
           "readOnly": true
+        },
+        "repeatCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "该条审计代表的操作次数，旧记录为 1。",
+          "readOnly": true
         }
       },
       "title": "AuditLog 是一条业务审计日志（由 AUDIT 流的 iot.event.v1.AuditRecord 落库而来）。"
@@ -383,7 +389,7 @@
         },
         "failureReason": {
           "type": "string",
-          "title": "失败原因代码（小写），成功时为空：bad_credentials、locked、captcha_required、captcha_invalid、tenant_disabled、\nuser_disabled、ip_denied、password_expired、password_not_expired、password_policy、user_changed、\nrefresh_token_reused。",
+          "title": "失败原因代码（小写），成功时为空：bad_credentials、locked、captcha_required、captcha_invalid、tenant_disabled、\nuser_disabled、ip_denied、password_expired、password_not_expired、password_policy、user_changed、\nrefresh_token_reused、mfa_invalid。",
           "readOnly": true
         },
         "clientIp": {
@@ -411,6 +417,11 @@
           "type": "string",
           "title": "提交的租户编码不存在时记录在平台租户的登录日志中，本字段保存提交的编码（截断到 32 字符）；其他情况为空。",
           "readOnly": true
+        },
+        "identityProvider": {
+          "type": "string",
+          "title": "外部登录使用的身份源资源名，本地登录为空。",
+          "readOnly": true
         }
       },
       "title": "LoginLog 是一条登录日志（登录、注销、改密登录、refresh token 重放检测），由 iam 在认证流程中直接写入。"
@@ -422,10 +433,11 @@
         "EVENT_LOGIN",
         "EVENT_LOGOUT",
         "EVENT_CHANGE_EXPIRED_PASSWORD",
-        "EVENT_REFRESH_TOKEN_REUSED"
+        "EVENT_REFRESH_TOKEN_REUSED",
+        "EVENT_MFA_CHALLENGE"
       ],
       "default": "EVENT_UNSPECIFIED",
-      "description": "- EVENT_UNSPECIFIED: 未指定。\n - EVENT_LOGIN: 口令登录。\n - EVENT_LOGOUT: 注销。\n - EVENT_CHANGE_EXPIRED_PASSWORD: 过期改密并登录。\n - EVENT_REFRESH_TOKEN_REUSED: 检测到 refresh token 重放，会话族被吊销。",
+      "description": "- EVENT_UNSPECIFIED: 未指定。\n - EVENT_LOGIN: 口令登录。\n - EVENT_LOGOUT: 注销。\n - EVENT_CHANGE_EXPIRED_PASSWORD: 过期改密并登录。\n - EVENT_REFRESH_TOKEN_REUSED: 检测到 refresh token 重放，会话族被吊销。\n - EVENT_MFA_CHALLENGE: 已签发多因素认证挑战，尚未创建会话。",
       "title": "Event 登录事件类型。"
     },
     "iot.iam.v1.LoginLog.Result": {

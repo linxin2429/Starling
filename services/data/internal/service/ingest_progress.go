@@ -5,14 +5,12 @@ import (
 	"errors"
 	"math"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	"github.com/linxin2429/Starling/pkg/clock"
-	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 	proof "github.com/linxin2429/Starling/pkg/mq/ingest"
 	"github.com/linxin2429/Starling/services/data/internal/biz/coverage"
@@ -275,17 +273,9 @@ func statusGapDevice(m *ingest.Message, mask int, tenant, product uuid.UUID) uui
 }
 
 func gapScope(d *mq.Delivery) (uuid.UUID, uuid.UUID) {
-	parts := strings.Split(d.Subject, ".")
-	if len(parts) != 6 || parts[0] != "iot" || parts[1] != "evt" {
+	tenant, product := mq.EventGapScope(d.Subject)
+	if tenant != d.Tenant() {
 		return uuid.Nil, uuid.Nil
-	}
-	tenant, err := idgen.FromCompact(parts[4])
-	if err != nil || tenant == uuid.Nil || tenant != d.Tenant() {
-		return uuid.Nil, uuid.Nil
-	}
-	product, err := idgen.FromCompact(parts[5])
-	if err != nil {
-		return tenant, uuid.Nil
 	}
 	return tenant, product
 }

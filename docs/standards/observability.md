@@ -250,7 +250,11 @@ P2 数据面服务的业务指标（[P2 数据面共享契约](../design/data-pl
 | `iot_connector_connects_total` | counter | `result` | 连接尝试结果，`result` 取值见 [connector 设计](../design/connector.md) 第 6.2.3 节（16 个） |
 | `iot_connector_messages_received_total` | counter | `protocol` | 收到的上行报文数 |
 | `iot_connector_conn_events_pending` | gauge | — | 本节点待发（尚未收到 PubAck）的 `CONNECT`、`DISCONNECT` 信封数；超过阈值时拒绝新连接准入（P2 数据面共享契约 §5.1） |
-| `iot_connector_uplink_commit_duration_seconds` | histogram | — | 上行从收到 PUBLISH 到 UPLINK PubAck（提交点）的耗时，提交时限 5 s（ADR-0020 约定 1） |
+| `iot_connector_uplink_commit_duration_seconds` | histogram | — | 取得在途名额后至提交结果确定，含重试。正常提交时限 5 s（ADR-0020 约定 1） |
+| `iot_connector_uplink_byte_wait_duration_seconds` | histogram | — | QoS1/2 读正文前等待分区字节额度的时间，含取消 |
+| `iot_connector_uplink_reserved_bytes` | gauge | — | 本节点已预留的 QoS1/2 PUBLISH 剩余长度之和 |
+| `iot_connector_uplink_admission_duration_seconds` | histogram | — | 进入常规提交路径后等待连接、分区和节点名额的时间，含遗嘱和送达回执 |
+| `iot_connector_uplink_ack_duration_seconds` | histogram | — | PUBLISH 固定头读完到 PUBACK 或 PUBREC 写出，含否定确认与重复 PUBREC，未写出不计 |
 | `iot_connector_downlink_results_total` | counter | `result` | 下行投递回执结果（`DeliveryAck` 的结果类别） |
 | `iot_connector_reaped_sessions_total` | counter | — | 节点宕机回收者补发 `DISCONNECT(node_down)` 并删除的会话数 |
 | `iot_connector_revocation_watermark_regressions_total` | counter | — | 回源的权威结果低于吊销水位、以权威结果纠偏的次数（ADR-0035 约定 4） |

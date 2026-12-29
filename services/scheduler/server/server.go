@@ -105,7 +105,7 @@ func registerDispatch(a *app.App, cfg *conf.Config, in *infra, index *data.NearI
 ) {
 	publisher := mq.NewPublisher(in.conn, mq.PublisherOptions{Service: conf.Name, IDs: idgen.V7{}})
 	builder := mq.NewBuilder(conf.Name, a.Clock(), idgen.V7{})
-	due := data.NewDueStore(in.platform)
+	due := data.NewDueStore(in.platform, a.Clock())
 	fire := data.NewFirePublisher(builder, publisher, otel.Tracer(conf.Name))
 	dispatcher := biz.NewDispatcher(biz.DispatchOptions{
 		Clock: a.Clock(), Logger: a.Logger(), Metrics: in.metrics, Due: due,

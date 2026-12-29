@@ -1,0 +1,27 @@
+# 与 ota/prepare_upgrades_request.textproto 共用首台设备的一次升级尝试。
+tenant_id: "0190f3c2-7a4b-7c3d-8e5f-0123456789ab"
+reports {
+  job_id: "0190f3f3-0000-7a00-8000-000000000001"
+  execution_id: "0190f3f3-0000-7a00-8000-000000000101"
+  attempt: 1
+  state: STATE_SUCCEEDED
+  progress: 100
+  status_details: '{"step":100,"desc":"ok","sourceVersion":"1.2.0","targetVersion":"1.3.0"}'
+  occur_time { seconds: 1794211200 }
+}
+reports {
+  job_id: "0190f3f3-0000-7a00-8000-000000000001"
+  execution_id: "0190f3f3-0000-7a00-8000-000000000102"
+  attempt: 2
+  state: STATE_FAILED
+  error_reason: "VERSION_NOT_APPLIED"
+  occur_time { seconds: 1794211201 }
+}
+reports {
+  job_id: "0190f3f3-0000-7a00-8000-000000000001"
+  execution_id: "0190f3f3-0000-7a00-8000-000000000103"
+  attempt: 1
+  state: STATE_IN_PROGRESS
+  progress: 60
+  occur_time { seconds: 1794211202 }
+}

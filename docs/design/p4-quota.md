@@ -5,7 +5,7 @@
 | 服务 | `services/iam`（限额来源）、`services/data`（用量与统计），执行配额的 device、product、rule、command、ota、pki、connector、processor，共享库 `pkg/quota`、`pkg/usage`、`pkg/iamclient` |
 | 负责人与评审人 | 配额专题设计者 / 架构组、iam、data、connector、processor、运维 |
 | 状态与日期 | 设计已确定，2026-12-28 |
-| 实施阶段 | P4 |
+| 实施阶段 | P4，批次 1 交付见[QT-1](../0277-p4-quota-contracts.md)、[QT-2](../0283-p4-quota-usage-libraries.md) |
 | 关联决策 | [ADR-0066](../adr/0066-tenant-quota-and-usage.md)、[ADR-0044](../adr/0044-scheduler-timer-quota-approximation.md)、[ADR-0026](../adr/0026-session-refresh-family-and-revocation-fanout.md) |
 | 契约 | [P4 跨服务契约](p4-contracts.md)第 4.4、8.1、9、10 节。配额键、权限码、内部方法、Valkey 键、开关与上线顺序以它为准 |
 | 相邻专题 | [设备凭据](p4-credentials.md)、[网关](p4-gateway.md)、[设备数据与文件](p4-device-ops.md)、[Jobs](p4-jobs.md)、[OTA](ota.md)、[IAM](p4-iam.md)、[数据面](p4-dataplane.md)、[清理与注销](p4-purge.md)、[部署与运维](p4-operations.md)、[验收](p4-acceptance.md) |
@@ -494,7 +494,7 @@ sequenceDiagram
 
 ### 9.1 一轮采样
 
-data-writer 新增选主任务 `usage-sample.data`，与 `schema.data` 使用同一套选主与围栏校验（`services/data/server/leader.go` 的 `addLeaders`）。只有 `usage.sampling_enabled` 为真时才参加选主，打开条件见第 20 节。每个 5 分钟整点边界 `b` 之后 15 秒开始一轮，写入 `ts = b − 1 毫秒` 的一行。15 秒大于 processor 的刷新间隔，边界之前的计数已经写出。
+data-writer 新增选主任务 `usage-sample.data`，与 `schema.data` 使用同一套选主与围栏校验（`services/data/server/leader.go` 的 `addLeaders`）。只有 `usage.sampling_enabled` 为真时才参加选主，打开条件见第 20 节。每个 5 分钟整点边界 `b` 之后 15 秒开始一轮，写入 `ts = b − 1 毫秒` 的一行。15 秒大于 processor 的正常刷新间隔，写入受阻时仍可能有增量迟到。
 
 ```mermaid
 sequenceDiagram
@@ -558,12 +558,20 @@ sequenceDiagram
 
 消息累计在 UTC 零点换键。只靠定时采样时，零点前最后 5 分钟的计数可能遗漏，因此前一日的键要在结束后继续读取。
 
-1. 边界为 00:00 的一轮读取前一日的键（`b − 1 毫秒` 属于前一日），写入前一日 `23:59:59.999` 的行。
-2. 前一日尚未结算时，之后每一轮都重新读取前一日的键。读到的消息数大于已写入的值时，只重写该行的四个累计列，processor 迟到的刷新由此补齐。已写入的值保存在内存，新 leader 从 `usage` 读回。
+1. 边界为 00:00 的一轮读取前一日的键（`b − 1 毫秒` 属于前一日），写入前一日 `23:59:59.999` 的行。重做同一轮时也按下一步合并，缺少日末行或累计列时用本次成功读到的值补齐。
+2. 尚未结算时每轮重读该日的键。按租户和 UTC 日，对 `message_count`、`message_bytes`、`point_count`、`rejected_count` **分别取已写值与本次绝对累计的较大值**。任一列增加或缺失就一次写入合并后的四列，保留该时刻的其他列。6900 只增加拒绝数，消息数不变时仍要补写。写成功后才更新内存值。新 leader 或上次写入结果未知时，先分批从 `usage` 读回，不把读失败当作缺行。
 3. 该日结束 2 小时后，首次为全部租户读到前一日的键并写入成功的一轮把该日标记为已结算，`usage_sampling.settled_day` 前移一天。结算只依赖 Valkey 与 TDengine，某个提供方持续失败不影响它。
 4. 键在最后一次写入 48 小时后消失。只在当日零点附近上报过的租户，键最早在该日结束 24 小时后消失，因此 data-writer 停机不超过 22 小时，恢复后仍能得到完整的日总量。超过时，该日总量为停机前最后一次采样的值，接口标记 `complete=false`。
-5. Valkey 丢失数据后，读到的合计可能小于已写入的值，此时保留较大者。
+5. 四列在同一日内各自只增。Valkey 丢键后只恢复部分写者时，新旧合计可能一升一降，逐列保留已知下限，不能把两份合计相加，也不能据此找回未采样且已丢失的量。此规则不适用于瞬时值、跨日或人工调减累计。
 6. 首次启用采样时插入 `usage_sampling`，`settled_day` 取前一个 UTC 日，更早的日子不补采。
+
+**QT-G5 验收前提尚未满足**。结算保证以最终重读涵盖有效刷新、该租户日末写入按次序完成为前提。换主可重做未完成轮次。TDengine 对同一 `ts` 后写覆盖先写，若旧主在途写晚于结算落盘，逐列合并也无法阻止覆盖。联调需在旧写排空后逐列核对日末值与尚存的 Valkey 绝对值，差异按第 2 步补写并复读核实。此操作只能核实该次联调。QT-8 实施时必须证明运行中旧写已排空或迟到覆盖会被修复，再按 QT-G5 验收。键已丢失时保留不确定性，用量不作为计费依据。
+
+#### TLA+ 模型
+
+[UsageDay](tla/ota/UsageDay.tla) 取一个租户、一个 UTC 日、一个写者的四个可乱序重放快照。[逐列合并](tla/ota/UsageDay.columns.cfg) 探索 28 个不同状态，检查已写累计不回退，成功结算包含消息和拒绝的最高累计。允许最后一次刷新跨过首轮采样，也能在结算前过期。只投影消息与拒绝两列，未验证部分写者丢失、跨主在途写和真实数据库。配置和复现见[验证附录](tla/ota/README.md#日末拒绝累计)。采样与日结尚待 QT-8 实施。
+
+[QuotaSignal](tla/alarm/QuotaSignal.tla) 检查第 9.4、10.3 节。一个已有策略的范围、四个桶、一次缺测，共 11 个不同状态。重复、乱序投递不能倒退窗口。首个完整低值桶使活动告警解除，强制要求它与前一桶相邻会[错过唯一一次解除](tla/alarm/README.md#配额告警的解除条件)。模型不含策略创建、跨范围更新和限额变更。
 
 ### 9.4 配额逼近样本
 
@@ -572,11 +580,11 @@ sequenceDiagram
 | 项 | 规则 |
 |---|---|
 | 范围 | 契约 §7.1 的八个新 `SCOPE_QUOTA_*`。设备数仍由 device 自己采样，`limit` 改为有效限额，不受 `usage.sampling_enabled` 影响 |
-| 何时发送 | 用量大于限额的 80%，或上一轮发送过。回落到 80% 及以下时再发送一次，使告警解除，之后停止 |
+| 何时发送 | 每个范围独立判定。用量大于限额的 80% 时发送并加入观测列表。列表内的范围回落到 80% 及以下时发送最后一次样本，同时移出列表 |
 | 内容 | `kind=KIND_QUOTA_NEAR_LIMIT`，`subject_id` 为租户 ID，窗口为 `[b − 5 分钟, b)`，`complete=true`，`value` 与 `limit` 为本轮取值 |
 | 数据缺失 | 用量或限额任一未取到时本轮不发送，也不改变已记录的状态，已有告警保持不变 |
 | 去重 | `usage_near_limit` 按 `window_end < 新值` 条件更新，与 outbox 写入同一事务。leader 切换后重跑同一轮不会重复发送 |
-| 阈值 | 触发与解除的比例仍由规则引擎判断：达到 90% 触发，回落到 80% 解除（`pkg/ruleengine/evidence.go`），窗口必须恰好 5 分钟 |
+| 阈值 | [规则引擎](../../pkg/ruleengine/evidence.go)按完整的 5 分钟桶判断，达到 90% 触发，回落至 80% 及以下解除。断档中止连续计数，断档后的首个完整桶计为第一桶，足以解除配额告警 |
 
 告警是否产生取决于租户或平台是否为该范围创建了告警策略。P4 不自动为存量租户创建策略。
 
@@ -610,8 +618,8 @@ stateDiagram-v2
 stateDiagram-v2
   [*] --> open: UTC 零点，首次写出计数
   open --> closing: 该日结束
-  closing --> closing: 每轮重读，保留较大的累计
-  closing --> settled: 结束满 2 小时，且一轮读完全部租户的该日累计
+  closing --> closing: 每轮重读，逐列保留较大的日末累计
+  closing --> settled: 结束满 2 小时，全部租户的该日累计读写成功
   closing --> incomplete: 键已过期仍未结算
   settled --> [*]
   incomplete --> [*]
@@ -701,7 +709,7 @@ erDiagram
 | 列 | 类型与约束 | 说明 |
 |---|---|---|
 | `id` | `uuid`，主键 | 等于租户 ID，与 `tenant_storage` 的写法相同 |
-| `scopes` | `text[] NOT NULL`，`CHECK (cardinality(scopes) <= 8)` | 上一轮已发送样本的范围 |
+| `scopes` | `text[] NOT NULL`，`CHECK (cardinality(scopes) <= 8)` | 仍在观测的范围。另一范围发出样本时保留本轮缺测的范围 |
 | `window_end` | `timestamptz NOT NULL` | 已发送的最后窗口 |
 
 `scopes` 变空的行在 1 小时后由采样任务删除。两张平台级表不含 `tenant_id` 列，登记到 PG-27 的平台级表清单。租户清理角色的行级限制见[清理与注销](p4-purge.md)。`data_writer_app` 只获得这两张表的 `SELECT, INSERT, UPDATE` 与 `usage_near_limit` 的 `DELETE`。
@@ -1117,6 +1125,8 @@ flowchart LR
 | 集成：Valkey | 两段脚本的并发正确性、节点到期、格式损坏、删键后恢复 |
 | 集成：NATS | `rule-security` 已有三项过滤并留有未确认消息时，在已激活来源代的环境执行 `nats init`：过滤变为四项，未确认消息与确认位置不变，重复执行无变化。旧版 rule-eval 把过滤写回三项后，`nats status` 仍通过。过滤为其他取值时报错，不修改 |
 | 集成：data | 一轮采样中途终止后重跑，行与样本各一份。某来源失败或返回的租户缺键时其他列照常写入，失败列为空值而不是 0，响应中缺少的租户写 0。某来源持续失败时前一日仍能结算。前一日键在零点后继续增长时末行更新 |
+| 集成：日末只增加拒绝数 | 首轮消息 2、拒绝 0，随后 10 分钟内补刷 2、1，再重放 2、0。日末写入中断、写成功后丢回复、结算日提交失败分别重试并换主。结算后末行与 `QueryUsage` 小时、日增量各计 1 次拒绝，瞬时列不变。另测丢键后部分恢复时部分列下降、拒绝数增加，以及旧主在途写最后完成的核对与补写 |
+| 集成：配额解除 | QT-9 先用契约样例验证八个新范围，QT-8 再与 rule、alarm 实际联调。每个范围带策略，依次采到 90%、缺测、80%、80%，第二桶让另一范围正常发送。核对本范围仅第一、三桶写出样本。顺序送达只开警、解除各一次，重复投递不追加动作。另用未接收过信号的独立策略先投第三桶再投第一桶，不得开警 |
 | 故障 | 分别停止 iam、Valkey、NATS、TDengine 10 分钟，核对第 17.1 节。连接满额时终止一个 connector，原有设备全部能重连 |
 | 全栈 | 调整套餐与覆盖值后 5 秒内各执行方生效。日消息限额 1000 的租户收到 6900、PUBACK 正常、连接保持。达到 90% 后产生告警，回落后解除。修改存储档位 3 分钟后接收的数据写入新库，跨越换档时刻的查询返回两个库的数据。跨租户调用用量、统计、仪表盘接口被拒绝，部门范围的用户调用用量接口得到 403 |
 | 压测 | M1 上对比启用前后的上行 P99 与 processor CPU，增幅不超过 3%。10 万租户的合成数据完成一轮采样 |

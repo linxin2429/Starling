@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -326,22 +327,24 @@ func TestTrialScript(t *testing.T) {
 }
 
 func TestTrialResponseLimit(t *testing.T) {
+	prefix := strings.Repeat("n", 200) + "/"
 	oversized := func(pending bool) *rulev1.RuleSimulationResult {
 		r := &rulev1.RuleSimulationResult{Status: "COMPLETE", Processed: 256, FirstDifference: 3000}
-		for i := range 3000 {
-			item := &rulev1.RuleTrace{
-				Path:    fmt.Sprintf("%s/%d", strings.Repeat("n", 200), i),
+		items := make([]*rulev1.RuleTrace, 3000)
+		for i := range items {
+			items[i] = &rulev1.RuleTrace{
+				Path:    prefix + strconv.Itoa(i),
 				Ordinal: 123,
 				Kind:    "ACTION",
 				State:   "RAISE",
 				Object:  "devices/" + trialDevice,
 				Digest:  make([]byte, 32),
 			}
-			if pending {
-				r.Pending = append(r.Pending, item)
-			} else {
-				r.Trace = append(r.Trace, item)
-			}
+		}
+		if pending {
+			r.Pending = items
+		} else {
+			r.Trace = items
 		}
 		return r
 	}
@@ -380,13 +383,14 @@ func TestTrialResponseLimit(t *testing.T) {
 func TestTrialInputLimit(t *testing.T) {
 	ctx, svc, db, port := trialService(t)
 	req := &rulev1.TestRuleRequest{Name: trialResource}
+	text := strings.Repeat("x", 4096)
 	for i := range 5 {
 		sample := trialSamples()[0]
 		sample.Mid = fmt.Sprintf("row%d", i)
 		for j := range 54 {
 			sample.Fields = append(sample.Fields, &rulev1.RuleSampleField{
 				Path:  fmt.Sprintf("other%d", j),
-				Value: &rulev1.RuleValue{Value: &rulev1.RuleValue_TextValue{TextValue: strings.Repeat("x", 4096)}},
+				Value: &rulev1.RuleValue{Value: &rulev1.RuleValue_TextValue{TextValue: text}},
 			})
 		}
 		req.Samples = append(req.Samples, sample)

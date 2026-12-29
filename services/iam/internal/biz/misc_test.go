@@ -101,7 +101,7 @@ func TestTenantHelpersAndFeatures(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	tenants := mock.NewMockTenantReader(ctrl)
-	g := biz.NewFeatureGate(testCatalog(t, 1), tenants, nil)
+	g := biz.NewFeatureGate(testCatalog(t, 1), tenants)
 	ctx := t.Context()
 	ten2 := &biz.Tenant{ID: tenantA, PlanCode: "basic"}
 	gomock.InOrder(

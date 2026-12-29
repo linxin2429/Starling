@@ -103,7 +103,7 @@ const (
 	CodeScriptFailed Code = 6801
 	// CodeScriptTimeout 解析脚本执行超时。
 	CodeScriptTimeout Code = 6802
-	// CodeQuotaExceeded 租户日消息配额已用尽。
+	// CodeQuotaExceeded 租户日消息配额或动态注册的设备数配额已用尽。
 	CodeQuotaExceeded Code = 6900
 	// CodeDeviceDisabled 设备已禁用。
 	CodeDeviceDisabled Code = 6901
@@ -135,6 +135,18 @@ var reasonCodes = map[string]Code{
 	"DEVICE_DISABLED":                       CodeDeviceDisabled,
 	"PRODUCT_TSL_NOT_PUBLISHED":             CodeTSLNotPublished,
 	"PRODUCT_DYNAMIC_REGISTRATION_DISABLED": CodeRegisterNotAllowed,
+	"DEVICE_REGISTRATION_NOT_ALLOWED":       CodeRegisterNotAllowed,
+	"DEVICE_ALREADY_ACTIVATED":              CodeRegisterActivated,
+	"DEVICE_REGISTRATION_SIGNATURE_INVALID": CodeRegisterSignature,
+	"DEVICE_SHADOW_VERSION_CONFLICT":        CodeShadowConflict,
+	"DEVICE_SHADOW_INVALID":                 CodeShadowInvalid,
+	"DEVICE_SHADOW_TOO_LARGE":               CodeShadowTooLarge,
+	"DEVICE_FILE_RANGE_INVALID":             CodeDownloadRange,
+	"DEVICE_FILE_TOO_LARGE":                 CodeFileTooLarge,
+	"DEVICE_FILE_UPLOAD_NOT_FOUND":          CodeUploadNotFound,
+	"DEVICE_FILE_QUOTA_EXCEEDED":            CodePreconditionFailed,
+	"DEVICE_PRODUCT_CONFIG_NOT_FOUND":       CodeConfigNotFound,
+	"PKI_CSR_INVALID":                       CodeCertificateInvalid,
 	"SCRIPT_NOT_FOUND":                      CodeScriptNotFound,
 	"SCRIPT_COMPILE_FAILED":                 CodeScriptFailed,
 	"SCRIPT_CIRCUIT_OPEN":                   CodeScriptFailed,

@@ -22,7 +22,13 @@ func TestErrorsMatchProto(t *testing.T) {
 	t.Parallel()
 	catalog := errorx.NewCatalog()
 	RegisterMessages(catalog)
-	errs := []*errorx.Error{biz.ErrNotFound, biz.ErrDeviceNotFound, biz.ErrDisabled, biz.ErrCSR, biz.ErrValidity, biz.ErrIssuer}
+	errs := []*errorx.Error{
+		biz.ErrNotFound, biz.ErrDeviceNotFound, biz.ErrDisabled, biz.ErrCSR, biz.ErrValidity, biz.ErrIssuer,
+		biz.ErrTenantCANotFound, biz.ErrTenantCAStateInvalid, biz.ErrTenantCAInvalid,
+		biz.ErrTenantCADuplicated, biz.ErrVerificationFailed, biz.ErrVerificationExpired,
+		biz.ErrCRLInvalid, biz.ErrProductNotAllowed, biz.ErrCertificateRevoked,
+		biz.ErrCertificateBound,
+	}
 	require.Len(t, errs, len(pkiv1.PkiErrorReason_name)-1)
 	for _, e := range errs {
 		n, ok := pkiv1.PkiErrorReason_value["PKI_ERROR_REASON_"+e.Reason()]

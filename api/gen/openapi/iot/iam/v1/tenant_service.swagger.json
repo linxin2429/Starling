@@ -7,7 +7,7 @@
   "tags": [
     {
       "name": "TenantService",
-      "description": "TenantService 是平台级接口：管理租户与套餐，只允许平台租户内的用户主体调用（服务端另行校验调用方属于平台租户，\n租户内自定义角色即使配置了 iam:tenant:* 也无效；代租户主体必须是平台超级管理员；服务主体与应用主体一律拒绝；\n不满足时返回 PERMISSION_DENIED）。全部方法（含套餐的读取）都适用。tenant 表为平台级表，不受 RLS 约束（PG-27）。\n对某租户的操作，审计同时写入平台租户与被操作租户（被操作租户的审计管理员可见）。\n租户删除（注销 saga）属于 P4，本版本不提供。"
+      "description": "TenantService 是平台级接口：管理租户与套餐，只允许平台租户内的用户主体调用（服务端另行校验调用方属于平台租户，\n租户内自定义角色即使配置了 iam:tenant:* 也无效；代租户主体必须是平台超级管理员；服务主体与应用主体一律拒绝；\n不满足时返回 PERMISSION_DENIED）。全部方法（含套餐的读取）都适用。tenant 表为平台级表，不受 RLS 约束（PG-27）。\n对某租户的操作，审计同时写入平台租户与被操作租户（被操作租户的审计管理员可见）。\n租户注销前须先停用，冷静期内可撤回，开始清除后不可逆。"
     }
   ],
   "consumes": [
@@ -53,7 +53,7 @@
     },
     "/api/v1/plans/{plan}": {
       "get": {
-        "summary": "GetPlan 获取套餐。套餐目录随平台版本发布（P1 只读，编辑能力在 P4 提供）。\n可读取内部套餐（平台租户引用的 platform），以便解析任意租户的 plan 引用。",
+        "summary": "GetPlan 获取套餐。套餐目录只读，随平台版本发布。\n可读取内部套餐（平台租户引用的 platform），以便解析任意租户的 plan 引用。",
         "operationId": "TenantService_GetPlan",
         "responses": {
           "200": {
@@ -78,7 +78,7 @@
     },
     "/api/v1/tenants": {
       "get": {
-        "summary": "ListTenants 分页列出租户。可过滤字段：state、plan、code（前缀）、display_name（前缀）。可排序字段：create_time、code。",
+        "summary": "ListTenants 分页列出租户。可过滤字段：state、plan、code（前缀）、display_name（前缀）。可排序字段：create_time、code。\n未按 state 过滤时不返回已注销的租户。",
         "operationId": "TenantService_ListTenants",
         "responses": {
           "200": {
@@ -167,7 +167,7 @@
     },
     "/api/v1/tenants/{tenant}": {
       "get": {
-        "summary": "GetTenant 获取单个租户。",
+        "summary": "GetTenant 按 ID 获取单个租户，包括已注销的租户。",
         "operationId": "TenantService_GetTenant",
         "responses": {
           "200": {
@@ -189,8 +189,52 @@
           "TenantService"
         ]
       },
+      "delete": {
+        "summary": "DeleteTenant 为已停用的租户申请注销，返回进入冷静期的租户。申请理由不得包含个人信息。\n冷静期内重复调用不延长时限。未停用返回 TENANT_NOT_DISABLED，已开始清除或已注销返回 TENANT_PURGE_STARTED。\n禁止注销平台租户（PLATFORM_TENANT_PROTECTED），功能未开启时返回 TENANT_PURGE_DISABLED。",
+        "operationId": "TenantService_DeleteTenant",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Tenant"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "当前租户的乐观锁标记，不匹配时返回 ABORTED / CONFLICT。",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "reason",
+            "description": "注销理由，1～256 个字符，永久保留，请勿填写个人信息。",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID，重试沿用同一 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TenantService"
+        ]
+      },
       "patch": {
-        "summary": "UpdateTenant 按 update_mask 更新租户。可更新字段：display_name、plan、feature_overrides。\nstorage_tier 在 P1 创建后不可修改（档位迁移需要 data 服务配合，P4 再开放）。feature_overrides 整体替换（不支持子路径）。\n内部套餐不能分配（INVALID_ARGUMENT）；平台租户只能修改显示名，套餐或功能覆盖发生变化时返回 PLATFORM_TENANT_PROTECTED。\n更新后与原值相同时幂等返回（不递增版本、不发布事件）。open_api 因本次更新不再生效时，另发布租户级 dom.iam.app.changed。",
+        "summary": "UpdateTenant 按 update_mask 更新 display_name、plan、feature_overrides、quota_overrides 或 storage_tier。\n两类覆盖值各自整体替换，不支持子路径。单独修改套餐不改变覆盖值和存储档位，调整档位只影响生效后接收的数据。\n内部套餐不能分配（INVALID_ARGUMENT），平台租户只允许修改显示名，否则返回 PLATFORM_TENANT_PROTECTED。\n更新后与原值相同时幂等返回（不递增版本、不发布事件）。open_api 因本次更新不再生效时，另发布租户级 dom.iam.app.changed。",
         "operationId": "TenantService_UpdateTenant",
         "responses": {
           "200": {
@@ -234,7 +278,7 @@
                 },
                 "storageTier": {
                   "$ref": "#/definitions/iot.iam.v1.StorageTier",
-                  "title": "设备数据保留档位；未指定时取套餐默认档位，创建后不可修改。"
+                  "title": "设备数据保留档位。创建时未指定则取套餐默认值，更新时须在 update_mask 中指定 storage_tier。"
                 },
                 "featureOverrides": {
                   "type": "object",
@@ -281,6 +325,43 @@
                 "etag": {
                   "type": "string",
                   "title": "乐观锁标记（AIP-154）。"
+                },
+                "quotaOverrides": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string",
+                    "format": "int64"
+                  },
+                  "title": "覆盖套餐默认值的配额。未出现的键沿用套餐值，清空映射可恢复全部默认值。"
+                },
+                "quotas": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string",
+                    "format": "int64"
+                  },
+                  "title": "套餐与覆盖值合成后的全部有效限额。",
+                  "readOnly": true
+                },
+                "deleteTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "申请注销时间，仅冷静期、清除中和已注销的租户有值。",
+                  "readOnly": true
+                },
+                "purgeTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "title": "冷静期截止时间，届时最早可以开始清除。仅冷静期、清除中和已注销的租户有值。",
+                  "readOnly": true
+                },
+                "initialSecurityAdmin": {
+                  "$ref": "#/definitions/iot.iam.v1.Tenant.InitialAdmin",
+                  "title": "可选的初始安全管理员，只在开通租户时提供。"
+                },
+                "initialAuditor": {
+                  "$ref": "#/definitions/iot.iam.v1.Tenant.InitialAdmin",
+                  "title": "可选的初始审计员，只在开通租户时提供。"
                 }
               },
               "title": "要更新的租户，name 标识目标资源，etag 用于乐观锁。",
@@ -296,6 +377,31 @@
             "description": "要更新的字段；\"*\" 表示全量替换可更新字段。",
             "in": "query",
             "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TenantService"
+        ]
+      }
+    },
+    "/api/v1/tenants/{tenant}/purge": {
+      "get": {
+        "summary": "GetTenantPurge 获取租户最近一次注销申请的进度与清除证明，包括撤回的申请。\n没有注销记录返回 TENANT_PURGE_NOT_FOUND。证明只涵盖在线系统的逻辑清除。",
+        "operationId": "TenantService_GetTenantPurge",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.TenantPurge"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
             "type": "string"
           }
         ],
@@ -369,9 +475,106 @@
           "TenantService"
         ]
       }
+    },
+    "/api/v1/tenants/{tenant}:undelete": {
+      "post": {
+        "summary": "UndeleteTenant 撤回冷静期内的注销申请，租户仍为停用状态，须单独启用。\n没有申请返回 TENANT_NOT_DELETING，清除已开始或已完成返回 TENANT_PURGE_STARTED。",
+        "operationId": "TenantService_UndeleteTenant",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.Tenant"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.TenantService.UndeleteTenantBody"
+            }
+          }
+        ],
+        "tags": [
+          "TenantService"
+        ]
+      }
     }
   },
   "definitions": {
+    "iot.common.v1.PurgeItem": {
+      "type": "object",
+      "properties": {
+        "store": {
+          "$ref": "#/definitions/iot.common.v1.PurgeItem.Store",
+          "title": "存储系统。"
+        },
+        "object": {
+          "type": "string",
+          "title": "表名、超级表名、键模式或对象前缀，1～128 字节。只使用模式，不含设备或租户 ID。"
+        },
+        "disposition": {
+          "$ref": "#/definitions/iot.common.v1.PurgeItem.Disposition",
+          "title": "处置方式。"
+        },
+        "deletedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "本轮已删数量下限，执行中断时可能少计。"
+        },
+        "remainingCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "核实后的剩余数量。"
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "保留或自然过期的数据最迟清除时间。"
+        }
+      },
+      "title": "PurgeItem 是清理清单中一类数据的处置与核实结果。",
+      "required": [
+        "store",
+        "object",
+        "disposition"
+      ]
+    },
+    "iot.common.v1.PurgeItem.Disposition": {
+      "type": "string",
+      "enum": [
+        "DISPOSITION_UNSPECIFIED",
+        "DISPOSITION_DELETED",
+        "DISPOSITION_ANONYMIZED",
+        "DISPOSITION_RETAINED",
+        "DISPOSITION_EXPIRES"
+      ],
+      "default": "DISPOSITION_UNSPECIFIED",
+      "description": "- DISPOSITION_UNSPECIFIED: 未指定，不接受。\n - DISPOSITION_DELETED: 删除，只有剩余数为零才能报告完成。\n - DISPOSITION_ANONYMIZED: 保留行，已去除可识别内容。\n - DISPOSITION_RETAINED: 依法或依审计要求保留到 expire_time。\n - DISPOSITION_EXPIRES: 不主动处理，最迟在 expire_time 消失。",
+      "title": "Disposition 区分立即删除、去标识与延期清除。"
+    },
+    "iot.common.v1.PurgeItem.Store": {
+      "type": "string",
+      "enum": [
+        "STORE_UNSPECIFIED",
+        "STORE_POSTGRESQL",
+        "STORE_TDENGINE",
+        "STORE_VALKEY",
+        "STORE_OBJECT_STORAGE"
+      ],
+      "default": "STORE_UNSPECIFIED",
+      "description": "- STORE_UNSPECIFIED: 未指定，不接受。\n - STORE_POSTGRESQL: PostgreSQL 行。\n - STORE_TDENGINE: TDengine 子表。\n - STORE_VALKEY: Valkey 键。\n - STORE_OBJECT_STORAGE: 对象存储中的对象。",
+      "title": "Store 是数据所在的存储系统。"
+    },
     "iot.iam.v1.ListPlansResponse": {
       "type": "object",
       "properties": {
@@ -442,9 +645,18 @@
           },
           "title": "默认开通的功能编码。",
           "readOnly": true
+        },
+        "quotas": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "int64"
+          },
+          "title": "套餐的全部默认限额，各键取值为 1～10^15，单网关子设备上限另受 1500 台约束。",
+          "readOnly": true
         }
       },
-      "title": "Plan 是套餐：默认存储档位与默认开通的功能集合。"
+      "title": "Plan 是套餐，含默认存储档位、功能集合和配额。"
     },
     "iot.iam.v1.StorageTier": {
       "type": "string",
@@ -485,7 +697,7 @@
         },
         "storageTier": {
           "$ref": "#/definitions/iot.iam.v1.StorageTier",
-          "title": "设备数据保留档位；未指定时取套餐默认档位，创建后不可修改。"
+          "title": "设备数据保留档位。创建时未指定则取套餐默认值，更新时须在 update_mask 中指定 storage_tier。"
         },
         "featureOverrides": {
           "type": "object",
@@ -532,6 +744,43 @@
         "etag": {
           "type": "string",
           "title": "乐观锁标记（AIP-154）。"
+        },
+        "quotaOverrides": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "int64"
+          },
+          "title": "覆盖套餐默认值的配额。未出现的键沿用套餐值，清空映射可恢复全部默认值。"
+        },
+        "quotas": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "int64"
+          },
+          "title": "套餐与覆盖值合成后的全部有效限额。",
+          "readOnly": true
+        },
+        "deleteTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "申请注销时间，仅冷静期、清除中和已注销的租户有值。",
+          "readOnly": true
+        },
+        "purgeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "冷静期截止时间，届时最早可以开始清除。仅冷静期、清除中和已注销的租户有值。",
+          "readOnly": true
+        },
+        "initialSecurityAdmin": {
+          "$ref": "#/definitions/iot.iam.v1.Tenant.InitialAdmin",
+          "title": "可选的初始安全管理员，只在开通租户时提供。"
+        },
+        "initialAuditor": {
+          "$ref": "#/definitions/iot.iam.v1.Tenant.InitialAdmin",
+          "title": "可选的初始审计员，只在开通租户时提供。"
         }
       },
       "title": "Tenant 是租户。",
@@ -561,7 +810,7 @@
           "title": "邮箱。"
         }
       },
-      "title": "InitialAdmin 创建租户时一并创建的租户管理员。",
+      "title": "InitialAdmin 创建租户时一并创建的租户管理员或三员之一。",
       "required": [
         "username",
         "password"
@@ -572,11 +821,211 @@
       "enum": [
         "STATE_UNSPECIFIED",
         "STATE_ACTIVE",
-        "STATE_DISABLED"
+        "STATE_DISABLED",
+        "STATE_DELETING",
+        "STATE_PURGING",
+        "STATE_DELETED"
       ],
       "default": "STATE_UNSPECIFIED",
-      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_ACTIVE: 正常。\n - STATE_DISABLED: 已停用。",
-      "title": "State 租户状态。注销中、已注销状态随 P4 注销 saga 增加。"
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_ACTIVE: 正常。\n - STATE_DISABLED: 已停用。\n - STATE_DELETING: 注销冷静期内，只能撤回申请。\n - STATE_PURGING: 正在清除数据，不可撤回。\n - STATE_DELETED: 已注销，租户编码永久保留。",
+      "title": "State 租户状态。申请注销后，登录与设备接入均按停用处理。"
+    },
+    "iot.iam.v1.TenantPurge": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名 tenants/{tenant}/purge。"
+        },
+        "purgeId": {
+          "type": "string",
+          "title": "本次清理编号。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.iam.v1.TenantPurge.State",
+          "title": "注销申请状态。",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "title": "申请时填写的注销理由。",
+          "readOnly": true
+        },
+        "requester": {
+          "type": "string",
+          "title": "申请人主体标识。",
+          "readOnly": true
+        },
+        "requestTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "申请时间。",
+          "readOnly": true
+        },
+        "purgeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "冷静期截止时间。",
+          "readOnly": true
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "实际开始清除的时间。",
+          "readOnly": true
+        },
+        "completeTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "清除完成并已保存证明的时间。",
+          "readOnly": true
+        },
+        "withdrawer": {
+          "type": "string",
+          "title": "撤回人主体标识，仅已撤回时返回。",
+          "readOnly": true
+        },
+        "withdrawTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "撤回时间，仅已撤回时返回。",
+          "readOnly": true
+        },
+        "round": {
+          "type": "integer",
+          "format": "int32",
+          "title": "当前轮次，尚未开始清除时为 0。",
+          "readOnly": true
+        },
+        "participants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.TenantPurge.Participant"
+          },
+          "title": "各参与方按轮次记录的执行结果。",
+          "readOnly": true
+        },
+        "retained": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.TenantPurge.Retained"
+          },
+          "title": "因保留要求而未清除的数据。",
+          "readOnly": true
+        },
+        "proofSha256": {
+          "type": "string",
+          "title": "清除证明对象的 SHA-256 摘要，64 位小写十六进制，未完成时为空。",
+          "readOnly": true
+        },
+        "residualExpireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "时序文件与备份的最迟到期时间，取两者较晚值。",
+          "readOnly": true
+        }
+      },
+      "title": "TenantPurge 是租户最近一次注销申请。完成后从归档的清除证明读取逐项结果。"
+    },
+    "iot.iam.v1.TenantPurge.Participant": {
+      "type": "object",
+      "properties": {
+        "participant": {
+          "type": "string",
+          "title": "参与方的服务名。",
+          "readOnly": true
+        },
+        "stage": {
+          "type": "integer",
+          "format": "int32",
+          "title": "参与阶段，同一阶段的服务并行执行。",
+          "readOnly": true
+        },
+        "round": {
+          "type": "integer",
+          "format": "int32",
+          "title": "回执所属轮次。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.iam.v1.TenantPurge.Participant.State",
+          "title": "当前进度。",
+          "readOnly": true
+        },
+        "errorReason": {
+          "type": "string",
+          "title": "受阻原因。",
+          "readOnly": true
+        },
+        "reportTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近一次上报时间，尚未上报时为空。",
+          "readOnly": true
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.common.v1.PurgeItem"
+          },
+          "title": "本轮各类数据的清理结果。",
+          "readOnly": true
+        }
+      },
+      "title": "Participant 是某一轮中一个服务的清理回执。"
+    },
+    "iot.iam.v1.TenantPurge.Participant.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_PENDING",
+        "STATE_RUNNING",
+        "STATE_VERIFYING",
+        "STATE_BLOCKED",
+        "STATE_COMPLETED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_PENDING: 尚未上报。\n - STATE_RUNNING: 执行中。\n - STATE_VERIFYING: 等待复查或引用结束。\n - STATE_BLOCKED: 受阻，等待重试。\n - STATE_COMPLETED: 本轮已完成。",
+      "title": "State 表示本轮的回执状态。"
+    },
+    "iot.iam.v1.TenantPurge.Retained": {
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": "string",
+          "title": "数据类别，如 audit_log。",
+          "readOnly": true
+        },
+        "description": {
+          "type": "string",
+          "title": "保留原因及范围。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最迟到期时间。",
+          "readOnly": true
+        }
+      },
+      "title": "Retained 说明仍在保留期内的数据。"
+    },
+    "iot.iam.v1.TenantPurge.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_COOLING",
+        "STATE_PURGING",
+        "STATE_COMPLETED",
+        "STATE_WITHDRAWN"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_COOLING: 冷静期内，允许撤回。\n - STATE_PURGING: 清除中。\n - STATE_COMPLETED: 已完成。\n - STATE_WITHDRAWN: 已撤回。",
+      "title": "State 表示注销申请的状态，与租户是否启用相互独立。"
     },
     "iot.iam.v1.TenantService.DisableTenantBody": {
       "type": "object",
@@ -605,6 +1054,23 @@
         }
       },
       "title": "EnableTenantRequest 启用租户的请求。"
+    },
+    "iot.iam.v1.TenantService.UndeleteTenantBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "当前租户的乐观锁标记，不匹配时返回 ABORTED / CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID，重试沿用同一 UUIDv4。"
+        }
+      },
+      "title": "UndeleteTenantRequest 撤回当前租户的注销申请。",
+      "required": [
+        "etag"
+      ]
     }
   },
   "securityDefinitions": {

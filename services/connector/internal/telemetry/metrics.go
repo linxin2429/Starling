@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/metrics"
 )
 
 // Metrics 属于一个接入节点，同一个进程的模块共用一次注册。
@@ -26,6 +27,10 @@ type Metrics struct {
 	Uplink            *prometheus.CounterVec
 	SubscribeRejected *prometheus.CounterVec
 	CommitDuration    prometheus.Histogram
+	AdmissionDuration prometheus.Histogram
+	ByteWaitDuration  prometheus.Histogram
+	PublishBytes      prometheus.Gauge
+	AckDuration       prometheus.Histogram
 	Inflight          prometheus.Gauge
 	Stalled           *prometheus.GaugeVec
 	Downlink          *prometheus.CounterVec
@@ -64,6 +69,11 @@ func New(reg prometheus.Registerer) *Metrics {
 	histogram := func(name, help string) prometheus.Histogram {
 		return f.NewHistogram(prometheus.HistogramOpts{Name: prefix + name + "_duration_seconds", Help: help})
 	}
+	wait := func(name, help string) prometheus.Histogram {
+		return f.NewHistogram(prometheus.HistogramOpts{
+			Name: prefix + name + "_duration_seconds", Help: help, Buckets: metrics.DurationBuckets,
+		})
+	}
 	m := &Metrics{
 		SecurityReports:   vector("security_reports", "安全计数窗口上报结果", "result"),
 		ConnectionLimit:   gauge("connection_limit", "配置允许的设备连接上限"),
@@ -76,6 +86,10 @@ func New(reg prometheus.Registerer) *Metrics {
 		Uplink:            vector("uplink_results", "上行提交与拒绝结果", "qos", "result"),
 		SubscribeRejected: vector("subscribe_rejections", "被拒绝的订阅过滤器数", "reason"),
 		CommitDuration:    histogram("uplink_commit", "上行提交时延"),
+		AdmissionDuration: wait("uplink_admission", "上行等待连接、分区和节点名额的时延"),
+		ByteWaitDuration:  wait("uplink_byte_wait", "QoS1/2 读取正文前等待字节额度的时延"),
+		PublishBytes:      gauge("uplink_reserved_bytes", "QoS1/2 已保留的 MQTT 剩余报文长度合计"),
+		AckDuration:       wait("uplink_ack", "读完固定头至写出 PUBACK 或 PUBREC 的时延"),
 		Inflight:          gauge("uplink_inflight", "占用的上行在途名额"),
 		Stalled: f.NewGaugeVec(prometheus.GaugeOpts{
 			Name: prefix + "uplink_partition_stalled", Help: "分区是否停顿",
@@ -103,7 +117,12 @@ func New(reg prometheus.Registerer) *Metrics {
 		Reloads:          vector("config_reloads", "接入配置热加载结果", "kind", "result"),
 		TraceFailures:    counter("trace_publish_failures", "连接日志发布失败数"),
 	}
-	// 为依赖 increase() 的告警预先建立零值，确保重启后的第一条失败也能被观测。
+	m.initCounters()
+	return m
+}
+
+// 为依赖 increase() 的告警预先建立零值，确保重启后的第一条失败也能被观测。
+func (m *Metrics) initCounters() {
 	for _, result := range []string{
 		"accepted", "bad_protocol", "bad_client_id", "auth_failed", "not_authorized",
 		"unsupported", "banned", "rate_limited", "tenant_suspended", "uplink_unavailable",
@@ -127,7 +146,6 @@ func New(reg prometheus.Registerer) *Metrics {
 		m.SecurityReports.WithLabelValues(result)
 	}
 	m.Downlink.WithLabelValues("ERROR")
-	return m
 }
 
 // Logger 限制相同依赖故障的日志频率。调用者只能以稳定的原因作为 key。

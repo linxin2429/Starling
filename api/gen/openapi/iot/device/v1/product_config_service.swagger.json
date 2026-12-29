@@ -1,0 +1,391 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Device API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "ProductConfigService",
+      "description": "ProductConfigService 按产品管理远程配置。读操作按租户隔离，创建、发布和删除要求全部数据范围。\n产品下所有设备都能取得已发布版本，配置文件中禁止放入单台设备的密钥。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/products/{product}/configs": {
+      "get": {
+        "summary": "ListProductConfigs 一次列出产品所有可见版本（最多 100 个），不含正在上传或删除的版本。",
+        "operationId": "ProductConfigService_ListProductConfigs",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.ListProductConfigsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ProductConfigService"
+        ]
+      },
+      "post": {
+        "summary": "CreateProductConfig 上传配置并返回草稿。版本数或存储容量不足时返回 QUOTA_EXCEEDED。",
+        "operationId": "ProductConfigService_CreateProductConfig",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.ProductConfig"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.ProductConfigService.CreateProductConfigBody"
+            }
+          }
+        ],
+        "tags": [
+          "ProductConfigService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/configs/{config}": {
+      "get": {
+        "summary": "GetProductConfig 读取单个版本的元数据，不存在时返回 DEVICE_PRODUCT_CONFIG_NOT_FOUND。",
+        "operationId": "ProductConfigService_GetProductConfig",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.ProductConfig"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "config",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ProductConfigService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteProductConfig 删除草稿或历史版本。删除生效版本返回 DEVICE_PRODUCT_CONFIG_STATE_INVALID。",
+        "operationId": "ProductConfigService_DeleteProductConfig",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "config",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "可选的并发控制标记，不符时返回 CONFLICT。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ProductConfigService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/configs/{config}:generateDownloadUrl": {
+      "post": {
+        "summary": "GenerateProductConfigDownloadUrl 签发 15 分钟有效的配置下载地址，按附件下载。只审计签发，不回放地址。",
+        "operationId": "ProductConfigService_GenerateProductConfigDownloadUrl",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.GenerateProductConfigDownloadUrlResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "config",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.ProductConfigService.GenerateProductConfigDownloadUrlBody"
+            }
+          }
+        ],
+        "tags": [
+          "ProductConfigService"
+        ]
+      }
+    },
+    "/api/v1/products/{product}/configs/{config}:publish": {
+      "post": {
+        "summary": "PublishProductConfig 将草稿或历史版本设为产品唯一的生效版本，重复发布当前版本返回原资源。\n发布后设备即可拉取，批量推送需另建 config_push 任务。",
+        "operationId": "ProductConfigService_PublishProductConfig",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.ProductConfig"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "product",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "config",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.device.v1.ProductConfigService.PublishProductConfigBody"
+            }
+          }
+        ],
+        "tags": [
+          "ProductConfigService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.device.v1.GenerateProductConfigDownloadUrlResponse": {
+      "type": "object",
+      "properties": {
+        "downloadUrl": {
+          "type": "string",
+          "title": "预签名 GET URL，不进入审计与日志。"
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "下载地址的到期时间。"
+        }
+      },
+      "title": "GenerateProductConfigDownloadUrlResponse 返回配置下载凭据。"
+    },
+    "iot.device.v1.ListProductConfigsResponse": {
+      "type": "object",
+      "properties": {
+        "productConfigs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.device.v1.ProductConfig"
+          },
+          "title": "该产品的配置版本。"
+        }
+      },
+      "title": "ListProductConfigsResponse 返回可见版本的元数据。"
+    },
+    "iot.device.v1.ProductConfig": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 products/{product}/configs/{config}。"
+        },
+        "description": {
+          "type": "string",
+          "title": "版本说明。创建时填写，最多 256 个字符。"
+        },
+        "version": {
+          "type": "integer",
+          "format": "int32",
+          "title": "产品内从 1 递增的展示版本号，回退时不重新编号。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.device.v1.ProductConfig.State",
+          "title": "发布状态。",
+          "readOnly": true
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "format": "int32",
+          "title": "文件大小，单位字节。",
+          "readOnly": true
+        },
+        "sha256": {
+          "type": "string",
+          "title": "文件 SHA-256 的小写十六进制表示。",
+          "readOnly": true
+        },
+        "publishTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近一次发布时间，草稿为空。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近一次状态变化的时间。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "乐观锁标记。",
+          "readOnly": true
+        }
+      },
+      "title": "ProductConfig 是一个配置版本的元数据。文件内容只能通过已签发的地址下载。"
+    },
+    "iot.device.v1.ProductConfig.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_DRAFT",
+        "STATE_ACTIVE",
+        "STATE_RETIRED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_DRAFT: 已上传，从未发布。\n - STATE_ACTIVE: 当前生效。\n - STATE_RETIRED: 曾生效，可以重新发布。",
+      "title": "State 是允许读取的发布状态。"
+    },
+    "iot.device.v1.ProductConfigService.CreateProductConfigBody": {
+      "type": "object",
+      "properties": {
+        "productConfig": {
+          "$ref": "#/definitions/iot.device.v1.ProductConfig",
+          "title": "配置元数据，只接受 description。"
+        },
+        "content": {
+          "type": "string",
+          "format": "byte",
+          "title": "原始配置文件，1～1048576 字节，平台不解析内容。产品下所有设备都能下载，请勿包含单台设备的密钥。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID，由客户端生成 UUIDv4。"
+        }
+      },
+      "title": "CreateProductConfigRequest 请求新建配置版本。",
+      "required": [
+        "productConfig",
+        "content"
+      ]
+    },
+    "iot.device.v1.ProductConfigService.GenerateProductConfigDownloadUrlBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID，由客户端生成 UUIDv4。重复提交不回放下载地址。"
+        }
+      },
+      "title": "GenerateProductConfigDownloadUrlRequest 请求签发配置下载地址。"
+    },
+    "iot.device.v1.ProductConfigService.PublishProductConfigBody": {
+      "type": "object",
+      "properties": {
+        "etag": {
+          "type": "string",
+          "title": "可选的并发控制标记，不符时返回 CONFLICT。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID，由客户端生成 UUIDv4。"
+        }
+      },
+      "title": "PublishProductConfigRequest 请求发布配置。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

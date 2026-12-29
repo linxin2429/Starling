@@ -92,7 +92,7 @@ func (ProcessingPlan_Disposition) EnumDescriptor() ([]byte, []int) {
 // 业务消息和管理接口接收。按源位置及阶段只选一个完整结果，校验通过后原字节发布。
 type ProcessingPlan struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 计划格式版本，未知时禁止解释。
+	// 计划格式版本。格式 2 只用于有输出的 history/post 与 pack/post，未知格式禁止解释。
 	FormatVersion int32 `protobuf:"varint,1,opt,name=format_version,json=formatVersion,proto3" json:"format_version,omitempty"`
 	// 来源代 UUIDv7。
 	SourceEpoch string `protobuf:"bytes,2,opt,name=source_epoch,json=sourceEpoch,proto3" json:"source_epoch,omitempty"`
@@ -158,6 +158,8 @@ type ProcessingPlan struct {
 	DroppedProperties int32 `protobuf:"varint,32,opt,name=dropped_properties,json=droppedProperties,proto3" json:"dropped_properties,omitempty"`
 	// 宽松校验丢弃的事件数。
 	DroppedEvents int32 `protobuf:"varint,33,opt,name=dropped_events,json=droppedEvents,proto3" json:"dropped_events,omitempty"`
+	// 仅格式 2 按首次引用的顺序填写，最多为网关与 50 个子设备。计划级的产品字段仍属于发布者。
+	Subjects      []*ProcessingPlan_Subject `protobuf:"bytes,34,rep,name=subjects,proto3" json:"subjects,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -423,6 +425,13 @@ func (x *ProcessingPlan) GetDroppedEvents() int32 {
 	return 0
 }
 
+func (x *ProcessingPlan) GetSubjects() []*ProcessingPlan_Subject {
+	if x != nil {
+		return x.Subjects
+	}
+	return nil
+}
+
 // 发布到 EVENTS 的一条不可变消息。列表下标同时为从信封 mid 派生事件 mid 的序号。
 type ProcessingPlan_Output struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -433,7 +442,9 @@ type ProcessingPlan_Output struct {
 	// DeviceEvent 的已编码原字节。发布时不再把领域对象序列化。
 	Body []byte `protobuf:"bytes,3,opt,name=body,proto3" json:"body,omitempty"`
 	// body 的 SHA-256 摘要。
-	Digest        []byte `protobuf:"bytes,4,opt,name=digest,proto3" json:"digest,omitempty"`
+	Digest []byte `protobuf:"bytes,4,opt,name=digest,proto3" json:"digest,omitempty"`
+	// 该输出在 subjects 中的身份下标。格式 1 沿用原信封的身份，必须为 0。
+	SubjectIndex  int32 `protobuf:"varint,5,opt,name=subject_index,json=subjectIndex,proto3" json:"subject_index,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -496,13 +507,102 @@ func (x *ProcessingPlan_Output) GetDigest() []byte {
 	return nil
 }
 
+func (x *ProcessingPlan_Output) GetSubjectIndex() int32 {
+	if x != nil {
+		return x.SubjectIndex
+	}
+	return 0
+}
+
+// Subject 是格式 2 中随输出一同冻结的设备身份及判定依据（ADR-0057）。
+type ProcessingPlan_Subject struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 事件所属的设备 ID，计划内唯一。
+	DeviceId string `protobuf:"bytes,1,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	// 所属产品 ID，可以与发布者不同。
+	ProductId string `protobuf:"bytes,2,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"`
+	// 该产品的配置修订号。
+	ProductRevision int64 `protobuf:"varint,3,opt,name=product_revision,json=productRevision,proto3" json:"product_revision,omitempty"`
+	// 参与校验的已发布物模型版本。
+	ModelVersion int64 `protobuf:"varint,4,opt,name=model_version,json=modelVersion,proto3" json:"model_version,omitempty"`
+	// 判定该身份的点是否迟到时采用的阈值。
+	LateThreshold *durationpb.Duration `protobuf:"bytes,5,opt,name=late_threshold,json=lateThreshold,proto3" json:"late_threshold,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProcessingPlan_Subject) Reset() {
+	*x = ProcessingPlan_Subject{}
+	mi := &file_iot_event_v1_processing_plan_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProcessingPlan_Subject) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProcessingPlan_Subject) ProtoMessage() {}
+
+func (x *ProcessingPlan_Subject) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_event_v1_processing_plan_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProcessingPlan_Subject.ProtoReflect.Descriptor instead.
+func (*ProcessingPlan_Subject) Descriptor() ([]byte, []int) {
+	return file_iot_event_v1_processing_plan_proto_rawDescGZIP(), []int{0, 1}
+}
+
+func (x *ProcessingPlan_Subject) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
+func (x *ProcessingPlan_Subject) GetProductId() string {
+	if x != nil {
+		return x.ProductId
+	}
+	return ""
+}
+
+func (x *ProcessingPlan_Subject) GetProductRevision() int64 {
+	if x != nil {
+		return x.ProductRevision
+	}
+	return 0
+}
+
+func (x *ProcessingPlan_Subject) GetModelVersion() int64 {
+	if x != nil {
+		return x.ModelVersion
+	}
+	return 0
+}
+
+func (x *ProcessingPlan_Subject) GetLateThreshold() *durationpb.Duration {
+	if x != nil {
+		return x.LateThreshold
+	}
+	return nil
+}
+
 var File_iot_event_v1_processing_plan_proto protoreflect.FileDescriptor
 
 const file_iot_event_v1_processing_plan_proto_rawDesc = "" +
 	"\n" +
-	"\"iot/event/v1/processing_plan.proto\x12\fiot.event.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1egoogle/protobuf/duration.proto\"\x92\x0f\n" +
-	"\x0eProcessingPlan\x12.\n" +
-	"\x0eformat_version\x18\x01 \x01(\x05B\a\xbaH\x04\x1a\x02\b\x01R\rformatVersion\x12+\n" +
+	"\"iot/event/v1/processing_plan.proto\x12\fiot.event.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1egoogle/protobuf/duration.proto\"\xd0\x15\n" +
+	"\x0eProcessingPlan\x120\n" +
+	"\x0eformat_version\x18\x01 \x01(\x05B\t\xbaH\x06\x1a\x040\x010\x02R\rformatVersion\x12+\n" +
 	"\fsource_epoch\x18\x02 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\vsourceEpoch\x12:\n" +
 	"\x10source_partition\x18\x03 \x01(\x05B\n" +
 	"\xbaH\a\xc8\x01\x01\x1a\x02(\x00H\x00R\x0fsourcePartition\x88\x01\x01\x12&\n" +
@@ -543,23 +643,33 @@ const file_iot_event_v1_processing_plan_proto_rawDesc = "" +
 	"\rmax_event_seq\x18\x1e \x03(\x03B\f\xbaH\t\x92\x01\x06\"\x04\"\x02(\x00R\vmaxEventSeq\x12\x14\n" +
 	"\x05debug\x18\x1f \x01(\bR\x05debug\x126\n" +
 	"\x12dropped_properties\x18  \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\x11droppedProperties\x12.\n" +
-	"\x0edropped_events\x18! \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\rdroppedEvents\x1a\xff\x01\n" +
+	"\x0edropped_events\x18! \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\rdroppedEvents\x12J\n" +
+	"\bsubjects\x18\" \x03(\v2$.iot.event.v1.ProcessingPlan.SubjectB\b\xbaH\x05\x92\x01\x02\x103R\bsubjects\x1a\xaf\x02\n" +
 	"\x06Output\x12!\n" +
 	"\asubject\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\asubject\x12T\n" +
 	"\aheaders\x18\x02 \x03(\v20.iot.event.v1.ProcessingPlan.Output.HeadersEntryB\b\xbaH\x05\x9a\x01\x02\x10\n" +
 	"R\aheaders\x12\x1f\n" +
 	"\x04body\x18\x03 \x01(\fB\v\xbaH\bz\x06\x10\x01\x18\x80\x80@R\x04body\x12\x1f\n" +
-	"\x06digest\x18\x04 \x01(\fB\a\xbaH\x04z\x02h R\x06digest\x1a:\n" +
+	"\x06digest\x18\x04 \x01(\fB\a\xbaH\x04z\x02h R\x06digest\x12.\n" +
+	"\rsubject_index\x18\x05 \x01(\x05B\t\xbaH\x06\x1a\x04\x182(\x00R\fsubjectIndex\x1a:\n" +
 	"\fHeadersEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xab\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a\x85\x02\n" +
+	"\aSubject\x12%\n" +
+	"\tdevice_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\bdeviceId\x12'\n" +
+	"\n" +
+	"product_id\x18\x02 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\tproductId\x122\n" +
+	"\x10product_revision\x18\x03 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\x0fproductRevision\x12,\n" +
+	"\rmodel_version\x18\x04 \x01(\x03B\a\xbaH\x04\"\x02 \x00R\fmodelVersion\x12H\n" +
+	"\x0elate_threshold\x18\x05 \x01(\v2\x19.google.protobuf.DurationB\x06\xbaH\x03\xc8\x01\x01R\rlateThreshold\"\xab\x01\n" +
 	"\vDisposition\x12\x1b\n" +
 	"\x17DISPOSITION_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13DISPOSITION_DECIDED\x10\x01\x12\x18\n" +
 	"\x14DISPOSITION_DEFERRED\x10\x02\x12\x17\n" +
 	"\x13DISPOSITION_REPLIED\x10\x03\x12\x18\n" +
 	"\x14DISPOSITION_ENCODING\x10\x04\x12\x19\n" +
-	"\x15DISPOSITION_SIMULATED\x10\x05B\x13\n" +
+	"\x15DISPOSITION_SIMULATED\x10\x05:\xb5\x03\xbaH\xb1\x03\x1a\xae\x03\n" +
+	"\x18processing_plan.subjects\x12i格式 1 没有身份列表，格式 2 的设备身份须唯一且每个输出须引用列表中的身份\x1a\xa6\x02this.format_version == 1 ? size(this.subjects) == 0 && this.outputs.all(o, o.subject_index == 0) : this.phase == 'ingress' && this.disposition == 1 && size(this.outputs) > 0 && this.subjects.map(s, s.device_id.lowerAscii()).unique() && this.outputs.all(o, o.subject_index < size(this.subjects))B\x13\n" +
 	"\x11_source_partitionB\xb9\x01\n" +
 	"\x10com.iot.event.v1B\x13ProcessingPlanProtoP\x01Z>github.com/linxin2429/Starling/api/gen/go/iot/event/v1;eventv1\xa2\x02\x03IEX\xaa\x02\fIot.Event.V1\xca\x02\fIot\\Event\\V1\xe2\x02\x18Iot\\Event\\V1\\GPBMetadata\xea\x02\x0eIot::Event::V1b\x06proto3"
 
@@ -576,24 +686,27 @@ func file_iot_event_v1_processing_plan_proto_rawDescGZIP() []byte {
 }
 
 var file_iot_event_v1_processing_plan_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_iot_event_v1_processing_plan_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_iot_event_v1_processing_plan_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_iot_event_v1_processing_plan_proto_goTypes = []any{
 	(ProcessingPlan_Disposition)(0), // 0: iot.event.v1.ProcessingPlan.Disposition
 	(*ProcessingPlan)(nil),          // 1: iot.event.v1.ProcessingPlan
 	(*ProcessingPlan_Output)(nil),   // 2: iot.event.v1.ProcessingPlan.Output
-	nil,                             // 3: iot.event.v1.ProcessingPlan.Output.HeadersEntry
-	(*durationpb.Duration)(nil),     // 4: google.protobuf.Duration
+	(*ProcessingPlan_Subject)(nil),  // 3: iot.event.v1.ProcessingPlan.Subject
+	nil,                             // 4: iot.event.v1.ProcessingPlan.Output.HeadersEntry
+	(*durationpb.Duration)(nil),     // 5: google.protobuf.Duration
 }
 var file_iot_event_v1_processing_plan_proto_depIdxs = []int32{
-	4, // 0: iot.event.v1.ProcessingPlan.late_threshold:type_name -> google.protobuf.Duration
+	5, // 0: iot.event.v1.ProcessingPlan.late_threshold:type_name -> google.protobuf.Duration
 	0, // 1: iot.event.v1.ProcessingPlan.disposition:type_name -> iot.event.v1.ProcessingPlan.Disposition
 	2, // 2: iot.event.v1.ProcessingPlan.outputs:type_name -> iot.event.v1.ProcessingPlan.Output
-	3, // 3: iot.event.v1.ProcessingPlan.Output.headers:type_name -> iot.event.v1.ProcessingPlan.Output.HeadersEntry
-	4, // [4:4] is the sub-list for method output_type
-	4, // [4:4] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	3, // 3: iot.event.v1.ProcessingPlan.subjects:type_name -> iot.event.v1.ProcessingPlan.Subject
+	4, // 4: iot.event.v1.ProcessingPlan.Output.headers:type_name -> iot.event.v1.ProcessingPlan.Output.HeadersEntry
+	5, // 5: iot.event.v1.ProcessingPlan.Subject.late_threshold:type_name -> google.protobuf.Duration
+	6, // [6:6] is the sub-list for method output_type
+	6, // [6:6] is the sub-list for method input_type
+	6, // [6:6] is the sub-list for extension type_name
+	6, // [6:6] is the sub-list for extension extendee
+	0, // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_iot_event_v1_processing_plan_proto_init() }
@@ -608,7 +721,7 @@ func file_iot_event_v1_processing_plan_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_event_v1_processing_plan_proto_rawDesc), len(file_iot_event_v1_processing_plan_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   3,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -16,7 +16,6 @@ import (
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
-	"github.com/linxin2429/Starling/services/iam/internal/data/catalog"
 )
 
 // 应用用例测试的公共环境（标识符带 app 前缀，避免与其他子领域的测试冲突）。调用方 ID 沿用 userAdminID，
@@ -56,7 +55,7 @@ type appEnv struct {
 func newAppEnv(t *testing.T) *appEnv {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	cat, err := catalog.Load()
+	cat, err := loadEmbeddedCatalog()
 	require.NoError(t, err)
 	e := &appEnv{
 		t: t, apps: mock.NewMockAppRepo(ctrl), keys: mock.NewMockAccessKeyRepo(ctrl),
@@ -70,7 +69,7 @@ func newAppEnv(t *testing.T) *appEnv {
 	}).AnyTimes()
 	e.uc = biz.NewAppUsecase(biz.AppDeps{
 		Tx: e.tx, Callers: biz.NewCallerResolver(e.tx, e.roles, e.deps), Grants: biz.NewGrantChecker(cat),
-		Features: biz.NewFeatureGate(cat, e.tenants, nil), Apps: e.apps, Keys: e.keys, Roles: e.roles,
+		Features: biz.NewFeatureGate(cat, e.tenants), Apps: e.apps, Keys: e.keys, Roles: e.roles,
 		Users: e.users, Departments: e.deps,
 		Versions: biz.NewVersions(e.vrepo, mock.NewMockSessionRevokeRepo(ctrl), mock.NewMockAppOwnerRepo(ctrl),
 			e.events, nil),

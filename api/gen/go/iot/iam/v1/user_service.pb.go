@@ -28,6 +28,59 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// Officer 可由安全管理员任免的职务。系统管理员不通过本接口分配。
+type Officer int32
+
+const (
+	// 未指定。
+	Officer_OFFICER_UNSPECIFIED Officer = 0
+	// 安全管理员。
+	Officer_OFFICER_SECURITY Officer = 1
+	// 审计员。
+	Officer_OFFICER_AUDIT Officer = 2
+)
+
+// Enum value maps for Officer.
+var (
+	Officer_name = map[int32]string{
+		0: "OFFICER_UNSPECIFIED",
+		1: "OFFICER_SECURITY",
+		2: "OFFICER_AUDIT",
+	}
+	Officer_value = map[string]int32{
+		"OFFICER_UNSPECIFIED": 0,
+		"OFFICER_SECURITY":    1,
+		"OFFICER_AUDIT":       2,
+	}
+)
+
+func (x Officer) Enum() *Officer {
+	p := new(Officer)
+	*p = x
+	return p
+}
+
+func (x Officer) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Officer) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_iam_v1_user_service_proto_enumTypes[0].Descriptor()
+}
+
+func (Officer) Type() protoreflect.EnumType {
+	return &file_iot_iam_v1_user_service_proto_enumTypes[0]
+}
+
+func (x Officer) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Officer.Descriptor instead.
+func (Officer) EnumDescriptor() ([]byte, []int) {
+	return file_iot_iam_v1_user_service_proto_rawDescGZIP(), []int{0}
+}
+
 // State 用户状态。锁定是叠加在 ACTIVE 上的临时状态，见 locked 字段。
 type User_State int32
 
@@ -65,11 +118,11 @@ func (x User_State) String() string {
 }
 
 func (User_State) Descriptor() protoreflect.EnumDescriptor {
-	return file_iot_iam_v1_user_service_proto_enumTypes[0].Descriptor()
+	return file_iot_iam_v1_user_service_proto_enumTypes[1].Descriptor()
 }
 
 func (User_State) Type() protoreflect.EnumType {
-	return &file_iot_iam_v1_user_service_proto_enumTypes[0]
+	return &file_iot_iam_v1_user_service_proto_enumTypes[1]
 }
 
 func (x User_State) Number() protoreflect.EnumNumber {
@@ -122,7 +175,11 @@ type User struct {
 	// 最后更新时间。
 	UpdateTime *timestamppb.Timestamp `protobuf:"bytes,18,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty"`
 	// 乐观锁标记（AIP-154），由服务端根据 revision 生成，更新时原样回传。
-	Etag          string `protobuf:"bytes,19,opt,name=etag,proto3" json:"etag,omitempty"`
+	Etag string `protobuf:"bytes,19,opt,name=etag,proto3" json:"etag,omitempty"`
+	// 是否已绑定验证器。
+	MfaEnrolled bool `protobuf:"varint,20,opt,name=mfa_enrolled,json=mfaEnrolled,proto3" json:"mfa_enrolled,omitempty"`
+	// 是否已设置本地口令。通过外部身份源自动开通或导入的用户初始为 false。
+	LocalPassword bool `protobuf:"varint,21,opt,name=local_password,json=localPassword,proto3" json:"local_password,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -288,6 +345,20 @@ func (x *User) GetEtag() string {
 		return x.Etag
 	}
 	return ""
+}
+
+func (x *User) GetMfaEnrolled() bool {
+	if x != nil {
+		return x.MfaEnrolled
+	}
+	return false
+}
+
+func (x *User) GetLocalPassword() bool {
+	if x != nil {
+		return x.LocalPassword
+	}
+	return false
 }
 
 // GetUserRequest 获取用户的请求。
@@ -1270,12 +1341,711 @@ func (x *AssignUserRolesRequest) GetRequestId() string {
 	return ""
 }
 
+// ResetUserMfaRequest 管理员重置验证器绑定。
+type ResetUserMfaRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 用户资源名，格式 users/{user}。
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResetUserMfaRequest) Reset() {
+	*x = ResetUserMfaRequest{}
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResetUserMfaRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResetUserMfaRequest) ProtoMessage() {}
+
+func (x *ResetUserMfaRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResetUserMfaRequest.ProtoReflect.Descriptor instead.
+func (*ResetUserMfaRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_user_service_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *ResetUserMfaRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ResetUserMfaRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// BatchResetUserPasswordsRequest 按资源名批量重置用户口令。
+type BatchResetUserPasswordsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 待重置的用户资源名，1～100 个，不得重复。
+	Names []string `protobuf:"bytes,1,rep,name=names,proto3" json:"names,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BatchResetUserPasswordsRequest) Reset() {
+	*x = BatchResetUserPasswordsRequest{}
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchResetUserPasswordsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchResetUserPasswordsRequest) ProtoMessage() {}
+
+func (x *BatchResetUserPasswordsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchResetUserPasswordsRequest.ProtoReflect.Descriptor instead.
+func (*BatchResetUserPasswordsRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_user_service_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *BatchResetUserPasswordsRequest) GetNames() []string {
+	if x != nil {
+		return x.Names
+	}
+	return nil
+}
+
+func (x *BatchResetUserPasswordsRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// BatchResetUserPasswordsResponse 整批重置后的临时口令。
+type BatchResetUserPasswordsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 和请求中的 names 同序，全部成功时返回。
+	Results       []*BatchResetUserPasswordsResponse_Result `protobuf:"bytes,1,rep,name=results,proto3" json:"results,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BatchResetUserPasswordsResponse) Reset() {
+	*x = BatchResetUserPasswordsResponse{}
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchResetUserPasswordsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchResetUserPasswordsResponse) ProtoMessage() {}
+
+func (x *BatchResetUserPasswordsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchResetUserPasswordsResponse.ProtoReflect.Descriptor instead.
+func (*BatchResetUserPasswordsResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_user_service_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *BatchResetUserPasswordsResponse) GetResults() []*BatchResetUserPasswordsResponse_Result {
+	if x != nil {
+		return x.Results
+	}
+	return nil
+}
+
+// UserIdentity 已关联外部身份的只读视图，同一用户在一个身份源至多一项。
+type UserIdentity struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 身份源资源名。
+	Provider string `protobuf:"bytes,1,opt,name=provider,proto3" json:"provider,omitempty"`
+	// 关联的外部登录名。
+	ExternalUsername string `protobuf:"bytes,2,opt,name=external_username,json=externalUsername,proto3" json:"external_username,omitempty"`
+	// 建立关联的时间。
+	LinkTime *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=link_time,json=linkTime,proto3" json:"link_time,omitempty"`
+	// 上次通过该身份源成功登录的时间。
+	LastLoginTime *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=last_login_time,json=lastLoginTime,proto3" json:"last_login_time,omitempty"`
+	// 目录核对导致账号被禁用的时间，未发生时为空。
+	DirectoryDisableTime *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=directory_disable_time,json=directoryDisableTime,proto3" json:"directory_disable_time,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *UserIdentity) Reset() {
+	*x = UserIdentity{}
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UserIdentity) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UserIdentity) ProtoMessage() {}
+
+func (x *UserIdentity) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UserIdentity.ProtoReflect.Descriptor instead.
+func (*UserIdentity) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_user_service_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *UserIdentity) GetProvider() string {
+	if x != nil {
+		return x.Provider
+	}
+	return ""
+}
+
+func (x *UserIdentity) GetExternalUsername() string {
+	if x != nil {
+		return x.ExternalUsername
+	}
+	return ""
+}
+
+func (x *UserIdentity) GetLinkTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.LinkTime
+	}
+	return nil
+}
+
+func (x *UserIdentity) GetLastLoginTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.LastLoginTime
+	}
+	return nil
+}
+
+func (x *UserIdentity) GetDirectoryDisableTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.DirectoryDisableTime
+	}
+	return nil
+}
+
+// ListUserIdentitiesRequest 查询指定用户的外部身份。
+type ListUserIdentitiesRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 用户资源名，格式 users/{user}。
+	Parent string `protobuf:"bytes,1,opt,name=parent,proto3" json:"parent,omitempty"`
+	// 每页条数，默认和上限均为 5。
+	PageSize int32 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	// 上页返回的 next_page_token。
+	PageToken     string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListUserIdentitiesRequest) Reset() {
+	*x = ListUserIdentitiesRequest{}
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListUserIdentitiesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListUserIdentitiesRequest) ProtoMessage() {}
+
+func (x *ListUserIdentitiesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListUserIdentitiesRequest.ProtoReflect.Descriptor instead.
+func (*ListUserIdentitiesRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_user_service_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *ListUserIdentitiesRequest) GetParent() string {
+	if x != nil {
+		return x.Parent
+	}
+	return ""
+}
+
+func (x *ListUserIdentitiesRequest) GetPageSize() int32 {
+	if x != nil {
+		return x.PageSize
+	}
+	return 0
+}
+
+func (x *ListUserIdentitiesRequest) GetPageToken() string {
+	if x != nil {
+		return x.PageToken
+	}
+	return ""
+}
+
+// ListUserIdentitiesResponse 用户身份源关联，最多 5 项。
+type ListUserIdentitiesResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 该用户已关联的外部身份。
+	// (-- api-linter: core::0132::response-unknown-fields=disabled
+	//     aip.dev/not-precedent: 关联列表是外部身份的只读投影，沿用 URL 中的集合名 identities。 --)
+	Identities []*UserIdentity `protobuf:"bytes,1,rep,name=identities,proto3" json:"identities,omitempty"`
+	// 下一页令牌，末页为空。
+	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListUserIdentitiesResponse) Reset() {
+	*x = ListUserIdentitiesResponse{}
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListUserIdentitiesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListUserIdentitiesResponse) ProtoMessage() {}
+
+func (x *ListUserIdentitiesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListUserIdentitiesResponse.ProtoReflect.Descriptor instead.
+func (*ListUserIdentitiesResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_user_service_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *ListUserIdentitiesResponse) GetIdentities() []*UserIdentity {
+	if x != nil {
+		return x.Identities
+	}
+	return nil
+}
+
+func (x *ListUserIdentitiesResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
+	}
+	return ""
+}
+
+// UnlinkUserIdentityRequest 管理员解除外部身份关联。
+type UnlinkUserIdentityRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 用户资源名，格式 users/{user}。
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// 身份源资源名，格式 identityProviders/{identity_provider}。
+	Provider string `protobuf:"bytes,2,opt,name=provider,proto3" json:"provider,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UnlinkUserIdentityRequest) Reset() {
+	*x = UnlinkUserIdentityRequest{}
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnlinkUserIdentityRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnlinkUserIdentityRequest) ProtoMessage() {}
+
+func (x *UnlinkUserIdentityRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnlinkUserIdentityRequest.ProtoReflect.Descriptor instead.
+func (*UnlinkUserIdentityRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_user_service_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *UnlinkUserIdentityRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *UnlinkUserIdentityRequest) GetProvider() string {
+	if x != nil {
+		return x.Provider
+	}
+	return ""
+}
+
+func (x *UnlinkUserIdentityRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// UnlinkUserIdentityResponse 解除成功。
+type UnlinkUserIdentityResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UnlinkUserIdentityResponse) Reset() {
+	*x = UnlinkUserIdentityResponse{}
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnlinkUserIdentityResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnlinkUserIdentityResponse) ProtoMessage() {}
+
+func (x *UnlinkUserIdentityResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnlinkUserIdentityResponse.ProtoReflect.Descriptor instead.
+func (*UnlinkUserIdentityResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_user_service_proto_rawDescGZIP(), []int{25}
+}
+
+// AppointUserOfficerRequest 任命请求。
+type AppointUserOfficerRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 用户资源名，格式 users/{user}。
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// 目标职务。
+	Officer Officer `protobuf:"varint,2,opt,name=officer,proto3,enum=iot.iam.v1.Officer" json:"officer,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AppointUserOfficerRequest) Reset() {
+	*x = AppointUserOfficerRequest{}
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AppointUserOfficerRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AppointUserOfficerRequest) ProtoMessage() {}
+
+func (x *AppointUserOfficerRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AppointUserOfficerRequest.ProtoReflect.Descriptor instead.
+func (*AppointUserOfficerRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_user_service_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *AppointUserOfficerRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *AppointUserOfficerRequest) GetOfficer() Officer {
+	if x != nil {
+		return x.Officer
+	}
+	return Officer_OFFICER_UNSPECIFIED
+}
+
+func (x *AppointUserOfficerRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// DismissUserOfficerRequest 免职请求。
+type DismissUserOfficerRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 用户资源名，格式 users/{user}。
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// 目标职务。
+	Officer Officer `protobuf:"varint,2,opt,name=officer,proto3,enum=iot.iam.v1.Officer" json:"officer,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DismissUserOfficerRequest) Reset() {
+	*x = DismissUserOfficerRequest{}
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DismissUserOfficerRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DismissUserOfficerRequest) ProtoMessage() {}
+
+func (x *DismissUserOfficerRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DismissUserOfficerRequest.ProtoReflect.Descriptor instead.
+func (*DismissUserOfficerRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_user_service_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *DismissUserOfficerRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *DismissUserOfficerRequest) GetOfficer() Officer {
+	if x != nil {
+		return x.Officer
+	}
+	return Officer_OFFICER_UNSPECIFIED
+}
+
+func (x *DismissUserOfficerRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// AppointUserOfficerResponse 任命结果，临时口令须交给本人并在首次登录时修改。
+type AppointUserOfficerResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 目标用户资源名。
+	User string `protobuf:"bytes,1,opt,name=user,proto3" json:"user,omitempty"`
+	// 只显示一次的临时口令。
+	TemporaryPassword string `protobuf:"bytes,2,opt,name=temporary_password,json=temporaryPassword,proto3" json:"temporary_password,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *AppointUserOfficerResponse) Reset() {
+	*x = AppointUserOfficerResponse{}
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AppointUserOfficerResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AppointUserOfficerResponse) ProtoMessage() {}
+
+func (x *AppointUserOfficerResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AppointUserOfficerResponse.ProtoReflect.Descriptor instead.
+func (*AppointUserOfficerResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_user_service_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *AppointUserOfficerResponse) GetUser() string {
+	if x != nil {
+		return x.User
+	}
+	return ""
+}
+
+func (x *AppointUserOfficerResponse) GetTemporaryPassword() string {
+	if x != nil {
+		return x.TemporaryPassword
+	}
+	return ""
+}
+
+// Result 单个用户的口令，只在本次响应中出现。
+type BatchResetUserPasswordsResponse_Result struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 目标用户资源名。
+	User string `protobuf:"bytes,1,opt,name=user,proto3" json:"user,omitempty"`
+	// 只显示一次的临时口令。
+	TemporaryPassword string `protobuf:"bytes,2,opt,name=temporary_password,json=temporaryPassword,proto3" json:"temporary_password,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *BatchResetUserPasswordsResponse_Result) Reset() {
+	*x = BatchResetUserPasswordsResponse_Result{}
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchResetUserPasswordsResponse_Result) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchResetUserPasswordsResponse_Result) ProtoMessage() {}
+
+func (x *BatchResetUserPasswordsResponse_Result) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_user_service_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchResetUserPasswordsResponse_Result.ProtoReflect.Descriptor instead.
+func (*BatchResetUserPasswordsResponse_Result) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_user_service_proto_rawDescGZIP(), []int{20, 0}
+}
+
+func (x *BatchResetUserPasswordsResponse_Result) GetUser() string {
+	if x != nil {
+		return x.User
+	}
+	return ""
+}
+
+func (x *BatchResetUserPasswordsResponse_Result) GetTemporaryPassword() string {
+	if x != nil {
+		return x.TemporaryPassword
+	}
+	return ""
+}
+
 var File_iot_iam_v1_user_service_proto protoreflect.FileDescriptor
 
 const file_iot_iam_v1_user_service_proto_rawDesc = "" +
 	"\n" +
 	"\x1diot/iam/v1/user_service.proto\x12\n" +
-	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xd3\t\n" +
+	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xa9\n" +
+	"\n" +
 	"\x04User\x12\x18\n" +
 	"\x04name\x18\x01 \x01(\tB\x04\xe2A\x01\bR\x04name\x12G\n" +
 	"\busername\x18\x02 \x01(\tB+\xe2A\x02\x02\x05\xbaH#\xd8\x01\x01r\x1e2\x1c^[a-z0-9][a-z0-9_.@-]{1,63}$R\busername\x12.\n" +
@@ -1304,7 +2074,9 @@ const file_iot_iam_v1_user_service_proto_rawDesc = "" +
 	"createTime\x12A\n" +
 	"\vupdate_time\x18\x12 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
 	"updateTime\x12\x18\n" +
-	"\x04etag\x18\x13 \x01(\tB\x04\xe2A\x01\x01R\x04etag\"D\n" +
+	"\x04etag\x18\x13 \x01(\tB\x04\xe2A\x01\x01R\x04etag\x12'\n" +
+	"\fmfa_enrolled\x18\x14 \x01(\bB\x04\xe2A\x01\x03R\vmfaEnrolled\x12+\n" +
+	"\x0elocal_password\x18\x15 \x01(\bB\x04\xe2A\x01\x03R\rlocalPassword\"D\n" +
 	"\x05State\x12\x15\n" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\x10\n" +
 	"\fSTATE_ACTIVE\x10\x01\x12\x12\n" +
@@ -1388,7 +2160,69 @@ const file_iot_iam_v1_user_service_proto_rawDesc = "" +
 	"\fiam.iot/Role\xbaH\"\x92\x01\x1f\x102\x18\x01\"\x19r\x172\x15^roles/[0-9a-f-]{36}$R\x05roles\x12\x18\n" +
 	"\x04etag\x18\x03 \x01(\tB\x04\xe2A\x01\x01R\x04etag\x126\n" +
 	"\n" +
-	"request_id\x18\x04 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId2\xf5\x0e\n" +
+	"request_id\x18\x04 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\xc3\x01\n" +
+	"\x13ResetUserMfaRequest\x12t\n" +
+	"\x04name\x18\x01 \x01(\tB`\xe2A\x01\x02\xfaA\x0e\n" +
+	"\fiam.iot/User\xbaHHrF2D^users/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\x04name\x126\n" +
+	"\n" +
+	"request_id\x18\x02 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\xdc\x01\n" +
+	"\x1eBatchResetUserPasswordsRequest\x12\x81\x01\n" +
+	"\x05names\x18\x01 \x03(\tBk\xe2A\x01\x02\xfaA\x0e\n" +
+	"\fiam.iot/User\xbaHS\x92\x01P\b\x01\x10d\x18\x01\"HrF2D^users/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\x05names\x126\n" +
+	"\n" +
+	"request_id\x18\x02 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\xed\x01\n" +
+	"\x1fBatchResetUserPasswordsResponse\x12\\\n" +
+	"\aresults\x18\x01 \x03(\v22.iot.iam.v1.BatchResetUserPasswordsResponse.ResultB\x0e\xe2A\x01\x03\xbaH\a\x92\x01\x04\b\x01\x10dR\aresults\x1al\n" +
+	"\x06Result\x12)\n" +
+	"\x04user\x18\x01 \x01(\tB\x15\xe2A\x01\x03\xfaA\x0e\n" +
+	"\fiam.iot/UserR\x04user\x127\n" +
+	"\x12temporary_password\x18\x02 \x01(\tB\b\xe2A\x01\x03\xd8\xf3\x18\x01R\x11temporaryPassword\"\xe5\x02\n" +
+	"\fUserIdentity\x12=\n" +
+	"\bprovider\x18\x01 \x01(\tB!\xe2A\x01\x03\xfaA\x1a\n" +
+	"\x18iam.iot/IdentityProviderR\bprovider\x125\n" +
+	"\x11external_username\x18\x02 \x01(\tB\b\xe2A\x01\x03\xd8\xf3\x18\x02R\x10externalUsername\x12=\n" +
+	"\tlink_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\blinkTime\x12H\n" +
+	"\x0flast_login_time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\rlastLoginTime\x12V\n" +
+	"\x16directory_disable_time\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\x14directoryDisableTime\"\xec\x01\n" +
+	"\x19ListUserIdentitiesRequest\x12x\n" +
+	"\x06parent\x18\x01 \x01(\tB`\xe2A\x01\x02\xfaA\x0e\n" +
+	"\fiam.iot/User\xbaHHrF2D^users/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\x06parent\x12(\n" +
+	"\tpage_size\x18\x02 \x01(\x05B\v\xe2A\x01\x01\xbaH\x04\x1a\x02(\x00R\bpageSize\x12+\n" +
+	"\n" +
+	"page_token\x18\x03 \x01(\tB\f\xe2A\x01\x01\xbaH\x05r\x03(\x80 R\tpageToken\"\x92\x01\n" +
+	"\x1aListUserIdentitiesResponse\x12F\n" +
+	"\n" +
+	"identities\x18\x01 \x03(\v2\x18.iot.iam.v1.UserIdentityB\f\xe2A\x01\x03\xbaH\x05\x92\x01\x02\x10\x05R\n" +
+	"identities\x12,\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tB\x04\xe2A\x01\x03R\rnextPageToken\"\xe0\x02\n" +
+	"\x19UnlinkUserIdentityRequest\x12t\n" +
+	"\x04name\x18\x01 \x01(\tB`\xe2A\x01\x02\xfaA\x0e\n" +
+	"\fiam.iot/User\xbaHHrF2D^users/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\x04name\x12\x94\x01\n" +
+	"\bprovider\x18\x02 \x01(\tBx\xe2A\x01\x02\xfaA\x1a\n" +
+	"\x18iam.iot/IdentityProvider\xbaHTrR2P^identityProviders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\bprovider\x126\n" +
+	"\n" +
+	"request_id\x18\x03 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\x1c\n" +
+	"\x1aUnlinkUserIdentityResponse\"\x88\x02\n" +
+	"\x19AppointUserOfficerRequest\x12t\n" +
+	"\x04name\x18\x01 \x01(\tB`\xe2A\x01\x02\xfaA\x0e\n" +
+	"\fiam.iot/User\xbaHHrF2D^users/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\x04name\x12=\n" +
+	"\aofficer\x18\x02 \x01(\x0e2\x13.iot.iam.v1.OfficerB\x0e\xe2A\x01\x02\xbaH\a\x82\x01\x04\x10\x01 \x00R\aofficer\x126\n" +
+	"\n" +
+	"request_id\x18\x03 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\x88\x02\n" +
+	"\x19DismissUserOfficerRequest\x12t\n" +
+	"\x04name\x18\x01 \x01(\tB`\xe2A\x01\x02\xfaA\x0e\n" +
+	"\fiam.iot/User\xbaHHrF2D^users/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\x04name\x12=\n" +
+	"\aofficer\x18\x02 \x01(\x0e2\x13.iot.iam.v1.OfficerB\x0e\xe2A\x01\x02\xbaH\a\x82\x01\x04\x10\x01 \x00R\aofficer\x126\n" +
+	"\n" +
+	"request_id\x18\x03 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\x80\x01\n" +
+	"\x1aAppointUserOfficerResponse\x12)\n" +
+	"\x04user\x18\x01 \x01(\tB\x15\xe2A\x01\x03\xfaA\x0e\n" +
+	"\fiam.iot/UserR\x04user\x127\n" +
+	"\x12temporary_password\x18\x02 \x01(\tB\b\xe2A\x01\x03\xd8\xf3\x18\x01R\x11temporaryPassword*K\n" +
+	"\aOfficer\x12\x17\n" +
+	"\x13OFFICER_UNSPECIFIED\x10\x00\x12\x14\n" +
+	"\x10OFFICER_SECURITY\x10\x01\x12\x11\n" +
+	"\rOFFICER_AUDIT\x10\x022\xb3\x17\n" +
 	"\vUserService\x12u\n" +
 	"\aGetUser\x12\x1a.iot.iam.v1.GetUserRequest\x1a\x10.iot.iam.v1.User\"<\xdaA\x04name\xc2\xf3\x18\x13\n" +
 	"\riam:user:read\"\x02\x01\x02\x82\xd3\xe4\x93\x02\x18\x12\x16/api/v1/{name=users/*}\x12v\n" +
@@ -1421,7 +2255,19 @@ const file_iot_iam_v1_user_service_proto_rawDesc = "" +
 	"\x14iam:user:forceLogout\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02':\x01*\"\"/api/v1/{name=users/*}:forceLogout\x12\xa1\x01\n" +
 	"\x0fAssignUserRoles\x12\".iot.iam.v1.AssignUserRolesRequest\x1a\x10.iot.iam.v1.User\"X\xdaA\n" +
 	"name,roles\xc2\xf3\x18\x1a\n" +
-	"\x13iam:user:assignRole\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02':\x01*\"\"/api/v1/{name=users/*}:assignRolesB\xf5\x04\x92A\xc9\x03\x12\x16\n" +
+	"\x13iam:user:assignRole\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02':\x01*\"\"/api/v1/{name=users/*}:assignRoles\x12\x90\x01\n" +
+	"\fResetUserMfa\x12\x1f.iot.iam.v1.ResetUserMfaRequest\x1a\x10.iot.iam.v1.User\"M\xdaA\x04name\xc2\xf3\x18\x18\n" +
+	"\x11iam:user:resetMfa\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02$:\x01*\"\x1f/api/v1/{name=users/*}:resetMfa\x12\xc0\x01\n" +
+	"\x17BatchResetUserPasswords\x12*.iot.iam.v1.BatchResetUserPasswordsRequest\x1a+.iot.iam.v1.BatchResetUserPasswordsResponse\"L\xc2\xf3\x18\x1d\n" +
+	"\x16iam:user:resetPassword\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02%:\x01*\" /api/v1/users:batchResetPassword\x12\xaf\x01\n" +
+	"\x12ListUserIdentities\x12%.iot.iam.v1.ListUserIdentitiesRequest\x1a&.iot.iam.v1.ListUserIdentitiesResponse\"J\xdaA\x06parent\xc2\xf3\x18\x12\n" +
+	"\riam:user:read\"\x01\x01\x82\xd3\xe4\x93\x02%\x12#/api/v1/{parent=users/*}/identities\x12\xbf\x01\n" +
+	"\x12UnlinkUserIdentity\x12%.iot.iam.v1.UnlinkUserIdentityRequest\x1a&.iot.iam.v1.UnlinkUserIdentityResponse\"Z\xdaA\rname,provider\xc2\xf3\x18\x16\n" +
+	"\x0fiam:user:update\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02*:\x01*\"%/api/v1/{name=users/*}:unlinkIdentity\x12\xc2\x01\n" +
+	"\x12AppointUserOfficer\x12%.iot.iam.v1.AppointUserOfficerRequest\x1a&.iot.iam.v1.AppointUserOfficerResponse\"]\xdaA\fname,officer\xc2\xf3\x18\x1a\n" +
+	"\x13iam:officer:appoint\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02*:\x01*\"%/api/v1/{name=users/*}:appointOfficer\x12\xac\x01\n" +
+	"\x12DismissUserOfficer\x12%.iot.iam.v1.DismissUserOfficerRequest\x1a\x10.iot.iam.v1.User\"]\xdaA\fname,officer\xc2\xf3\x18\x1a\n" +
+	"\x13iam:officer:dismiss\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02*:\x01*\"%/api/v1/{name=users/*}:dismissOfficerB\xf5\x04\x92A\xc9\x03\x12\x16\n" +
 	"\x10Starling IAM API2\x02v1Z\x9c\x03\n" +
 	"\xed\x01\n" +
 	"\rAccessKeyAuth\x12\xdb\x01\b\x02\x12\xc3\x01应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。\x1a\x0fX-Iot-AccessKey \x02\n" +
@@ -1447,77 +2293,109 @@ func file_iot_iam_v1_user_service_proto_rawDescGZIP() []byte {
 	return file_iot_iam_v1_user_service_proto_rawDescData
 }
 
-var file_iot_iam_v1_user_service_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_iot_iam_v1_user_service_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
+var file_iot_iam_v1_user_service_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_iot_iam_v1_user_service_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
 var file_iot_iam_v1_user_service_proto_goTypes = []any{
-	(User_State)(0),                  // 0: iot.iam.v1.User.State
-	(*User)(nil),                     // 1: iot.iam.v1.User
-	(*GetUserRequest)(nil),           // 2: iot.iam.v1.GetUserRequest
-	(*ListUsersRequest)(nil),         // 3: iot.iam.v1.ListUsersRequest
-	(*ListUsersResponse)(nil),        // 4: iot.iam.v1.ListUsersResponse
-	(*BatchGetUsersRequest)(nil),     // 5: iot.iam.v1.BatchGetUsersRequest
-	(*BatchGetUsersResponse)(nil),    // 6: iot.iam.v1.BatchGetUsersResponse
-	(*CreateUserRequest)(nil),        // 7: iot.iam.v1.CreateUserRequest
-	(*BatchCreateUsersRequest)(nil),  // 8: iot.iam.v1.BatchCreateUsersRequest
-	(*BatchCreateUsersResponse)(nil), // 9: iot.iam.v1.BatchCreateUsersResponse
-	(*UpdateUserRequest)(nil),        // 10: iot.iam.v1.UpdateUserRequest
-	(*DeleteUserRequest)(nil),        // 11: iot.iam.v1.DeleteUserRequest
-	(*DisableUserRequest)(nil),       // 12: iot.iam.v1.DisableUserRequest
-	(*EnableUserRequest)(nil),        // 13: iot.iam.v1.EnableUserRequest
-	(*ResetUserPasswordRequest)(nil), // 14: iot.iam.v1.ResetUserPasswordRequest
-	(*UnlockUserRequest)(nil),        // 15: iot.iam.v1.UnlockUserRequest
-	(*ForceLogoutUserRequest)(nil),   // 16: iot.iam.v1.ForceLogoutUserRequest
-	(*ForceLogoutUserResponse)(nil),  // 17: iot.iam.v1.ForceLogoutUserResponse
-	(*AssignUserRolesRequest)(nil),   // 18: iot.iam.v1.AssignUserRolesRequest
-	(*timestamppb.Timestamp)(nil),    // 19: google.protobuf.Timestamp
-	(*fieldmaskpb.FieldMask)(nil),    // 20: google.protobuf.FieldMask
-	(*emptypb.Empty)(nil),            // 21: google.protobuf.Empty
+	(Officer)(0),                                   // 0: iot.iam.v1.Officer
+	(User_State)(0),                                // 1: iot.iam.v1.User.State
+	(*User)(nil),                                   // 2: iot.iam.v1.User
+	(*GetUserRequest)(nil),                         // 3: iot.iam.v1.GetUserRequest
+	(*ListUsersRequest)(nil),                       // 4: iot.iam.v1.ListUsersRequest
+	(*ListUsersResponse)(nil),                      // 5: iot.iam.v1.ListUsersResponse
+	(*BatchGetUsersRequest)(nil),                   // 6: iot.iam.v1.BatchGetUsersRequest
+	(*BatchGetUsersResponse)(nil),                  // 7: iot.iam.v1.BatchGetUsersResponse
+	(*CreateUserRequest)(nil),                      // 8: iot.iam.v1.CreateUserRequest
+	(*BatchCreateUsersRequest)(nil),                // 9: iot.iam.v1.BatchCreateUsersRequest
+	(*BatchCreateUsersResponse)(nil),               // 10: iot.iam.v1.BatchCreateUsersResponse
+	(*UpdateUserRequest)(nil),                      // 11: iot.iam.v1.UpdateUserRequest
+	(*DeleteUserRequest)(nil),                      // 12: iot.iam.v1.DeleteUserRequest
+	(*DisableUserRequest)(nil),                     // 13: iot.iam.v1.DisableUserRequest
+	(*EnableUserRequest)(nil),                      // 14: iot.iam.v1.EnableUserRequest
+	(*ResetUserPasswordRequest)(nil),               // 15: iot.iam.v1.ResetUserPasswordRequest
+	(*UnlockUserRequest)(nil),                      // 16: iot.iam.v1.UnlockUserRequest
+	(*ForceLogoutUserRequest)(nil),                 // 17: iot.iam.v1.ForceLogoutUserRequest
+	(*ForceLogoutUserResponse)(nil),                // 18: iot.iam.v1.ForceLogoutUserResponse
+	(*AssignUserRolesRequest)(nil),                 // 19: iot.iam.v1.AssignUserRolesRequest
+	(*ResetUserMfaRequest)(nil),                    // 20: iot.iam.v1.ResetUserMfaRequest
+	(*BatchResetUserPasswordsRequest)(nil),         // 21: iot.iam.v1.BatchResetUserPasswordsRequest
+	(*BatchResetUserPasswordsResponse)(nil),        // 22: iot.iam.v1.BatchResetUserPasswordsResponse
+	(*UserIdentity)(nil),                           // 23: iot.iam.v1.UserIdentity
+	(*ListUserIdentitiesRequest)(nil),              // 24: iot.iam.v1.ListUserIdentitiesRequest
+	(*ListUserIdentitiesResponse)(nil),             // 25: iot.iam.v1.ListUserIdentitiesResponse
+	(*UnlinkUserIdentityRequest)(nil),              // 26: iot.iam.v1.UnlinkUserIdentityRequest
+	(*UnlinkUserIdentityResponse)(nil),             // 27: iot.iam.v1.UnlinkUserIdentityResponse
+	(*AppointUserOfficerRequest)(nil),              // 28: iot.iam.v1.AppointUserOfficerRequest
+	(*DismissUserOfficerRequest)(nil),              // 29: iot.iam.v1.DismissUserOfficerRequest
+	(*AppointUserOfficerResponse)(nil),             // 30: iot.iam.v1.AppointUserOfficerResponse
+	(*BatchResetUserPasswordsResponse_Result)(nil), // 31: iot.iam.v1.BatchResetUserPasswordsResponse.Result
+	(*timestamppb.Timestamp)(nil),                  // 32: google.protobuf.Timestamp
+	(*fieldmaskpb.FieldMask)(nil),                  // 33: google.protobuf.FieldMask
+	(*emptypb.Empty)(nil),                          // 34: google.protobuf.Empty
 }
 var file_iot_iam_v1_user_service_proto_depIdxs = []int32{
-	0,  // 0: iot.iam.v1.User.state:type_name -> iot.iam.v1.User.State
-	19, // 1: iot.iam.v1.User.lock_expire_time:type_name -> google.protobuf.Timestamp
-	19, // 2: iot.iam.v1.User.password_update_time:type_name -> google.protobuf.Timestamp
-	19, // 3: iot.iam.v1.User.last_login_time:type_name -> google.protobuf.Timestamp
-	19, // 4: iot.iam.v1.User.create_time:type_name -> google.protobuf.Timestamp
-	19, // 5: iot.iam.v1.User.update_time:type_name -> google.protobuf.Timestamp
-	1,  // 6: iot.iam.v1.ListUsersResponse.users:type_name -> iot.iam.v1.User
-	1,  // 7: iot.iam.v1.BatchGetUsersResponse.users:type_name -> iot.iam.v1.User
-	1,  // 8: iot.iam.v1.CreateUserRequest.user:type_name -> iot.iam.v1.User
-	7,  // 9: iot.iam.v1.BatchCreateUsersRequest.requests:type_name -> iot.iam.v1.CreateUserRequest
-	1,  // 10: iot.iam.v1.BatchCreateUsersResponse.users:type_name -> iot.iam.v1.User
-	1,  // 11: iot.iam.v1.UpdateUserRequest.user:type_name -> iot.iam.v1.User
-	20, // 12: iot.iam.v1.UpdateUserRequest.update_mask:type_name -> google.protobuf.FieldMask
-	2,  // 13: iot.iam.v1.UserService.GetUser:input_type -> iot.iam.v1.GetUserRequest
-	3,  // 14: iot.iam.v1.UserService.ListUsers:input_type -> iot.iam.v1.ListUsersRequest
-	5,  // 15: iot.iam.v1.UserService.BatchGetUsers:input_type -> iot.iam.v1.BatchGetUsersRequest
-	7,  // 16: iot.iam.v1.UserService.CreateUser:input_type -> iot.iam.v1.CreateUserRequest
-	8,  // 17: iot.iam.v1.UserService.BatchCreateUsers:input_type -> iot.iam.v1.BatchCreateUsersRequest
-	10, // 18: iot.iam.v1.UserService.UpdateUser:input_type -> iot.iam.v1.UpdateUserRequest
-	11, // 19: iot.iam.v1.UserService.DeleteUser:input_type -> iot.iam.v1.DeleteUserRequest
-	12, // 20: iot.iam.v1.UserService.DisableUser:input_type -> iot.iam.v1.DisableUserRequest
-	13, // 21: iot.iam.v1.UserService.EnableUser:input_type -> iot.iam.v1.EnableUserRequest
-	14, // 22: iot.iam.v1.UserService.ResetUserPassword:input_type -> iot.iam.v1.ResetUserPasswordRequest
-	15, // 23: iot.iam.v1.UserService.UnlockUser:input_type -> iot.iam.v1.UnlockUserRequest
-	16, // 24: iot.iam.v1.UserService.ForceLogoutUser:input_type -> iot.iam.v1.ForceLogoutUserRequest
-	18, // 25: iot.iam.v1.UserService.AssignUserRoles:input_type -> iot.iam.v1.AssignUserRolesRequest
-	1,  // 26: iot.iam.v1.UserService.GetUser:output_type -> iot.iam.v1.User
-	4,  // 27: iot.iam.v1.UserService.ListUsers:output_type -> iot.iam.v1.ListUsersResponse
-	6,  // 28: iot.iam.v1.UserService.BatchGetUsers:output_type -> iot.iam.v1.BatchGetUsersResponse
-	1,  // 29: iot.iam.v1.UserService.CreateUser:output_type -> iot.iam.v1.User
-	9,  // 30: iot.iam.v1.UserService.BatchCreateUsers:output_type -> iot.iam.v1.BatchCreateUsersResponse
-	1,  // 31: iot.iam.v1.UserService.UpdateUser:output_type -> iot.iam.v1.User
-	21, // 32: iot.iam.v1.UserService.DeleteUser:output_type -> google.protobuf.Empty
-	1,  // 33: iot.iam.v1.UserService.DisableUser:output_type -> iot.iam.v1.User
-	1,  // 34: iot.iam.v1.UserService.EnableUser:output_type -> iot.iam.v1.User
-	1,  // 35: iot.iam.v1.UserService.ResetUserPassword:output_type -> iot.iam.v1.User
-	1,  // 36: iot.iam.v1.UserService.UnlockUser:output_type -> iot.iam.v1.User
-	17, // 37: iot.iam.v1.UserService.ForceLogoutUser:output_type -> iot.iam.v1.ForceLogoutUserResponse
-	1,  // 38: iot.iam.v1.UserService.AssignUserRoles:output_type -> iot.iam.v1.User
-	26, // [26:39] is the sub-list for method output_type
-	13, // [13:26] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	1,  // 0: iot.iam.v1.User.state:type_name -> iot.iam.v1.User.State
+	32, // 1: iot.iam.v1.User.lock_expire_time:type_name -> google.protobuf.Timestamp
+	32, // 2: iot.iam.v1.User.password_update_time:type_name -> google.protobuf.Timestamp
+	32, // 3: iot.iam.v1.User.last_login_time:type_name -> google.protobuf.Timestamp
+	32, // 4: iot.iam.v1.User.create_time:type_name -> google.protobuf.Timestamp
+	32, // 5: iot.iam.v1.User.update_time:type_name -> google.protobuf.Timestamp
+	2,  // 6: iot.iam.v1.ListUsersResponse.users:type_name -> iot.iam.v1.User
+	2,  // 7: iot.iam.v1.BatchGetUsersResponse.users:type_name -> iot.iam.v1.User
+	2,  // 8: iot.iam.v1.CreateUserRequest.user:type_name -> iot.iam.v1.User
+	8,  // 9: iot.iam.v1.BatchCreateUsersRequest.requests:type_name -> iot.iam.v1.CreateUserRequest
+	2,  // 10: iot.iam.v1.BatchCreateUsersResponse.users:type_name -> iot.iam.v1.User
+	2,  // 11: iot.iam.v1.UpdateUserRequest.user:type_name -> iot.iam.v1.User
+	33, // 12: iot.iam.v1.UpdateUserRequest.update_mask:type_name -> google.protobuf.FieldMask
+	31, // 13: iot.iam.v1.BatchResetUserPasswordsResponse.results:type_name -> iot.iam.v1.BatchResetUserPasswordsResponse.Result
+	32, // 14: iot.iam.v1.UserIdentity.link_time:type_name -> google.protobuf.Timestamp
+	32, // 15: iot.iam.v1.UserIdentity.last_login_time:type_name -> google.protobuf.Timestamp
+	32, // 16: iot.iam.v1.UserIdentity.directory_disable_time:type_name -> google.protobuf.Timestamp
+	23, // 17: iot.iam.v1.ListUserIdentitiesResponse.identities:type_name -> iot.iam.v1.UserIdentity
+	0,  // 18: iot.iam.v1.AppointUserOfficerRequest.officer:type_name -> iot.iam.v1.Officer
+	0,  // 19: iot.iam.v1.DismissUserOfficerRequest.officer:type_name -> iot.iam.v1.Officer
+	3,  // 20: iot.iam.v1.UserService.GetUser:input_type -> iot.iam.v1.GetUserRequest
+	4,  // 21: iot.iam.v1.UserService.ListUsers:input_type -> iot.iam.v1.ListUsersRequest
+	6,  // 22: iot.iam.v1.UserService.BatchGetUsers:input_type -> iot.iam.v1.BatchGetUsersRequest
+	8,  // 23: iot.iam.v1.UserService.CreateUser:input_type -> iot.iam.v1.CreateUserRequest
+	9,  // 24: iot.iam.v1.UserService.BatchCreateUsers:input_type -> iot.iam.v1.BatchCreateUsersRequest
+	11, // 25: iot.iam.v1.UserService.UpdateUser:input_type -> iot.iam.v1.UpdateUserRequest
+	12, // 26: iot.iam.v1.UserService.DeleteUser:input_type -> iot.iam.v1.DeleteUserRequest
+	13, // 27: iot.iam.v1.UserService.DisableUser:input_type -> iot.iam.v1.DisableUserRequest
+	14, // 28: iot.iam.v1.UserService.EnableUser:input_type -> iot.iam.v1.EnableUserRequest
+	15, // 29: iot.iam.v1.UserService.ResetUserPassword:input_type -> iot.iam.v1.ResetUserPasswordRequest
+	16, // 30: iot.iam.v1.UserService.UnlockUser:input_type -> iot.iam.v1.UnlockUserRequest
+	17, // 31: iot.iam.v1.UserService.ForceLogoutUser:input_type -> iot.iam.v1.ForceLogoutUserRequest
+	19, // 32: iot.iam.v1.UserService.AssignUserRoles:input_type -> iot.iam.v1.AssignUserRolesRequest
+	20, // 33: iot.iam.v1.UserService.ResetUserMfa:input_type -> iot.iam.v1.ResetUserMfaRequest
+	21, // 34: iot.iam.v1.UserService.BatchResetUserPasswords:input_type -> iot.iam.v1.BatchResetUserPasswordsRequest
+	24, // 35: iot.iam.v1.UserService.ListUserIdentities:input_type -> iot.iam.v1.ListUserIdentitiesRequest
+	26, // 36: iot.iam.v1.UserService.UnlinkUserIdentity:input_type -> iot.iam.v1.UnlinkUserIdentityRequest
+	28, // 37: iot.iam.v1.UserService.AppointUserOfficer:input_type -> iot.iam.v1.AppointUserOfficerRequest
+	29, // 38: iot.iam.v1.UserService.DismissUserOfficer:input_type -> iot.iam.v1.DismissUserOfficerRequest
+	2,  // 39: iot.iam.v1.UserService.GetUser:output_type -> iot.iam.v1.User
+	5,  // 40: iot.iam.v1.UserService.ListUsers:output_type -> iot.iam.v1.ListUsersResponse
+	7,  // 41: iot.iam.v1.UserService.BatchGetUsers:output_type -> iot.iam.v1.BatchGetUsersResponse
+	2,  // 42: iot.iam.v1.UserService.CreateUser:output_type -> iot.iam.v1.User
+	10, // 43: iot.iam.v1.UserService.BatchCreateUsers:output_type -> iot.iam.v1.BatchCreateUsersResponse
+	2,  // 44: iot.iam.v1.UserService.UpdateUser:output_type -> iot.iam.v1.User
+	34, // 45: iot.iam.v1.UserService.DeleteUser:output_type -> google.protobuf.Empty
+	2,  // 46: iot.iam.v1.UserService.DisableUser:output_type -> iot.iam.v1.User
+	2,  // 47: iot.iam.v1.UserService.EnableUser:output_type -> iot.iam.v1.User
+	2,  // 48: iot.iam.v1.UserService.ResetUserPassword:output_type -> iot.iam.v1.User
+	2,  // 49: iot.iam.v1.UserService.UnlockUser:output_type -> iot.iam.v1.User
+	18, // 50: iot.iam.v1.UserService.ForceLogoutUser:output_type -> iot.iam.v1.ForceLogoutUserResponse
+	2,  // 51: iot.iam.v1.UserService.AssignUserRoles:output_type -> iot.iam.v1.User
+	2,  // 52: iot.iam.v1.UserService.ResetUserMfa:output_type -> iot.iam.v1.User
+	22, // 53: iot.iam.v1.UserService.BatchResetUserPasswords:output_type -> iot.iam.v1.BatchResetUserPasswordsResponse
+	25, // 54: iot.iam.v1.UserService.ListUserIdentities:output_type -> iot.iam.v1.ListUserIdentitiesResponse
+	27, // 55: iot.iam.v1.UserService.UnlinkUserIdentity:output_type -> iot.iam.v1.UnlinkUserIdentityResponse
+	30, // 56: iot.iam.v1.UserService.AppointUserOfficer:output_type -> iot.iam.v1.AppointUserOfficerResponse
+	2,  // 57: iot.iam.v1.UserService.DismissUserOfficer:output_type -> iot.iam.v1.User
+	39, // [39:58] is the sub-list for method output_type
+	20, // [20:39] is the sub-list for method input_type
+	20, // [20:20] is the sub-list for extension type_name
+	20, // [20:20] is the sub-list for extension extendee
+	0,  // [0:20] is the sub-list for field type_name
 }
 
 func init() { file_iot_iam_v1_user_service_proto_init() }
@@ -1530,8 +2408,8 @@ func file_iot_iam_v1_user_service_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_iam_v1_user_service_proto_rawDesc), len(file_iot_iam_v1_user_service_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   18,
+			NumEnums:      2,
+			NumMessages:   30,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

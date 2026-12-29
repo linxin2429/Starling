@@ -29,6 +29,26 @@ func ParseDefinition(data []byte) (re.Definition, error) {
 
 // Definition 检查固定协议形状，保留分支顺序及可选零值；图、授权模型和参数关系由内核核验。
 func Definition(v *rulev1.RuleDefinition) (re.Definition, error) {
+	return decodeDefinition(v)
+}
+
+// AdvancedDefinition 在第二版原消息上校验版本、能力和未知字段，不经第一版消息中转。
+func AdvancedDefinition(v *rulev1.AdvancedRuleDefinition) (re.Definition, error) {
+	return decodeDefinition(v)
+}
+
+type graphMessage interface {
+	proto.Message
+	GetFormatVersion() int32
+	GetEntryId() string
+	GetTrigger() *rulev1.RuleTrigger
+	GetParameters() []*rulev1.RuleParameter
+	GetReads() []*rulev1.RuleRead
+	GetNodes() []*rulev1.RuleNode
+	GetGuard() *rulev1.RuleGuard
+}
+
+func decodeDefinition(v graphMessage) (re.Definition, error) {
 	if proto.Size(v) > maxDefinition {
 		return re.Definition{}, re.ErrBudget
 	}
@@ -36,8 +56,10 @@ func Definition(v *rulev1.RuleDefinition) (re.Definition, error) {
 		return re.Definition{}, re.ErrInvalid
 	}
 	var d decoder
-	out := re.Definition{FormatVersion: int(v.FormatVersion), EntryID: v.EntryId, Trigger: d.trigger(v.Trigger)}
-	for _, p := range v.Parameters {
+	out := re.Definition{
+		FormatVersion: int(v.GetFormatVersion()), EntryID: v.GetEntryId(), Trigger: d.trigger(v.GetTrigger()),
+	}
+	for _, p := range v.GetParameters() {
 		a := re.Parameter{
 			Key: p.Key, Type: scalar(p.Type), Unit: p.Unit, Required: p.Required,
 			Default: d.optional(p.DefaultValue), Min: d.optional(p.Minimum), Max: d.optional(p.Maximum),
@@ -47,13 +69,13 @@ func Definition(v *rulev1.RuleDefinition) (re.Definition, error) {
 		}
 		out.Parameters = append(out.Parameters, a)
 	}
-	for _, r := range v.Reads {
+	for _, r := range v.GetReads() {
 		out.Reads = append(out.Reads, d.read(r))
 	}
-	for _, n := range v.Nodes {
+	for _, n := range v.GetNodes() {
 		out.Nodes = append(out.Nodes, d.node(n))
 	}
-	if g := v.Guard; g != nil {
+	if g := v.GetGuard(); g != nil {
 		out.Guard = re.Guard{
 			Calendar: calendar(g.Calendar), Cooldown: g.Cooldown.AsDuration(),
 			Rate: int(g.GetRuleRatePerSecond()),

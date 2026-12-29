@@ -85,9 +85,62 @@ func (SecurityPolicy_CaptchaPolicy_Mode) EnumDescriptor() ([]byte, []int) {
 	return file_iot_iam_v1_security_policy_service_proto_rawDescGZIP(), []int{0, 2, 0}
 }
 
+// Enforcement 必须完成多因素认证的用户范围。
+type SecurityPolicy_MfaPolicy_Enforcement int32
+
+const (
+	// 未指定。
+	SecurityPolicy_MfaPolicy_ENFORCEMENT_UNSPECIFIED SecurityPolicy_MfaPolicy_Enforcement = 0
+	// 管理员和持有审计读取权限的用户（默认）。
+	SecurityPolicy_MfaPolicy_ENFORCEMENT_ADMINS SecurityPolicy_MfaPolicy_Enforcement = 1
+	// 全部用户。平台租户固定为此项。
+	SecurityPolicy_MfaPolicy_ENFORCEMENT_ALL SecurityPolicy_MfaPolicy_Enforcement = 2
+)
+
+// Enum value maps for SecurityPolicy_MfaPolicy_Enforcement.
+var (
+	SecurityPolicy_MfaPolicy_Enforcement_name = map[int32]string{
+		0: "ENFORCEMENT_UNSPECIFIED",
+		1: "ENFORCEMENT_ADMINS",
+		2: "ENFORCEMENT_ALL",
+	}
+	SecurityPolicy_MfaPolicy_Enforcement_value = map[string]int32{
+		"ENFORCEMENT_UNSPECIFIED": 0,
+		"ENFORCEMENT_ADMINS":      1,
+		"ENFORCEMENT_ALL":         2,
+	}
+)
+
+func (x SecurityPolicy_MfaPolicy_Enforcement) Enum() *SecurityPolicy_MfaPolicy_Enforcement {
+	p := new(SecurityPolicy_MfaPolicy_Enforcement)
+	*p = x
+	return p
+}
+
+func (x SecurityPolicy_MfaPolicy_Enforcement) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SecurityPolicy_MfaPolicy_Enforcement) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_iam_v1_security_policy_service_proto_enumTypes[1].Descriptor()
+}
+
+func (SecurityPolicy_MfaPolicy_Enforcement) Type() protoreflect.EnumType {
+	return &file_iot_iam_v1_security_policy_service_proto_enumTypes[1]
+}
+
+func (x SecurityPolicy_MfaPolicy_Enforcement) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SecurityPolicy_MfaPolicy_Enforcement.Descriptor instead.
+func (SecurityPolicy_MfaPolicy_Enforcement) EnumDescriptor() ([]byte, []int) {
+	return file_iot_iam_v1_security_policy_service_proto_rawDescGZIP(), []int{0, 4, 0}
+}
+
 // SecurityPolicy 是租户的账号安全策略（单例资源，资源名固定为 securityPolicy，租户取自调用方主体）。
 // 下界大于 0 的数值字段零值视为未提供（部分更新时可省略，protovalidate 跳过）；update_mask 显式包含该字段而值为 0 时，
-// 服务端返回 SECURITY_POLICY_INVALID。平台租户适用更严的边界（MFA 偏差的补偿控制，设计文档第 14 节）：
+// 服务端返回 SECURITY_POLICY_INVALID。平台租户适用更严的边界（设计文档第 14 节）：
 // max_failures ≤ 5、lock_duration ≥ 30 分钟、验证码 ALWAYS、absolute_timeout ≤ 8 小时、idle_timeout ≤ 30 分钟，且必须配置登录 IP 白名单。
 type SecurityPolicy struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -111,7 +164,9 @@ type SecurityPolicy struct {
 	// 最后更新时间。
 	UpdateTime *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty"`
 	// 乐观锁标记（AIP-154）。
-	Etag          string `protobuf:"bytes,8,opt,name=etag,proto3" json:"etag,omitempty"`
+	Etag string `protobuf:"bytes,8,opt,name=etag,proto3" json:"etag,omitempty"`
+	// 多因素认证策略，未指定时要求管理员启用。
+	MfaPolicy     *SecurityPolicy_MfaPolicy `protobuf:"bytes,9,opt,name=mfa_policy,json=mfaPolicy,proto3" json:"mfa_policy,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -200,6 +255,13 @@ func (x *SecurityPolicy) GetEtag() string {
 		return x.Etag
 	}
 	return ""
+}
+
+func (x *SecurityPolicy) GetMfaPolicy() *SecurityPolicy_MfaPolicy {
+	if x != nil {
+		return x.MfaPolicy
+	}
+	return nil
 }
 
 // GetSecurityPolicyRequest 获取安全策略的请求。
@@ -514,7 +576,7 @@ type SecurityPolicy_SessionPolicy struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 空闲超时：超过该时长未刷新令牌则会话过期，5 分钟～7 天，默认 2 小时。
 	IdleTimeout *durationpb.Duration `protobuf:"bytes,1,opt,name=idle_timeout,json=idleTimeout,proto3" json:"idle_timeout,omitempty"`
-	// 绝对超时：自登录起的最长存活时间，1 小时～30 天，默认 7 天；平台租户上限 8 小时（MFA 前移前的补偿控制）。
+	// 绝对超时：自登录起的最长存活时间，1 小时～30 天，默认 7 天；平台租户上限 8 小时。
 	AbsoluteTimeout *durationpb.Duration `protobuf:"bytes,2,opt,name=absolute_timeout,json=absoluteTimeout,proto3" json:"absolute_timeout,omitempty"`
 	// 单用户同时有效的会话数上限，超出时最早的会话被挤下线，取值 1～50，默认 10。
 	MaxSessionsPerUser int32 `protobuf:"varint,3,opt,name=max_sessions_per_user,json=maxSessionsPerUser,proto3" json:"max_sessions_per_user,omitempty"`
@@ -573,12 +635,58 @@ func (x *SecurityPolicy_SessionPolicy) GetMaxSessionsPerUser() int32 {
 	return 0
 }
 
+// MfaPolicy 多因素认证策略，不能取消对管理员的要求。
+type SecurityPolicy_MfaPolicy struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 强制启用范围，省略时按管理员必须启用处理。
+	Enforcement   SecurityPolicy_MfaPolicy_Enforcement `protobuf:"varint,1,opt,name=enforcement,proto3,enum=iot.iam.v1.SecurityPolicy_MfaPolicy_Enforcement" json:"enforcement,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SecurityPolicy_MfaPolicy) Reset() {
+	*x = SecurityPolicy_MfaPolicy{}
+	mi := &file_iot_iam_v1_security_policy_service_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SecurityPolicy_MfaPolicy) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SecurityPolicy_MfaPolicy) ProtoMessage() {}
+
+func (x *SecurityPolicy_MfaPolicy) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_security_policy_service_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SecurityPolicy_MfaPolicy.ProtoReflect.Descriptor instead.
+func (*SecurityPolicy_MfaPolicy) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_security_policy_service_proto_rawDescGZIP(), []int{0, 4}
+}
+
+func (x *SecurityPolicy_MfaPolicy) GetEnforcement() SecurityPolicy_MfaPolicy_Enforcement {
+	if x != nil {
+		return x.Enforcement
+	}
+	return SecurityPolicy_MfaPolicy_ENFORCEMENT_UNSPECIFIED
+}
+
 var File_iot_iam_v1_security_policy_service_proto protoreflect.FileDescriptor
 
 const file_iot_iam_v1_security_policy_service_proto_rawDesc = "" +
 	"\n" +
 	"(iot/iam/v1/security_policy_service.proto\x12\n" +
-	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x19google/api/resource.proto\x1a\x1egoogle/protobuf/duration.proto\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xa9\r\n" +
+	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x19google/api/resource.proto\x1a\x1egoogle/protobuf/duration.proto\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xbd\x0f\n" +
 	"\x0eSecurityPolicy\x12\x18\n" +
 	"\x04name\x18\x01 \x01(\tB\x04\xe2A\x01\bR\x04name\x12X\n" +
 	"\x0fpassword_policy\x18\x02 \x01(\v2).iot.iam.v1.SecurityPolicy.PasswordPolicyB\x04\xe2A\x01\x01R\x0epasswordPolicy\x12U\n" +
@@ -588,7 +696,9 @@ const file_iot_iam_v1_security_policy_service_proto_rawDesc = "" +
 	"\x12login_ip_allowlist\x18\x06 \x03(\tB\x16\xe2A\x01\x01\xbaH\x0f\x92\x01\f\x10d\x18\x01\"\x06r\x04\x10\x03\x18+R\x10loginIpAllowlist\x12A\n" +
 	"\vupdate_time\x18\a \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
 	"updateTime\x12\x18\n" +
-	"\x04etag\x18\b \x01(\tB\x04\xe2A\x01\x01R\x04etag\x1a\xb3\x02\n" +
+	"\x04etag\x18\b \x01(\tB\x04\xe2A\x01\x01R\x04etag\x12I\n" +
+	"\n" +
+	"mfa_policy\x18\t \x01(\v2$.iot.iam.v1.SecurityPolicy.MfaPolicyB\x04\xe2A\x01\x01R\tmfaPolicy\x1a\xb3\x02\n" +
 	"\x0ePasswordPolicy\x12/\n" +
 	"\n" +
 	"min_length\x18\x01 \x01(\x05B\x10\xe2A\x01\x01\xbaH\t\xd8\x01\x01\x1a\x04\x18@(\bR\tminLength\x12D\n" +
@@ -614,7 +724,13 @@ const file_iot_iam_v1_security_policy_service_proto_rawDesc = "" +
 	"\rSessionPolicy\x12S\n" +
 	"\fidle_timeout\x18\x01 \x01(\v2\x19.google.protobuf.DurationB\x15\xe2A\x01\x01\xbaH\x0e\xaa\x01\v\"\x04\b\x80\xf5$2\x03\b\xac\x02R\vidleTimeout\x12\\\n" +
 	"\x10absolute_timeout\x18\x02 \x01(\v2\x19.google.protobuf.DurationB\x16\xe2A\x01\x01\xbaH\x0f\xaa\x01\f\"\x05\b\x80\x9a\x9e\x012\x03\b\x90\x1cR\x0fabsoluteTimeout\x12C\n" +
-	"\x15max_sessions_per_user\x18\x03 \x01(\x05B\x10\xe2A\x01\x01\xbaH\t\xd8\x01\x01\x1a\x04\x182(\x01R\x12maxSessionsPerUser:M\xeaAJ\n" +
+	"\x15max_sessions_per_user\x18\x03 \x01(\x05B\x10\xe2A\x01\x01\xbaH\t\xd8\x01\x01\x1a\x04\x182(\x01R\x12maxSessionsPerUser\x1a\xc6\x01\n" +
+	"\tMfaPolicy\x12`\n" +
+	"\venforcement\x18\x01 \x01(\x0e20.iot.iam.v1.SecurityPolicy.MfaPolicy.EnforcementB\f\xe2A\x01\x01\xbaH\x05\x82\x01\x02\x10\x01R\venforcement\"W\n" +
+	"\vEnforcement\x12\x1b\n" +
+	"\x17ENFORCEMENT_UNSPECIFIED\x10\x00\x12\x16\n" +
+	"\x12ENFORCEMENT_ADMINS\x10\x01\x12\x13\n" +
+	"\x0fENFORCEMENT_ALL\x10\x02:M\xeaAJ\n" +
 	"\x16iam.iot/SecurityPolicy\x12\x0esecurityPolicy*\x10securityPolicies2\x0esecurityPolicy\"d\n" +
 	"\x18GetSecurityPolicyRequest\x12H\n" +
 	"\x04name\x18\x01 \x01(\tB4\xe2A\x01\x02\xfaA\x18\n" +
@@ -655,44 +771,48 @@ func file_iot_iam_v1_security_policy_service_proto_rawDescGZIP() []byte {
 	return file_iot_iam_v1_security_policy_service_proto_rawDescData
 }
 
-var file_iot_iam_v1_security_policy_service_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_iot_iam_v1_security_policy_service_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_iot_iam_v1_security_policy_service_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_iot_iam_v1_security_policy_service_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_iot_iam_v1_security_policy_service_proto_goTypes = []any{
-	(SecurityPolicy_CaptchaPolicy_Mode)(0), // 0: iot.iam.v1.SecurityPolicy.CaptchaPolicy.Mode
-	(*SecurityPolicy)(nil),                 // 1: iot.iam.v1.SecurityPolicy
-	(*GetSecurityPolicyRequest)(nil),       // 2: iot.iam.v1.GetSecurityPolicyRequest
-	(*UpdateSecurityPolicyRequest)(nil),    // 3: iot.iam.v1.UpdateSecurityPolicyRequest
-	(*SecurityPolicy_PasswordPolicy)(nil),  // 4: iot.iam.v1.SecurityPolicy.PasswordPolicy
-	(*SecurityPolicy_LockoutPolicy)(nil),   // 5: iot.iam.v1.SecurityPolicy.LockoutPolicy
-	(*SecurityPolicy_CaptchaPolicy)(nil),   // 6: iot.iam.v1.SecurityPolicy.CaptchaPolicy
-	(*SecurityPolicy_SessionPolicy)(nil),   // 7: iot.iam.v1.SecurityPolicy.SessionPolicy
-	(*timestamppb.Timestamp)(nil),          // 8: google.protobuf.Timestamp
-	(*fieldmaskpb.FieldMask)(nil),          // 9: google.protobuf.FieldMask
-	(*durationpb.Duration)(nil),            // 10: google.protobuf.Duration
+	(SecurityPolicy_CaptchaPolicy_Mode)(0),    // 0: iot.iam.v1.SecurityPolicy.CaptchaPolicy.Mode
+	(SecurityPolicy_MfaPolicy_Enforcement)(0), // 1: iot.iam.v1.SecurityPolicy.MfaPolicy.Enforcement
+	(*SecurityPolicy)(nil),                    // 2: iot.iam.v1.SecurityPolicy
+	(*GetSecurityPolicyRequest)(nil),          // 3: iot.iam.v1.GetSecurityPolicyRequest
+	(*UpdateSecurityPolicyRequest)(nil),       // 4: iot.iam.v1.UpdateSecurityPolicyRequest
+	(*SecurityPolicy_PasswordPolicy)(nil),     // 5: iot.iam.v1.SecurityPolicy.PasswordPolicy
+	(*SecurityPolicy_LockoutPolicy)(nil),      // 6: iot.iam.v1.SecurityPolicy.LockoutPolicy
+	(*SecurityPolicy_CaptchaPolicy)(nil),      // 7: iot.iam.v1.SecurityPolicy.CaptchaPolicy
+	(*SecurityPolicy_SessionPolicy)(nil),      // 8: iot.iam.v1.SecurityPolicy.SessionPolicy
+	(*SecurityPolicy_MfaPolicy)(nil),          // 9: iot.iam.v1.SecurityPolicy.MfaPolicy
+	(*timestamppb.Timestamp)(nil),             // 10: google.protobuf.Timestamp
+	(*fieldmaskpb.FieldMask)(nil),             // 11: google.protobuf.FieldMask
+	(*durationpb.Duration)(nil),               // 12: google.protobuf.Duration
 }
 var file_iot_iam_v1_security_policy_service_proto_depIdxs = []int32{
-	4,  // 0: iot.iam.v1.SecurityPolicy.password_policy:type_name -> iot.iam.v1.SecurityPolicy.PasswordPolicy
-	5,  // 1: iot.iam.v1.SecurityPolicy.lockout_policy:type_name -> iot.iam.v1.SecurityPolicy.LockoutPolicy
-	6,  // 2: iot.iam.v1.SecurityPolicy.captcha_policy:type_name -> iot.iam.v1.SecurityPolicy.CaptchaPolicy
-	7,  // 3: iot.iam.v1.SecurityPolicy.session_policy:type_name -> iot.iam.v1.SecurityPolicy.SessionPolicy
-	8,  // 4: iot.iam.v1.SecurityPolicy.update_time:type_name -> google.protobuf.Timestamp
-	1,  // 5: iot.iam.v1.UpdateSecurityPolicyRequest.security_policy:type_name -> iot.iam.v1.SecurityPolicy
-	9,  // 6: iot.iam.v1.UpdateSecurityPolicyRequest.update_mask:type_name -> google.protobuf.FieldMask
-	10, // 7: iot.iam.v1.SecurityPolicy.PasswordPolicy.max_age:type_name -> google.protobuf.Duration
-	10, // 8: iot.iam.v1.SecurityPolicy.LockoutPolicy.failure_window:type_name -> google.protobuf.Duration
-	10, // 9: iot.iam.v1.SecurityPolicy.LockoutPolicy.lock_duration:type_name -> google.protobuf.Duration
-	0,  // 10: iot.iam.v1.SecurityPolicy.CaptchaPolicy.mode:type_name -> iot.iam.v1.SecurityPolicy.CaptchaPolicy.Mode
-	10, // 11: iot.iam.v1.SecurityPolicy.SessionPolicy.idle_timeout:type_name -> google.protobuf.Duration
-	10, // 12: iot.iam.v1.SecurityPolicy.SessionPolicy.absolute_timeout:type_name -> google.protobuf.Duration
-	2,  // 13: iot.iam.v1.SecurityPolicyService.GetSecurityPolicy:input_type -> iot.iam.v1.GetSecurityPolicyRequest
-	3,  // 14: iot.iam.v1.SecurityPolicyService.UpdateSecurityPolicy:input_type -> iot.iam.v1.UpdateSecurityPolicyRequest
-	1,  // 15: iot.iam.v1.SecurityPolicyService.GetSecurityPolicy:output_type -> iot.iam.v1.SecurityPolicy
-	1,  // 16: iot.iam.v1.SecurityPolicyService.UpdateSecurityPolicy:output_type -> iot.iam.v1.SecurityPolicy
-	15, // [15:17] is the sub-list for method output_type
-	13, // [13:15] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	5,  // 0: iot.iam.v1.SecurityPolicy.password_policy:type_name -> iot.iam.v1.SecurityPolicy.PasswordPolicy
+	6,  // 1: iot.iam.v1.SecurityPolicy.lockout_policy:type_name -> iot.iam.v1.SecurityPolicy.LockoutPolicy
+	7,  // 2: iot.iam.v1.SecurityPolicy.captcha_policy:type_name -> iot.iam.v1.SecurityPolicy.CaptchaPolicy
+	8,  // 3: iot.iam.v1.SecurityPolicy.session_policy:type_name -> iot.iam.v1.SecurityPolicy.SessionPolicy
+	10, // 4: iot.iam.v1.SecurityPolicy.update_time:type_name -> google.protobuf.Timestamp
+	9,  // 5: iot.iam.v1.SecurityPolicy.mfa_policy:type_name -> iot.iam.v1.SecurityPolicy.MfaPolicy
+	2,  // 6: iot.iam.v1.UpdateSecurityPolicyRequest.security_policy:type_name -> iot.iam.v1.SecurityPolicy
+	11, // 7: iot.iam.v1.UpdateSecurityPolicyRequest.update_mask:type_name -> google.protobuf.FieldMask
+	12, // 8: iot.iam.v1.SecurityPolicy.PasswordPolicy.max_age:type_name -> google.protobuf.Duration
+	12, // 9: iot.iam.v1.SecurityPolicy.LockoutPolicy.failure_window:type_name -> google.protobuf.Duration
+	12, // 10: iot.iam.v1.SecurityPolicy.LockoutPolicy.lock_duration:type_name -> google.protobuf.Duration
+	0,  // 11: iot.iam.v1.SecurityPolicy.CaptchaPolicy.mode:type_name -> iot.iam.v1.SecurityPolicy.CaptchaPolicy.Mode
+	12, // 12: iot.iam.v1.SecurityPolicy.SessionPolicy.idle_timeout:type_name -> google.protobuf.Duration
+	12, // 13: iot.iam.v1.SecurityPolicy.SessionPolicy.absolute_timeout:type_name -> google.protobuf.Duration
+	1,  // 14: iot.iam.v1.SecurityPolicy.MfaPolicy.enforcement:type_name -> iot.iam.v1.SecurityPolicy.MfaPolicy.Enforcement
+	3,  // 15: iot.iam.v1.SecurityPolicyService.GetSecurityPolicy:input_type -> iot.iam.v1.GetSecurityPolicyRequest
+	4,  // 16: iot.iam.v1.SecurityPolicyService.UpdateSecurityPolicy:input_type -> iot.iam.v1.UpdateSecurityPolicyRequest
+	2,  // 17: iot.iam.v1.SecurityPolicyService.GetSecurityPolicy:output_type -> iot.iam.v1.SecurityPolicy
+	2,  // 18: iot.iam.v1.SecurityPolicyService.UpdateSecurityPolicy:output_type -> iot.iam.v1.SecurityPolicy
+	17, // [17:19] is the sub-list for method output_type
+	15, // [15:17] is the sub-list for method input_type
+	15, // [15:15] is the sub-list for extension type_name
+	15, // [15:15] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_iot_iam_v1_security_policy_service_proto_init() }
@@ -705,8 +825,8 @@ func file_iot_iam_v1_security_policy_service_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_iam_v1_security_policy_service_proto_rawDesc), len(file_iot_iam_v1_security_policy_service_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   7,
+			NumEnums:      2,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

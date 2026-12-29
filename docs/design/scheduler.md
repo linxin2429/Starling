@@ -37,6 +37,8 @@
 | G8 | 隔离：一个服务不能登记、取消或接收其他服务的定时器 | 越权矩阵：未登记的服务、只有 `schedule` 权限的服务调用取消、非 SERVICE 主体都被拒并计数；processor 取消与 command 同键的定时器得到 `NOT_FOUND`；scheduler 以外的 NATS 用户（data-api 除外）发布 `timer.processor.debounce` 被拒 |
 | G9 | 积压与故障可见 | 停止 NATS 后 3 分钟内触发 `IotSchedulerShardUnowned`；使 TIMERS 写满后 3 分钟内触发 `IotSchedulerDispatchStalled`；第 15 节每条告警有规则测试与 runbook；看板可区分「登记失败」「投递停顿」「消费积压」 |
 
+**G1、G2 的实现差距。** 旧入口 `ScheduleTimers` 同版本改内容仍可能丢失已到期的旧 ID，重试也可能覆盖后继。新增 `ScheduleTimerIntents` 的服务端能力，调用方切换另审。逐个 `fire_id` 的验收标准保留，见第 5.3、6.1 节。
+
 ## 3. 范围与非目标
 
 ### 3.1 职责的阶段归属
@@ -179,10 +181,12 @@ flowchart LR
 | 已结束 | 不带 `max_version`，或 `max_version` ≤ 行内版本 | `NOT_FOUND`，不写入 | 不变 |
 | 已结束 | `max_version` > 行内版本 | `NOT_FOUND`，提升版本，24 小时保留期重新起算 | `max_version` |
 
-- **补投递**：现有行为 `pending` 且 `fire_at` ≤ 现在，又将被取消或被更高版本覆盖时，在改行的同一事务中把原版本的 `TimerFired`（原 `fire_id`）写入 `mq_outbox`，返回结果不变。定时器一旦过了到期时刻，投递因副本故障、NATS 中断或流写满而推迟，都不会被之后的取消抹掉；登记方按 `fire_time` 复核业务状态。持有者已经发布过的，由 TIMERS 按 `fire_id` 去重。同版本不同内容的替换不补投递：它是同一业务事件的重复登记，只由新的 `fire_id` 投递一次。
+- **补投递**。登记和取消在锁齐已有行后从同一主库读取一次 `clock_timestamp()`。若原行仍为 `pending` 且 `fire_at` 不晚于该时刻，有效取消、升版和新入口的同版改内容都在改行的同一事务中把原版本的 `TimerFired`（原 `fire_id`）写入 `mq_outbox`。同版同内容不补投。旧入口的同版改内容仍不补投，若扫描已取到旧页，旧 ID 仍可能发布。
 - 「无记录时带 `max_version` 的取消也要插入行」是离线防抖正确性的一部分：`CONNECT(e)` 的取消先于同一设备迟到的 `DISCONNECT(e−1)` 到达时，这一行使后者得到 `SUPERSEDED`。因此每次设备上线都会写一行，容量按此计算（第 12 节）。
 - 同一批中同一身份出现多次时，按请求顺序逐条应用以上规则（含补投递），后一条看到前一条的结果。
 - 24 小时保留期过后，极迟的旧版本登记会被当作新身份创建。能产生这种情况的只有 14 天内的 DLQ 重放，登记方在到期时复核业务状态，不会产生错误结果。
+
+**同版改内容的生效范围。** [ADR-0070](../adr/0070-matured-timer-replacement.md) 与 [ADR-0076](../adr/0076-timer-intent-receipts.md) 仍在提议阶段。新入口使用上表处理首次登记，以成功事务的锁内裁决为准。到期前裁决、到期后提交仍按到期前替换处理。主库时钟须在换主前后保持单调。旧页和补投用同一 ID，TIMERS 仅在去重窗口内去重。新旧 ID 不同，登记方须复核业务状态。迁移前不得让新旧入口交错修改同一个业务键。
 
 ### 5.4 到期消息
 
@@ -213,16 +217,19 @@ sequenceDiagram
   participant B as biz
   participant PG as PostgreSQL
   participant V as Valkey
-  C->>S: ScheduleTimers（1～500 条，可跨租户）
+  C->>S: ScheduleTimers 或 ScheduleTimerIntents（1～500 条，可跨租户）
   S->>S: 校验主体与白名单，owner 取 IssuedBy
   S->>B: 登记（owner, 条目）
   B->>B: 校验 fire_time 上限，按 tenant_id 分组并记住原位置
   par 每个租户组一个事务，至多 8 组并行
     B->>PG: BEGIN，设置 app.tenant_id
-    B->>PG: 按 id 顺序锁定已有行
+    opt 新入口
+      B->>PG: 按 intent_id 顺序占位并核对已提交回执
+    end
+    B->>PG: 按 id 顺序锁定已有行，再读取主库裁决时刻
     B->>B: 逐条判定，配额计数过期或即将过期时重新计数
     B->>PG: 按（kind, timer_key）顺序插入新行（冲突不写入）
-    B->>PG: 更新已有行，写入补投递的 outbox 记录
+    B->>PG: 更新已有行，写入补投递的 outbox 记录，结算新入口回执
     alt 有行因并发登记未能插入
       B->>PG: ROLLBACK，整组重做，至多 3 次
     else 全部写入
@@ -233,11 +240,13 @@ sequenceDiagram
     B->>V: 写近端索引，读写超时 50 ms，失败只计数
   end
   B-->>S: 与请求同序的结果
-  S-->>C: ScheduleTimersResponse
+  S-->>C: 与请求同序的 ScheduleResult 列表
 ```
 
-- **整批校验**：格式由 `protovalidate` 拦截器检查；`fire_time` 晚于「现在 + 7 天 + 1 小时」由 biz 检查，返回 `INVALID_ARGUMENT`，metadata 为 `field.timers[i].fire_time`。校验失败时整批不执行。
-- **提交点**：全部租户组提交后才返回成功。任一组失败时取消其余未开始的组，整批返回 `UNAVAILABLE`；已提交的组不回滚，调用方整批重试时得到 `UNCHANGED` 或 `SUPERSEDED`（数据面契约 §8.2）。
+- **整批校验**。格式由 `protovalidate` 拦截器检查。旧入口按本地时间检查 7 天加 1 小时的到期上限，超出返回 `INVALID_ARGUMENT`，metadata 为 `field.timers[i].fire_time`。新入口只对新意图在各租户锁齐后按 PG 主库时刻检查该上限，时间截断到 UTC 微秒，字段为 `field.intents[i].timer.fire_time`。已有回执的重试仍需处于意图受理窗内。
+- **提交点**。全部租户组提交后才返回成功。某组存储失败返回 `UNAVAILABLE`。新入口在锁内发现意图超窗、已存摘要不符时返回 `INVALID_ARGUMENT`。两种错误都可能已有其他租户组提交，不能整批换号。
+- **旧入口的重试缺口**。同一身份同一版本的 A、B 内容不同。提交 `[A, B]` 后整批重试，A 会再替换 B。若 A、B 分批提交，迟到的 A 重试也能覆盖 B。旧入口无法识别此类重试。
+- **新入口的意图回执**。按 [ADR-0076](../adr/0076-timer-intent-receipts.md) 固定每条意图和内容。批内同一意图异参直接拒绝。组内先在 `timer_receipt` 按唯一键批量占位，遇冲突用下一条语句读取已提交结果。已有回执只核对当前行，原 ID 仍待投返回 `UNCHANGED`，否则返回 `SUPERSEDED`。首个决定与补投同事务保存，配额拒绝撤销占位。同批重复意图复用前一项决定，仍按输入顺序复核生效 ID。
 - **并发控制**：已有行按主键顺序加锁（PG-44）；全部锁定之后，新行以一条多值 INSERT 按（kind, timer_key）顺序写入，因为它会等待其他事务尚未提交的相同身份。标记与清理使用 `SKIP LOCKED`，不等待其他事务。因此这些事务之间不会死锁；死锁检测默认 1 秒才触发，等于 processor 的全部预算，不能靠重试吸收。并发创建同一身份时，后插入者冲突，回滚整组后重做，重做时能看到已提交的行。重做 3 次仍冲突按存储繁忙返回 `UNAVAILABLE`。
 - **租户并行**：一批 500 条最多涉及 500 个租户，串行执行会超过 processor 的 1 秒预算，因此每次调用至多并行 8 个租户事务。
 
@@ -246,6 +255,8 @@ sequenceDiagram
 取消与登记使用同一流程：分组、锁定、按第 5.3 节判定（含补投递）、写回，不检查配额，不写索引。索引中残留的条目只会让持有者多扫描一次。
 
 ### 6.3 到期投递
+
+首个读页事务在 PG 主库取一次 `clock_timestamp()` 作为本轮截止。每页在 READ COMMITTED 读写事务中按索引选候选，再按主键升序排队取 `FOR SHARE`，与登记锁序一致。锁后复核 `pending`、原 `fire_id` 和原 `fire_at`。仅丢弃失效的候选，事务提交后发布其余项。以原候选数和原页末项判断翻页，复核后整页为空也可能需要继续。锁超时、读页失败或提交未知中止本轮。上述失败或候选失效均不提升本轮水位、不清近端索引，下一轮从头重查。进展依赖前方候选有限、锁等待最终落在预算内及发布恢复。
 
 分片持有者为每个分片运行一个投递循环，满足以下任一条件时开始一轮扫描：
 
@@ -263,9 +274,9 @@ sequenceDiagram
   participant PG as PostgreSQL（平台账号）
   participant T as TIMERS
   participant V as Valkey
-  W->>W: cutoff = 现在
+  W->>PG: 首页取主库时刻 cutoff
   loop 按（fire_at, id）逐页，每页 500 条，直到没有到期的行
-    W->>PG: 读取本分片 pending 且 fire_at ≤ cutoff 的一页
+    W->>PG: 选 pending 且 fire_at ≤ cutoff 的一页，按主键加锁复核并提交
     W->>K: 校验租约仍由本副本持有
     break 校验失败
       W->>W: 不发布本页，退避后重新开始一轮
@@ -275,7 +286,7 @@ sequenceDiagram
     W->>PG: 把已确认且 fire_id 未变的行标记为 fired
   end
   W->>PG: 读取下一个到期时刻
-  W->>V: 本轮没有失败时，删除 cutoff 之前的索引条目
+  W->>V: 无失败或失效候选时，删除 cutoff 之前的索引条目
 ```
 
 - **标记语句**以 `id` 与 `fire_id` 为条件，并跳过被其他事务锁定的行。没有标记成功的行有两种情况：已被取消或覆盖，不需要处理；正被登记事务锁定但内容未变，下一轮以同一 `fire_id` 重发，被 TIMERS 去重。
@@ -294,6 +305,7 @@ sequenceDiagram
 | 计划到期之前取消或被更高版本覆盖 | 原版本不投递 |
 | 计划到期之后、标记之前取消 | 返回 `CANCELED`，原版本经 outbox 投递一次；持有者已经发布过的，被 TIMERS 去重。登记方按业务状态判断（ADR-0040 约定 7） |
 | 计划到期之后、标记之前登记更高版本 | 返回 `REPLACED`，原版本同上投递一次，新版本到期后另行投递 |
+| 计划到期之后、标记之前同版本改内容 | 返回 `REPLACED`，新入口按已到期升版补投原 ID。旧入口可能发出或遗漏原 ID |
 | 发布后、标记前同版本同内容重新登记 | `UNCHANGED`，返回同一 `fire_id` |
 
 ### 6.4 分片租约与均衡
@@ -351,10 +363,19 @@ sequenceDiagram
 
 ### 6.7 清理与统计
 
-分片持有者另有两项周期工作：
+分片持有者另有三项周期工作。
 
 - **清理**，每 10 秒一次：平台账号列出本分片 `ended_at` 早于 24 小时前的行（每页 1000 条，每次至多 10 页），按租户分组，由应用账号在租户事务内删除。删除时先以 `SKIP LOCKED` 锁定并重复检查状态与时间：正被登记或取消的行跳过，留到下一次；刚被重新登记的行不会误删。
+- **回执清理**。每轮另取最多 10 页、每页 1000 条已到期回执。平台查询和租户删除均核对主库语句时间，按租户分组后按行 ID 升序加锁，跳过被锁行。删除数计入分片释放审计，清理失败记日志并留待下轮。
 - **统计**，每 60 秒一次：本分片 `pending` 行数，写入指标。
+
+### TLA+ 模型
+
+[IntentExpiry](tla/command/IntentExpiry.tla) 检查一个意图在锁前到达、跨时限裁决、回滚重试与清理交错时的至多一次生效、截止和保留期。时间越过所有有效期且清理持续成功时最终释放。35,931 个状态，按整数小时推演，不涵盖时钟回拨、主从丢写和实际排队时间。
+
+[TimerDispatch](tla/command/TimerDispatch.tla) 检查一个身份、两个版本、两任持有者的水位、补投与标记，2756 个状态。仅在到期前同版替换的对照为 1724 个状态。[TimerReplacement](tla/command/TimerReplacement.tla) 用一条旧记录、一个替换事务及两任持有者检查提议的锁内裁决、补投和转发进展，288 个状态。未覆盖批量锁等待、实际时钟精度与消费方副作用。见[反例与验收场景](tla/command/README.md#定时器同版本替换的两条承诺冲突)。
+
+[TimerRetry](tla/command/TimerRetry.tla) 用两个已到期意图和一次重试检查回执防重与已到期 ID 保留，11 个状态。固定同一租户、同一版本和两种内容，未覆盖实际回执表与配额。[TimerScan](tla/command/TimerScan.tla) 用两个同页候选、一名读者与一名写者检查稳定到期项进展及失败时水位，32 个状态。未验证真实 PG 排队与超时预算。
 
 ## 7. 状态机
 
@@ -448,12 +469,14 @@ erDiagram
 - **autovacuum**：每次状态变化都会产生死元组（状态与时间列在索引中，不能 HOT 更新），表级参数设为 `autovacuum_vacuum_scale_factor = 0.02`、`autovacuum_vacuum_threshold = 10000`。
 - **分片函数**：对 `owner`、`tenant_id` 的 16 字节、`kind`、`timer_key` 以 0x00 分隔后计算 FNV-1a 64 位哈希 `h`，分片号为 `(h XOR (h >> 32)) mod 16`。算法与分片数以固定向量的测试锁定，上线后修改需要数据迁移。
 
+**登记回执表**。[timer_receipt](../../services/scheduler/internal/data/migrations/20261229141000_create_timer_receipt.sql) 以 `(tenant_id, owner, intent_id)` 唯一，保存内容摘要、首次结果、版本、可空的原 ID 和清理时刻。按 `(shard, expires_at, id)` 扫描。启用并强制 RLS。应用账号可读、插入、删除并更新结算列，平台账号仅可读 id、tenant_id、shard、expires_at。迁移先于服务升级，旧程序无需写回执。容量、过期、迁移顺序与回退见 [ADR-0076](../adr/0076-timer-intent-receipts.md)。
+
 ### 8.3 平台任务（PG-28）
 
 | 平台任务 | 平台账号的操作 | 审计 |
 |---|---|---|
 | 分片到期扫描与标记 | 读取到期行与下一个到期时刻，更新状态列 | 按分片租约周期汇总：取得租约时写 `audit.scheduler.shard.acquired`，释放或失去租约时写 `audit.scheduler.shard.released` |
-| 已结束行清理 | 只读列出 `(id, tenant_id)`；删除由应用账号在租户事务内执行 | 计入同一条 `released` 记录 |
+| 已结束行与过期回执清理 | 只读列出待删项，删除由应用账号在租户事务内执行 | 同一条 `released` 记录中，已结束行计入 `purged_count`，回执与周期计划请求合计为 `request_purged_count` |
 | 分片统计 | 只读计数 | 不单独审计，与扫描同属一个租约周期 |
 
 两条记录的内容如下，经 `mq_outbox` 发布：
@@ -503,11 +526,16 @@ SELECT count(*) FROM (
 ) s;
 
 -- 到期扫描（scheduler_platform）
-SELECT id, tenant_id, owner, kind, timer_key, version, fire_id, fire_at, scheduled_at, payload, trace_parent
+SELECT id, fire_id, fire_at
 FROM timer
 WHERE shard = ? AND state = 'pending' AND fire_at <= ? AND (fire_at, id) > (?, ?)
 ORDER BY fire_at, id
 LIMIT ?;
+
+-- 同一事务锁定候选并复核，结果按原页次序交付
+SELECT id, tenant_id, owner, kind, timer_key, shard, version, state, fire_id, fire_at,
+       scheduled_at, payload, trace_parent, ended_at, updated_at
+FROM timer WHERE id = ANY(?::uuid[]) ORDER BY id FOR SHARE;
 
 -- 标记已到期（scheduler_platform）：只处理 fire_id 未变且未被锁定的行
 WITH l AS (
@@ -533,7 +561,7 @@ DELETE FROM timer t USING l WHERE t.id = l.id AND t.tenant_id = ?;
 - 单个身份直接按租户、登记方、种类和业务键查找。多个身份用 `db.Array` 传入（PG-74）。每个身份由标量子查询按完整唯一键取回主键，按主键顺序物化后用 `LATERAL` 逐项锁定。查找和锁定两步使用相同的租户和登记方参数。锁定时再次给出完整身份，规划器可以按主键或身份唯一键点查。
 - 压测发现，直接将 `unnest` 与定时器表连接时，租户分布改变而统计信息尚未更新，可能出现大范围扫描。此前用派生键集做归并连接的原型，单租户 10 万行时一次查找超过 25 ms。集成测试覆盖 1、8、500 个键的执行计划，核对查找与锁定的索引条件和 `LockRows` 节点数。
 - 平台账号按 PG-03 带 `BYPASSRLS`，扫描直接沿部分索引读取 500 条后停止。没有这个属性时，策略条件使规划器低估行数，改为读取全部到期行再排序，每页代价随积压增长（第 12 节）。集成测试以与部署相同的角色属性断言扫描计划不含排序。
-- 到期扫描与下一个到期时刻在只读事务内执行 `SET LOCAL enable_sort = off`，固定沿 `idx_timer_shard_fire_at_id` 按序读取。平时未结束的行接近 0，两个部分索引的估计行数都很少，规划器会按索引膨胀程度在两者之间切换；选中 `idx_timer_tenant_id_owner` 时，积压后每次扫描都读完全部未结束的行再排序。集成测试在统计信息陈旧时核对两条语句的执行计划。
+- 到期候选与下一个到期时刻都在事务内执行 `SET LOCAL enable_sort = off`，固定沿 `idx_timer_shard_fire_at_id` 按序读取。前者还要在同一读写事务中锁行。平时未结束的行接近 0，规划器可能选用 `idx_timer_tenant_id_owner`，积压后每次扫描都读完全部未结束的行再排序。集成测试在统计信息陈旧时核对执行计划。
 - 标记语句以 `ended_at IS NULL` 表示未结束，它与 `state = 'pending'` 等价（约束 `ck_timer_lifecycle`）。平时未结束的行接近 0，写成 `state = 'pending'` 时规划器按这个估计改用部分索引，积压后每次标记都扫描全部未结束的行：重连尖峰中平均标记 11 行要访问 1092 个数据块、用时 8.3 ms。集成测试在统计信息陈旧时核对标记只按主键定位。
 
 ### 8.5 Valkey key
@@ -543,7 +571,7 @@ DELETE FROM timer t USING l WHERE t.id = l.id AND t.tenant_id = ?;
 | `iot:sch:{<ss>}:due`（`<ss>` 为两位分片号） | 处理登记的副本 | 有序集合：分数为 max(到期时间, 登记时间) 的毫秒值，成员为 `<tenant32>:<timer32>`；只写 2 秒内到期的条目 | 60 s，每次写入续期 |
 | `iot:sch:members` | 各副本 | 有序集合：副本标识 → 有效期毫秒 | 60 s，每次写入续期 |
 
-- 分数取到期时间与登记时间中的较大者：登记时已过期的定时器分数大于当前轮的 cutoff，不会被「删除 cutoff 之前的条目」误删。
+- 分数取到期时间与登记时间的较大者。登记时间来自应用，cutoff 来自主库。时钟偏差、时间截断或登记事务迟交都可能让新写的提示落在清理范围内。PG 的定期扫描仍从头查询，不依赖提示的保留。
 - `due` 的键中不带租户段，成员带租户 ID，属 SEC-55 已登记的例外；`members` 不含租户数据。
 - 两个键都不是事实来源，丢失后按第 6.3、6.4 节处理，不需要恢复操作。
 
@@ -555,22 +583,24 @@ TDengine 与 S3 不涉及。
 
 | 方法 | 权限码 | 调用方 | 调用方预算 | 审计 |
 |---|---|---|---|---|
-| `ScheduleTimers` | `scheduler:timer:schedule` | processor、command | 1 s 总 deadline，`UNAVAILABLE` 至多 3 次尝试 | 不逐次审计（SEC-120 例外） |
-| `CancelTimers` | `scheduler:timer:cancel` | processor、command | 同上 | 同上 |
+| `ScheduleTimers` | `scheduler:timer:schedule` | processor、command、rule、alarm | P2 为 1 s 总 deadline，`UNAVAILABLE` 至多 3 次尝试 | 不逐次审计（SEC-120 例外） |
+| `ScheduleTimerIntents` | `scheduler:timer:scheduleIntents` | 仅限 processor、command、rule、alarm 显式授权，默认均无权限 | 调用方固定意图，超窗拒绝 | 同上 |
+| `CancelTimers` | `scheduler:timer:cancel` | processor、command、rule、alarm | 沿用旧登记预算 | 同上 |
 
-- **调用方白名单**由 `internal.callers` 配置，经 `pkg/authz.NewCallerAuthorizer` 逐方法判定。配置校验要求：权限码只能是上面两个，不接受通配；服务名符合 `owner` 的格式；每个调用方在 `principal_token.keys` 中有对应的 kid。
+- **调用方白名单**由 `internal.callers` 配置，经 `pkg/authz.NewCallerAuthorizer` 逐方法判定。配置校验每个服务的可用权限码，不接受通配。每个调用方在 `principal_token.keys` 中有对应的 kid。旧登记、新登记、取消分别授权。
 - **非服务主体**在 `principal_types` 校验处被拒。鉴权器的用户授权部分使用没有任何权限的角色提供方，scheduler 鉴权不访问 iam。
 - **错误**：没有专属 reason。
 
 | 情况 | 返回 |
 |---|---|
 | 字段非法、`fire_time` 超过上限 | `INVALID_ARGUMENT`，metadata `field.timers[i].…` |
+| 新入口规格非法、同标识异参或超窗 | `INVALID_ARGUMENT`，定位 `intents[i].timer.…` 或 `intents[i].intent_id` |
 | 调用方未登记或没有该方法的权限 | `PERMISSION_DENIED` |
 | PG 连接失败、语句超时、并发重试耗尽、主从切换 | `UNAVAILABLE` |
 | 调用方 deadline 到期 | `DEADLINE_EXCEEDED` |
 | 超出配额 | 条目结果 `QUOTA_EXCEEDED`，不是错误 |
 
-已有的方法与消息不变，只在 `audit.proto` 中新增审计摘要 `ShardLeaseAuditSummary`（第 8.3 节），`buf breaking` 无变化。
+新增方法与请求、响应消息，保留旧方法与事件格式。不要在新方法不可用时降级重发。调用方切换另审。
 
 ## 10. 事件
 
@@ -718,7 +748,7 @@ TDengine 与 S3 不涉及。
 | 单个副本只断开 NATS | 其分片停顿至多 20 s；登记仍正常，补投递由另一副本的 relay 发布 | `iot_leader_transitions_total`、错误日志 | 该副本移出名单，其他副本接管全部分片并稳定持有；恢复后重新均衡 |
 | TIMERS 写满 | 发布被拒，定时器留在 PG | `iot_mq_publish_errors_total`、`IotSchedulerDispatchStalled` | 按分片退避，outbox relay 同样退避重试；处置对象是停顿的消费者 |
 | Valkey 不可用 | 索引与副本名单不可用 | `iot_scheduler_index_degraded` | 扫描周期缩短为 200 ms；不做均衡，已持有的分片不变；每次写索引最多多等约 100 ms，登记仍在调用方的 1 s 预算内返回 |
-| 副本 kill -9 | 其分片停顿至多 20 s，在途请求中断 | `iot_leader_is_leader` | 其他副本接管；停顿期间被取消或覆盖的已到期定时器经 outbox 投递；调用方重试，已提交的条目得到 `UNCHANGED` |
+| 副本 kill -9 | 其分片停顿至多 20 s，在途请求中断 | `iot_leader_is_leader` | 其他副本接管。停顿期间被取消或升版的已到期定时器经 outbox 投递。同版改内容与重试缺口见第 5.3、6.1 节 |
 | 副本滚动升级 | 每个分片停顿不超过 1 s | — | 摘流、移出名单、继续投递 3 s、完成当前页、删除租约 |
 | 副本长时间停顿后恢复 | 短暂重复投递 | `iot_scheduler_fires_total{result="duplicate"}` | 第 6.4 节 |
 | 副本时钟快于实际时间 | 提前投递，提前量等于偏差 | 节点 NTP 监控 | 离线防抖按 `fire_time` 判定，提前到达时设备在剩余时间内重连会多一条离线记录，由 epoch 合并覆盖；偏差由 NTP 控制在远小于 1 s |
@@ -746,7 +776,7 @@ TDengine 与 S3 不涉及。
 | 对象级权限 | 身份包含 `owner`，查找语句以调用方身份为条件，因此一个服务看不到其他服务的定时器 |
 | 敏感字段 | 载荷不得包含密钥（proto 注释约定）；日志、追踪、审计与错误信息都不记录载荷 |
 | 出站请求、用户脚本 | 不涉及 |
-| 审计 | 平台任务按租约周期审计（PG-28 例外）；两个内部方法不逐次审计，以调用计数、逐条结果计数、拒绝告警与突增告警代替（SEC-120 例外） |
+| 审计 | 平台任务按租约周期审计（PG-28 例外）。两种登记与取消仅更新高频内部状态，用户操作由上游审计，按 SEC-120 不逐次写业务审计。三种权限独立授予第 9 节列出的服务，保留调用计数、逐条结果计数、拒绝告警与突增告警 |
 
 **STRIDE 威胁分析**
 
@@ -771,7 +801,7 @@ TDengine 与 S3 不涉及。
 |---|---|---|---|
 | `iot_scheduler_timers_pending` | gauge | — | 本副本持有的分片中 `pending` 的定时器数，按实例求和 |
 | `iot_scheduler_fire_delay_seconds` | histogram | — | 到期时延，口径见第 5.5 节；桶在 1 s 附近加密 |
-| `iot_scheduler_dispatch_lag_seconds` | gauge | — | 投递滞后：现在减去投递水位，取本副本持有的分片中的最大值。水位是「在它之前应投递的定时器都已投递」的时刻：取得租约时为当时的时刻；此后每轮扫描取其中最早一个未投递成功的行的应投递时刻（第 5.5 节），没有这样的行时取该轮的 cutoff。正常时约 1 秒；扫描或发布停顿时持续增长，包括取得租约后从未扫描成功的情形。让出或失去分片后不再计入，没有持有者的分片由 `IotSchedulerShardUnowned` 发现 |
+| `iot_scheduler_dispatch_lag_seconds` | gauge | — | 本地现在减投递水位，取持有分片的最大值。取得租约时以本地时刻初始化。完整扫描成功时水位为本地扫描起点，发布失败时还取与最早失败行应投时刻的较早者。首页取得投递槽和连接后，用主库 cutoff 与取时请求的本地往返中点估算时差。整轮用此时差把 fire_at 折算到本地，再与应用写入的 scheduled_at 取较晚者作为应投时刻。读页失败或候选失效保留原水位。释放分片后不再计入，无持有者由 `IotSchedulerShardUnowned` 发现 |
 | `iot_scheduler_fires_total` | counter | `result`（`published`、`duplicate`、`failed`、`stale`） | 投递结果；`duplicate` 为命中去重窗口，`stale` 为发布后发现已被取消或覆盖 |
 | `iot_scheduler_timer_operations_total` | counter | `caller`、`outcome`（`created`、`replaced`、`unchanged`、`superseded`、`quota_exceeded`、`canceled`、`not_found`、`kept_newer`） | 逐条结果 |
 | `iot_scheduler_internal_calls_total` | counter | `caller`、`method`、`result`（`allowed`、`denied`） | 内部调用判定；`denied` 预置 0 |
@@ -808,8 +838,8 @@ TDengine 与 S3 不涉及。
 
 | SLO | 目标 | SLI |
 |---|---|---|
-| internal-availability | 99.95% | 两个方法未返回服务端错误码的比例 |
-| internal-latency | 99% | 两个方法耗时 ≤ 100 ms 的比例 |
+| internal-availability | 99.95% | 两种登记与取消未返回服务端错误码的比例 |
+| internal-latency | 99% | 两种登记与取消耗时 ≤ 100 ms 的比例 |
 | fire-delay | 99% | 到期时延 ≤ 1 s 的比例 |
 
 **健康检查**：`/healthz` 只反映进程存活；`/readyz` 只检查登记用的 PG 连接池（D10）。启动时另要求 NATS 可连接且流与 bucket 校验通过。
@@ -824,7 +854,7 @@ services/scheduler/
 │   ├── server.go                  Serve、Migrate、New、Register、Handle
 │   ├── infra.go                   两个 PG 池、NATS、Valkey、公钥集
 │   ├── wire.go                    wireCtx（各钩子的共用依赖）与 registers 钩子表
-│   ├── register_api.go            两个 RPC（S2）
+│   ├── register_api.go            内部 RPC 注册和鉴权
 │   ├── register_dispatch.go       投递循环与索引唤醒，向 wireCtx 提供 biz.ShardRunner（S3）
 │   ├── register_shards.go         分片管理组件，含 outbox relay 的启停（S4）
 │   ├── authorizer.go              调用方白名单与拒绝序列预置
@@ -832,7 +862,7 @@ services/scheduler/
 │   └── migrate.go
 └── internal/
     ├── service/
-    │   ├── internal.go            两个方法
+    │   ├── internal.go            一次性定时器登记与取消
     │   ├── convert.go             DTO 与领域模型转换
     │   └── errors.go              错误映射
     ├── biz/
@@ -871,6 +901,9 @@ type Transactor interface {
 
 // TimerRepo 读写一个租户的定时器，全部方法只在 Transactor 的事务内工作。
 type TimerRepo interface {
+    ClaimIntents(ctx context.Context, tenant uuid.UUID, owner string, claims []IntentClaim, now time.Time) (map[uuid.UUID]Receipt, error)
+    FinishIntents(ctx context.Context, tenant uuid.UUID, owner string, results []Receipt, now, retainUntil time.Time) error
+    DecisionTime(ctx context.Context, tenant uuid.UUID) (time.Time, error)
     Lock(ctx context.Context, tenant uuid.UUID, owner string, keys []Key) ([]*Timer, error)
     // Insert 返回实际插入的身份；与并发登记冲突的身份不在其中。
     Insert(ctx context.Context, ts []*Timer) ([]Key, error)
@@ -879,11 +912,13 @@ type TimerRepo interface {
     EnqueueFired(ctx context.Context, ts []*Timer) error
     CountPending(ctx context.Context, tenant uuid.UUID, owner string, limit int64) (int64, error)
     DeleteEnded(ctx context.Context, tenant uuid.UUID, ids []uuid.UUID, before time.Time) (int64, error)
+    DeleteReceipts(ctx context.Context, tenant uuid.UUID, ids []uuid.UUID) (int64, error)
 }
 
 // DueStore 按分片跨租户读取与标记（平台账号，第 8.3 节），每个方法自行开启平台模式的事务。
 type DueStore interface {
-    ListDue(ctx context.Context, shard int, cutoff time.Time, after Cursor, limit int) ([]*Timer, error)
+    ListDue(ctx context.Context, shard int, cutoff time.Time, after Cursor, limit int) (DuePage, error)
+    ListExpiredReceipts(ctx context.Context, shard, limit int) ([]EndedRef, error)
     NextFireTime(ctx context.Context, shard int) (time.Time, bool, error)
     MarkFired(ctx context.Context, fired []FiredRef, now time.Time) ([]uuid.UUID, error)
     ListEnded(ctx context.Context, shard int, before time.Time, limit int) ([]EndedRef, error)
@@ -981,7 +1016,7 @@ type ShardMetrics interface {
 | data 集成 | 迁移、COMMENT、RLS 隔离与省略租户条件的兜底（TEST-49）；平台账号不能插入、删除、修改到期时间；扫描计划为索引扫描且不含排序，登记查找不使用归并连接；并发创建同一身份只有一行且结果确定；反向顺序的两批登记（已有身份、新身份各一组）与涉及同一批行的清理并发执行，没有 `40P01`，登记在 1 s 预算内完成；标记跳过锁定行与已覆盖的行；清理不删除刚重新登记的行；4 个配额估计器计数时刻不同、负载集中在其中一个时，超出量不大于一个有效期内的登记量 |
 | 投递集成 | 真实 NATS：`TimerFired` 的头与字段，补投递的消息与直接投递相同；PubAck 后、标记前中断，重发被去重；TIMERS 写满时定时器保留并在恢复后投递；两个持有者同时投递同一分片时每个 `fire_id` 只有一条消息；平台账号失效时（取得租约后从未扫描成功，以及已知的下一个到期时刻在 1 小时之后两种情形），投递滞后持续增长；补投递与持有者的发布重叠时只有一条消息 |
 | 分片集成 | 1 → 2 → 3 个副本的均衡与收缩；2 个与 3 个副本时，正常退出一个，逐分片测量的停顿不超过 1 s；kill -9 一个副本后 20 s 内全部接管；3 个副本的两种情形在 2 ms 网络时延下各重复 20 轮，使各分片错开换手；接管前取消或覆盖已到期的定时器，原 `fire_id` 仍出现且只有一条；一个副本只断开 NATS、只断开 PostgreSQL、只有平台池不可用三种情形：20 s 内 16 个分片与 outbox 租约都由其他副本持有，此后 60 s 内没有换手，恢复后重新均衡；PostgreSQL 整体不可用 60 s，期间不换手，恢复后立即投递；Valkey 停止期间不让出、不影响投递；FLUSHALL 后短定时器的时延低于 1 s；租约审计成对 |
-| 鉴权 | 两个方法 × 主体类型 × 调用方（processor、command、只有 `schedule` 权限、未登记）；跨登记方的身份隔离；拒绝计数 |
+| 鉴权 | 两种登记与取消分别验证主体类型、调用方和独立权限。核对仅有旧权限、仅有新权限、未登记的拒绝计数与跨登记方隔离 |
 | 服务级场景 | `test/integration/scheduler`：kill -9 循环下的 G1 核对；停用 Valkey、重启 NATS、PG 短时不可用；Valkey 保持连接但不响应时，单次调用不超过约 100 ms，含 2 秒内到期条目的 `ScheduleTimers` 在 1 s 内返回成功，投递循环改用 200 ms 扫描，到期时延 P99 < 1 s |
 | e2e | 随 processor、command 的主线用例：断开后 5 秒离线、防抖内重连不离线、指令过期 |
 | 压测 | `test/load`：G3、G6 的两种租户分布，防抖载荷约 300 字节；P2 总体验收中的 10 万设备重连与 kill -9 scheduler，按数据面契约 §12.7(b) 核对 OFFLINE 条数 |

@@ -3,10 +3,13 @@ package oss
 import (
 	"bytes"
 	"context"
+	"net/http"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/middleware"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/linxin2429/Starling/pkg/errorx"
 )
@@ -107,12 +110,20 @@ func (b *Bucket) AbortMultipartUpload(ctx context.Context, key Key, uploadID str
 		if err := checkUpload(key, uploadID); err != nil {
 			return err
 		}
-		_, err := b.c.api.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
+		out, err := b.c.api.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
 			Bucket:   aws.String(b.name),
 			Key:      aws.String(key.s),
 			UploadId: aws.String(uploadID),
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		// 中止上传没有响应体，只有 204 能确认成功，不能把网关返回的 200 当成已中止。
+		resp, ok := middleware.GetRawResponse(out.ResultMetadata).(*smithyhttp.Response)
+		if !ok || resp.StatusCode != http.StatusNoContent {
+			return errorx.Internal(errorx.ReasonInternal, "对象存储未确认中止分片上传")
+		}
+		return nil
 	})
 }
 

@@ -19,6 +19,7 @@ const (
 	EventTypeStatus   = "status"
 	EventTypeReply    = "reply"
 	EventTypeDelivery = "delivery"
+	EventTypeLog      = "log"
 	EventTypeOTA      = "ota"
 	EventTypeJob      = "job"
 	EventTypeShadow   = "shadow"
@@ -34,7 +35,7 @@ var knownEventTypes = map[string]bool{
 	EventTypeProp: true, EventTypeEvent: true, EventTypeStatus: true, EventTypeReply: true,
 	EventTypeOTA: true, EventTypeJob: true, EventTypeShadow: true, EventTypeTopo: true,
 	EventTypeLoc: true, EventTypeRaw: true, EventTypeCmd: true, EventTypeAlarm: true,
-	EventTypeGeofence: true, EventTypeDelivery: true,
+	EventTypeGeofence: true, EventTypeDelivery: true, EventTypeLog: true,
 }
 
 // RequestEventType 返回设备请求类事件类型 req.<name>（占两个 token）。
@@ -83,6 +84,74 @@ func TimerSubject(svc, kind string) string { return "timer." + svc + "." + kind 
 // EventSubject 返回标准化事件 subject：iot.evt.{p}.{type}.{tenant}.{pid}；ID 使用 32 位紧凑形式（MQ-15）。
 func EventSubject(p int, typ string, tenantID, productID uuid.UUID) string {
 	return "iot.evt." + strconv.Itoa(p) + "." + typ + "." + idgen.Compact(tenantID) + "." + idgen.Compact(productID)
+}
+
+// EventAddress 是已核对格式的 EVENTS 发布地址。消费端仍须核对头、载荷与实际来源分区。
+type EventAddress struct {
+	// Partition 是原发布分区，取值 0～1023，消费端按实际分区数复核。
+	Partition int
+	// Type 是事件类型，含请求的完整 req.<name>。
+	Type string
+	// TenantID 是主题中的租户 ID。
+	TenantID uuid.UUID
+	// ProductID 是主题中的产品 ID。
+	ProductID uuid.UUID
+}
+
+// ParseEventSubject 解析 EventSubject 生成的发布地址。请求类型占两段，故从尾部读取租户与产品。
+// 格式非法时不返回部分身份，死信重放等操作必须核实完整地址。
+func ParseEventSubject(subject string) (EventAddress, bool) {
+	addr, ok := parseEventSubject(subject)
+	if !ok {
+		return EventAddress{}, false
+	}
+	return addr, true
+}
+
+// EventGapScope 仅供定界覆盖缺口。产品段损坏时保留已核实的租户，覆盖该租户全部产品。
+// 调用方还须核对消息头中的租户。不得用返回值授权、路由或重放消息。
+func EventGapScope(subject string) (tenantID, productID uuid.UUID) {
+	addr, _ := parseEventSubject(subject)
+	return addr.TenantID, addr.ProductID
+}
+
+// parseEventSubject 仅当主题前缀、分区、类型与租户段均有效时才保留租户。
+func parseEventSubject(subject string) (EventAddress, bool) {
+	rest, ok := strings.CutPrefix(subject, "iot.evt.")
+	if !ok {
+		return EventAddress{}, false
+	}
+	token, rest, ok := strings.Cut(rest, ".")
+	if !ok || len(token) > 4 {
+		return EventAddress{}, false
+	}
+	p, err := strconv.Atoi(token)
+	if err != nil || p < 0 || p >= 1024 || strconv.Itoa(p) != token {
+		return EventAddress{}, false
+	}
+	rest, pid, ok := strings.CutLast(rest, ".")
+	if !ok {
+		return EventAddress{}, false
+	}
+	typ, tid, ok := strings.CutLast(rest, ".")
+	if !ok || !ValidEventType(typ) {
+		return EventAddress{}, false
+	}
+	tenant, ok := eventID(tid)
+	if !ok {
+		return EventAddress{}, false
+	}
+	product, ok := eventID(pid)
+	if !ok {
+		return EventAddress{TenantID: tenant}, false
+	}
+	return EventAddress{Partition: p, Type: typ, TenantID: tenant, ProductID: product}, true
+}
+
+func eventID(token string) (uuid.UUID, bool) {
+	// FromCompact 也接受大写十六进制；MQ-15 只接受规范的小写形式。
+	id, err := idgen.FromCompact(token)
+	return id, err == nil && id.Version() == 7 && id.Variant() == uuid.RFC4122 && validToken(token)
 }
 
 // EventTypeFilter 返回按事件类型过滤全部分区与租户的 consumer 过滤 subject：iot.evt.*.{type}.>。

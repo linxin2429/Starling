@@ -33,6 +33,7 @@ type DispatchOptions struct {
 	Index     NearIndex
 	Repo      interface {
 		DeleteEnded(context.Context, uuid.UUID, []uuid.UUID, time.Time) (int64, error)
+		DeleteReceipts(context.Context, uuid.UUID, []uuid.UUID) (int64, error)
 	}
 	Tx                     Transactor
 	BatchSize, Concurrency int
@@ -114,7 +115,7 @@ func (d *Dispatcher) Run(ctx context.Context, shard int, l Lease) ShardStats {
 	d.mu.Lock()
 	d.wake[shard] = wake
 	d.mu.Unlock()
-	var purged int64
+	var purged ShardStats
 	var g errgroup.Group
 	g.Go(func() error { purged = d.cleanup(ctx, shard); return nil })
 	g.Go(func() error { d.stats(ctx, shard); return nil })
@@ -124,7 +125,7 @@ func (d *Dispatcher) Run(ctx context.Context, shard int, l Lease) ShardStats {
 	d.mu.Lock()
 	delete(d.wake, shard)
 	d.mu.Unlock()
-	stats.Purged = purged
+	stats.Purged, stats.RequestsPurged = purged.Purged, purged.RequestsPurged
 	return stats
 }
 
@@ -133,7 +134,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, shard int, l Lease, wake <-ch
 	var nextError time.Time
 	failures := 0
 	for ctx.Err() == nil {
-		round := sweep{shard: shard, cutoff: d.opts.Clock.Now(), lease: l, stats: &stats}
+		round := sweep{shard: shard, lease: l, stats: &stats}
 		err := d.scan(ctx, &round)
 		if ctx.Err() != nil {
 			break
@@ -152,13 +153,13 @@ func (d *Dispatcher) dispatch(ctx context.Context, shard int, l Lease, wake <-ch
 		if d.degraded.Load() {
 			interval = degradedInterval
 		}
-		until := round.cutoff.Add(interval)
-		if round.hasNext && round.next.Before(until) {
-			until = round.next
+		// 截止时间和下次到期时间来自主库，两轮间隔在本地计时，避免时钟偏差放大等待。
+		if round.hasNext {
+			interval = min(interval, round.next.Sub(round.cutoff))
 		}
 		// 两轮至少间隔 100ms。近端提示可提前唤醒，但不能跳过最小间隔。
-		wait(ctx, d.opts.Clock, d.opts.Clock.Until(round.cutoff.Add(minInterval)), nil)
-		wait(ctx, d.opts.Clock, d.opts.Clock.Until(until), wake)
+		wait(ctx, d.opts.Clock, d.opts.Clock.Until(round.started.Add(minInterval)), nil)
+		wait(ctx, d.opts.Clock, d.opts.Clock.Until(round.started.Add(interval)), wake)
 	}
 	return stats
 }
@@ -182,25 +183,48 @@ func backoff(failures int) time.Duration {
 	return min(base, 4500*time.Millisecond) + rand.N(base/10) //nolint:gosec // G404：仅为重试间隔添加抖动。
 }
 
-// 一轮内固定 cutoff。游标只取读到的最后一行，与单条投递成功与否无关。
+// DuePage 保留复核前的候选数和末项。即使所有候选失效，后续页仍有可能包含到期行。
+type DuePage struct {
+	Cutoff      time.Time
+	LocalCutoff time.Time // 仅首页返回主库取时请求的本地往返中点。
+	Candidates  int
+	Last        Cursor
+	Rows        []*Timer
+}
+
+// 一轮内固定 cutoff。游标只取原始候选页的最后一行，与复核和投递结果无关。
 type sweep struct {
 	shard          int
+	started        time.Time
 	cutoff         time.Time
+	localCutoff    time.Time
 	lease          Lease
 	stats          *ShardStats
 	cursor         Cursor
+	changed        bool
 	earliestFailed time.Time
 	next           time.Time
 	hasNext        bool
 }
 
+// localDueAt 仅用取时请求估算时差，不计入等待投递槽或数据库连接的耗时。
+// 登记时间由应用写入，不能再按主库时差偏移。
+func (r *sweep) localDueAt(t *Timer) time.Time {
+	fire := r.localCutoff.Add(t.FireAt.Sub(r.cutoff))
+	if t.ScheduledAt.After(fire) {
+		return t.ScheduledAt
+	}
+	return fire
+}
+
 func (r *sweep) failed(t *Timer) {
-	if due := t.DueAt(); r.earliestFailed.IsZero() || due.Before(r.earliestFailed) {
+	if due := r.localDueAt(t); r.earliestFailed.IsZero() || due.Before(r.earliestFailed) {
 		r.earliestFailed = due
 	}
 }
 
 func (d *Dispatcher) scan(ctx context.Context, r *sweep) error {
+	r.started = d.opts.Clock.Now()
 	for {
 		more, err := d.page(ctx, r)
 		if err != nil {
@@ -215,14 +239,19 @@ func (d *Dispatcher) scan(ctx context.Context, r *sweep) error {
 		return fmt.Errorf("查询下个到期时间: %w", err)
 	}
 	r.next, r.hasNext = next, found
-	watermark := r.earliestFailed
-	if watermark.IsZero() {
-		watermark = r.cutoff
+	if r.changed {
+		// 失效的候选可能换到游标之前。下一轮从头扫描，暂不推进水位或清索引。
+		return nil
+	}
+	watermark := r.started
+	if r.earliestFailed.IsZero() {
 		if !d.degraded.Load() {
 			if err := d.opts.Index.Trim(ctx, r.shard, r.cutoff); err != nil {
 				d.opts.Metrics.IndexError("trim")
 			}
 		}
+	} else if r.earliestFailed.Before(watermark) {
+		watermark = r.earliestFailed
 	}
 	d.opts.Metrics.Watermark(r.shard, watermark)
 	return nil
@@ -235,12 +264,18 @@ func (d *Dispatcher) page(ctx context.Context, r *sweep) (bool, error) {
 	case d.slots <- struct{}{}:
 	}
 	defer func() { <-d.slots }()
-	rows, err := d.opts.Due.ListDue(ctx, r.shard, r.cutoff, r.cursor, d.opts.BatchSize)
+	page, err := d.opts.Due.ListDue(ctx, r.shard, r.cutoff, r.cursor, d.opts.BatchSize)
 	if err != nil {
 		return false, fmt.Errorf("读取到期定时器: %w", err)
 	}
-	if len(rows) == 0 {
-		return false, nil
+	if r.cursor.ID == uuid.Nil {
+		r.cutoff, r.localCutoff = page.Cutoff, page.LocalCutoff
+	}
+	r.cursor = page.Last
+	r.changed = r.changed || page.Candidates != len(page.Rows)
+	more := page.Candidates == d.opts.BatchSize
+	if len(page.Rows) == 0 {
+		return more, nil
 	}
 	if err := r.lease.Verify(ctx); err != nil {
 		return false, fmt.Errorf("校验分片租约: %w", err)
@@ -249,12 +284,10 @@ func (d *Dispatcher) page(ctx context.Context, r *sweep) (bool, error) {
 		return false, err
 	}
 	// 已经开始发布的页在让出租约时完成发布与条件标记。退出期间不再开始下一页。
-	if err := d.publish(context.WithoutCancel(ctx), r, rows); err != nil {
+	if err := d.publish(context.WithoutCancel(ctx), r, page.Rows); err != nil {
 		return false, err
 	}
-	last := rows[len(rows)-1]
-	r.cursor = Cursor{FireAt: last.FireAt, ID: last.ID}
-	return len(rows) == d.opts.BatchSize, nil
+	return more, nil
 }
 
 func (d *Dispatcher) publish(ctx context.Context, r *sweep, rows []*Timer) error {
@@ -281,7 +314,7 @@ func (d *Dispatcher) publish(ctx context.Context, r *sweep, rows []*Timer) error
 			duplicates++
 		}
 		refs = append(refs, FiredRef{ID: t.ID, FireID: t.FireID})
-		d.opts.Metrics.FireDelay(ctx, max(0, ackAt.Sub(t.DueAt())))
+		d.opts.Metrics.FireDelay(ctx, max(0, ackAt.Sub(r.localDueAt(t))))
 	}
 	failed := len(rows) - len(refs)
 	r.stats.Failed += int64(failed)

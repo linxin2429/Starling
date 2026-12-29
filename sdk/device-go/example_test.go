@@ -41,7 +41,7 @@ func ExampleClient_ReportProperties() {
 	// true 0
 }
 
-// 为不可重复执行的服务启用文件存储。处理函数应响应取消，避免阻塞停机。
+// 文件存储能在重启后复用未过期且未淘汰的记录。不可重复执行的服务还须持久保存业务结果。
 func ExampleClient_Run() {
 	// 使用受信任的开发 CA 校验接入端证书，生产环境可以直接使用系统根。
 	ca, err := os.ReadFile("mqtt-ca.pem")

@@ -57,6 +57,10 @@ const (
 	CETypeRawReported           = "iot.device.raw.reported.v1"
 	CETypeCommandDelivered      = "iot.device.command.delivered.v1"
 	CETypeCommandStateChanged   = "iot.command.command.state_changed.v1"
+	CETypeRequestReceived       = "iot.device.request.received.v1"
+	CETypeLogReported           = "iot.device.log.reported.v1"
+	CETypeJobExecutionRecorded  = "iot.command.job_execution.recorded.v1"
+	CETypeOTAModuleRecorded     = "iot.ota.module.recorded.v1"
 	CETypeMessageTraced         = "iot.device.message.traced.v2"
 	CETypeConnectionTraced      = "iot.device.connection.traced.v1"
 	CETypeTimerFired            = "iot.scheduler.timer.fired.v1"
@@ -154,21 +158,29 @@ func buildMsgTo(ctx context.Context, ev *Event, d eventDefaults, subject string)
 	for k, v := range ev.Header {
 		h[k] = append([]string(nil), v...)
 	}
+	id := ev.ID.String()
 	msgID := ev.MsgID
 	if msgID == "" {
-		msgID = ev.ID.String()
+		msgID = id
 	}
-	set(h, HeaderMsgID, msgID)
-	set(h, HeaderSpecVersion, SpecVersion)
-	set(h, HeaderID, ev.ID.String())
-	set(h, HeaderType, ev.Type)
-	set(h, HeaderSource, source)
-	set(h, HeaderTime, ev.Time.UTC().Format(TimeLayout))
+	// 标准头共用一次分配。每个切片的容量固定为 1，追加值不能改写相邻的头。
+	values := make([]string, 8)
+	put := func(key, value string) {
+		values[0] = value
+		h[key] = values[:1:1]
+		values = values[1:]
+	}
+	put(HeaderMsgID, msgID)
+	put(HeaderSpecVersion, SpecVersion)
+	put(HeaderID, id)
+	put(HeaderType, ev.Type)
+	put(HeaderSource, source)
+	put(HeaderTime, ev.Time.UTC().Format(TimeLayout))
 	delete(h, HeaderTenant)
 	if ev.Tenant != uuid.Nil {
-		set(h, HeaderTenant, ev.Tenant.String())
+		put(HeaderTenant, ev.Tenant.String())
 	}
-	set(h, HeaderContentType, ContentTypeProto)
+	put(HeaderContentType, ContentTypeProto)
 	delete(h, HeaderTraceparent)
 	delete(h, HeaderTracestate)
 	InjectTrace(ctx, h)

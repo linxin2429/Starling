@@ -1,0 +1,246 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/iam/v1/types.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling IAM API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// ResourceGrantService 管理用户或角色对静态设备分组的授权，只扩大数据范围。业务权限码仍须单独核对。
+// 创建和撤销要求数据范围为 ALL。每主体最多 50 条、每租户最多 500 条，修改需先撤销再创建。
+service ResourceGrantService {
+  // CreateResourceGrant 给本租户用户或角色授权。device 只采纳本租户的静态分组，重复授权返回 RESOURCE_GRANT_DUPLICATED。
+  rpc CreateResourceGrant(CreateResourceGrantRequest) returns (ResourceGrant) {
+    option (google.api.http) = {
+      post: "/api/v1/resourceGrants"
+      body: "resource_grant"
+    };
+    option (google.api.method_signature) = "resource_grant";
+    option (iot.common.v1.auth) = {
+      permission: "iam:resourceGrant:create"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // GetResourceGrant 读取资源授权，不存在或不可见返回 RESOURCE_GRANT_NOT_FOUND。
+  rpc GetResourceGrant(GetResourceGrantRequest) returns (ResourceGrant) {
+    option (google.api.http) = {get: "/api/v1/{name=resourceGrants/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:resourceGrant:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListResourceGrants 分页列出资源授权，支持按 subject、resource_name 精确过滤。
+  rpc ListResourceGrants(ListResourceGrantsRequest) returns (ListResourceGrantsResponse) {
+    option (google.api.http) = {get: "/api/v1/resourceGrants"};
+    option (iot.common.v1.auth) = {
+      permission: "iam:resourceGrant:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // DeleteResourceGrant 撤销授权，递增本租户资源授权版本，不改变令牌权限版本。
+  rpc DeleteResourceGrant(DeleteResourceGrantRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=resourceGrants/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:resourceGrant:delete"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+}
+
+// ResourceGrant 一项静态设备分组的数据范围授权，主体和动作集合在创建后不可修改。
+message ResourceGrant {
+  option (google.api.resource) = {
+    type: "iam.iot/ResourceGrant"
+    pattern: "resourceGrants/{resource_grant}"
+    singular: "resourceGrant"
+    plural: "resourceGrants"
+  };
+
+  // 资源名，格式 resourceGrants/{resource_grant}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 本租户用户或角色的资源名，格式 users/{user} 或 roles/{role}。
+  string subject = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (google.api.resource_reference).type = "*",
+    (buf.validate.field).string.pattern = "^(users|roles)/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 被授权的资源类型，仅支持 device.iot/DeviceGroup。
+  string resource_type = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.const = "device.iot/DeviceGroup"
+  ];
+  // 被授权的静态分组资源名。
+  string resource_name = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (google.api.resource_reference).type = "device.iot/DeviceGroup",
+    (buf.validate.field).string.pattern = "^deviceGroups/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 从读取、资料更新和控制中选择，不能为空或重复。
+  repeated ResourceGrantAction actions = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 3
+      unique: true
+      items: {
+        enum: {
+          defined_only: true
+          not_in: [0]
+        }
+      }
+    }
+  ];
+  // 授权到期时间，省略表示长期有效。
+  // (-- api-linter: core::0214::resource-expiry=disabled
+  //     aip.dev/not-precedent: 授权只接受绝对到期时间，避免同一授权因重试而延长。 --)
+  google.protobuf.Timestamp expire_time = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE
+  ];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 授予方用户资源名。
+  string creator = 8 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "iam.iot/User"
+  ];
+  // 当前修订的乐观锁标记，不匹配时返回 CONFLICT。
+  string etag = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 256
+  ];
+}
+
+// CreateResourceGrantRequest 创建授权。
+message CreateResourceGrantRequest {
+  // 待创建的授权。
+  ResourceGrant resource_grant = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetResourceGrantRequest 查询授权。
+message GetResourceGrantRequest {
+  // 资源名，格式 resourceGrants/{resource_grant}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/ResourceGrant",
+    (buf.validate.field).string.pattern = "^resourceGrants/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+}
+
+// ListResourceGrantsRequest 列出授权。
+message ListResourceGrantsRequest {
+  // 每页条数，默认 20，超过 500 按 500 处理。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的 next_page_token。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 按偏移翻页时跳过的条数，不超过 10000。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤条件（AIP-160），支持的字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+}
+
+// ListResourceGrantsResponse 授权列表。
+message ListResourceGrantsResponse {
+  // 当前页的记录。
+  repeated ResourceGrant resource_grants = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated.max_items = 500
+  ];
+  // 下一页令牌，末页为空。
+  string next_page_token = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 符合查询条件的总条数。
+  int32 total_size = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// DeleteResourceGrantRequest 撤销授权。
+message DeleteResourceGrantRequest {
+  // 资源名，格式 resourceGrants/{resource_grant}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/ResourceGrant",
+    (buf.validate.field).string.pattern = "^resourceGrants/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 当前修订的乐观锁标记，不匹配时返回 CONFLICT。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 256
+  ];
+}

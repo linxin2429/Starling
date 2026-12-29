@@ -49,10 +49,11 @@ type Stamp struct {
 
 // Draft 保留通过传输校验的原文和可执行的领域定义，脚本只有摘要。
 type Draft struct {
-	Raw        []byte
-	Definition ruleengine.Definition
-	Scripts    map[string]string
-	Managed    Managed
+	Raw                  []byte
+	Definition           ruleengine.Definition
+	Scripts              map[string]string
+	Managed              Managed
+	RequiredCapabilities []string `json:",omitempty"`
 }
 
 // Managed 由受控策略模板生成。时长例外单独编译，数值参数保持稀疏。
@@ -156,9 +157,10 @@ type Version struct {
 
 // Band 分配一个连续有效的状态代，兼容更新沿用前一个相邻段。
 type Band struct {
-	ID     string
-	Digest [32]byte
-	Since  time.Time
+	ID       string
+	Digest   [32]byte
+	Since    time.Time
+	Evidence [32]byte `json:",omitzero"`
 }
 
 // Item 冻结一个绑定、默认状态段和稀疏例外。
@@ -216,6 +218,7 @@ type Publish struct {
 	RuleID, VersionID, Operation string
 	BindingRevisions             map[string]int64
 	Preview                      [32]byte
+	CapabilityDigest             [32]byte
 	Grant                        workflow.Grant
 }
 

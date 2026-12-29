@@ -14,6 +14,11 @@ type Decision struct {
 
 // Decide 按当前最高版本判断登记。已到期版本被更高版本替换时仍要补发原消息。
 func Decide(current *Timer, spec Spec, now time.Time) Decision {
+	return decideSchedule(current, spec, now, false)
+}
+
+// 只有经稳定意图判重的登记可以在同版替换时补投，旧接口保留原语义。
+func decideSchedule(current *Timer, spec Spec, now time.Time, hasIntent bool) Decision {
 	if current == nil {
 		return Decision{Outcome: Created, Version: spec.Version, Write: true, NeedsQuota: true}
 	}
@@ -24,9 +29,10 @@ func Decide(current *Timer, spec Spec, now time.Time) Decision {
 		bytes.Equal(current.Payload, spec.Payload) {
 		return Decision{Outcome: Unchanged, Version: current.Version}
 	}
+	matured := current.State == Pending && !current.FireAt.After(now)
 	return Decision{
 		Outcome: Replaced, Version: spec.Version, Write: true, NeedsQuota: current.State != Pending,
-		Supplement: current.State == Pending && current.Version < spec.Version && !current.FireAt.After(now),
+		Supplement: matured && (hasIntent || current.Version < spec.Version),
 	}
 }
 

@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package iot.ota.v1;
+
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/ota/v1/ota_package_service.proto";
+
+// OtaPackageAuditSummary 是升级包创建、签发地址、确认上传、修改、删除及验证通过的审计摘要。
+// 审计信封记录主体、租户与动作。摘要不含预签名地址、请求头、密钥材料、签名值或下行报文。
+message OtaPackageAuditSummary {
+  // 升级包资源名。
+  string ota_package = 1 [(google.api.resource_reference).type = "ota.iot/OtaPackage"];
+  // 产品资源名。
+  string product = 2 [(google.api.resource_reference).type = "product.iot/Product"];
+  // 模块标识。
+  string module = 3;
+  // 目标版本。
+  string version = 4;
+  // 差分源版本，整包为空。
+  string base_version = 5;
+  // 显示名。
+  string display_name = 6;
+  // 描述。
+  string description = 7;
+  // 文件字节数。
+  int64 size_bytes = 8;
+  // 创建时声明的 SHA-256 摘要。
+  string sha256 = 9;
+  // 通知中的摘要算法。
+  OtaPackage.SignMethod sign_method = 10;
+  // 签名密钥的公开标识，MD5 包为空。
+  string signing_key = 11;
+  // 审计时的升级包状态。
+  OtaPackage.State state = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 验证通过的任务资源名，尚未验证时为空。
+  string verify_job = 13 [(google.api.resource_reference).type = "command.iot/Job"];
+  // 签发地址时的过期时间，其余操作为空。
+  google.protobuf.Timestamp expire_time = 14;
+  // 审计时的升级包修订号。
+  int64 revision = 15;
+}
+
+// PlatformTaskAuditSummary 按维护任务的选主租约汇总，取得与释放租约时各记录一次。
+message PlatformTaskAuditSummary {
+  // 维护任务名称。
+  string task = 1;
+  // 执行实例。
+  string instance = 2;
+  // 本租约内处理的记录数。
+  int64 processed_count = 3;
+  // 本租约内处理失败的记录数。
+  int64 failed_count = 4;
+}

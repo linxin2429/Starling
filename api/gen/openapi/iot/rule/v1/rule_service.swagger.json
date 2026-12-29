@@ -751,6 +751,15 @@
                 "etag": {
                   "type": "string",
                   "title": "并发控制标记，写入时与当前版本匹配。"
+                },
+                "advancedDefinition": {
+                  "$ref": "#/definitions/iot.rule.v1.AdvancedRuleDefinition",
+                  "title": "第二版草稿，与 definition 互斥。升级和更新须携带匹配的 etag 与整图。"
+                },
+                "capabilityDigest": {
+                  "type": "string",
+                  "title": "第二版图的能力摘要，预览和发布时由理解全部能力的客户端回传。",
+                  "readOnly": true
                 }
               },
               "title": "须带资源名和当前 etag。",
@@ -762,7 +771,7 @@
           },
           {
             "name": "updateMask",
-            "description": "要更新的字段。缺省使用非空字段，星号替换全部可编辑字段。",
+            "description": "要更新的字段。第一版缺省使用非空字段，星号替换全部可编辑字段。\n升级或更新第二版时须在掩码中显式指定 advanced_definition，不能使用星号。",
             "in": "query",
             "required": false,
             "type": "string"
@@ -1976,6 +1985,67 @@
       },
       "description": "The `Status` type defines a logical error model that is suitable for\ndifferent programming environments, including REST APIs and RPC APIs. It is\nused by [gRPC](https://github.com/grpc). Each `Status` message contains\nthree pieces of data: error code, error message, and error details.\n\nYou can find out more about this error model and how to work with it in the\n[API Design Guide](https://cloud.google.com/apis/design/errors)."
     },
+    "iot.rule.v1.AdvancedRuleDefinition": {
+      "type": "object",
+      "properties": {
+        "formatVersion": {
+          "type": "integer",
+          "format": "int32",
+          "title": "格式版本固定为 2。"
+        },
+        "trigger": {
+          "$ref": "#/definitions/iot.rule.v1.RuleTrigger",
+          "title": "唯一入口类型。"
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleParameter"
+          },
+          "title": "参数定义，键不重复。"
+        },
+        "reads": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleRead"
+          },
+          "title": "静态依赖，别名不重复。"
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.rule.v1.RuleNode"
+          },
+          "title": "有向无环图，所有节点均须可达。"
+        },
+        "entryId": {
+          "type": "string",
+          "title": "入口节点。"
+        },
+        "guard": {
+          "$ref": "#/definitions/iot.rule.v1.RuleGuard",
+          "title": "日历、频率和冷却约束。"
+        },
+        "requiredCapabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "执行及恢复本图需要的精确能力集合。当前仅支持 runtime/2。"
+        }
+      },
+      "title": "AdvancedRuleDefinition 独立声明第二版图及所需能力，二进制总长至多 64 KiB。",
+      "required": [
+        "formatVersion",
+        "trigger",
+        "nodes",
+        "entryId",
+        "requiredCapabilities"
+      ]
+    },
     "iot.rule.v1.CompareRuleVersionsResponse": {
       "type": "object",
       "properties": {
@@ -2373,6 +2443,15 @@
         "etag": {
           "type": "string",
           "title": "并发控制标记，写入时与当前版本匹配。"
+        },
+        "advancedDefinition": {
+          "$ref": "#/definitions/iot.rule.v1.AdvancedRuleDefinition",
+          "title": "第二版草稿，与 definition 互斥。升级和更新须携带匹配的 etag 与整图。"
+        },
+        "capabilityDigest": {
+          "type": "string",
+          "title": "第二版图的能力摘要，预览和发布时由理解全部能力的客户端回传。",
+          "readOnly": true
         }
       },
       "title": "Rule 租户内稳定的规则身份及可修改草稿。保存不改变活动版本。",
@@ -2575,6 +2654,10 @@
         "subscription": {
           "$ref": "#/definitions/iot.rule.v1.RuleTarget",
           "title": "托管订阅投递。"
+        },
+        "writeShadow": {
+          "$ref": "#/definitions/iot.rule.v1.RuleShadowAction",
+          "title": "合并设备影子的期望值，输入来自 inputs，写入成功表示已保存期望。"
         }
       },
       "title": "RuleActionNode 冻结单一效果及其继续条件。地址、密钥和租户均不由映射决定。"
@@ -4878,6 +4961,10 @@
         "requestId": {
           "type": "string",
           "title": "调用方生成并在同一操作重试中保留的 UUIDv4。"
+        },
+        "capabilityDigest": {
+          "type": "string",
+          "title": "确认理解待启用图的全部能力，第二版图必填。"
         }
       },
       "title": "EnableRuleRequest 启用已发布的绑定。返回仅对发起人可见的异步任务。",
@@ -4891,7 +4978,7 @@
       "properties": {
         "etag": {
           "type": "string",
-          "title": "并发控制标记，写入时与当前版本匹配。"
+          "title": "并发控制标记，涉及第二版图时须与当前草稿修订匹配。"
         },
         "version": {
           "type": "string",
@@ -4904,6 +4991,10 @@
             "$ref": "#/definitions/iot.rule.v1.RuleBindingRevision"
           },
           "title": "核对的绑定集合，省略时核对全部。"
+        },
+        "capabilityDigest": {
+          "type": "string",
+          "title": "确认理解全部能力。草稿、目标版本或所选绑定的在用版本涉及第二版图时必填。"
         }
       },
       "title": "PreviewRuleRequest 预览发布影响，不改变任何业务状态。"
@@ -4934,6 +5025,10 @@
         "requestId": {
           "type": "string",
           "title": "调用方生成并在同一操作重试中保留的 UUIDv4。"
+        },
+        "capabilityDigest": {
+          "type": "string",
+          "title": "确认理解全部能力。草稿或所选绑定的在用版本涉及第二版图时必填。"
         }
       },
       "title": "PublishRuleRequest 发布当前规则草稿。返回仅对发起人可见的异步任务。",
@@ -5028,6 +5123,10 @@
         "requestId": {
           "type": "string",
           "title": "调用方生成并在同一操作重试中保留的 UUIDv4。"
+        },
+        "capabilityDigest": {
+          "type": "string",
+          "title": "确认理解全部能力。草稿、回滚目标或所选绑定的在用版本涉及第二版图时必填。"
         }
       },
       "title": "RollbackRuleRequest 复制历史版本为新的候选发布。返回仅对发起人可见的异步任务。",
@@ -5162,6 +5261,21 @@
         }
       },
       "title": "ValidateRuleRequest 按指定版本预检图、类型、权限、依赖和资源预算。"
+    },
+    "iot.rule.v1.RuleShadowAction": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string",
+          "title": "固定设备资源名。"
+        },
+        "current": {
+          "type": "object",
+          "properties": {},
+          "title": "已经授权的当前设备。"
+        }
+      },
+      "title": "RuleShadowAction 只接受固定设备或当前设备。取值由 inputs 的标量映射提供，\n只允许写入或覆盖顶层键，日期与时长转成毫秒整数。不能通过该动作删除键。"
     },
     "iot.rule.v1.RuleSimulationInputs": {
       "type": "object",
@@ -5536,6 +5650,16 @@
           "type": "string",
           "format": "date-time",
           "title": "创建时间。",
+          "readOnly": true
+        },
+        "advancedDefinition": {
+          "$ref": "#/definitions/iot.rule.v1.AdvancedRuleDefinition",
+          "title": "第二版不可变定义，对应的 definition 为空。",
+          "readOnly": true
+        },
+        "capabilityDigest": {
+          "type": "string",
+          "title": "第二版图的能力摘要。",
           "readOnly": true
         }
       },

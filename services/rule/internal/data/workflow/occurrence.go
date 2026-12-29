@@ -149,7 +149,8 @@ const occurrenceSelect = `SELECT o.id,o.tenant_id,o.cron_id,o.sequence_no,o.stat
 func (s *Store) ClaimOccurrence(ctx context.Context, tenant string) (wf.Occurrence, bool, error) {
 	var o wf.Occurrence
 	now := s.now()
-	err := s.transaction(ctx, tenant, func(_ context.Context, tx *gorm.DB) error {
+	err := s.claimTransaction(ctx, tenant, func(_ context.Context, tx *gorm.DB) error {
+		o = wf.Occurrence{}
 		var row occurrenceRow
 		err := tx.Raw(occurrenceSelect+` WHERE o.tenant_id=? AND o.next_attempt_at<=?
             AND (o.lease_until IS NULL OR o.lease_until<=?) AND NOT EXISTS(SELECT 1 FROM rule_occurrence older
@@ -174,5 +175,8 @@ func (s *Store) ClaimOccurrence(ctx context.Context, tenant string) (wf.Occurren
 		}
 		return pendingValues(tx, &o)
 	})
-	return o, o.ID != "", err
+	if err != nil {
+		return wf.Occurrence{}, false, err
+	}
+	return o, o.ID != "", nil
 }

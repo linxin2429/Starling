@@ -8,7 +8,8 @@ package rulev1
 
 import (
 	context "context"
-	v1 "github.com/linxin2429/Starling/api/gen/go/iot/alarm/v1"
+	v11 "github.com/linxin2429/Starling/api/gen/go/iot/alarm/v1"
+	v1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	grpc "google.golang.org/grpc"
 	codes "google.golang.org/grpc/codes"
 	status "google.golang.org/grpc/status"
@@ -20,6 +21,7 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
+	InternalService_BatchGetTenantUsage_FullMethodName            = "/iot.rule.v1.InternalService/BatchGetTenantUsage"
 	InternalService_UpsertManagedRule_FullMethodName              = "/iot.rule.v1.InternalService/UpsertManagedRule"
 	InternalService_DisableManagedRule_FullMethodName             = "/iot.rule.v1.InternalService/DisableManagedRule"
 	InternalService_GetManagedRule_FullMethodName                 = "/iot.rule.v1.InternalService/GetManagedRule"
@@ -40,6 +42,12 @@ const (
 // InternalService 由 rule-eval 提供。仅接受独立签发的服务身份、登记的方法和租户作用域。
 // 调用方按业务键核对事实，未取得明确结论时不可派生新的副作用。
 type InternalServiceClient interface {
+	// BatchGetTenantUsage 仅供 data 采样。返回 rules_per_tenant、subscriptions_per_tenant，规则数不含受管规则。
+	// 无计数记录时略过对应租户，任一租户读取失败时整批报错。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0231::plural-method-name=disabled
+	//     aip.dev/not-precedent: 用量是按租户汇总的内部统计快照，七个提供方使用相同的方法名和消息，不开放 HTTP 映射。 --)
+	BatchGetTenantUsage(ctx context.Context, in *v1.BatchGetTenantUsageRequest, opts ...grpc.CallOption) (*v1.BatchGetTenantUsageResponse, error)
 	// UpsertManagedRule 受理 alarm 提供的下一修订。同修订同摘要复用已有发布，不同摘要报冲突。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     api-linter: core::0136::response-message-name=disabled
@@ -60,7 +68,7 @@ type InternalServiceClient interface {
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     api-linter: core::0136::response-message-name=disabled
 	//     aip.dev/not-precedent: 仅服务间使用，按业务键核对同一租户内的已提交事实，不开放北向映射。 --)
-	PreviewManagedRule(ctx context.Context, in *PreviewManagedRuleRequest, opts ...grpc.CallOption) (*v1.AlarmSimulation, error)
+	PreviewManagedRule(ctx context.Context, in *PreviewManagedRuleRequest, opts ...grpc.CallOption) (*v11.AlarmSimulation, error)
 	// ListManagedSignalFences 按固定的交接快照返回前一代各告警键最后已分配的信号序号。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     api-linter: core::0132::method-signature=disabled
@@ -102,6 +110,16 @@ func NewInternalServiceClient(cc grpc.ClientConnInterface) InternalServiceClient
 	return &internalServiceClient{cc}
 }
 
+func (c *internalServiceClient) BatchGetTenantUsage(ctx context.Context, in *v1.BatchGetTenantUsageRequest, opts ...grpc.CallOption) (*v1.BatchGetTenantUsageResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(v1.BatchGetTenantUsageResponse)
+	err := c.cc.Invoke(ctx, InternalService_BatchGetTenantUsage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *internalServiceClient) UpsertManagedRule(ctx context.Context, in *UpsertManagedRuleRequest, opts ...grpc.CallOption) (*ManagedRule, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ManagedRule)
@@ -132,9 +150,9 @@ func (c *internalServiceClient) GetManagedRule(ctx context.Context, in *GetManag
 	return out, nil
 }
 
-func (c *internalServiceClient) PreviewManagedRule(ctx context.Context, in *PreviewManagedRuleRequest, opts ...grpc.CallOption) (*v1.AlarmSimulation, error) {
+func (c *internalServiceClient) PreviewManagedRule(ctx context.Context, in *PreviewManagedRuleRequest, opts ...grpc.CallOption) (*v11.AlarmSimulation, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(v1.AlarmSimulation)
+	out := new(v11.AlarmSimulation)
 	err := c.cc.Invoke(ctx, InternalService_PreviewManagedRule_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
@@ -219,6 +237,12 @@ func (c *internalServiceClient) AuthorizeSinkAttempt(ctx context.Context, in *Au
 // InternalService 由 rule-eval 提供。仅接受独立签发的服务身份、登记的方法和租户作用域。
 // 调用方按业务键核对事实，未取得明确结论时不可派生新的副作用。
 type InternalServiceServer interface {
+	// BatchGetTenantUsage 仅供 data 采样。返回 rules_per_tenant、subscriptions_per_tenant，规则数不含受管规则。
+	// 无计数记录时略过对应租户，任一租户读取失败时整批报错。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0231::plural-method-name=disabled
+	//     aip.dev/not-precedent: 用量是按租户汇总的内部统计快照，七个提供方使用相同的方法名和消息，不开放 HTTP 映射。 --)
+	BatchGetTenantUsage(context.Context, *v1.BatchGetTenantUsageRequest) (*v1.BatchGetTenantUsageResponse, error)
 	// UpsertManagedRule 受理 alarm 提供的下一修订。同修订同摘要复用已有发布，不同摘要报冲突。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     api-linter: core::0136::response-message-name=disabled
@@ -239,7 +263,7 @@ type InternalServiceServer interface {
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     api-linter: core::0136::response-message-name=disabled
 	//     aip.dev/not-precedent: 仅服务间使用，按业务键核对同一租户内的已提交事实，不开放北向映射。 --)
-	PreviewManagedRule(context.Context, *PreviewManagedRuleRequest) (*v1.AlarmSimulation, error)
+	PreviewManagedRule(context.Context, *PreviewManagedRuleRequest) (*v11.AlarmSimulation, error)
 	// ListManagedSignalFences 按固定的交接快照返回前一代各告警键最后已分配的信号序号。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     api-linter: core::0132::method-signature=disabled
@@ -281,6 +305,9 @@ type InternalServiceServer interface {
 // pointer dereference when methods are called.
 type UnimplementedInternalServiceServer struct{}
 
+func (UnimplementedInternalServiceServer) BatchGetTenantUsage(context.Context, *v1.BatchGetTenantUsageRequest) (*v1.BatchGetTenantUsageResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchGetTenantUsage not implemented")
+}
 func (UnimplementedInternalServiceServer) UpsertManagedRule(context.Context, *UpsertManagedRuleRequest) (*ManagedRule, error) {
 	return nil, status.Error(codes.Unimplemented, "method UpsertManagedRule not implemented")
 }
@@ -290,7 +317,7 @@ func (UnimplementedInternalServiceServer) DisableManagedRule(context.Context, *D
 func (UnimplementedInternalServiceServer) GetManagedRule(context.Context, *GetManagedRuleRequest) (*ManagedRule, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetManagedRule not implemented")
 }
-func (UnimplementedInternalServiceServer) PreviewManagedRule(context.Context, *PreviewManagedRuleRequest) (*v1.AlarmSimulation, error) {
+func (UnimplementedInternalServiceServer) PreviewManagedRule(context.Context, *PreviewManagedRuleRequest) (*v11.AlarmSimulation, error) {
 	return nil, status.Error(codes.Unimplemented, "method PreviewManagedRule not implemented")
 }
 func (UnimplementedInternalServiceServer) ListManagedSignalFences(context.Context, *ListManagedSignalFencesRequest) (*ListManagedSignalFencesResponse, error) {
@@ -333,6 +360,24 @@ func RegisterInternalServiceServer(s grpc.ServiceRegistrar, srv InternalServiceS
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&InternalService_ServiceDesc, srv)
+}
+
+func _InternalService_BatchGetTenantUsage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(v1.BatchGetTenantUsageRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).BatchGetTenantUsage(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_BatchGetTenantUsage_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).BatchGetTenantUsage(ctx, req.(*v1.BatchGetTenantUsageRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _InternalService_UpsertManagedRule_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -540,6 +585,10 @@ var InternalService_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "iot.rule.v1.InternalService",
 	HandlerType: (*InternalServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "BatchGetTenantUsage",
+			Handler:    _InternalService_BatchGetTenantUsage_Handler,
+		},
 		{
 			MethodName: "UpsertManagedRule",
 			Handler:    _InternalService_UpsertManagedRule_Handler,

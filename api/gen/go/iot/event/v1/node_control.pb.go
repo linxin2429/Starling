@@ -30,7 +30,7 @@ const (
 	NodeControlAction_NODE_CONTROL_ACTION_UNSPECIFIED NodeControlAction = 0
 	// 会话接管：新会话写入注册表后，通知旧会话所在节点按 epoch 断开旧会话（原因码 0x8E）。
 	NodeControlAction_NODE_CONTROL_ACTION_KICK_SESSION NodeControlAction = 1
-	// 按设备断开：设备吊销（禁用、重置密钥、删除）与管理员踢线，按 device_id 与 revision 比较（原因码 0x98）。
+	// 按设备断开：设备吊销（禁用、重置密钥、删除、解除或改挂）与管理员踢线，按 device_id 与 revision 比较（原因码 0x98）。
 	NodeControlAction_NODE_CONTROL_ACTION_KICK_DEVICE NodeControlAction = 2
 	// 租户停用：断开该租户在本节点的全部会话（原因码 0x98）。
 	NodeControlAction_NODE_CONTROL_ACTION_KICK_TENANT NodeControlAction = 3
@@ -174,7 +174,8 @@ type NodeControl struct {
 	// 会话。其他动作为 0。
 	Revision int64 `protobuf:"varint,7,opt,name=revision,proto3" json:"revision,omitempty"`
 	// 断开原因，写入被断开会话的 DISCONNECT 信封与 ConnectivityChange.reason；MQTT 5 原因码由 connector 按协议 §11.7 映射。
-	// KICK_SESSION 为 session_taken_over；KICK_DEVICE 为 kicked、disabled、credential_reset 或 deleted；KICK_TENANT 为
+	// KICK_SESSION 为 session_taken_over，子设备在同一网关重新登录时为 gateway_offline；
+	// KICK_DEVICE 为 kicked、disabled、credential_reset、deleted 或 topo_removed；KICK_TENANT 为
 	// tenant_suspended；KICK_CERTIFICATE 为 certificate_revoked；DRAIN 为 node_drain。
 	Reason string `protobuf:"bytes,8,opt,name=reason,proto3" json:"reason,omitempty"`
 	// 发起节点 ID（connector 节点实例 ID，与 subject 中的节点 ID 字符集相同）。
@@ -368,8 +369,7 @@ var File_iot_event_v1_node_control_proto protoreflect.FileDescriptor
 
 const file_iot_event_v1_node_control_proto_rawDesc = "" +
 	"\n" +
-	"\x1fiot/event/v1/node_control.proto\x12\fiot.event.v1\x1a\x1bbuf/validate/validate.proto\"\xaf\n" +
-	"\n" +
+	"\x1fiot/event/v1/node_control.proto\x12\fiot.event.v1\x1a\x1bbuf/validate/validate.proto\"\xad\f\n" +
 	"\vNodeControl\x12\x18\n" +
 	"\x02id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x02id\x12C\n" +
 	"\x06action\x18\x02 \x01(\x0e2\x1f.iot.event.v1.NodeControlActionB\n" +
@@ -378,12 +378,13 @@ const file_iot_event_v1_node_control_proto_rawDesc = "" +
 	"\x05epoch\x18\x04 \x01(\x03B\a\xbaH\x04\"\x02(\x00R\x05epoch\x12(\n" +
 	"\ttenant_id\x18\x05 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\btenantId\x12(\n" +
 	"\tdevice_id\x18\x06 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\bdeviceId\x12#\n" +
-	"\brevision\x18\a \x01(\x03B\a\xbaH\x04\"\x02(\x00R\brevision\x12\x91\x01\n" +
-	"\x06reason\x18\b \x01(\tBy\xbaHvrtR\x12session_taken_overR\x06kickedR\bdisabledR\x10credential_resetR\adeletedR\x10tenant_suspendedR\x13certificate_revokedR\n" +
+	"\brevision\x18\a \x01(\x03B\a\xbaH\x04\"\x02(\x00R\brevision\x12\xb3\x01\n" +
+	"\x06reason\x18\b \x01(\tB\x9a\x01\xbaH\x96\x01r\x93\x01R\x12session_taken_overR\x0fgateway_offlineR\x06kickedR\bdisabledR\x10credential_resetR\adeletedR\ftopo_removedR\x10tenant_suspendedR\x13certificate_revokedR\n" +
 	"node_drainR\x06reason\x126\n" +
 	"\tfrom_node\x18\t \x01(\tB\x19\xbaH\x16r\x142\x12^[a-z0-9_-]{1,64}$R\bfromNode\x12G\n" +
 	"\x12fingerprint_sha256\x18\n" +
-	" \x01(\tB\x18\xbaH\x15\xd8\x01\x01r\x102\x0e^[0-9a-f]{64}$R\x11fingerprintSha256:\xc0\x05\xbaH\xbc\x05\x1a\x94\x01\n" +
+	" \x01(\tB\x18\xbaH\x15\xd8\x01\x01r\x102\x0e^[0-9a-f]{64}$R\x11fingerprintSha256:\x9c\a\xbaH\x98\a\x1a\xd9\x01\n" +
+	"\x1bnode_control.gateway_reason\x12Kgateway_offline 只用于 KICK_SESSION，topo_removed 只用于 KICK_DEVICE\x1am(this.reason != 'gateway_offline' || this.action == 1) && (this.reason != 'topo_removed' || this.action == 2)\x1a\x94\x01\n" +
 	"\x19node_control.kick_session\x129KICK_SESSION 必须填写 client_id 与大于 0 的 epoch\x1a<this.action != 1 || (this.client_id != '' && this.epoch > 0)\x1ah\n" +
 	"\x18node_control.kick_device\x12\"KICK_DEVICE 必须填写 device_id\x1a(this.action != 2 || this.device_id != ''\x1a\xac\x01\n" +
 	"\x1dnode_control.kick_certificate\x12>KICK_CERTIFICATE 必须填写 device_id 与 fingerprint_sha256\x1aKthis.action != 5 || (this.device_id != '' && this.fingerprint_sha256 != '')\x1a\x91\x01\n" +

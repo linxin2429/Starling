@@ -18,7 +18,6 @@ import (
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
-	"github.com/linxin2429/Starling/services/iam/internal/data/catalog"
 )
 
 func TestResolvedAccessKeyToProto(t *testing.T) {
@@ -95,14 +94,14 @@ func TestResolvedAccessKeyToProto(t *testing.T) {
 func TestInternalResolveAccessKey(t *testing.T) {
 	t.Parallel()
 	ctrl := gomock.NewController(t)
-	cat, err := catalog.Load()
+	cat, err := loadEmbeddedCatalog()
 	require.NoError(t, err)
 	tenants, apps, keys := mock.NewMockTenantReader(ctrl), mock.NewMockAppRepo(ctrl), mock.NewMockAccessKeyRepo(ctrl)
 	roles, users, deps := mock.NewMockRoleRepo(ctrl), mock.NewMockUserRepo(ctrl), mock.NewMockDepartmentRepo(ctrl)
 	sealer := mock.NewMockSecretSealer(ctrl)
 	svc := NewInternalService(nil)
 	svc.SetAccessKeys(biz.NewAccessKeyResolver(biz.AccessKeyResolverDeps{
-		Tx: snapshotTx{}, Tenants: tenants, Features: biz.NewFeatureGate(cat, tenants, nil), Apps: apps, Keys: keys,
+		Tx: snapshotTx{}, Tenants: tenants, Features: biz.NewFeatureGate(cat, tenants), Apps: apps, Keys: keys,
 		Roles: roles, Users: users, Departments: deps, Sealer: sealer, Composer: biz.NewDataScopeComposer(nil),
 		Clock: clock.NewFake(appSvcNow),
 	}))

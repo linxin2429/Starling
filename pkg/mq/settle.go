@@ -58,7 +58,7 @@ func (c *Consumer) finish(ctx context.Context, s settlement) string {
 	case ResultDLQ:
 		result = c.deadLetter(ctx, d, s.class, s.cause)
 	case ResultNak:
-		c.logger.WarnContext(ctx, "消息处理失败，稍后重投", "delivered", d.NumDelivered(),
+		c.logger.WarnContext(ctx, "消息处理失败，申请重投", "delivered", d.NumDelivered(),
 			"delay", s.delay.String(), "type", d.Type(), log.Err(s.cause))
 		c.nak(ctx, d, s.delay)
 	}

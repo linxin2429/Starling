@@ -53,7 +53,7 @@ var (
 	ErrInvalidNonce = errors.New("devicesign: n 须为 8～64 个字母、数字或 _-")
 )
 
-// Password 是解析后的口令。签名只用于 Verify 与 VerifyRegister，不对外提供，格式化输出时也不包含。
+// Password 是解析后的口令。格式化输出不含签名，仅动态注册可通过 RegisterSignature 取得转交验签的凭据。
 type Password struct {
 	// ExpireTime 是签名过期时间 et（Unix 秒）。
 	ExpireTime int64
@@ -112,20 +112,36 @@ func Parse(password string) (Password, error) {
 	if err != nil {
 		return Password{}, ErrMalformed
 	}
-	if err := checkKeys(q); err != nil {
-		return Password{}, err
-	}
-
-	p := Password{Register: q.Has("a"), et: q.Get("et")}
-	if p.ExpireTime, err = parseET(p.et); err != nil {
-		return Password{}, err
-	}
-	if p.Register {
-		if p.Nonce = q.Get("n"); !validNonce(p.Nonce) {
+	for _, k := range []string{"v", "a", "et", "n", "m", "s"} {
+		if len(q[k]) > 1 {
 			return Password{}, ErrMalformed
 		}
 	}
-	s := q.Get("s")
+	if q.Has("a") && q.Get("a") != actionRegister {
+		return Password{}, ErrUnsupported
+	}
+	return parseFields(q.Get("v"), q.Get("et"), q.Get("n"), q.Get("m"), q.Get("s"), q.Has("a"))
+}
+
+// parseFields 校验已拆分的口令或签名对象。只在 MQTT 入口做 URL 解码，JSON 中的签名字段使用原值。
+func parseFields(v, et, nonce, m, s string, register bool) (Password, error) {
+	if v == "" || et == "" || m == "" || s == "" {
+		return Password{}, ErrMalformed
+	}
+	if v != version || m != method {
+		return Password{}, ErrUnsupported
+	}
+	expiry, err := parseET(et)
+	if err != nil {
+		return Password{}, err
+	}
+	p := Password{Register: register, et: et, ExpireTime: expiry}
+	if register {
+		if !validNonce(nonce) {
+			return Password{}, ErrMalformed
+		}
+		p.Nonce = nonce
+	}
 	if len(s) != hex.EncodedLen(len(p.sig)) {
 		return Password{}, ErrMalformed
 	}
@@ -133,24 +149,6 @@ func Parse(password string) (Password, error) {
 		return Password{}, ErrMalformed
 	}
 	return p, nil
-}
-
-// checkKeys 检查已知键没有重复、必填键齐全，且 v、m、a 的取值受支持。
-func checkKeys(q url.Values) error {
-	for _, k := range []string{"v", "a", "et", "n", "m", "s"} {
-		if len(q[k]) > 1 {
-			return ErrMalformed
-		}
-	}
-	for _, k := range []string{"v", "et", "m", "s"} {
-		if q.Get(k) == "" {
-			return ErrMalformed
-		}
-	}
-	if q.Get("v") != version || q.Get("m") != method || (q.Has("a") && q.Get("a") != actionRegister) {
-		return ErrUnsupported
-	}
-	return nil
 }
 
 // Verify 以常量时间比较一机一密签名（SEC-33）。动态注册口令或密钥为空时返回 false。

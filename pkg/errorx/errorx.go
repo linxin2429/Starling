@@ -47,6 +47,10 @@ const (
 	ReasonMethodNotAllowed = "METHOD_NOT_ALLOWED"
 	// ReasonRequestBodyTooLarge 表示请求体超过入口的大小上限（INVALID_ARGUMENT，北向固定 413，metadata limit_bytes）。
 	ReasonRequestBodyTooLarge = "REQUEST_BODY_TOO_LARGE"
+	// ReasonPurgeNotFound 表示清理记录不存在或与请求租户不符（NOT_FOUND）。
+	ReasonPurgeNotFound = "PURGE_NOT_FOUND"
+	// ReasonPurgeRoundMismatch 表示清理回执轮次已不匹配（ABORTED，metadata round）。
+	ReasonPurgeRoundMismatch = "PURGE_ROUND_MISMATCH"
 )
 
 // Error 是平台统一的领域错误，实现 error 接口。

@@ -76,6 +76,9 @@ func (i *Inflight) GetAll(immediate bool) []packets.Packet {
 	defer i.RUnlock()
 
 	m := []packets.Packet{}
+	if len(i.internal) == 0 {
+		return m
+	}
 	for _, v := range i.internal {
 		if !immediate || (immediate && v.Expiry < 0) {
 			m = append(m, v)

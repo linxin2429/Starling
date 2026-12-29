@@ -1,0 +1,140 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling OTA API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "OtaSigningKeyService",
+      "description": "OtaSigningKeyService 公布当前部署环境的签名公钥，不提供私钥管理接口。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/otaSigningKeys": {
+      "get": {
+        "summary": "ListOtaSigningKeys 列出可供设备预置的 Ed25519 公钥及签名可用状态。",
+        "operationId": "OtaSigningKeyService_ListOtaSigningKeys",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.ota.v1.ListOtaSigningKeysResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20，超过 500 时按 500 处理。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页返回的令牌。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "额外跳过的条数。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          }
+        ],
+        "tags": [
+          "OtaSigningKeyService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.ota.v1.ListOtaSigningKeysResponse": {
+      "type": "object",
+      "properties": {
+        "otaSigningKeys": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.ota.v1.OtaSigningKey"
+          },
+          "title": "当前页的公钥。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，空表示末页。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "签名公钥总数。"
+        }
+      },
+      "title": "ListOtaSigningKeysResponse 包含公开材料及其用途。"
+    },
+    "iot.ota.v1.OtaSigningKey": {
+      "type": "object",
+      "properties": {
+        "keyId": {
+          "type": "string",
+          "title": "部署配置中的 kid，与升级通知的 platformSignKeyId 一致。",
+          "readOnly": true
+        },
+        "publicKeyPem": {
+          "type": "string",
+          "title": "PKIX SubjectPublicKeyInfo 格式的 PEM 公钥。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.ota.v1.OtaSigningKey.State",
+          "title": "密钥用途。",
+          "readOnly": true
+        }
+      },
+      "title": "OtaSigningKey 为平台公布的 Ed25519 公钥。"
+    },
+    "iot.ota.v1.OtaSigningKey.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_ACTIVE",
+        "STATE_AVAILABLE",
+        "STATE_PUBLISHED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_ACTIVE: 当前默认签名密钥。\n - STATE_AVAILABLE: 可在创建 SHA-256 包时显式选择。\n - STATE_PUBLISHED: 仅发布公钥，供设备提前预置或验证历史签名。",
+      "title": "State 表示创建新包时能否选用此密钥。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

@@ -19,6 +19,8 @@ pre-commit:
       run: .cache/tools/bin/gitleaks git --staged --no-banner --redact
     change-record:
       run: ./scripts/check-change-record.sh --staged
+    tla-staged:
+      run: make tla-staged
 
 commit-msg:
   commands:

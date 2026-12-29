@@ -4,8 +4,8 @@
 |---|---|
 | 范围 | 新增共享库 `pkg/purge`。编排服务 `device`、`product`、`iam`，参与服务 `data`、`command`、`alarm`、`rule`、`pki`、`ota`、`notify`、`scheduler`。`processor` 增加一项核对，`pkg/oss`、`pkg/tdx` 增加按前缀与按标签删除 |
 | 负责人 / 评审人 | 平台组 / 架构组 |
-| 状态与日期 | 设计已确定，2026-12-28，实施阶段 P4 |
-| 代码基线 | `main` 的 `62fcc7b9`。标明「新增」的表、列、方法、配置、指标尚未实现 |
+| 状态与日期 | 基础设计已确定，实施阶段 P4。零删除回执和写入排空为 [ADR-0069 提议](../adr/0069-purge-completion-evidence.md)，2026-12-29 |
+| 代码基线 | `main` 的 `62fcc7b9`。批次 1 交付见[PG4-01](../0278-p4-purge-contracts.md)、[PG4-06](../0284-p4-purge-object-storage.md)，服务实现与部署见后续任务 |
 | 决策 | [ADR-0067](../adr/0067-cascading-purge.md)，部分取代 [ADR-0006](../adr/0006-postgresql-per-service-with-rls.md) |
 | 上游 | [共享契约](p4-contracts.md)、[总体设计](../architecture/platform-design.md) §5.1、§5.5 与 §6、[PostgreSQL 规范](../standards/database-postgresql.md)、[TDengine 规范](../standards/database-tdengine.md) |
 | 相邻专题 | [设备数据与文件](p4-device-ops.md)、[Jobs](p4-jobs.md)、[OTA](ota.md)、[设备凭据](p4-credentials.md)、[IAM](p4-iam.md)、[配额与计量](p4-quota.md)、[数据面](p4-dataplane.md)、[部署与运维](p4-operations.md)、[验收](p4-acceptance.md) |
@@ -113,8 +113,17 @@ flowchart LR
 2. **事件只是提醒，动手前必须回源核实。** 参与方收到事件后调用编排方的 `ResolvePurge`，以返回的范围为准，不使用事件里的任何 ID 作为删除依据。
 3. **每个服务多一个只能删除的数据库角色。** 应用账号的权限不变，清理也不使用绕过行级安全的平台账号。
 4. **一份清单同时驱动删除、授权与测试。** 每个服务一个 `manifest.yaml`，逐表写明三级处置。集成测试从真实库结构枚举全部表与它双向比对。
-5. **先挡住写入再删，过 25 小时再查一遍。** data 写墓碑，等墓碑在所有副本生效后删除。墓碑生效前已进入 EVENTS 流的消息最迟 24 小时后过期，之后进入的都会被墓碑拦截。25 小时时复查一次，能查出刷新滞后或漏接的写入口，复查为零才算完成。
+5. **先挡住写入再删，过 25 小时再查一遍。** data 等全部写入副本确认墓碑已生效且旧写已结束，再删除。25 小时时复查为零才算完成。旧事件可从死信重放，不能靠原 EVENTS 消息过期判定写入已经结束。
 6. **租户清理完成后再跑一整轮。** 必须有一整轮一行都删不到，才能签发证明。
+
+### TLA+ 模型
+
+以下两项按 ADR-0069 的提议检查。现有 [purge.proto](../../api/proto/iot/common/v1/purge.proto) 只含删除数下限和剩余数，尚无零删除证明位。`pkg/purge` 执行器和 data 墓碑登记均待实施。其余状态机和原协议反例见[验证附录](tla/purge/README.md)。
+
+| 模型 | 范围与性质 | TLC 不同状态数 | 未覆盖 |
+|---|---|---:|---|
+| [TenantProof](tla/purge/TenantProof.tla) | 1 个申请、至多 3 轮，各 1 批，前任与接管者可并发删除同一对象。旧请求结清后才能完成本轮，计数丢失时仍须有明确且真实的零删除轮。持续成功轮询下，收齐回执的轮次最终结束 | 默认 194，混合回执 200 | 合并阶段 1、2，未展开存储驱动、备份恢复和回执交错 |
+| [PurgeFence](tla/purge/PurgeFence.tla) | 1 台已删设备、1 个可能落后的 writer、1 个可重复投递的事件。完成时子表不存在且不得重建。屏障持续满足且到期扫描持续成功时最终完成 | 默认 86，混合版本 92 | 只取一代，未检查多库时间线、实际排空手段、墓碑到期后的旧写 |
 
 ### 4.3 范围、参与方与阶段
 
@@ -156,7 +165,7 @@ sequenceDiagram
   P->>O: ResolvePurge（purge_id、tenant_id）
   alt 存在且已进入该参与方的阶段
     O-->>P: RUNNING，含范围、设备或产品 ID、轮次
-    P->>PD: 插入 purge_job，轮次较大时重置
+    P->>PD: 插入 purge_job，轮次变大且旧许可结清时重置
     P-->>B: ack
   else 还没到该参与方的阶段，或已完成
     O-->>P: WAITING 或 COMPLETED
@@ -165,12 +174,13 @@ sequenceDiagram
     O-->>P: PURGE_NOT_FOUND
     P-->>B: ack，计数并告警
   end
-  loop 每个步骤的每一批
+  loop 每一批有待删目标的数据
+    E->>PD: 应用账号先登记本批删除许可
     E->>PD: 删除一批（purge 角色，租户事务）
-    E->>PD: 保存游标与计数（按 revision 条件更新）
+    E->>PD: 结清本批许可，按 revision 保存游标与计数
   end
-  E->>PD: 逐项核对剩余为零，任务转为已清除
-  E->>O: ReportPurge（COMPLETED，逐项结果）
+  E->>PD: 许可全部结清，逐项核零，任务转为已清除
+  E->>O: ReportPurge（COMPLETED，逐项结果与零删除证据）
   O->>OD: 更新回执，本阶段全部完成时推进阶段并写 outbox
   O-->>E: 成功
   E->>PD: 任务转为已回执
@@ -191,7 +201,7 @@ sequenceDiagram
 | 编排方不可用、超时 | `Nak` 退避 5 s 起翻倍至 5 min，`MaxDeliver = 5`。投递耗尽后进死信，不影响结果，编排方会以新的消息重发 |
 | 本库已有该租户的租户级任务，又收到设备或产品请求 | 无论租户任务是否完成都直接 ack，它已覆盖。编排方的设备批次在租户清理到 device 时一并删除 |
 
-幂等手段是按状态与轮次条件更新（MQ-32），不使用 inbox：`INSERT … ON CONFLICT (id) DO UPDATE … WHERE purge_job.round < excluded.round`。轮次没有变大时，任务若已回执则转回「已清除」并重报，其他状态不变。重报前按第 5.3 节重新核零。
+幂等手段是按状态与轮次条件更新（MQ-32），不使用 inbox。只有 `purge_job.round < excluded.round` 且第 5.3 节的旧许可全部结清时才能重置任务，否则先保留原记录等待核实。轮次没有变大时，任务若已回执则转回「已清除」并重报，其他状态不变。重报前按第 5.3 节重新核零。
 
 ### 5.2 编排侧规则
 
@@ -200,9 +210,10 @@ sequenceDiagram
 - **发布**：进入一个阶段时发布一次，`attempt` 为 1。本阶段还有参与方从未上报时，10 分钟后重发，间隔翻倍至最长 1 小时，`attempt` 加一。`purge_requested` 按范围广播给全部参与方，未轮到或已在执行的参与方核实后直接 ack。
 - **失联**：参与方执行期间至少每 10 分钟上报一次进度，等待复查与受阻时每小时上报一次。当前阶段的参与方超过 2 小时没有上报的，视同未上报，继续重发并告警。时间从最近一次上报起算，从未上报的从进入该阶段（`stage_started_at`）起算。
 - **阶段推进**：当前阶段全部回执为 `completed` 时，同一事务把 `stage` 加一、写 `stage_started_at`、为下一阶段写 outbox。阶段编号按范围固定写在代码中，与第 4.3 节一致。
-- **轮次**：设备批次与产品只有一轮，租户注销至少两轮。`purge_run.first_round` 记录本次运行从哪一轮开始，新建时为 1，人工恢复与重新打开时等于加一后的 `round`，下面的「首轮」「第二轮」都从它数起。阶段 1、2 在首轮全部完成后立即重做一轮，全部参与方重新执行完整清单。第二轮中任何参与方的 `deleted_count` 不为零，说明清理期间仍有写入，再做第三轮。第三轮仍不为零时转 `suspended`，原因 `RESIDUE_RECURRING`，告警等人处理，处理后执行 `iam purge resume --id <purge_id>`，从新的首轮开始。第二轮或第三轮的删除数全部为零后进入阶段 3，由 iam 清理自己的库，不再重做。
+- **轮次**：设备批次与产品只有一轮，租户注销至少两轮。`purge_run.first_round` 记录本次运行从哪一轮开始，新建时为 1，人工恢复与重新打开时等于加一后的 `round`，下面的「首轮」「第二轮」都从它数起。阶段 1、2 在首轮全部完成后立即重做一轮，全部参与方重新执行完整清单。
+- **整轮零删除**：第二轮或第三轮的阶段 1、2 全部完成，且每份回执的 `zero_deletion_verified` 均为真，才进入阶段 3，由 iam 清理自己的库，不再重做。任一回执缺失该证明或为假，第二轮后再做第三轮，第三轮后转 `suspended`，原因 `RESIDUE_RECURRING`。排查实际写入和证据缺失后执行 `iam purge resume --id <purge_id>`，从新的首轮开始。重新打开时复制的历史回执只用于首轮，不能充当重做轮的证据。
 - **第二轮起的设备清单**：device 的行在首轮已删除，`ListTenantDeviceIds` 返回空，因此 Valkey 键与证明键只在首轮按清单删除，残留由键自身的过期时间清除。
-- **回执校验**：调用方服务身份必须等于本次范围登记的参与方，`COMPLETED` 要求所有处置为删除的项 `remaining_count = 0`，否则返回 `INVALID_ARGUMENT`。轮次与当前轮次不同时返回 `PURGE_ROUND_MISMATCH`。本轮已完成的回执再收到同一轮的其他状态时不改变，照常返回成功，否则恢复过数据库、正在重做的参与方会一直上报失败。
+- **回执校验**：调用方服务身份必须等于本次范围登记的参与方，`COMPLETED` 要求所有处置为删除的项 `remaining_count = 0`。只有租户阶段 1、2 的完成回执且所有 `deleted_count = 0` 才允许置真，否则返回 `INVALID_ARGUMENT`。轮次与当前轮次不同时返回 `PURGE_ROUND_MISMATCH`。本轮已完成的回执再收到同一轮的其他状态时不改变，照常返回成功，否则恢复过数据库、正在重做的参与方会一直上报失败。
 
 ### 5.3 参与侧执行器
 
@@ -217,17 +228,29 @@ sequenceDiagram
 5. **数据密钥** `tenant_data_key`（只在租户级）。放在最后，因为前面的步骤可能还要解密配置才能停任务。
 6. **核零**：对清单逐项计数，全部为零才转 `cleared`。
 
+**整轮零删除的证据（仅租户阶段 1、2）**
+
+1. 新轮从头执行时，在 `purge_job.progress` 初始化 `delete_started=false`。先只读查找待删目标。对 PostgreSQL 使用同一筛选条件查第一条，对其他存储查对象、分片、表或键。没有目标时跳过删除调用。自定义清理和内部会自行寻找目标的操作也遵守这项要求，例如 [AbortUploads](../../pkg/oss/purge.go) 须先补充只读探测或在第一次中止上传前调用登记逻辑。
+2. 每批删除前，应用账号以 `(id, round, revision, state=running)` 为条件，在 `progress` 登记本次删除许可并将 `delete_started` 改为真，同事务提交。失败或结果不明时先重读核实，不得直接删除。标记一旦为真，本轮重试、重扫、接管、重报或等待都不能清空。尚未发出删除就退出、其他执行器已删掉目标，也保守地放弃本轮零删除资格。旧任务没有此标记或恢复后缺少完整历史时同样放弃。
+3. **不论本轮是否有删除**，所有删除许可结清后重新核零，才可按 `revision` 条件提交 `cleared` 并冻结回执。只有清单执行完整、所有删除下限为零且标记明确为假时才置 `zero_deletion_verified=true`。首次许可登记与冻结竞争同一 `revision`，冻结后不再签发本轮许可。回执超时按冻结值重报。若重查出现剩余，上报 `BLOCKED(RESIDUE_REMAINS)`，按第 12.4 节重新打开，防止迟到的旧回执覆盖重做结果。
+
+**旧删除不得跨轮生效**
+
+- 各级清理都在删除前登记许可，只有租户阶段 1、2 另记零删除证据。许可绑定轮次、进程实例、存储和唯一操作 ID。每批只供该实例使用一次，不能转交。先取得许可再写，持有到包括驱动重试在内的每个实际请求已结束。接管重试另取许可，单任务最多同时保留两个未结清许可，满时只做核实。正常完成在保存游标与计数时关闭本许可，响应丢失重读任务，不能重复记数。
+- 进程暂停、退出或结果未知时，许可仍有效。接管者即使重删成功并看见空前缀，也不能排除前任的请求稍后才删除同键新对象。必须按操作 ID 核实终局且不能再发，或确认原发送者已隔离、全部旧请求已在后端结束，才能结清。持续无法核实时上报 `BLOCKED(DELETE_NOT_DRAINED)`。在重置、删除或替换任务前也须先封闭准入并结清旧许可，尤其不能用新轮次或 `purge reopen` 覆盖它们。
+- **中断恢复的实施条件**：第 2 节 G5 和[验收第 7.4 节](p4-acceptance.md#74-中断乱序与伪造)要求每个提交点退出后重启能自行完成。删除执行器与第 6.1 节的 writer 都须能自动取得上述证据。当前 [DeleteObjects](../../pkg/oss/purge.go) 只校验本次响应，无法按操作 ID 查回丢失的结果或拒绝前任的迟到请求。TDengine 等存储也须逐个验证。证据不足时阻塞保证安全，人工核实不能替代自动恢复验收。PG4-02、PG4-07 必须先验证自动恢复能力，未满足不得开启相应清理。
+
 规则：
 
 - **取得租约后先核实**：执行器每次取得租约后，对每个未结束的任务先调用 `ResolvePurge`，再执行第一批。编排方的库可能在此期间恢复到更早的时刻，本地任务不能单独作为继续删除的依据。返回 `RUNNING` 或 `COMPLETED` 且轮次相同则继续做完，轮次不同则按编排方的轮次从头执行。返回 `WAITING` 说明编排方回到了较早的阶段：保留本地任务，状态回到 `running`，`step`、`cursor`、`pass` 与计数归零，`progress` 中的一次性标记保留，不执行也不上报，每小时以及收到该范围的事件时重新核实。删除任务会丢失「用量已退还」之类的标记，重做时会再退一次。编排方不可用时等待。
-- **回执前结果要新**：核零完成（`cleared_at`）超过 10 分钟的任务，上报 `COMPLETED` 之前重新核零，有剩余则从第 1 步重跑。编排方长时间不可用期间，存储可能已经被恢复。
+- **回执前结果要新**：核零完成（`cleared_at`）超过 10 分钟的任务，上报 `COMPLETED` 之前重新核零，有剩余且不属于上述冻结回执时从第 1 步重跑。编排方长时间不可用期间，存储可能已经被恢复。
 - 任何状态的上报得到 `PURGE_ROUND_MISMATCH` 时，重新核实并按编排方的轮次从头执行，即使它更小。
-- 每批之前核对选主租约（`FencingToken`）。旧 leader 多执行一批也不会造成错误，因为删除本身可重复，游标更新带 `revision` 条件，写失败即停止。
+- 每批之前核对选主租约（`FencingToken`）。游标更新带 `revision` 条件，写失败即停止。旧 leader 已取得的删除许可仍须独立结清。
 - 每批后立即保存游标。崩溃后从上一个游标继续，最多重复一批。
 - 步骤失败写 `attempts` 与 `next_attempt_at`，退避 1 分钟起翻倍至 1 小时。同一步骤连续失败 5 次后上报 `BLOCKED` 与原因，继续每小时重试，恢复后自动转回。
 - 核零发现剩余时，从第 1 步重跑一遍，`pass` 加一。连续 5 遍仍有剩余则 `BLOCKED(RESIDUE_REMAINS)`。
-- 创建租户级任务的事务同时删除本服务内该租户的设备级、产品级任务，编排方那一侧的记录随 device、product 的本地清理删除。
-- 核实或回执返回 `PURGE_NOT_FOUND`，说明编排方的记录已随租户注销删除，或它的库恢复到了建立这次清理之前。本地任务直接删除，不再执行。data 同时给该次清理的墓碑写上过期时间，不留下永不过期的墓碑。
+- 各范围创建任务与签发删除许可按租户串行核对有无租户级任务。租户级任务一经建立就停止签发该租户设备级、产品级任务的许可，等旧许可结清后删除这些任务，再开始本服务的租户级清理。编排方那一侧的记录随 device、product 的本地清理删除。
+- 核实或回执返回 `PURGE_NOT_FOUND`，说明编排方的记录已随租户注销删除，或它的库恢复到了建立这次清理之前。本地任务停止执行，结清旧许可后删除。data 同时给该次清理的墓碑写上过期时间，不留下永不过期的墓碑。
 - 其他参与方清理时仍会发出事件，例如 command 强制取消任务时发布 `dom.command.job.changed`，`ota-dom-command` 照常处理就会重新建行。会因事件写入租户行的消费者先用 `pkg/purge` 的 `TenantPurging(ctx, tenant)` 查本库，已有该租户的租户级 `purge_job`（含已完成）时只确认消息，不写入。
 - 任务完成时写一条审计：执行主体 `system:<svc>`、`purge_id`、范围、逐项数量（TD-60、PG-28 的审计要求）。
 
@@ -253,7 +276,7 @@ RETURNING c.id, c.created_at;
 ```
 
 - 表名、列名来自编译进二进制的清单，经 `db.ValidateIdentifier` 校验，值全部绑定参数。
-- 现有 245 张表的主键都是 `id`，分区表是 `(id, 分区键)`，因此一条模板覆盖全部。清单的 `key` 字段默认 `[id]`，分区表写明第二列。
+- 附录 B 的基线表与 `timer_receipt` 的主键均为 `id` 或 `(id, 分区键)`，因此一条模板覆盖全部。清单的 `key` 字段默认 `[id]`，分区表写明第二列。
 - 主键游标保证每张表最多扫一遍主键索引。17 张表没有以租户开头的完整索引（例如 `device`、`notify_resource`），也不需要为清理新建。实测见第 14.1 节。
 - 设备级与产品级不使用游标，`WHERE` 增加 `<设备列> = ANY($2)` 或 `<产品列> = $2`，每次取 1000 行，直到取不到。清理设备是日常操作，不能每批扫一遍全表，因此设备列要有以租户开头的索引，rule 缺少的四个见第 9.6 节。`coverage_gap` 与 `device_notice` 行数很少，不另建索引。产品清理很少发生，没有产品索引的表按租户范围扫描。
 - 批间停 50 毫秒。每批最多 1000 行，单批事务远低于复制延迟告警的阈值。
@@ -298,7 +321,7 @@ Valkey 的 ACL 禁止 `SCAN` 与 `KEYS`。只处理有明确键名的键，用 `
 | 事件丢失、流被清空 | 编排方 10 分钟后重发 |
 | 事件重复、乱序，旧 `attempt` 晚到 | 核实结果以编排方当前状态为准，任务按 `(id, round)` 幂等 |
 | 参与方创建任务后崩溃 | 消息未 ack 会重投，已提交的任务由执行器继续 |
-| 删除一批后、保存游标前崩溃 | 重做这一批，删到 0 行，计数少一批。`deleted_count` 是下限，完成条件只看 `remaining_count` |
+| 删除一批后、保存游标前崩溃 | 重做可能删到 0 行，`deleted_count` 仍是下限。结清旧许可并核零后可完成本轮，本轮不能证明零删除 |
 | 回执已提交、响应丢失 | 参与方重报，编排方返回成功 |
 | 核实之后、写入任务之前轮次已经改变 | 任务以旧轮次建立，下一次上报得到 `PURGE_ROUND_MISMATCH`，按新轮次重做 |
 | 编排方的库恢复到较早时刻 | 它不认识的清理由 `PURGE_NOT_FOUND` 结束，轮次倒退的按它的轮次重做。被删除对象的状态按第 12.4 节补齐 |
@@ -317,23 +340,30 @@ Valkey 的 ACL 禁止 `SCAN` 与 `KEYS`。只处理有明确键名的键，用 `
 
 data 收到清理任务后，先在 `data_tombstone` 写墓碑，对象为设备、产品或租户。写入路径命中墓碑的数据不再落入任何存储。
 
-- **生效时刻**：`effective_at = 写入时刻 + 2 分钟`。每个副本启动时先全量加载墓碑再开始消费，此后每 30 秒按 `updated_at` 增量读取，重叠 5 分钟，容忍提交顺序与时间戳顺序不一致。按更新时间读取，写上或清空过期时间的墓碑才能在 30 秒内传到各副本。到期的墓碑由副本自行移除。2 分钟相当于四次刷新机会，与现有的存储档位切换用同一套数值。
-- **判断时刻**：处理消息时 `now ≥ effective_at` 才拦截。生效之前各副本仍按原样写入，所以同一条消息在不同副本上不会一写一不写。
-- **刷新失败**：不停止写入。墓碑滞后只会让少量数据写进将被删除的表，由复查清掉。为此停掉全部租户的写入得不偿失。滞后超过 90 秒告警。
+- **生效时刻**：`effective_at = 写入时刻 + 2 分钟`。处理消息时已知生效的墓碑立即拦截。生效前的快照不能用于确认排空。每 30 秒刷新一次，2 分钟提供四次刷新机会。
+- **刷新失败**：已启动的副本保留原快照，滞后超过 90 秒告警。它可能继续写入尚未清理的目标。清理必须等它追平或隔离，不能把读取失败当作命中并确认消息。
 - **保留**：三级墓碑写入时 `expires_at` 都为空，data 的本地任务转为 `done` 时改为当时加 16 天，覆盖死信流 14 天、EVENTS 1 天与 1 天余量。清理没有完成时墓碑不会到期。租户任务完成时同时给该租户的设备与产品墓碑写上过期时间，因为它们自己的任务已被删除。过期后由执行器每天删除一次。
 - **重复写入**：同一对象再次清理时，原墓碑尚未过期则保留较早的 `effective_at`，把 `expires_at` 清空，`purge_id` 改为本次的编号。原墓碑已过期、尚未删除时按新墓碑处理，重新取 `effective_at`，因为副本已经停止拦截。
 - **内存**：按目标 ID 存 16 字节键与两个时刻。16 天内删除 100 万台设备约占 56 MB（推算，Go map 每项约 56 字节）。只有 data-writer 加载，普通写入与汇总写入都在这个单元。data-api 只在巡检写基线种子时按设备查询这张表。
 
+**写入副本怎样确认排空（ADR-0069 提议）**
+
+1. 每个 data-writer 进程以新的 UUIDv7 在主库登记，初始 `drained_epoch=0`。登记提交后才从主库全量加载，再开放消费与后台写入。进程重启不能复用前任登记。登记、发布屏障与清理取证用第 9.5 节的同一行锁串行，先登记的实例一定参加检查，后登记的实例首次加载时一定看得见该代。
+2. 每批墓碑变化在同一事务递增代号并标记变动行。主库时间到达 `effective_at` 后，执行器再发布一代，把这批墓碑标为已生效，并将屏障代 `g` 记入本轮任务，重试沿用。副本在同一主库快照读取代号和全部增量，分页也使用该快照。一次装入整代，拒绝回退和基于已被替换快照的增量。部分读取失败不前移。已标为生效的墓碑不受本机时钟回拨影响，移除须有主库确认过期的快照。
+3. 各写入口在同一临界区选取当前快照、检查墓碑、把获准的批次计入该代的在途数。旧计划、回填及重试需重新准入，或从取得许可到请求结束一直占用旧代。安装新代后不能再取得更早的许可。对当前副本，只有已经安装至少第 `g` 代且所有早于 `g` 的在途操作均已结束，才可单调提高 `drained_epoch` 至 `g`。其他目标在新代的持续写入不阻塞确认。
+4. **请求结束**须有存储确认已提交、确定未生效或此后不可能再生效的证据。超时、客户端取消、连接断开、进程退出及租约到期都不能单独作为证据。未决请求仍占在途槽，满时暂停对应通道。正常退出先关闭准入并排空，再注销。异常退出保留登记，运维核实旧实例已不可恢复写入，且对应后端全部旧请求已结束后才可按实例退役并审计。无法取得证据时保持受阻。实施前需验证各驱动和存储的终局证据，现有 [TDengine 在途写边界](tla/ingest/README.md)仍适用。
+5. 首遍删除、末遍复查及提交 `cleared` 前逐次核对本轮屏障代。所有未退役的实例均须确认到该代，否则让出执行槽并重试，持续受阻按第 5.3 节上报 `BLOCKED(WRITER_NOT_DRAINED)`。清理等待超过 25 小时也不能跳过这个条件。只有实例登记可信、旧写最终结束、各实例最终追平或退役，清理才能继续。
+
 ### 6.2 接入点
 
-所有会写入设备数据的入口都要经过墓碑。漏掉一处不会造成泄漏，但会让复查一直不为零，因此逐项列出并各有测试。
+所有会写入设备数据的入口都要经过墓碑。漏掉一处可能在复查后重建数据，因此逐项列出并各有测试。
 
 | 入口 | 位置 | 处理 |
 |---|---|---|
 | 时序、跟踪、指令、规则流水的写入计划 | `services/data/internal/biz/ingest/plan.go`，`Planner.prepare` | 命中时置 `NoWrite`，沿用现有「跳过但确认序号」分支，连续前缀照常推进，不登记缺口。新增的 `device_log`、`job_log`、`ota_log` 也经过这里。规则流水只按租户墓碑判断，因为一张子表混有多台设备。墓碑判断先于租户路由解析，因为已注销租户的路由会被移除，取不到路由的消息会一直重投 |
 | 最新值写入与回填 | `internal/service/ingest.go` 的 `Consumers.Apply`，`internal/biz/latest` 的 `Queue.Apply` | 跳过 |
 | 状态基线 | `internal/service/ingest_progress.go` 的 `persistEvents` | 现有条件加上 `!m.NoWrite`，否则会重新写出 `status_prefix` |
-| 巡检基线种子 | `internal/data/pg/inspection_seeds.go` | 查询条件排除有墓碑的设备 |
+| 巡检基线种子 | `internal/data/pg/inspection_seeds.go` | 只写 PG。data-api 在同一事务先取 `pg_advisory_xact_lock_shared`，再用新语句快照排除有墓碑的设备并写入，提交释放锁。发布屏障先取同键独占事务锁等在途写提交，无需登记常驻进程（PG-67） |
 | 汇总写入 | `internal/data/tdengine/rollup_write.go` 的 `WriteRollup` | 剔除命中的设备，行数核对改为与剔除后的行数比较，不必等待未完成的批次结束 |
 | 建表 | `internal/biz/schema/manager.go` 的 `apply` | 目标产品或租户有墓碑时返回成功而不执行 DDL |
 | 物模型发布事件 | 同上，`Published` | 先向 product 核实产品仍存在（`ResolveStorageSchema`），`PRODUCT_NOT_FOUND` 时 ack 不建表，product 不可用时退避重投。旧的 `dom.product.tsl.published` 重放不再能把删掉的超级表建回来 |
@@ -376,23 +406,24 @@ sequenceDiagram
   participant O as 编排方
   E->>PG: 取消范围相交的导出与消息重算任务，产品与租户级另停用汇总，等它们结束
   E->>PG: 写墓碑，effective_at = 现在 + 2 分钟
-  W->>PG: 每 30 秒增量读取墓碑
-  Note over E,W: 等到 effective_at + 60 秒，在途批次已写完
+  E->>PG: 生效后发布屏障代
+  W->>PG: 每 30 秒增量读取，旧写结束后确认屏障代
+  Note over E,W: 最早 effective_at + 60 秒，须收齐排空确认
   E->>TD: 第一遍删除子表或超级表
   E->>VK: 删除最新值与证明键
   E->>PG: 删除 data 自己的业务表行
   E->>PG: 核零
   E->>O: ReportPurge（VERIFYING，逐项数量）
-  Note over E,O: 等到 effective_at + 25 小时，墓碑生效前的 EVENTS 消息已全部过期
+  Note over E,O: 等到 effective_at + 25 小时，复核所有写入副本
   E->>TD: 第二遍，完整重做一次
   E->>VK: 再次删除
   E->>PG: 再次删除并核零
   E->>O: ReportPurge（COMPLETED）
 ```
 
-- 60 秒覆盖一次写入批次的攒批与重试。超过这个时间的在途写入由第二遍清掉，第二遍才是完成的依据。
+- 60 秒为最短等待时间，不能代替排空确认。最后一遍核零和第 6.1 节的屏障共同决定完成。
 - 第一遍完成后用户已经看不到数据，报 `VERIFYING` 让编排方放行下一批设备（第 7.1 节）。
-- 任务开始时墓碑已生效满 25 小时的，只做末遍。租户注销的第二轮就是这样。
+- 任务开始时墓碑已生效满 25 小时的，只做末遍，仍须取得本轮的屏障确认。租户注销的第二轮就是这样。
 - 汇总任务，产品级：先停用该产品的 `rollup_policy`，等在途批次结束，再依次删除 `rollup_batch`（先删它引用的暂存对象）、`rollup_window`、按策略 ID 删 `rollup_roster_page`，最后删策略。名册表没有产品列，策略行先删就找不到它们。
 - 汇总任务，租户级：先停用全部策略，`rollup_schedule` 随之转为 `disabling`，等它变为 `disabled` 或 `frozen` 后再按清单删除。data-writer 不调用 scheduler，周期计划由 data-api 现有的对账去停用。计划行先删而周期计划仍在触发时，每次到期消息都会因找不到计划进入死信。`frozen` 的计划无法自动停用，由 scheduler 在阶段 2 删除。
 - 停任务用的是 data-writer 的应用账号，它需要的额外授权见第 9.5 节。导出排队时取消会在同一事务结束任务，因此 data-writer 也装配导出任务的 `OnTerminal` 与 `AfterTerminal`。
@@ -423,7 +454,9 @@ rule 的动作最长 24 小时到截止，之后对账窗口 72 小时。期间�
 
 ### 7.2 产品
 
-`DeleteProduct` 不变。product 的选主循环以同样的间隔扫描 `purge_id` 为空的已删除产品，在一个租户事务内写 `purge_run`（状态 `waiting`）、回执与 `product.purge_id`，P1～P3 已删除的产品由同一循环补清。之后每 10 分钟调用 `device.CountProductDevices`，未删除设备数为 0 时进入阶段 1。超过 24 小时仍不为零则转 `suspended` 并告警，归零后自动继续。正常情况下一次就过：`DeleteProduct` 本来就要求产品下没有设备，等待只针对删除瞬间并发创建的设备，它们由现有 `device-dom-product` 消费者清掉。
+`DeleteProduct` 不变。product 的选主循环以同样的间隔扫描 `purge_id` 为空的已删除产品，在一个租户事务内写 `purge_run`（状态 `waiting`）、回执与 `product.purge_id`，P1～P3 已删除的产品由同一循环补清。之后每 10 分钟调用 `device.CountProductDevices`，未删除设备数为 0 时进入阶段 1。超过 24 小时仍不为零则转 `suspended` 并告警，归零后自动继续。
+
+`device-dom-product` 只清除[设备设计第 6.5 节](device.md)规定窗口内的竞态设备。首次立碑时将删除时间裁剪到此前 24 小时内并固定，创建时间不晚于该时间减 5 分钟的设备保留并告警。迟到重放不得扩大范围。按[产品设计 P-N-2](product.md)逐台核实，人工核准后调用 `DeleteDevice`，不能绕过设备数归零的条件。
 
 不等待该产品的设备批次完成。两级清理的 DDL 都可重复：产品级先删掉超级表时，设备批次查不到子表即视为已清。
 
@@ -465,7 +498,7 @@ sequenceDiagram
   P1->>I: 核实、执行、回执
   I-->>P2: 阶段 2 的 purge_requested
   P2->>I: 核实、执行、回执
-  Note over I,P2: 阶段 1、2 全部重做一轮，直到某一轮删除数为零
+  Note over I,P2: 阶段 1、2 全部重做，须有完整零删除轮，第三轮仍未证实则挂起
   I->>ID: 删除 iam 自己的租户数据，最后删数据密钥
   I->>S3: 写清除证明
   I->>ID: 同一事务：tenant 转 deleted 并去标识，保存证明摘要，写审计
@@ -490,7 +523,7 @@ sequenceDiagram
 | notify | 先递增 `notify_control` 的授权代次使未发任务失效，等在途派发（≤ 5 分钟）结束，再删配置、地址、正文与偏好 |
 | pki | 发布受影响租户 CA 的 `DELETED` 变更后删除全部证书与 CA 行。不逐张吊销：租户早已停用，连接在接入层按租户拒绝 |
 | device | 删对象前缀 `iot-exports/{t}/device/`、`iot-files/{t}/device/`，再删全部设备行 |
-| scheduler | 直接删该租户的定时器与周期计划，不再触发 |
+| scheduler | 阶段 2 先停止该租户的新旧登记入口和周期计划写入，等在途事务结束，再删定时器与周期计划。应用账号确认该租户的 `timer_receipt` 均已到 `expires_at` 后才可按清单清理回执，未到期时等待。阻止注销后重新登记的机制待 PG4-09 建模和实施 |
 | iam | 删附录 B.1 中的表与 `iot-exports/{t}/iam/`。保留审计与登录日志 |
 
 租户级清理前停用至少 15 天，规则动作、告警升级、通知重试都已过期，所以没有设备批次那样的 97 小时等待。
@@ -535,7 +568,7 @@ stateDiagram-v2
   Disabled --> Deleting: DeleteTenant
   Deleting --> Disabled: UndeleteTenant
   Deleting --> Purging: 到达 purge_time
-  Purging --> Deleted: 有一整轮删除数为零且证明已写入
+  Purging --> Deleted: 有一整轮零删除回执且证明已写入
   Active --> Purging: 恢复 iam 库后按证明重做
   Disabled --> Purging: 恢复 iam 库后按证明重做
   Deleted --> [*]
@@ -568,7 +601,7 @@ stateDiagram-v2
   W --> S: 超过 24 小时
   S --> R: 设备数为零、人工恢复或重新清理
   R --> R: 推进阶段、进入下一轮或重新清理
-  R --> S: 第三轮仍有残留
+  R --> S: 第三轮未证实零删除
   R --> C: 最后阶段全部完成
   C --> R: 恢复备份后重新清理
   C --> [*]: 90 天后删除记录
@@ -580,7 +613,7 @@ stateDiagram-v2
 | `waiting`、`suspended` → `running` | product 选主循环 | 未删除设备数为 0。写 `started_at` 与阶段 1 的 outbox |
 | `waiting` → `suspended` | product 选主循环 | 自运行记录建立起超过 24 小时且设备数不为 0，原因 `DEVICES_REMAIN` |
 | `running` 内推进 | `ReportPurge` 或选主循环 | 当前阶段全部回执为 `completed`。`stage` 加一，或 `round` 加一且 `stage` 回到 1，写 `stage_started_at`、新产生的回执与 outbox |
-| `running` → `suspended` | 选主循环 | 从 `first_round` 数起的第三轮仍删到数据，原因 `RESIDUE_RECURRING` |
+| `running` → `suspended` | 选主循环 | 从 `first_round` 数起的第三轮仍未证实零删除，原因 `RESIDUE_RECURRING` |
 | `suspended` → `running` | `iam purge resume` | 仅 `RESIDUE_RECURRING`。`round` 加一，`first_round` 与它相同，`stage` 回到 1，写回执、outbox 与审计 |
 | `running` → `completed` | `ReportPurge` 或选主循环 | 最后阶段全部完成。产品与设备同时写 `completed_at`，租户同时执行第 8.1 节的最后一步 |
 | `completed` → `running` | `<svc> purge reopen` | 完成时间晚于给定时刻。`round` 加一，`first_round` 与它相同，`stage` 回到 1，重写 `started_at`，写回执、outbox 与审计。租户重新清理时 `tenant.state` 保持 `deleted`，完成后只更新证明 |
@@ -628,7 +661,7 @@ stateDiagram-v2
   R --> C: 全部步骤完成且核零通过
   C --> D: 回执被接受
   D --> C: 轮次没有变大时再次收到请求
-  C --> R: 编排方轮次、阶段不同，或重新核零有剩余
+  C --> R: 编排方轮次、阶段不同，或未冻结回执时重查有剩余
   D --> R: 编排方轮次更大
   D --> [*]: 90 天后删除
   R --> [*]: 编排方没有该清理
@@ -640,7 +673,7 @@ stateDiagram-v2
 |---|---|---|
 | 创建 | 消费者 | `ResolvePurge` 返回 `RUNNING` |
 | `running` → `verifying` | 执行器 | 第一遍完成，仍要等待：data 等复查时间，rule 等动作引用结束，device 等文件清理，ota 等上传地址过期 |
-| → `cleared` | 执行器 | 末遍全部计数为零 |
+| → `cleared` | 执行器 | 删除许可已结清，末遍全部应删项剩余为零。data 另需满足第 6.1 节的排空条件 |
 | `cleared` → `done` | 执行器 | 编排方返回成功。data 同时写墓碑的过期时间。核零超过 10 分钟的先重新核零，再上报 |
 | 重置为 `running` | 消费者、执行器 | 消费者收到更大的轮次，或执行器在核实与上报时发现轮次不同。以编排方的轮次为准：它更小说明编排方的库恢复到了较早的时刻，同样按它重做。`step`、`cursor`、`pass` 与计数归零，`progress` 中的一次性标记保留 |
 | 回到 `running` 并等待 | 执行器 | 核实返回 `WAITING`。重置的内容同上一行，不执行也不上报，`next_attempt_at` 为 1 小时后，收到该范围的事件时提前核实。核实返回 `RUNNING` 后从第 1 步执行 |
@@ -713,7 +746,7 @@ erDiagram
 | `state` | `text NOT NULL`，`running`、`verifying`、`cleared`、`done` | — |
 | `step` | `text NOT NULL`，1～64 | 步骤名，编译在各服务内，未知步骤名从头开始 |
 | `cursor` | `jsonb NOT NULL DEFAULT '{}'`，≤ 8 KiB | 当前步骤的主键游标或子表名 |
-| `progress` | `jsonb NOT NULL DEFAULT '{}'`，≤ 64 KiB | 本轮逐项累计删除数、剩余数，以及跨轮保留的一次性标记 |
+| `progress` | `jsonb NOT NULL DEFAULT '{}'`，≤ 64 KiB | 本轮逐项累计删除数、剩余数、`delete_started`、未结清的删除许可、冻结的 `zero_deletion_verified`、data 的屏障代，以及跨轮保留的一次性标记 |
 | `blocked_reason` | `text NOT NULL DEFAULT ''`，≤ 63 | — |
 | `attempts` | `integer NOT NULL DEFAULT 0` | 当前步骤连续失败次数，成功归零 |
 | `next_attempt_at` | `timestamptz NOT NULL` | 到期才执行，等待墓碑与复查也用它 |
@@ -749,6 +782,7 @@ erDiagram
 | `stage` | `smallint NOT NULL`，1～3 | — |
 | `state` | `text NOT NULL`，第 8.3 节 | — |
 | `items` | `jsonb NOT NULL DEFAULT '[]'`，≤ 64 KiB | 第 10.2 节的 `PurgeItem` 列表 |
+| `zero_deletion_verified` | `boolean NOT NULL DEFAULT false` | 与完成回执同事务写入，重报不改写，旧回执不补真 |
 | `error_reason` | `text NOT NULL DEFAULT ''`，≤ 63 | — |
 | `reported_at`、`completed_at` | `timestamptz NULL` | — |
 
@@ -800,8 +834,16 @@ erDiagram
 | `purge_id` | `uuid NOT NULL` | — |
 | `effective_at` | `timestamptz NOT NULL` | 重复写入时保留较早的值 |
 | `expires_at` | `timestamptz NULL` | 清理完成前为空，规则见第 6.1 节 |
+| `epoch`、`effective` | `bigint NOT NULL`、`boolean NOT NULL DEFAULT false` | 最近变更代，是否已由主库确认生效，未过期的重复清理不撤销生效 |
 
-索引：`idx_data_tombstone_updated_at (updated_at)`，`idx_data_tombstone_expires_at (expires_at) WHERE expires_at IS NOT NULL`。`data_writer_app` 有 `SELECT, INSERT, UPDATE, DELETE`。data-api 使用的 `data_app` 只有 `kind`、`target_id`、`effective_at`、`expires_at` 四列的 `SELECT`，供巡检写基线种子时排除已删除的设备。
+索引：`idx_data_tombstone_epoch (epoch, id)`，`idx_data_tombstone_expires_at (expires_at) WHERE expires_at IS NOT NULL`。`data_writer_app` 有 `SELECT, INSERT, UPDATE, DELETE`。data-api 使用的 `data_app` 只有 `kind`、`target_id`、`effective_at`、`expires_at` 四列的 `SELECT`，供巡检写基线种子时排除已删除的设备。
+
+**第 6.1 节的排空登记**使用两个平台级表，均不含租户信息，登记到 PG-27 和 data 清单的 `none` 项，运行时仅 `data_writer_app` 使用。
+
+| 表 | 列和维护方式 |
+|---|---|
+| `data_tombstone_clock` | 单行，`id` 主键，`epoch`、`pruned_through` 为初始 0 的非空 bigint。登记、取证和墓碑变更先锁此行，主库按事务递增 `epoch`。删除过期墓碑时把 `pruned_through` 推到本次删除代。副本落后于此值须按主库全量重建 |
+| `data_writer_fence` | `id` 为进程实例主键，`drained_epoch bigint NOT NULL DEFAULT 0`。只提高本实例的确认代，严禁按最后心跳清理。注销或核实退役后删行，迟到的确认只做条件更新，不能重建登记 |
 
 停任务由 `data_writer_app` 执行，而它现在读不到任务表与汇总策略。`data_task` 上推进、取消与结束任务的授权由[数据面](p4-dataplane.md)第 10.6 节给出，取消导出与停用汇总另需：
 
@@ -864,7 +906,7 @@ erDiagram
 
 ### 10.2 内部方法
 
-三个编排方各自在 `InternalService` 实现两个方法，消息共用 `api/proto/iot/common/v1/purge.proto`（新增），仓库的 buf lint 配置已允许请求与响应消息共用。下面省略了部分字段注释，正式文件逐字段填写。嵌套枚举的值按 `buf lint` 的要求带枚举名前缀，正文以省略前缀的名称书写，例如 `RUNNING` 即 `STATE_RUNNING`。
+三个编排方各自在 `InternalService` 实现两个方法，消息共用 [purge.proto](../../api/proto/iot/common/v1/purge.proto)。下面省略了部分字段注释，`ReportPurgeRequest` 第 8 字段是 ADR-0069 的提议，待 PG4-02、PG4-03 实施前补齐契约。嵌套枚举的值按 `buf lint` 的要求带枚举名前缀，正文以省略前缀的名称书写，例如 `RUNNING` 即 `STATE_RUNNING`。
 
 ```protobuf
 // PurgeScope 是一次清理的范围。
@@ -932,6 +974,7 @@ message PurgeItem {
   // 表名、超级表名、键模式或对象前缀，不含设备 ID 与租户 ID，1～128 字节。
   string object = 2;
   Disposition disposition = 3;
+  // 本轮已删数量下限。
   int64 deleted_count = 4;
   int64 remaining_count = 5;
   // RETAINED 与 EXPIRES 必填。
@@ -955,6 +998,10 @@ message ReportPurgeRequest {
   repeated PurgeItem items = 5;
   // BLOCKED 必填，大写蛇形，≤ 63 字节。
   string error_reason = 6;
+  // 可选的幂等请求 ID，重试同一次上报时沿用（API-80、API-83）。
+  string request_id = 7;
+  // 提议。租户阶段 1、2 的完整零删除回执才置真，未提供时为假。
+  bool zero_deletion_verified = 8;
 }
 
 message ReportPurgeResponse {}
@@ -977,7 +1024,7 @@ message ReportPurgeResponse {}
 - 每个 durable 只过滤自己参与的 subject，`MaxAckPending = 32`，`AckWait = 30 s`，`MaxDeliver = 5`，死信禁止重放。登记位置见[共享契约](p4-contracts.md)第 7.3 节。
 - `Nats-Msg-Id` 为 outbox 行 ID，每次重发都不同，不会被流的去重窗口吃掉。
 - 载荷不含设备 ID 与产品标识。任何能订阅 DOMAIN 的服务都只看到一个清理编号。
-- 现有 `dom.device.device.deleted` 与 `dom.product.product.deleted` 不变。后者继续由 `device-dom-product` 消费，它核实后写产品墓碑并软删除竞态创建的设备。两者都不触发本文的清理，`events.proto` 的注释补充「不得据此执行不可逆清理」。
+- 现有 `dom.device.device.deleted` 与 `dom.product.product.deleted` 不变。后者继续由 `device-dom-product` 消费，它核实后写产品墓碑并只软删除第 7.2 节窗口内的竞态设备。两者都不触发本文的清理，`events.proto` 的注释补充「不得据此执行不可逆清理」。
 - 流量：每批 1 条，100 万台设备 2000 条，对 DOMAIN 容量没有影响。
 
 ## 12. 保留、备份与清除证明
@@ -1014,8 +1061,11 @@ iam 在最后一步生成 JSON，先写对象 `iot-archive/{平台租户 ID}/iam
   "completedAt": "2027-02-05T04:31:42Z",
   "rounds": 2,
   "participants": [
-    {"name": "data", "round": 1, "items": [
+    {"name": "data", "round": 1, "zeroDeletionVerified": false, "items": [
       {"store": "TDENGINE", "object": "iot_d90.event", "disposition": "DELETED", "deleted": 100000, "remaining": 0}
+    ]},
+    {"name": "data", "round": 2, "zeroDeletionVerified": true, "items": [
+      {"store": "TDENGINE", "object": "iot_d90.event", "disposition": "DELETED", "deleted": 0, "remaining": 0}
     ]}
   ],
   "retained": [
@@ -1030,7 +1080,7 @@ iam 在最后一步生成 JSON，先写对象 `iot-archive/{平台租户 ID}/iam
 }
 ```
 
-- `rounds` 是完成时的轮次编号。`retained` 的日期按整月分区推算：在线日志随所在月的分区到期，归档从分区归档完成起再留 1 年。
+- `rounds` 是完成时的轮次编号。上例仅摘录一个参与方的一项。每轮逐项 `deleted` 是下限，末轮阶段 1、2 每份回执的 `zeroDeletionVerified` 必须为真。`retained` 的日期按整月分区推算：在线日志随所在月的分区到期，归档从分区归档完成起再留 1 年。
 - `timeSeriesFilesUntil` 取删除时刻加各库「`KEEP` 加单个文件覆盖的天数」的最大值，因为数据文件要等其中最晚的数据也过期才会删除。汇总库为 3650 + 90 天，约 10 年零 3 个月，见第 21 节。
 - `backupsUntil` 取完成时刻加 `backup_retention`。这个配置在打开注销功能时必填，值由部署的备份策略决定，iam 无法自行核实。
 - 平台账号的审计中另有一条 `TenantPurged`，带证明摘要。审计日志每小时封口，所以证明事后被改能够发现。
@@ -1048,6 +1098,8 @@ iam 在最后一步生成 JSON，先写对象 `iot-archive/{平台租户 ID}/iam
 | 参与方的库、TDengine、对象存储 | 对三个编排方分别执行 `<svc> purge reopen --since <备份时刻> [--participant <服务>]` |
 | device、product 自己的库 | 恢复点之后的删除操作本身丢失，对象会以未删除状态出现。按 iam 审计日志中恢复点之后的 `DeleteDevice`、`DeleteProduct` 记录重新执行删除。它们也是参与方，上一行同样要执行 |
 | iam 自己的库 | 执行 `iam purge reconcile`，逐个核对它列出的租户 |
+
+恢复参与方或切换到可能丢失已提交事务的主库前，隔离旧时间线的删除执行器并核实后端旧删除已结束。同轮没有完整的删除历史就不得报告零删除。恢复 iot_data 还须隔离所有旧写入实例并核实后端旧写已结束，不能按备份中的登记推断哪些实例已经退出。之后退役旧登记，重开受影响的清理，重新发布屏障，新实例重新登记并全量加载。
 
 **`purge reopen`** 选取两类清理，把它们置回首轮重做：
 
@@ -1231,12 +1283,14 @@ iam 在最后一步生成 JSON，先写对象 `iot-archive/{平台租户 ID}/iam
 ## 18. 发布与回滚
 
 1. **角色与迁移**：各环境执行 `iotctl pg init` 建立 purge 账号，滚动各服务（`purge.enabled=false`）。迁移只加列、加表、放宽约束，旧版本可以运行。
-2. **读者先行**：确认全部 data 单元运行新版本。路由对账跳过已清除租户、`persistEvents` 的新条件必须先于任何清理生效。
+2. **读者先行**：先部署识别零删除证明位的 iam。确认全部 data 单元运行新版本，旧进程已隔离且旧写已排空，新 writer 均已登记。路由对账跳过已清除租户、`persistEvents` 的新条件必须先于任何清理生效。旧参与方不提供证明位，全部参与方升级前禁止开放注销。
 3. **参与方开启**：11 个服务设 `purge.enabled=true`，确认全部 `<svc>-dom-purge` durable 存在且没有积压。此时编排方循环也随之启动，所以 device 与 product 放在最后开启。
 4. **灰度设备清理**：device 先设 `max_active_batches=1`，观察一天，用残留核对工具抽查 100 台，再恢复默认值消化存量。
 5. **开放注销**：在预发布环境完整走一次租户注销并核对残留为零后，设 `backup_retention` 与 `features.tenant_purge=true`。
 
-**回滚**：把 `purge.enabled` 改回 `false` 并重启，正在执行的停在当前游标，已删除的数据不可恢复，这是该功能的本意。需要回退 iam 镜像时，必须没有处于三种新状态的租户，因为旧版本的状态枚举无法读出这些行。存在这样的租户时只能前滚修复。回退 data 镜像会失去墓碑拦截，因此先关闭 device、product、iam 的 `purge.enabled` 停止新建清理，data 保持开启直到本地任务全部完成，再回退。旧版本的路由对账会把已注销租户的 `tenant_storage` 行写回来，重新升级后执行 `iam purge reopen --since <首个注销完成之前的时刻> --participant data` 清掉。
+**回滚**：把 `purge.enabled` 改回 `false` 并重启，正在执行的停在当前游标，已删除的数据不可恢复。需要回退 iam 镜像时，必须没有处于三种新状态的租户，因为旧版本不能识别新状态与零删除回执。存在这样的租户时只能前滚修复。
+
+停止 device、product、iam 新建清理，data 保持开启直到本地任务全部完成。即使清理已停，墓碑加载、登记与拦截仍须运行，尚有未到期墓碑时不能回退到不支持屏障的 data 版本。旧版本的路由对账会把已注销租户的 `tenant_storage` 行写回来，重新升级后执行 `iam purge reopen --since <首个注销完成之前的时刻> --participant data` 清掉。
 
 ## 19. 测试
 
@@ -1261,6 +1315,10 @@ data 另核对两份清单：`services/data/internal/data/tdengine/write.go` 的
 |---|---|
 | 单元 | 四个状态机的全部迁移与非法迁移，回执从 `blocked` 直接完成、完成后不变；恢复与重新打开后从新的首轮数轮次；重发间隔；回执校验（错误参与方、错误轮次、`COMPLETED` 带剩余）；失联只计当前阶段，阶段 1 等待 3 小时时后续阶段不告警；清单解析（未知处置、缺理由、重复表名）；前缀函数拒绝空租户 |
 | 集成，`pkg/purge` | 同一事件投递两次；两轮事件乱序；在每个提交点后终止执行器再继续；双执行器并发，`revision` 冲突；回执响应丢失后重报；编排方轮次大于与小于本地轮次；`PURGE_NOT_FOUND` 不建任务 |
+| 集成，零删除证据 | 首次登记提交失败不删，提交响应丢失先读回。第二轮删除后丢计数，重启上报下限为 0 仍须进入第三轮。第三轮再丢计数或旧回执无证明位则挂起，恢复后从首轮开始。并发冻结回执与首次登记只有一方成功 |
+| 集成，跨轮删除 | 暂停前任的对象删除请求，接管者重删并核零，仍不得完成本轮。旧请求在发送前或发出后退出，须自动确认不再生效或已完成才能推进。轮间重写同键，第二轮必须删到该对象，第三轮才可签发 |
+| 集成，排空 | 留一个 writer 25 小时不刷新，另一个完成加载，不得通过屏障。旧快照晚于新快照返回、在途写超时后落盘、实例退出后同名重启、登记与屏障并发。逐个核实旧写实际结果和退役证据，确认后重放旧事件，子表仍不存在 |
+| 集成，scheduler | PG4-09 预置仍在受理窗口内的登记回执。让登记事务在清理前开始、清理开始后才提交，分别在回执过期前和清理完成后重试原意图及旧入口登记。核对在途事务结束和回执过期前均不能核零，清理后没有重新创建的定时器、回执或新补投，同一调用方在另一租户的登记仍有效 |
 | 集成，恢复备份 | 参与方库、编排方库、时序库、对象存储各恢复到清理前的快照，再执行第 12.4 节的命令，残留为零。`reopen` 选中已完成与执行中的清理，沿用其他参与方已完成的回执，重复执行不再加轮次。编排方没有该清理或处于较早阶段时，参与方换 leader 后停止删除。核零 10 分钟后才能上报的任务重新核零。`reconcile` 后没有证明的冷静期租户 `purge_time` 推后，撤回后能正常启用，有证明的重新清除且原证明对象不变 |
 | 集成，data | 墓碑生效前写入、生效后拦截；生效后重投旧消息，复查把重建的子表删掉；伪造 `tsl.published` 不重建已删产品的超级表；换过档位的租户四个库都清空；`WriteRollup` 批次中混有已删设备；重放期间开启墓碑；租户路由移除后重投旧消息不会反复重投；墓碑过期后副本不再拦截，过期前后再次清理都能在 30 秒内重新拦截；登记已删除而产品超级表仍在时，租户级重新清理能删掉它们，包括没有子表的空表，同时发布物模型的其他产品不受影响；以 `data_writer_app` 取消排队与运行中的导出、停用策略，用量计数归零；周期计划在计划行删除之前已在 scheduler 停用，没有死信；产品级汇总删除中途崩溃后名册不遗留；删除设备后巡检不报 `batch`，真实缺行仍报 |
 | 集成，其他 | product 退还用量后崩溃、重新打开后重做、重新打开后先得到 `WAITING` 再进入阶段 2，都只退一次；alarm 关闭不发恢复通知，关闭的告警 180 天后能被到期清理删除；rule 有未决动作时等待；device 等文件清理期间不计失败；command 指令转失败后定时器到期无副作用；ota 在租户清理后收到 `dom.command.job.changed` 不建行，产品清理在每个提交点崩溃后用量只退一次，期间用未过期的上传地址重写对象后仍无残留；对象批量删除响应 200 但含错误项 |
@@ -1314,12 +1372,12 @@ gantt
 | 编号 | 内容 | 依赖 | 验收 |
 |---|---|---|---|
 | PG4-01 | 契约：`common/v1/purge.proto`、三个编排方的内部方法、`ListTenantDeviceIds`、租户新方法与状态、错误枚举、三个事件。`events.proto` 旧删除事件的注释 | 无 | `buf lint`、`buf breaking` 通过，权限码登记测试通过 |
-| PG4-02 | `pkg/purge` 参与侧：表模板、消费者、执行器、PG 通用删除、`SyncGrants`、`purgetest` | PG4-01 | 第 19.2 节中 `pkg/purge` 的集成用例全部通过，覆盖率 ≥ 80% |
-| PG4-03 | `pkg/purge` 编排侧：表模板、循环、两个内部方法、`reopen` | PG4-01 | 重发、推进、多轮、乱序回执用例通过，`reopen` 选中已完成与执行中的清理且可重复执行 |
+| PG4-02 | `pkg/purge` 参与侧：表模板、消费者、执行器、PG 通用删除、`SyncGrants`、`purgetest`、逐批删除许可和零删除回执 | PG4-01、第 10.2 节的回执扩展 | 第 19.2 节中 `pkg/purge` 的集成用例全部通过，覆盖率 ≥ 80% |
+| PG4-03 | `pkg/purge` 编排侧：表模板、循环、两个内部方法、`reopen`、整轮零删除证据 | PG4-01、第 10.2 节的回执扩展 | 重发、推进、多轮、乱序回执用例通过，`reopen` 选中已完成与执行中的清理且可重复执行 |
 | PG4-04 | `<svc>_purge` 账号：`iotctl pg init`、本地初始化脚本、Compose 与 Helm 的 Secret、PgBouncer 用户、超时 | PG4-01 | 新旧环境重复执行结果相同，缺少口令时拒绝启动 |
 | PG4-05 | 11 个服务的 `manifest.yaml`、`AssertManifest` 用例、`notify_intake_repair` 删除策略、rule 的四个索引。此后新建的表由建表的任务在同一次提交中登记 | PG4-02、PG4-04 | 任意新建一张未登记的表，对应服务测试失败 |
 | PG4-06 | `pkg/oss` 的列举、批量删除、中止上传，既有身份 `iot-device`、`iot-alarm`、`iot-data-api` 的 `List` 权限，`iot-data-writer` 扩大到 `data/`。新身份的列举权限随建立它们的任务提交 | 无 | 越权前缀返回 403，批量删除含错误项时返回失败，25 小时前未完成的分片被中止 |
-| PG4-07 | data 墓碑表、内存副本与第 6.2 节全部接入点，`tenant_storage` 等四张表的限制策略 | PG4-05 | 第 19.2 节 data 用例通过。无墓碑时写入吞吐与基线相差 ≤ 1% |
+| PG4-07 | data 墓碑表、实例登记、排空确认、内存副本与第 6.2 节全部接入点，`tenant_storage` 等四张表的限制策略 | PG4-05 | 第 19.2 节 data 用例通过。无墓碑时写入吞吐与基线相差 ≤ 1% |
 | PG4-08 | data 参与方：`pkg/tdx` 三个新方法、分级删除、限速、复查，停任务的授权与导出终态钩子（第 9.5 节），每日巡检扣除已删设备 | PG4-07，[数据面](p4-dataplane.md)的 DP-8 | 换过档位的租户四个库清空，登记缺失的产品表也能删掉，删除速率不超过配置，停任务没有权限错误，删除设备后巡检不误报 |
 | PG4-09 | command、alarm、rule、notify、scheduler 的特有步骤，processor 的脚本控制表核对，scheduler 到 iam 的调用身份与网络策略。pki 由[设备凭据](p4-credentials.md)的 CR-12、ota 由 [OTA](ota.md) 的 OT-11 按第 7 节实现 | PG4-05、PG4-06，以及各专题的新表 | 第 7 节各表的完成条件逐项有用例 |
 | PG4-10 | device 编排设备批次、自身参与、30 天后删行、`ListTenantDeviceIds` | PG4-03、PG4-08、PG4-09、CR-12、OT-11 | 预置 1 万台 P1～P3 软删除设备，全部走完，积压归零 |
@@ -1395,9 +1453,11 @@ valkey:
 
 ## 附录 B 数据清单
 
-表名来自 10 个服务真实迁移后的库结构，现有 245 张（236 张业务表、4 张长任务表、5 张 `iam` 之外的数据密钥表），另加每库 3 张框架表。标注「新」的是 P4 新表，以对应专题定稿为准。
+基线清单来自 10 个服务真实迁移后的库结构，共 245 张（236 张业务表、4 张长任务表、5 张 `iam` 之外的数据密钥表），另加每库 3 张框架表。下表另列 [0304](../0304-counterexample-followup.md) 新增的 scheduler 登记回执。标注「新」的是 P4 新表，以对应专题定稿为准。
 
 ### B.1 PostgreSQL
+
+ADR-0069 提议的 `data_tombstone_clock` 和 `data_writer_fence` 为 data 平台级表，处置均为 `none`，由第 9.5 节的登记和清理协议维护。
 
 **租户级**
 
@@ -1408,7 +1468,7 @@ valkey:
 | device | `device`、`device_connectivity`、`device_group`、`device_group_member`、`device_import_row`、`device_product_state`、`device_scope_change`、`device_scope_clock`、`device_security_source`、`device_security_window`、`device_task`、`device_tenant_usage`、`security_sample`、`tenant_data_key`。新：`device_shadow`、`device_shadow_write`、`product_config`、`device_file`、`device_notice`、`device_product_usage`、`device_registration_window`、`device_registration_source` | — |
 | pki | `device_certificate`、`pki_request`、`security_sample`。新：`tenant_ca`、`tenant_ca_product`、`tenant_ca_revoked_serial`、`pki_tenant_usage` | `pki_ca` 平台级 |
 | command | `broadcast`、`command`、`command_request`、`command_resend_cursor`、`command_rule_action`、`command_timer_intent`、`script_circuit_override`。新：`job_execution`、`job_progress`、`job_target_upload`、`job` | — |
-| scheduler | `cron_capacity`、`cron_cursor`、`cron_occurrence`、`cron_request`、`cron_schedule`、`timer` | `cron_inspection_progress` 只有平台租户的行 |
+| scheduler | `cron_capacity`、`cron_cursor`、`cron_occurrence`、`cron_request`、`cron_schedule`、`timer`、`timer_receipt` | `cron_inspection_progress` 只有平台租户的行 |
 | data | `coverage_gap`、`data_coverage`、`data_export_spec`、`data_model_boundary`、`data_prefix_checkpoint`、`data_replay_witness`、`data_request`、`data_retired_prefix`、`data_task`、`data_tenant_usage`、`rollup_batch`、`rollup_occurrence`、`rollup_policy`、`rollup_roster_page`、`rollup_schedule`、`rollup_window`、`rule_aggregate_batch`、`rule_aggregate_read`、`schema_request`、`status_prefix`、`super_table`、`tenant_storage`。新：`data_dashboard`、`usage_near_limit` | 只有平台租户的行：`data_archive_guard`、`data_dlq_replay_fence`、`data_orphan_check`。平台级：`ingest_bitmap`、`ingest_checkpoint`、`ingest_health`、`ingest_plan_gc`、`ingest_progress`、`ingest_recovery_audit`、`ingest_retired_epoch`、新 `usage_sampling`。新 `data_tombstone` 在清理完成 16 天后到期 |
 | rule | `rule_action`、`rule_action_scope`、`rule_aggregate_batch`、`rule_aggregate_read`、`rule_aggregate_result`、`rule_alarm_change`、`rule_alarm_progress`、`rule_alarm_signal`、`rule_archive_gap`、`rule_archive_pending`、`rule_binding`、`rule_binding_revision`、`rule_branch`、`rule_catalog`、`rule_command_fact`、`rule_command_terminal`、`rule_cron`、`rule_cron_hint`、`rule_cron_spec`、`rule_definition`、`rule_delivery`、`rule_delivery_attempt`、`rule_delivery_closure`、`rule_diagnostic`、`rule_diagnostic_event`、`rule_execution`、`rule_execution_log`、`rule_feedback`、`rule_grant`、`rule_group_cursor`、`rule_group_member`、`rule_guard`、`rule_input`、`rule_inspection`、`rule_notification`、`rule_occurrence`、`rule_override`、`rule_path`、`rule_quota`、`rule_reference`、`rule_release`、`rule_release_item`、`rule_replay`、`rule_replica`、`rule_request`、`rule_scope`、`rule_script`、`rule_signal_cursor`、`rule_signal_fence`、`rule_signal_head`、`rule_sink`、`rule_sink_budget`、`rule_sink_credential`、`rule_sink_dispatch`、`rule_sink_request`、`rule_sink_route`、`rule_sink_runtime`、`rule_sink_test`、`rule_sink_version`、`rule_source_progress`、`rule_stage`、`rule_state`、`rule_state_head`、`rule_sub_budget`、`rule_sub_dispatch`、`rule_sub_entry`、`rule_sub_gap`、`rule_sub_head`、`rule_sub_lease`、`rule_sub_request`、`rule_sub_slot`、`rule_sub_ticket`、`rule_subscription`、`rule_subscription_group`、`rule_task`、`rule_timer_intent`、`rule_version`、`rule_wait`、`rule_webhook_input`、`tenant_data_key` | — |
 | alarm | `alarm_bucket`、`alarm_candidate`、`alarm_change_counter`、`alarm_cursor`、`alarm_definition_part`、`alarm_export_row`、`alarm_export_spec`、`alarm_inhibition`、`alarm_inspection`、`alarm_instance`、`alarm_instance_change`、`alarm_key`、`alarm_notification`、`alarm_occurrence`、`alarm_on_call_group`、`alarm_override`、`alarm_policy`、`alarm_policy_revision`、`alarm_record`、`alarm_replay`、`alarm_request`、`alarm_schedule`、`alarm_signal`、`alarm_signal_fence`、`alarm_silence`、`alarm_silence_target`、`alarm_task`、`alarm_template`、`alarm_template_revision`、`alarm_timer`、`alarm_usage`、`alarm_work`、`tenant_data_key` | — |

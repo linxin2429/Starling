@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -12,6 +13,10 @@ import (
 
 func (l *link) CanPublish(name string) bool {
 	return l.hub.Auth.Source.Allowed(context.Background(), l.Session().Device, name, true)
+}
+
+func (l *link) ReservePublish(ctx context.Context, size int, deadline time.Time) (func(), error) {
+	return l.hub.Uplink.ReserveInput(ctx, l.Session().DeviceID, size, deadline)
 }
 
 func (l *link) CanSubscribe(filter string) bool {

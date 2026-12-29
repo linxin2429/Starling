@@ -1,0 +1,1335 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling Command API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "JobService",
+      "description": "JobService 管理批量设备任务（ADR-0061）。仅全部数据范围可查看、暂停和取消本租户的全部任务，\n其余主体只能操作自己创建的任务。不存在、已过期、他租户或不可见的任务均返回 JOB_NOT_FOUND。\n创建和恢复只接受本租户的用户或应用，另行校验操作权限及应用密钥范围。平台管理员代管时不能创建或恢复。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/jobTargetUploads": {
+      "post": {
+        "summary": "CreateJobTargetUpload 创建 CSV 上传资源。通过返回的预签名 PUT 地址上传后，可在 CreateJob 中引用。\n每租户未到期且未使用的上传最多 20 个。响应含短期凭据，apigw 不回放。",
+        "operationId": "JobService_CreateJobTargetUpload",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.JobTargetUpload"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "jobTargetUpload",
+            "description": "待创建的上传资源，必须提供 size_bytes。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.JobTargetUpload"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "客户端生成的幂等请求 ID。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "JobService"
+        ]
+      }
+    },
+    "/api/v1/jobs": {
+      "get": {
+        "summary": "ListJobs 按创建时间倒序列出可见任务，可按 state、type、product、create_time 过滤。\n列表中的任务只返回 type 与 target_kind，不返回 operation 与 target 的内容。",
+        "operationId": "JobService_ListJobs",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.ListJobsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20，上限 100。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页返回的游标，条件变化后失效。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "跳过的任务数，最多 10000 条。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "AIP-160 过滤条件，可用字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "JobService"
+        ]
+      },
+      "post": {
+        "summary": "CreateJob 冻结操作参数与创建者范围，返回待调度任务。每批放行都按授权人的当前权限与设备范围复核。\n附加权限见 Job.operation。validate_only 只预检，不创建任务，两种响应均含目标摘要以便核对分组。",
+        "operationId": "JobService_CreateJob",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.Job"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "job",
+            "description": "待创建的任务，须指定显示名、一种操作和一种目标。\n创建时才要求两个分支都有值，ListJobs 返回的精简任务不含这两个分支。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.Job"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "客户端生成的幂等请求 ID，重复请求的内容必须一致。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "validateOnly",
+            "description": "为 true 时只校验权限、参数和目标，不创建任务。预检最多读取 10 页目标。",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          }
+        ],
+        "tags": [
+          "JobService"
+        ]
+      }
+    },
+    "/api/v1/jobs/{job}": {
+      "get": {
+        "summary": "GetJob 读取任务详情，包括操作、目标、执行统计和最近一次熔断快照。",
+        "operationId": "JobService_GetJob",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.Job"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "job",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "JobService"
+        ]
+      }
+    },
+    "/api/v1/jobs/{job}/executions": {
+      "get": {
+        "summary": "ListJobExecutions 按设备 ID 游标列出执行明细。可按 state 或 device 过滤，两者不能同时使用。\n按状态翻页期间状态发生变化的设备可能遗漏或重复，不带条件按设备 ID 翻页则不受状态变化影响。",
+        "operationId": "JobService_ListJobExecutions",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.ListJobExecutionsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "job",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20，上限 500。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上一页返回的游标，条件变化后失效。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "AIP-160 过滤条件，只能按 state 或 device 之一过滤。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "JobService"
+        ]
+      }
+    },
+    "/api/v1/jobs/{job}:cancel": {
+      "post": {
+        "summary": "CancelJob 取消任务。已取消时返回当前任务，取消中可将 force 从 false 改为 true。",
+        "operationId": "JobService_CancelJob",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.Job"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "job",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.JobService.CancelJobBody"
+            }
+          }
+        ],
+        "tags": [
+          "JobService"
+        ]
+      }
+    },
+    "/api/v1/jobs/{job}:pause": {
+      "post": {
+        "summary": "PauseJob 停止目标展开、放行、重试及重新通知，保留在途执行。已暂停时返回当前任务。",
+        "operationId": "JobService_PauseJob",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.Job"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "job",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.JobService.PauseJobBody"
+            }
+          }
+        ],
+        "tags": [
+          "JobService"
+        ]
+      }
+    },
+    "/api/v1/jobs/{job}:resume": {
+      "post": {
+        "summary": "ResumeJob 以恢复者作为新授权人，另需 command:job:create 与相应操作权限。\n已运行时直接返回当前任务，不再推进阶段。已过计划结束时间返回 JOB_STATE_CONFLICT。",
+        "operationId": "JobService_ResumeJob",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.Job"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "job",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.command.v1.JobService.ResumeJobBody"
+            }
+          }
+        ],
+        "tags": [
+          "JobService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "google.protobuf.NullValue": {
+      "type": "string",
+      "enum": [
+        "NULL_VALUE"
+      ],
+      "default": "NULL_VALUE",
+      "description": "Represents a JSON `null`.\n\n`NullValue` is a sentinel, using an enum with only one value to represent\nthe null value for the `Value` type union.\n\nA field of type `NullValue` with any value other than `0` is considered\ninvalid. Most ProtoJSON serializers will emit a Value with a `null_value` set\nas a JSON `null` regardless of the integer value, and so will round trip to\na `0` value.\n\n - NULL_VALUE: Null value."
+    },
+    "iot.command.v1.Job": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 jobs/{job}。"
+        },
+        "displayName": {
+          "type": "string",
+          "title": "任务显示名，1～256 字节。"
+        },
+        "product": {
+          "type": "string",
+          "title": "产品资源名，格式 products/{product}。只有作业文档或影子操作可跨产品。"
+        },
+        "propertySet": {
+          "$ref": "#/definitions/iot.command.v1.JobPropertySet",
+          "title": "属性设置，另需 command:property:set。"
+        },
+        "serviceInvoke": {
+          "$ref": "#/definitions/iot.command.v1.JobServiceInvoke",
+          "title": "服务调用，另需 command:service:invoke。"
+        },
+        "message": {
+          "$ref": "#/definitions/iot.command.v1.JobMessage",
+          "title": "作业通知，另需 command:message:send。"
+        },
+        "configPush": {
+          "$ref": "#/definitions/iot.command.v1.JobConfigPush",
+          "title": "配置推送，另需 device:productConfig:publish。"
+        },
+        "shadowUpdate": {
+          "$ref": "#/definitions/iot.command.v1.JobShadowUpdate",
+          "title": "写影子，另需 device:deviceShadow:update。"
+        },
+        "otaUpgrade": {
+          "$ref": "#/definitions/iot.command.v1.JobOtaUpgrade",
+          "title": "固件升级，另需 ota:package:deploy。"
+        },
+        "filter": {
+          "type": "string",
+          "title": "设备检索 DSL。持续型任务的条件及动态分组不得引用 state、activate_time、firmware_version。"
+        },
+        "group": {
+          "type": "string",
+          "title": "设备分组，按展开时的定义求值。"
+        },
+        "productScope": {
+          "type": "boolean",
+          "title": "选择 product 下的全部设备，必须为 true。"
+        },
+        "deviceIds": {
+          "$ref": "#/definitions/iot.command.v1.JobDeviceIds",
+          "title": "显式指定的设备 ID。"
+        },
+        "deviceNames": {
+          "$ref": "#/definitions/iot.command.v1.JobDeviceNames",
+          "title": "product 下的设备名。"
+        },
+        "targetUpload": {
+          "type": "string",
+          "title": "本人已上传的 CSV 资源名。"
+        },
+        "selection": {
+          "$ref": "#/definitions/iot.command.v1.Job.Selection",
+          "title": "缺省为一次性。持续型仅支持检索、分组或产品目标。"
+        },
+        "schedule": {
+          "$ref": "#/definitions/iot.command.v1.JobSchedule",
+          "title": "调度与执行窗口，缺省立即开始。"
+        },
+        "rollout": {
+          "$ref": "#/definitions/iot.command.v1.JobRollout",
+          "title": "放行、重试与超时策略。"
+        },
+        "failurePolicy": {
+          "$ref": "#/definitions/iot.command.v1.JobFailurePolicy",
+          "title": "失败率暂停策略。"
+        },
+        "type": {
+          "$ref": "#/definitions/iot.command.v1.Job.Type",
+          "title": "根据 operation 推导的操作种类。",
+          "readOnly": true
+        },
+        "targetKind": {
+          "$ref": "#/definitions/iot.command.v1.Job.TargetKind",
+          "title": "根据 target 推导的目标种类。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.command.v1.Job.State",
+          "title": "任务状态。",
+          "readOnly": true
+        },
+        "pauseReason": {
+          "$ref": "#/definitions/iot.command.v1.Job.PauseReason",
+          "title": "暂停原因，只在 PAUSED 时有值。",
+          "readOnly": true
+        },
+        "errorReason": {
+          "type": "string",
+          "title": "操作失效或目标无效时的错误原因。",
+          "readOnly": true
+        },
+        "targetSummary": {
+          "$ref": "#/definitions/iot.command.v1.JobTargetSummary",
+          "title": "创建或预检时的目标快照，供调用方核实实际选择的分组。",
+          "readOnly": true
+        },
+        "statistics": {
+          "$ref": "#/definitions/iot.command.v1.JobStats",
+          "title": "当前执行统计。",
+          "readOnly": true
+        },
+        "rolloutStatus": {
+          "$ref": "#/definitions/iot.command.v1.JobRolloutStatus",
+          "title": "当前放行进度与最近一次熔断的快照。",
+          "readOnly": true
+        },
+        "authorizer": {
+          "type": "string",
+          "title": "当前授权人，格式 user:\u003cID\u003e 或 app:\u003cID\u003e，恢复后为恢复者。",
+          "readOnly": true
+        },
+        "creator": {
+          "type": "string",
+          "title": "创建者，格式 user:\u003cID\u003e 或 app:\u003cID\u003e。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "首次开始展开的实际时间。",
+          "readOnly": true
+        },
+        "finishTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "进入终态的时间。",
+          "readOnly": true
+        },
+        "updateTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近更新时间，供客户端合并实时提示。",
+          "readOnly": true
+        }
+      },
+      "title": "Job 是面向设备群的一次批量操作（ADR-0061）。创建时冻结操作与选择条件，运行时只允许暂停、恢复和取消。\n同一台设备只产生一条执行记录，重试沿用该记录。任务状态、统计和放行进度按同一快照返回。",
+      "required": [
+        "displayName"
+      ]
+    },
+    "iot.command.v1.Job.PauseReason": {
+      "type": "string",
+      "enum": [
+        "PAUSE_REASON_UNSPECIFIED",
+        "PAUSE_REASON_USER",
+        "PAUSE_REASON_FAILURE_RATE",
+        "PAUSE_REASON_STAGE_COMPLETED",
+        "PAUSE_REASON_AUTHORIZATION_REVOKED",
+        "PAUSE_REASON_OPERATION_INVALID",
+        "PAUSE_REASON_TARGET_INVALID"
+      ],
+      "default": "PAUSE_REASON_UNSPECIFIED",
+      "description": "- PAUSE_REASON_UNSPECIFIED: 未暂停。\n - PAUSE_REASON_USER: 人工暂停。\n - PAUSE_REASON_FAILURE_RATE: 本轮失败率达到阈值。\n - PAUSE_REASON_STAGE_COMPLETED: 人工放行的阶段已结束。\n - PAUSE_REASON_AUTHORIZATION_REVOKED: 授权失效。\n - PAUSE_REASON_OPERATION_INVALID: 物模型、配置或升级包等操作依据失效。\n - PAUSE_REASON_TARGET_INVALID: 持续型任务的目标不再合法。",
+      "title": "PauseReason 记录进入暂停状态的直接原因。"
+    },
+    "iot.command.v1.Job.Selection": {
+      "type": "string",
+      "enum": [
+        "SELECTION_UNSPECIFIED",
+        "SELECTION_SNAPSHOT",
+        "SELECTION_CONTINUOUS"
+      ],
+      "default": "SELECTION_UNSPECIFIED",
+      "description": "- SELECTION_UNSPECIFIED: 未指定。\n - SELECTION_SNAPSHOT: 一次性，开始时展开目标。\n - SELECTION_CONTINUOUS: 持续型，后续匹配的设备也加入，已加入的设备不重复执行。",
+      "title": "Selection 控制任务开始后是否继续纳入新目标。"
+    },
+    "iot.command.v1.Job.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_SCHEDULED",
+        "STATE_RESOLVING",
+        "STATE_RUNNING",
+        "STATE_PAUSED",
+        "STATE_CANCELING",
+        "STATE_COMPLETED",
+        "STATE_CANCELED",
+        "STATE_FAILED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_SCHEDULED: 等待计划开始。\n - STATE_RESOLVING: 展开目标，尚未放行。\n - STATE_RUNNING: 运行中。\n - STATE_PAUSED: 已暂停，仍接收在途执行的结果。\n - STATE_CANCELING: 取消中。\n - STATE_COMPLETED: 任务完成，终态。\n - STATE_CANCELED: 已取消，终态。\n - STATE_FAILED: 目标展开失败，终态。",
+      "title": "State 是任务级状态。任务完成时，逐台执行仍可能有失败或取消。"
+    },
+    "iot.command.v1.Job.TargetKind": {
+      "type": "string",
+      "enum": [
+        "TARGET_KIND_UNSPECIFIED",
+        "TARGET_KIND_FILTER",
+        "TARGET_KIND_GROUP",
+        "TARGET_KIND_PRODUCT",
+        "TARGET_KIND_DEVICE_IDS",
+        "TARGET_KIND_DEVICE_NAMES",
+        "TARGET_KIND_CSV"
+      ],
+      "default": "TARGET_KIND_UNSPECIFIED",
+      "description": "- TARGET_KIND_UNSPECIFIED: 未指定。\n - TARGET_KIND_FILTER: 设备检索条件。\n - TARGET_KIND_GROUP: 设备分组。\n - TARGET_KIND_PRODUCT: 产品下的全部设备。\n - TARGET_KIND_DEVICE_IDS: 设备 ID 列表。\n - TARGET_KIND_DEVICE_NAMES: 设备名列表。\n - TARGET_KIND_CSV: 已上传的 CSV 文件。",
+      "title": "TargetKind 是创建时指定的目标种类。"
+    },
+    "iot.command.v1.Job.Type": {
+      "type": "string",
+      "enum": [
+        "TYPE_UNSPECIFIED",
+        "TYPE_PROPERTY_SET",
+        "TYPE_SERVICE_INVOKE",
+        "TYPE_MESSAGE",
+        "TYPE_CONFIG_PUSH",
+        "TYPE_SHADOW_UPDATE",
+        "TYPE_OTA_UPGRADE"
+      ],
+      "default": "TYPE_UNSPECIFIED",
+      "description": "- TYPE_UNSPECIFIED: 未指定。\n - TYPE_PROPERTY_SET: 按当前物模型设置属性。\n - TYPE_SERVICE_INVOKE: 异步调用物模型服务。\n - TYPE_MESSAGE: 发送作业文档，由设备上报结果。\n - TYPE_CONFIG_PUSH: 推送产品当前生效的配置。\n - TYPE_SHADOW_UPDATE: 写入影子期望值，设备可以离线。\n - TYPE_OTA_UPGRADE: 通知升级，由 ota 判定结果。",
+      "title": "Type 是操作种类，对应 operation 的六个分支。"
+    },
+    "iot.command.v1.JobConfigPush": {
+      "type": "object",
+      "properties": {
+        "config": {
+          "type": "string",
+          "title": "配置资源名，产品须与任务一致。"
+        }
+      },
+      "title": "JobConfigPush 推送一个当前生效的产品配置，同一产品只允许一个未结束的配置推送。",
+      "required": [
+        "config"
+      ]
+    },
+    "iot.command.v1.JobDeviceIds": {
+      "type": "object",
+      "properties": {
+        "deviceIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "1～1000 个不重复的设备 ID。"
+        }
+      },
+      "title": "JobDeviceIds 是明确的设备 ID 集合。",
+      "required": [
+        "deviceIds"
+      ]
+    },
+    "iot.command.v1.JobDeviceNames": {
+      "type": "object",
+      "properties": {
+        "deviceNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "1～1000 个不重复的设备名，遵循设备协议第 2.1 节。"
+        }
+      },
+      "title": "JobDeviceNames 是同一个产品下的设备名集合。",
+      "required": [
+        "deviceNames"
+      ]
+    },
+    "iot.command.v1.JobExecution": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 jobs/{job}/executions/{execution}。"
+        },
+        "device": {
+          "type": "string",
+          "title": "设备资源名。",
+          "readOnly": true
+        },
+        "deviceName": {
+          "type": "string",
+          "title": "展开时的设备名。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.command.v1.JobExecution.State",
+          "title": "当前状态。",
+          "readOnly": true
+        },
+        "queueState": {
+          "$ref": "#/definitions/iot.command.v1.JobExecution.QueueState",
+          "title": "排队细分状态。",
+          "readOnly": true
+        },
+        "attempt": {
+          "type": "integer",
+          "format": "int32",
+          "title": "当前或最近一次尝试的序号，从 1 开始，0 表示尚未放行。",
+          "readOnly": true
+        },
+        "progress": {
+          "type": "integer",
+          "format": "int32",
+          "title": "本次尝试进度，0～100，仅作业文档及升级任务有值。",
+          "readOnly": true
+        },
+        "statusDetails": {
+          "type": "string",
+          "title": "设备或 ota 提供的 JSON 对象原文，最多 4 KiB，保留原始数字精度。",
+          "readOnly": true
+        },
+        "errorReason": {
+          "type": "string",
+          "title": "最近的错误或跳过原因。成功时只有 ALREADY_APPLIED 可能非空。",
+          "readOnly": true
+        },
+        "conflictJob": {
+          "type": "string",
+          "title": "升级模块被占用时的冲突任务。",
+          "readOnly": true
+        },
+        "command": {
+          "type": "string",
+          "title": "属性或服务类执行对应的指令。",
+          "readOnly": true
+        },
+        "deliveryUnconfirmed": {
+          "type": "boolean",
+          "title": "是否没有得到明确的写出回执。",
+          "readOnly": true
+        },
+        "notifyTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "本次尝试最近一次写出时间。",
+          "readOnly": true
+        },
+        "deadlineTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "本次尝试的截止时间。",
+          "readOnly": true
+        },
+        "finishTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "进入终态的时间。",
+          "readOnly": true
+        }
+      },
+      "title": "JobExecution 是一项任务对单台设备的执行明细，显示最近一次尝试。"
+    },
+    "iot.command.v1.JobExecution.QueueState": {
+      "type": "string",
+      "enum": [
+        "QUEUE_STATE_UNSPECIFIED",
+        "QUEUE_STATE_WAITING_ONLINE",
+        "QUEUE_STATE_READY",
+        "QUEUE_STATE_RETRYING",
+        "QUEUE_STATE_RELEASING"
+      ],
+      "default": "QUEUE_STATE_UNSPECIFIED",
+      "description": "- QUEUE_STATE_UNSPECIFIED: 不在排队中。\n - QUEUE_STATE_WAITING_ONLINE: 等待设备上线。\n - QUEUE_STATE_READY: 可首次放行。\n - QUEUE_STATE_RETRYING: 可再次放行。\n - QUEUE_STATE_RELEASING: 正在放行，计入在途上限。",
+      "title": "QueueState 是排队状态下的具体进度。"
+    },
+    "iot.command.v1.JobExecution.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_QUEUED",
+        "STATE_IN_PROGRESS",
+        "STATE_SUCCEEDED",
+        "STATE_FAILED",
+        "STATE_TIMED_OUT",
+        "STATE_REJECTED",
+        "STATE_CANCELED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_QUEUED: 排队中，细分状态见 queue_state。\n - STATE_IN_PROGRESS: 进行中。\n - STATE_SUCCEEDED: 成功。\n - STATE_FAILED: 失败。\n - STATE_TIMED_OUT: 超时。\n - STATE_REJECTED: 设备拒绝执行。\n - STATE_CANCELED: 取消或跳过。",
+      "title": "State 是对调用方可见的执行状态。"
+    },
+    "iot.command.v1.JobFailurePolicy": {
+      "type": "object",
+      "properties": {
+        "failureThresholdPercent": {
+          "type": "integer",
+          "format": "int32",
+          "title": "达到此百分比时暂停，默认 20。"
+        },
+        "minFinished": {
+          "type": "integer",
+          "format": "int32",
+          "title": "判定所需的最少样本数，默认 10。阶段收尾时有样本即判定。"
+        }
+      },
+      "title": "JobFailurePolicy 按本轮内每台设备的最近结果计算失败率。"
+    },
+    "iot.command.v1.JobFailureTrip": {
+      "type": "object",
+      "properties": {
+        "evaluatedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "当时的评估设备数。",
+          "readOnly": true
+        },
+        "evaluatedFailedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "当时的评估失败设备数。",
+          "readOnly": true
+        },
+        "releasedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "当时已放行的设备数。",
+          "readOnly": true
+        },
+        "inFlightCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "当时的在途设备数。",
+          "readOnly": true
+        },
+        "tripTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "触发时间。",
+          "readOnly": true
+        }
+      },
+      "title": "JobFailureTrip 记录触发暂停时的计数，不随后续在途结果变化。"
+    },
+    "iot.command.v1.JobGroupSnapshot": {
+      "type": "object",
+      "properties": {
+        "displayName": {
+          "type": "string",
+          "title": "分组显示名。",
+          "readOnly": true
+        },
+        "kind": {
+          "$ref": "#/definitions/iot.command.v1.JobGroupSnapshot.Kind",
+          "title": "分组类型。",
+          "readOnly": true
+        },
+        "filter": {
+          "type": "string",
+          "title": "动态分组使用的设备检索条件。",
+          "readOnly": true
+        },
+        "creator": {
+          "type": "string",
+          "title": "分组创建者。",
+          "readOnly": true
+        }
+      },
+      "title": "JobGroupSnapshot 记录目标预检时查到的分组定义。"
+    },
+    "iot.command.v1.JobGroupSnapshot.Kind": {
+      "type": "string",
+      "enum": [
+        "KIND_UNSPECIFIED",
+        "KIND_STATIC",
+        "KIND_DYNAMIC"
+      ],
+      "default": "KIND_UNSPECIFIED",
+      "description": "- KIND_UNSPECIFIED: 未指定。\n - KIND_STATIC: 静态成员。\n - KIND_DYNAMIC: 按条件动态选取。",
+      "title": "Kind 是分组成员确定方式。"
+    },
+    "iot.command.v1.JobMessage": {
+      "type": "object",
+      "properties": {
+        "jobDocument": {
+          "type": "object",
+          "title": "业务约定的作业文档，创建时校验 JSON 编码不超过 32 KiB。"
+        }
+      },
+      "title": "JobMessage 通过 thing/job/notify 通知设备，设备以 thing/job/update 回报结果。",
+      "required": [
+        "jobDocument"
+      ]
+    },
+    "iot.command.v1.JobOtaUpgrade": {
+      "type": "object",
+      "properties": {
+        "otaPackage": {
+          "type": "string",
+          "title": "升级包资源名，格式 otaPackages/{ota_package}。"
+        },
+        "purpose": {
+          "$ref": "#/definitions/iot.command.v1.JobOtaUpgrade.Purpose",
+          "title": "用途，默认正式部署。"
+        },
+        "allowDowngrade": {
+          "type": "boolean",
+          "title": "是否允许降级或升级无法比较的版本。"
+        },
+        "sourceVersions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "源版本白名单，逐字节匹配设备已上报的版本，空列表表示不限制。"
+        },
+        "downloadProtocol": {
+          "$ref": "#/definitions/iot.command.v1.JobOtaUpgrade.DownloadProtocol",
+          "title": "默认使用 HTTPS。"
+        },
+        "urlTtl": {
+          "type": "string",
+          "title": "下载凭据的最短有效期，默认 24 小时，范围 1～167 小时。"
+        },
+        "extData": {
+          "type": "object",
+          "title": "设备与业务约定的升级扩展对象，默认空对象，创建时校验 JSON 编码不超过 4 KiB。"
+        }
+      },
+      "title": "JobOtaUpgrade 指定升级包及通知参数。创建任务时核对包的产品、状态和可用下载方式。",
+      "required": [
+        "otaPackage"
+      ]
+    },
+    "iot.command.v1.JobOtaUpgrade.DownloadProtocol": {
+      "type": "string",
+      "enum": [
+        "DOWNLOAD_PROTOCOL_UNSPECIFIED",
+        "DOWNLOAD_PROTOCOL_HTTPS",
+        "DOWNLOAD_PROTOCOL_MQTT"
+      ],
+      "default": "DOWNLOAD_PROTOCOL_UNSPECIFIED",
+      "description": "- DOWNLOAD_PROTOCOL_UNSPECIFIED: 未指定。\n - DOWNLOAD_PROTOCOL_HTTPS: 预签名 HTTPS 地址。\n - DOWNLOAD_PROTOCOL_MQTT: MQTT 分片。",
+      "title": "DownloadProtocol 是设备下载固件的方式。"
+    },
+    "iot.command.v1.JobOtaUpgrade.Purpose": {
+      "type": "string",
+      "enum": [
+        "PURPOSE_UNSPECIFIED",
+        "PURPOSE_DEPLOY",
+        "PURPOSE_VERIFY"
+      ],
+      "default": "PURPOSE_UNSPECIFIED",
+      "description": "- PURPOSE_UNSPECIFIED: 未指定。\n - PURPOSE_DEPLOY: 正式部署。\n - PURPOSE_VERIFY: 用少量设备验证。",
+      "title": "Purpose 决定是验证升级包，还是部署已验证的升级包。"
+    },
+    "iot.command.v1.JobPropertySet": {
+      "type": "object",
+      "properties": {
+        "properties": {
+          "type": "object",
+          "title": "待写入的属性，取值类型由物模型定义。超出安全整数范围时使用十进制字符串。"
+        }
+      },
+      "title": "JobPropertySet 按产品当前的物模型校验可写属性。",
+      "required": [
+        "properties"
+      ]
+    },
+    "iot.command.v1.JobRollout": {
+      "type": "object",
+      "properties": {
+        "ratePerMinute": {
+          "type": "integer",
+          "format": "int32",
+          "title": "每分钟放行数，重试也占用额度，默认 1000。"
+        },
+        "maxInFlight": {
+          "type": "integer",
+          "format": "int32",
+          "title": "放行中及已通知未结束的设备数上限，普通任务默认 5000。升级任务必填，验证任务最多 20。"
+        },
+        "maxInFlightPerGateway": {
+          "type": "integer",
+          "format": "int32",
+          "title": "单个网关在本任务中的在途设备数上限，默认 16。"
+        },
+        "executionTimeout": {
+          "type": "string",
+          "title": "每次尝试的时限，1 分钟～7 天，默认 1 小时。"
+        },
+        "maxRetries": {
+          "type": "integer",
+          "format": "int32",
+          "title": "首次尝试以外允许重试的次数，默认 0。"
+        },
+        "stages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.command.v1.JobStage"
+          },
+          "title": "最多 10 阶段，累计值必须按同一单位严格递增，最后一个阶段完成后放开全部设备。"
+        }
+      },
+      "title": "JobRollout 描述任务的放行上限。实际速率还受平台共享限速约束。"
+    },
+    "iot.command.v1.JobRolloutStatus": {
+      "type": "object",
+      "properties": {
+        "stageIndex": {
+          "type": "integer",
+          "format": "int32",
+          "title": "当前阶段，从 0 开始，等于 stages 的长度时已放开全部设备。",
+          "readOnly": true
+        },
+        "releasedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "已占用放行名额的设备数。",
+          "readOnly": true
+        },
+        "inFlightCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "当前在途数，包括放行中及进行中。",
+          "readOnly": true
+        },
+        "evaluationRound": {
+          "type": "integer",
+          "format": "int32",
+          "title": "当前评估轮次，从 1 开始。",
+          "readOnly": true
+        },
+        "evaluatedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "本轮评估的设备数。",
+          "readOnly": true
+        },
+        "evaluatedFailedCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "本轮评估中最近一次结果为失败、超时或拒绝的设备数。",
+          "readOnly": true
+        },
+        "lastTrip": {
+          "$ref": "#/definitions/iot.command.v1.JobFailureTrip",
+          "title": "最近一次达到失败率阈值时的快照，未触发时为空。",
+          "readOnly": true
+        }
+      },
+      "title": "JobRolloutStatus 与任务状态在同一快照读取。进入新阶段或人工恢复时评估轮次加一。"
+    },
+    "iot.command.v1.JobSchedule": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "缺省立即开始，创建时校验最晚为 365 天后。CSV 目标最晚为 5 天后。"
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "开始后 30 分钟～365 天。缺省时一次性任务执行 7 天，升级验证执行 1 天，持续型任务不限。"
+        },
+        "window": {
+          "$ref": "#/definitions/iot.command.v1.JobWindow",
+          "title": "限制放行与重试的时段，不中断正在进行的执行。"
+        }
+      },
+      "title": "JobSchedule 指定任务的计划时间，已在途的执行可以在计划结束后继续到各自截止。"
+    },
+    "iot.command.v1.JobService.CancelJobBody": {
+      "type": "object",
+      "properties": {
+        "force": {
+          "type": "boolean",
+          "title": "默认等待在途执行结束。为 true 时同时取消在途执行，已写出的报文无法撤回。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "客户端生成的幂等请求 ID。"
+        }
+      },
+      "title": "CancelJobRequest 请求取消任务。"
+    },
+    "iot.command.v1.JobService.PauseJobBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "客户端生成的幂等请求 ID。"
+        }
+      },
+      "title": "PauseJobRequest 暂停任务。"
+    },
+    "iot.command.v1.JobService.ResumeJobBody": {
+      "type": "object",
+      "properties": {
+        "advanceStage": {
+          "type": "boolean",
+          "title": "为 true 时同时进入下一阶段。未设阶段返回 INVALID_ARGUMENT，展开未完成或已全部放开返回 JOB_STATE_CONFLICT。\n因阶段结束而暂停时，即使未指定本字段也进入下一阶段，两个条件同时满足只推进一次。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "客户端生成的幂等请求 ID。"
+        }
+      },
+      "title": "ResumeJobRequest 恢复任务并重置本轮评估计数。"
+    },
+    "iot.command.v1.JobServiceInvoke": {
+      "type": "object",
+      "properties": {
+        "serviceId": {
+          "type": "string",
+          "title": "服务标识符，模块服务使用 {module}:{identifier}。"
+        },
+        "input": {
+          "type": "object",
+          "title": "物模型定义的输入参数。"
+        }
+      },
+      "title": "JobServiceInvoke 以异步方式调用设备服务，等待时间由 execution_timeout 控制。",
+      "required": [
+        "serviceId"
+      ]
+    },
+    "iot.command.v1.JobShadowUpdate": {
+      "type": "object",
+      "properties": {
+        "desired": {
+          "type": "object",
+          "title": "与物模型独立的影子期望值，1～128 个顶层键，创建时校验 JSON 编码不超过 16 KiB。"
+        }
+      },
+      "title": "JobShadowUpdate 只保证期望值写入成功，无需设备在线。",
+      "required": [
+        "desired"
+      ]
+    },
+    "iot.command.v1.JobStage": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer",
+          "format": "int32",
+          "title": "累计放行的设备台数。"
+        },
+        "percent": {
+          "type": "integer",
+          "format": "int32",
+          "title": "累计百分比，换算成台数后向上取整且至少为 1。"
+        },
+        "advance": {
+          "$ref": "#/definitions/iot.command.v1.JobStage.Advance",
+          "title": "推进方式。"
+        },
+        "observeDuration": {
+          "type": "string",
+          "title": "本阶段已放行设备结束后额外观察的时长，不超过 24 小时，默认不等待。"
+        }
+      },
+      "title": "JobStage 指定一个累计目标，以及本阶段收尾后的推进方式。",
+      "required": [
+        "advance"
+      ]
+    },
+    "iot.command.v1.JobStage.Advance": {
+      "type": "string",
+      "enum": [
+        "ADVANCE_UNSPECIFIED",
+        "ADVANCE_AUTO",
+        "ADVANCE_MANUAL"
+      ],
+      "default": "ADVANCE_UNSPECIFIED",
+      "description": "- ADVANCE_UNSPECIFIED: 未指定。\n - ADVANCE_AUTO: 自动推进。\n - ADVANCE_MANUAL: 暂停，待人工恢复。",
+      "title": "Advance 是通过观察期后进入下一阶段的方式。"
+    },
+    "iot.command.v1.JobStats": {
+      "type": "object",
+      "properties": {
+        "total": {
+          "type": "string",
+          "format": "int64",
+          "title": "设备总数。",
+          "readOnly": true
+        },
+        "queued": {
+          "type": "string",
+          "format": "int64",
+          "title": "排队中的设备数，包括等待上线、可放行、待重试及放行中。",
+          "readOnly": true
+        },
+        "waitingOnline": {
+          "type": "string",
+          "format": "int64",
+          "title": "排队设备中等待上线的数量。",
+          "readOnly": true
+        },
+        "inProgress": {
+          "type": "string",
+          "format": "int64",
+          "title": "进行中的设备数，不含放行中。",
+          "readOnly": true
+        },
+        "succeeded": {
+          "type": "string",
+          "format": "int64",
+          "title": "成功的设备数，包括已是目标版本的设备。",
+          "readOnly": true
+        },
+        "failed": {
+          "type": "string",
+          "format": "int64",
+          "title": "失败的设备数。",
+          "readOnly": true
+        },
+        "timedOut": {
+          "type": "string",
+          "format": "int64",
+          "title": "超时的设备数。",
+          "readOnly": true
+        },
+        "rejected": {
+          "type": "string",
+          "format": "int64",
+          "title": "拒绝执行的设备数。",
+          "readOnly": true
+        },
+        "canceled": {
+          "type": "string",
+          "format": "int64",
+          "title": "已取消的设备数。",
+          "readOnly": true
+        },
+        "alreadyApplied": {
+          "type": "string",
+          "format": "int64",
+          "title": "成功设备中原本已是目标版本的数量，升级验证时不能当作实际升级成功。",
+          "readOnly": true
+        },
+        "excluded": {
+          "type": "string",
+          "format": "int64",
+          "title": "展开时剔除的设备数。",
+          "readOnly": true
+        }
+      },
+      "title": "JobStats 按设备计数。重试不会产生新的设备，剔除的目标不计入 total。"
+    },
+    "iot.command.v1.JobTargetSummary": {
+      "type": "object",
+      "properties": {
+        "deviceCount": {
+          "type": "string",
+          "format": "int64",
+          "title": "预检时匹配的设备数。",
+          "readOnly": true
+        },
+        "deviceCountTruncated": {
+          "type": "boolean",
+          "title": "达到预检分页上限时为 true，此时 device_count 只是下界。",
+          "readOnly": true
+        },
+        "group": {
+          "$ref": "#/definitions/iot.command.v1.JobGroupSnapshot",
+          "title": "指定分组时的定义快照，调用方可据此识别同名或近似名称的分组。",
+          "readOnly": true
+        }
+      },
+      "title": "JobTargetSummary 显示调用人在创建或预检时可见的目标，实际执行仍须再次授权。"
+    },
+    "iot.command.v1.JobTargetUpload": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，作为 Job.target_upload 的值。"
+        },
+        "sizeBytes": {
+          "type": "string",
+          "format": "int64",
+          "title": "UTF-8 CSV 的精确字节数，上限 32 MiB，最多 100 万个设备名。"
+        },
+        "uploadUrl": {
+          "type": "string",
+          "title": "预签名 PUT 地址，15 分钟有效，禁止写入日志与审计。",
+          "readOnly": true
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "上传时必须原样携带的请求头，包含 Content-Type 和 Content-Length。",
+          "readOnly": true
+        },
+        "uploadExpireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "预签名地址的到期时间。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "上传资源的到期时间，创建后 7 天，展开完成后可提前删除。",
+          "readOnly": true
+        }
+      },
+      "title": "JobTargetUpload 是供本人创建任务使用的 CSV 上传资源。源文件可带 UTF-8 BOM，表头 deviceName，每行一个设备名。",
+      "required": [
+        "sizeBytes"
+      ]
+    },
+    "iot.command.v1.JobWindow": {
+      "type": "object",
+      "properties": {
+        "daysOfWeek": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "title": "周日为 0，周六为 6，空列表表示每天。"
+        },
+        "startMinute": {
+          "type": "integer",
+          "format": "int32",
+          "title": "从当地午夜开始的分钟数，含起点。"
+        },
+        "endMinute": {
+          "type": "integer",
+          "format": "int32",
+          "title": "不含终点，小于 start_minute 表示跨午夜。"
+        },
+        "timeZone": {
+          "type": "string",
+          "title": "IANA 时区名称，服务端按支持的时区目录核对。"
+        }
+      },
+      "title": "JobWindow 是按指定时区解释的每周执行窗口。",
+      "required": [
+        "startMinute",
+        "endMinute",
+        "timeZone"
+      ]
+    },
+    "iot.command.v1.ListJobExecutionsResponse": {
+      "type": "object",
+      "properties": {
+        "jobExecutions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.command.v1.JobExecution"
+          },
+          "title": "每台设备一条执行。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页游标，空表示没有更多数据。"
+        }
+      },
+      "title": "ListJobExecutionsResponse 是一页执行明细。"
+    },
+    "iot.command.v1.ListJobsResponse": {
+      "type": "object",
+      "properties": {
+        "jobs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.command.v1.Job"
+          },
+          "title": "当前页的任务，不含操作与目标正文。"
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页游标，空表示没有更多数据。"
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "符合过滤条件的可见任务总数。"
+        }
+      },
+      "title": "ListJobsResponse 是一页任务摘要。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

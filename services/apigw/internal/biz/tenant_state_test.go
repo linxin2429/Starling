@@ -291,18 +291,24 @@ func TestTenantStateResync(t *testing.T) {
 func TestTenantStateRebuilderExit(t *testing.T) {
 	t.Parallel()
 	e := newStateEnv(t)
-	ts, err := biz.NewTenantStates(e.state, e.source, e.state, e.metrics, e.clk,
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		biz.TenantStateConfig{
-			PageSize: 10, MinInterval: time.Second, MaxVersionJump: 1, RetryBackoff: biz.DefaultRecoveryBackoff,
-		})
-	require.NoError(t, err)
-	// 工作器未运行：调用方 ctx 取消时返回
+	newRebuilder := func() *biz.TenantStates {
+		t.Helper()
+		ts, err := biz.NewTenantStates(e.state, e.source, e.state, e.metrics, e.clk,
+			slog.New(slog.NewTextHandler(io.Discard, nil)),
+			biz.TenantStateConfig{
+				PageSize: 10, MinInterval: time.Second, MaxVersionJump: 1, RetryBackoff: biz.DefaultRecoveryBackoff,
+			})
+		require.NoError(t, err)
+		return ts
+	}
+	// 取消等待后请求仍留在队列里，不能让它占用下一场景的首次重建机会。
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	require.ErrorIs(t, ts.RebuildNow(ctx, biz.RebuildDLQ), context.Canceled)
+	require.ErrorIs(t, newRebuilder().RebuildNow(ctx, biz.RebuildDLQ), context.Canceled)
 	// 工作器在最小间隔的等待中退出时，结束尚未开始的重建
+	ts := newRebuilder()
 	wctx, wcancel := context.WithCancel(context.Background())
+	defer wcancel()
 	exited := make(chan error, 1)
 	go func() { exited <- ts.RunRebuilder(wctx) }()
 	require.NoError(t, ts.RebuildNow(context.Background(), biz.RebuildStartup))

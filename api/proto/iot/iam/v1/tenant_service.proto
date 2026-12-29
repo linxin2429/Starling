@@ -11,6 +11,7 @@ import "google/api/resource.proto";
 import "google/protobuf/field_mask.proto";
 import "google/protobuf/timestamp.proto";
 import "iot/common/v1/annotations.proto";
+import "iot/common/v1/purge.proto";
 import "iot/iam/v1/types.proto";
 import "protoc-gen-openapiv2/options/annotations.proto";
 
@@ -52,9 +53,9 @@ option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
 // 租户内自定义角色即使配置了 iam:tenant:* 也无效；代租户主体必须是平台超级管理员；服务主体与应用主体一律拒绝；
 // 不满足时返回 PERMISSION_DENIED）。全部方法（含套餐的读取）都适用。tenant 表为平台级表，不受 RLS 约束（PG-27）。
 // 对某租户的操作，审计同时写入平台租户与被操作租户（被操作租户的审计管理员可见）。
-// 租户删除（注销 saga）属于 P4，本版本不提供。
+// 租户注销前须先停用，冷静期内可撤回，开始清除后不可逆。
 service TenantService {
-  // GetTenant 获取单个租户。
+  // GetTenant 按 ID 获取单个租户，包括已注销的租户。
   rpc GetTenant(GetTenantRequest) returns (Tenant) {
     option (google.api.http) = {get: "/api/v1/{name=tenants/*}"};
     option (google.api.method_signature) = "name";
@@ -65,6 +66,7 @@ service TenantService {
   }
 
   // ListTenants 分页列出租户。可过滤字段：state、plan、code（前缀）、display_name（前缀）。可排序字段：create_time、code。
+  // 未按 state 过滤时不返回已注销的租户。
   rpc ListTenants(ListTenantsRequest) returns (ListTenantsResponse) {
     option (google.api.http) = {get: "/api/v1/tenants"};
     option (iot.common.v1.auth) = {
@@ -90,9 +92,9 @@ service TenantService {
     };
   }
 
-  // UpdateTenant 按 update_mask 更新租户。可更新字段：display_name、plan、feature_overrides。
-  // storage_tier 在 P1 创建后不可修改（档位迁移需要 data 服务配合，P4 再开放）。feature_overrides 整体替换（不支持子路径）。
-  // 内部套餐不能分配（INVALID_ARGUMENT）；平台租户只能修改显示名，套餐或功能覆盖发生变化时返回 PLATFORM_TENANT_PROTECTED。
+  // UpdateTenant 按 update_mask 更新 display_name、plan、feature_overrides、quota_overrides 或 storage_tier。
+  // 两类覆盖值各自整体替换，不支持子路径。单独修改套餐不改变覆盖值和存储档位，调整档位只影响生效后接收的数据。
+  // 内部套餐不能分配（INVALID_ARGUMENT），平台租户只允许修改显示名，否则返回 PLATFORM_TENANT_PROTECTED。
   // 更新后与原值相同时幂等返回（不递增版本、不发布事件）。open_api 因本次更新不再生效时，另发布租户级 dom.iam.app.changed。
   rpc UpdateTenant(UpdateTenantRequest) returns (Tenant) {
     option (google.api.http) = {
@@ -137,7 +139,49 @@ service TenantService {
     };
   }
 
-  // GetPlan 获取套餐。套餐目录随平台版本发布（P1 只读，编辑能力在 P4 提供）。
+  // DeleteTenant 为已停用的租户申请注销，返回进入冷静期的租户。申请理由不得包含个人信息。
+  // 冷静期内重复调用不延长时限。未停用返回 TENANT_NOT_DISABLED，已开始清除或已注销返回 TENANT_PURGE_STARTED。
+  // 禁止注销平台租户（PLATFORM_TENANT_PROTECTED），功能未开启时返回 TENANT_PURGE_DISABLED。
+  // (-- api-linter: core::0135::method-signature=disabled
+  //     aip.dev/not-precedent: 除资源名与 etag 外，客户端还必须提交注销理由。 --)
+  rpc DeleteTenant(DeleteTenantRequest) returns (Tenant) {
+    option (google.api.http) = {delete: "/api/v1/{name=tenants/*}"};
+    option (google.api.method_signature) = "name,etag,reason";
+    option (iot.common.v1.auth) = {
+      permission: "iam:tenant:delete"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UndeleteTenant 撤回冷静期内的注销申请，租户仍为停用状态，须单独启用。
+  // 没有申请返回 TENANT_NOT_DELETING，清除已开始或已完成返回 TENANT_PURGE_STARTED。
+  rpc UndeleteTenant(UndeleteTenantRequest) returns (Tenant) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=tenants/*}:undelete"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name,etag";
+    option (iot.common.v1.auth) = {
+      permission: "iam:tenant:undelete"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // GetTenantPurge 获取租户最近一次注销申请的进度与清除证明，包括撤回的申请。
+  // 没有注销记录返回 TENANT_PURGE_NOT_FOUND。证明只涵盖在线系统的逻辑清除。
+  rpc GetTenantPurge(GetTenantPurgeRequest) returns (TenantPurge) {
+    option (google.api.http) = {get: "/api/v1/{name=tenants/*/purge}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:tenantPurge:read"
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // GetPlan 获取套餐。套餐目录只读，随平台版本发布。
   // 可读取内部套餐（平台租户引用的 platform），以便解析任意租户的 plan 引用。
   rpc GetPlan(GetPlanRequest) returns (Plan) {
     option (google.api.http) = {get: "/api/v1/{name=plans/*}"};
@@ -167,7 +211,7 @@ message Tenant {
     plural: "tenants"
   };
 
-  // State 租户状态。注销中、已注销状态随 P4 注销 saga 增加。
+  // State 租户状态。申请注销后，登录与设备接入均按停用处理。
   enum State {
     // 未指定。
     STATE_UNSPECIFIED = 0;
@@ -175,6 +219,12 @@ message Tenant {
     STATE_ACTIVE = 1;
     // 已停用。
     STATE_DISABLED = 2;
+    // 注销冷静期内，只能撤回申请。
+    STATE_DELETING = 3;
+    // 正在清除数据，不可撤回。
+    STATE_PURGING = 4;
+    // 已注销，租户编码永久保留。
+    STATE_DELETED = 5;
   }
 
   // 资源名，格式 tenants/{tenant}，{tenant} 为 UUIDv7（即令牌中的 tid）；平台租户为固定 ID（见设计文档）。
@@ -201,10 +251,9 @@ message Tenant {
     (buf.validate.field).string.pattern = "^plans/[a-z][a-z0-9_]{1,31}$",
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
-  // 设备数据保留档位；未指定时取套餐默认档位，创建后不可修改。
+  // 设备数据保留档位。创建时未指定则取套餐默认值，更新时须在 update_mask 中指定 storage_tier。
   StorageTier storage_tier = 6 [
     (google.api.field_behavior) = OPTIONAL,
-    (google.api.field_behavior) = IMMUTABLE,
     (buf.validate.field).enum.defined_only = true
   ];
   // 功能开关覆盖：键为功能编码（如 open_api），值为是否开通；未出现的功能沿用套餐默认值。
@@ -234,8 +283,69 @@ message Tenant {
   google.protobuf.Timestamp update_time = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
   // 乐观锁标记（AIP-154）。
   string etag = 14 [(google.api.field_behavior) = OPTIONAL];
+  // 覆盖套餐默认值的配额。未出现的键沿用套餐值，清空映射可恢复全部默认值。
+  map<string, int64> quota_overrides = 15 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).map = {
+      max_pairs: 17
+      keys: {
+        string: {
+          in: [
+            "devices_per_tenant",
+            "auto_registered_devices_per_product",
+            "sub_devices_per_gateway",
+            "products_per_tenant",
+            "tsl_bytes_per_tenant",
+            "rules_per_tenant",
+            "subscriptions_per_tenant",
+            "file_storage_bytes_per_tenant",
+            "firmware_storage_bytes_per_tenant",
+            "queued_commands_per_tenant",
+            "online_connections_per_tenant",
+            "uplink_messages_per_day",
+            "active_jobs_per_tenant",
+            "continuous_jobs_per_tenant",
+            "tenant_cas_per_tenant",
+            "users_per_tenant",
+            "apps_per_tenant"
+          ]
+        }
+      }
+      values: {
+        int64: {
+          gt: 0
+          lte: 1000000000000000
+        }
+      }
+    },
+    (buf.validate.field).cel = {
+      id: "tenant.sub_devices_per_gateway"
+      message: "单网关子设备上限不能超过 1500 台"
+      expression: "!('sub_devices_per_gateway' in this) || this['sub_devices_per_gateway'] <= 1500"
+    }
+  ];
+  // 套餐与覆盖值合成后的全部有效限额。
+  map<string, int64> quotas = 16 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).map.max_pairs = 17
+  ];
+  // 申请注销时间，仅冷静期、清除中和已注销的租户有值。
+  google.protobuf.Timestamp delete_time = 17 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 冷静期截止时间，届时最早可以开始清除。仅冷静期、清除中和已注销的租户有值。
+  google.protobuf.Timestamp purge_time = 18 [(google.api.field_behavior) = OUTPUT_ONLY];
 
-  // InitialAdmin 创建租户时一并创建的租户管理员。
+  // 可选的初始安全管理员，只在开通租户时提供。
+  InitialAdmin initial_security_admin = 19 [
+    (google.api.field_behavior) = INPUT_ONLY,
+    (google.api.field_behavior) = OPTIONAL
+  ];
+  // 可选的初始审计员，只在开通租户时提供。
+  InitialAdmin initial_auditor = 20 [
+    (google.api.field_behavior) = INPUT_ONLY,
+    (google.api.field_behavior) = OPTIONAL
+  ];
+
+  // InitialAdmin 创建租户时一并创建的租户管理员或三员之一。
   message InitialAdmin {
     // 登录名。
     string username = 1 [
@@ -269,7 +379,7 @@ message Tenant {
   }
 }
 
-// Plan 是套餐：默认存储档位与默认开通的功能集合。
+// Plan 是套餐，含默认存储档位、功能集合和配额。
 message Plan {
   option (google.api.resource) = {
     type: "iam.iot/Plan"
@@ -288,6 +398,11 @@ message Plan {
   StorageTier default_storage_tier = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
   // 默认开通的功能编码。
   repeated string features = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 套餐的全部默认限额，各键取值为 1～10^15，单网关子设备上限另受 1500 台约束。
+  map<string, int64> quotas = 6 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).map.max_pairs = 17
+  ];
 }
 
 // GetTenantRequest 获取租户的请求。
@@ -301,6 +416,8 @@ message GetTenantRequest {
 }
 
 // ListTenantsRequest 列出租户的请求。
+// (-- api-linter: core::0132::request-show-deleted-required=disabled
+//     aip.dev/not-precedent: 沿用 state 过滤条件查询已注销租户，不增加第二个互相冲突的筛选开关。 --)
 message ListTenantsRequest {
   // 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
   int32 page_size = 1 [
@@ -431,4 +548,177 @@ message ListPlansResponse {
   repeated Plan plans = 1;
   // 下一页令牌，为空表示没有更多数据。
   string next_page_token = 2;
+}
+
+// DeleteTenantRequest 为已停用租户申请注销，除 name 外均为查询参数。
+// (-- api-linter: core::0135::force-field=disabled
+//     aip.dev/not-precedent: 注销必须经过停用与冷静期，不允许强制绕过。 --)
+message DeleteTenantRequest {
+  // 租户资源名 tenants/{tenant}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Tenant",
+    (buf.validate.field).string.pattern = "^tenants/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 当前租户的乐观锁标记，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.min_len = 1
+  ];
+  // 注销理由，1～256 个字符，永久保留，请勿填写个人信息。
+  // (-- api-linter: core::0135::request-required-fields=disabled
+  //     api-linter: core::0135::request-unknown-fields=disabled
+  //     aip.dev/not-precedent: 租户注销的审计记录必须包含操作理由。 --)
+  string reason = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 256
+    }
+  ];
+  // 幂等请求 ID，重试沿用同一 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// UndeleteTenantRequest 撤回当前租户的注销申请。
+message UndeleteTenantRequest {
+  // 租户资源名 tenants/{tenant}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Tenant",
+    (buf.validate.field).string.pattern = "^tenants/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 当前租户的乐观锁标记，不匹配时返回 ABORTED / CONFLICT。
+  string etag = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.min_len = 1
+  ];
+  // 幂等请求 ID，重试沿用同一 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetTenantPurgeRequest 查询最近一次注销申请。
+message GetTenantPurgeRequest {
+  // 注销记录资源名 tenants/{tenant}/purge。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/TenantPurge",
+    (buf.validate.field).string.pattern = "^tenants/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/purge$"
+  ];
+}
+
+// TenantPurge 是租户最近一次注销申请。完成后从归档的清除证明读取逐项结果。
+message TenantPurge {
+  option (google.api.resource) = {
+    type: "iam.iot/TenantPurge"
+    pattern: "tenants/{tenant}/purge"
+    singular: "tenantPurge"
+    plural: "tenantPurges"
+  };
+
+  // State 表示注销申请的状态，与租户是否启用相互独立。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 冷静期内，允许撤回。
+    STATE_COOLING = 1;
+    // 清除中。
+    STATE_PURGING = 2;
+    // 已完成。
+    STATE_COMPLETED = 3;
+    // 已撤回。
+    STATE_WITHDRAWN = 4;
+  }
+
+  // Participant 是某一轮中一个服务的清理回执。
+  message Participant {
+    // State 表示本轮的回执状态。
+    enum State {
+      // 未指定。
+      STATE_UNSPECIFIED = 0;
+      // 尚未上报。
+      STATE_PENDING = 1;
+      // 执行中。
+      STATE_RUNNING = 2;
+      // 等待复查或引用结束。
+      STATE_VERIFYING = 3;
+      // 受阻，等待重试。
+      STATE_BLOCKED = 4;
+      // 本轮已完成。
+      STATE_COMPLETED = 5;
+    }
+
+    // 参与方的服务名。
+    string participant = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+    // 参与阶段，同一阶段的服务并行执行。
+    int32 stage = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+    // 回执所属轮次。
+    int32 round = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+    // 当前进度。
+    State state = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+    // 受阻原因。
+    string error_reason = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+    // 最近一次上报时间，尚未上报时为空。
+    google.protobuf.Timestamp report_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+    // 本轮各类数据的清理结果。
+    // (-- api-linter: core::0215::foreign-type-reference=disabled
+    //     aip.dev/not-precedent: 清除证明逐项保留原始回执，各参与方共用同一份处置类型定义。 --)
+    repeated iot.common.v1.PurgeItem items = 7 [
+      (google.api.field_behavior) = OUTPUT_ONLY,
+      (buf.validate.field).repeated.max_items = 200
+    ];
+  }
+
+  // Retained 说明仍在保留期内的数据。
+  message Retained {
+    // 数据类别，如 audit_log。
+    string category = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+    // 保留原因及范围。
+    string description = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+    // 最迟到期时间。
+    google.protobuf.Timestamp expire_time = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  }
+
+  // 资源名 tenants/{tenant}/purge。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 本次清理编号。
+  string purge_id = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 注销申请状态。
+  State state = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 申请时填写的注销理由。
+  string reason = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 申请人主体标识。
+  string requester = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 申请时间。
+  google.protobuf.Timestamp request_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 冷静期截止时间。
+  google.protobuf.Timestamp purge_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 实际开始清除的时间。
+  google.protobuf.Timestamp start_time = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 清除完成并已保存证明的时间。
+  google.protobuf.Timestamp complete_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 撤回人主体标识，仅已撤回时返回。
+  string withdrawer = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 撤回时间，仅已撤回时返回。
+  google.protobuf.Timestamp withdraw_time = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前轮次，尚未开始清除时为 0。
+  int32 round = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 各参与方按轮次记录的执行结果。
+  repeated Participant participants = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 因保留要求而未清除的数据。
+  repeated Retained retained = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 清除证明对象的 SHA-256 摘要，64 位小写十六进制，未完成时为空。
+  string proof_sha256 = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 时序文件与备份的最迟到期时间，取两者较晚值。
+  google.protobuf.Timestamp residual_expire_time = 16 [(google.api.field_behavior) = OUTPUT_ONLY];
 }

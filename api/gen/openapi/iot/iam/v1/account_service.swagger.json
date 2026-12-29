@@ -7,7 +7,7 @@
   "tags": [
     {
       "name": "AccountService",
-      "description": "AccountService 是当前登录用户的自助接口（个人信息、改密、自己的会话、可见菜单）。\n只要求调用方是已认证的用户主体（principal_types: USER），不需要权限码；目标用户恒为调用方本人（取自令牌 sub）。"
+      "description": "AccountService 是当前登录用户的自助接口（个人信息、改密、自己的会话、可见菜单）。\n只要求调用方是已认证的用户主体（principal_types: USER），不需要权限码；目标用户恒为调用方本人（取自令牌 sub）。\n验证器、恢复码和外部身份关联只操作当前用户，拒绝代租户会话。没有本地口令时须在会话创建后 10 分钟内完成操作。"
     }
   ],
   "consumes": [
@@ -132,6 +132,282 @@
             "in": "query",
             "required": false,
             "type": "string"
+          }
+        ],
+        "tags": [
+          "AccountService"
+        ]
+      }
+    },
+    "/api/v1/account/identities": {
+      "get": {
+        "summary": "ListAccountIdentities 查询本人已关联的外部身份。",
+        "operationId": "AccountService_ListAccountIdentities",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ListAccountIdentitiesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认和上限均为 5。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上页返回的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AccountService"
+        ]
+      }
+    },
+    "/api/v1/account/identities:completeLink": {
+      "post": {
+        "summary": "CompleteAccountIdentityLink 本人在发起关联的同一会话中完成 OIDC 回调。",
+        "operationId": "AccountService_CompleteAccountIdentityLink",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.CompleteAccountIdentityLinkResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.CompleteAccountIdentityLinkRequest"
+            }
+          }
+        ],
+        "tags": [
+          "AccountService"
+        ]
+      }
+    },
+    "/api/v1/account/identities:linkLdap": {
+      "post": {
+        "summary": "LinkAccountLdapIdentity 重新验证本人凭据和目录口令后关联 LDAP 身份。",
+        "operationId": "AccountService_LinkAccountLdapIdentity",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.LinkAccountLdapIdentityResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.LinkAccountLdapIdentityRequest"
+            }
+          }
+        ],
+        "tags": [
+          "AccountService"
+        ]
+      }
+    },
+    "/api/v1/account/identities:startLink": {
+      "post": {
+        "summary": "StartAccountIdentityLink 本人重新验证口令与第二步后，发起与当前会话绑定的 OIDC 关联。",
+        "operationId": "AccountService_StartAccountIdentityLink",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.StartAccountIdentityLinkResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.StartAccountIdentityLinkRequest"
+            }
+          }
+        ],
+        "tags": [
+          "AccountService"
+        ]
+      }
+    },
+    "/api/v1/account/identities:unlink": {
+      "post": {
+        "summary": "UnlinkAccountIdentity 解除本人与身份源的关联。无本地口令时返回 LAST_CREDENTIAL。",
+        "operationId": "AccountService_UnlinkAccountIdentity",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UnlinkAccountIdentityResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UnlinkAccountIdentityRequest"
+            }
+          }
+        ],
+        "tags": [
+          "AccountService"
+        ]
+      }
+    },
+    "/api/v1/account/mfa": {
+      "get": {
+        "summary": "GetAccountMfa 查看本人的多因素认证状态，不返回密钥或已签发的恢复码。",
+        "operationId": "AccountService_GetAccountMfa",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.AccountMfa"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "资源名，固定为 account/mfa。",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "AccountService"
+        ]
+      }
+    },
+    "/api/v1/account/mfa:completeEnrollment": {
+      "post": {
+        "summary": "CompleteAccountMfaEnrollment 核对本人的新验证器，绑定后吊销本人其他会话。",
+        "operationId": "AccountService_CompleteAccountMfaEnrollment",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.CompleteAccountMfaEnrollmentResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.CompleteAccountMfaEnrollmentRequest"
+            }
+          }
+        ],
+        "tags": [
+          "AccountService"
+        ]
+      }
+    },
+    "/api/v1/account/mfa:disable": {
+      "post": {
+        "summary": "DisableAccountMfa 提交本人口令和动态验证码以停用验证器。受强制策略约束时返回 MFA_ENFORCED。",
+        "operationId": "AccountService_DisableAccountMfa",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.DisableAccountMfaResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.DisableAccountMfaRequest"
+            }
+          }
+        ],
+        "tags": [
+          "AccountService"
+        ]
+      }
+    },
+    "/api/v1/account/mfa:regenerateRecoveryCodes": {
+      "post": {
+        "summary": "RegenerateAccountRecoveryCodes 提交本人口令和动态验证码，重新生成后本人原有恢复码全部作废。",
+        "operationId": "AccountService_RegenerateAccountRecoveryCodes",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.RegenerateAccountRecoveryCodesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.RegenerateAccountRecoveryCodesRequest"
+            }
+          }
+        ],
+        "tags": [
+          "AccountService"
+        ]
+      }
+    },
+    "/api/v1/account/mfa:startEnrollment": {
+      "post": {
+        "summary": "StartAccountMfaEnrollment 重新验证本人口令后初始化验证器，仅在绑定期间暂存加密的密钥。",
+        "operationId": "AccountService_StartAccountMfaEnrollment",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.StartAccountMfaEnrollmentResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.StartAccountMfaEnrollmentRequest"
+            }
           }
         ],
         "tags": [
@@ -289,6 +565,38 @@
       },
       "title": "Account 是当前登录用户的账号视图（单例资源，资源名固定为 account）。"
     },
+    "iot.iam.v1.AccountMfa": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，固定为 account/mfa。"
+        },
+        "enrolled": {
+          "type": "boolean",
+          "title": "是否已绑定验证器。",
+          "readOnly": true
+        },
+        "enrollTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "确认绑定时间，尚未绑定时为空。",
+          "readOnly": true
+        },
+        "remainingRecoveryCodeCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "剩余的一次性恢复码数量。",
+          "readOnly": true
+        },
+        "enforced": {
+          "type": "boolean",
+          "title": "现行安全策略是否要求本人启用第二步。",
+          "readOnly": true
+        }
+      },
+      "title": "AccountMfa 本人的验证器绑定状态。"
+    },
     "iot.iam.v1.AccountService.ChangeAccountPasswordBody": {
       "type": "object",
       "properties": {
@@ -339,6 +647,75 @@
       },
       "title": "ChangeAccountPasswordResponse 修改本人口令的响应。"
     },
+    "iot.iam.v1.CompleteAccountIdentityLinkRequest": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "title": "发起授权时生成的单次状态，含租户路由信息。"
+        },
+        "code": {
+          "type": "string",
+          "title": "身份源返回的单次授权码。"
+        },
+        "browserBinding": {
+          "type": "string",
+          "title": "发起授权的浏览器会话持有的绑定值。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "CompleteAccountIdentityLinkRequest 在原会话中完成本人关联。",
+      "required": [
+        "state",
+        "code",
+        "browserBinding"
+      ]
+    },
+    "iot.iam.v1.CompleteAccountIdentityLinkResponse": {
+      "type": "object",
+      "properties": {
+        "identity": {
+          "$ref": "#/definitions/iot.iam.v1.UserIdentity",
+          "title": "新关联的 OIDC 身份。",
+          "readOnly": true
+        }
+      },
+      "title": "CompleteAccountIdentityLinkResponse 本人的关联结果。"
+    },
+    "iot.iam.v1.CompleteAccountMfaEnrollmentRequest": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "title": "新验证器生成的 6 位动态验证码。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "CompleteAccountMfaEnrollmentRequest 确认本人绑定。",
+      "required": [
+        "code"
+      ]
+    },
+    "iot.iam.v1.CompleteAccountMfaEnrollmentResponse": {
+      "type": "object",
+      "properties": {
+        "recoveryCodes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "仅显示一次的 10 个恢复码，各为 16 位无填充 base32。",
+          "readOnly": true
+        }
+      },
+      "title": "CompleteAccountMfaEnrollmentResponse 绑定成功后交付的恢复码。"
+    },
     "iot.iam.v1.DataScope": {
       "type": "string",
       "enum": [
@@ -352,6 +729,97 @@
       "default": "DATA_SCOPE_UNSPECIFIED",
       "description": "- DATA_SCOPE_UNSPECIFIED: 未指定：什么数据都看不到（fail closed）。\n - DATA_SCOPE_ALL: 租户内全部数据。\n - DATA_SCOPE_DEPARTMENT_AND_BELOW: 本部门及全部下级部门。\n - DATA_SCOPE_DEPARTMENT: 仅本部门（不含下级）。\n - DATA_SCOPE_SELF: 仅本人创建的数据。\n - DATA_SCOPE_CUSTOM: 自定义部门集合（Role.custom_departments，不自动包含下级）。",
       "title": "DataScope 是角色的数据权限范围，数值与 pkg/principal.DataScope、令牌声明 ds 一致。\n多个角色叠加时取「最宽」的范围，合成规则见 docs/design/iam.md 第 8.4 节。"
+    },
+    "iot.iam.v1.DisableAccountMfaRequest": {
+      "type": "object",
+      "properties": {
+        "password": {
+          "type": "string",
+          "title": "本人口令。仅无本地口令且会话创建不超过 10 分钟的用户可省略。"
+        },
+        "code": {
+          "type": "string",
+          "title": "当前验证器的 6 位动态验证码。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "DisableAccountMfaRequest 停用本人的验证器。",
+      "required": [
+        "code"
+      ]
+    },
+    "iot.iam.v1.DisableAccountMfaResponse": {
+      "type": "object",
+      "title": "DisableAccountMfaResponse 已停用本人的验证器。"
+    },
+    "iot.iam.v1.LinkAccountLdapIdentityRequest": {
+      "type": "object",
+      "properties": {
+        "password": {
+          "type": "string",
+          "title": "本人口令。仅无本地口令且会话创建不超过 10 分钟的用户可省略。"
+        },
+        "mfaCode": {
+          "type": "string",
+          "title": "本人已启用第二步时须提供动态验证码。"
+        },
+        "provider": {
+          "type": "string",
+          "title": "身份源资源名，格式 identityProviders/{identity_provider}。"
+        },
+        "username": {
+          "type": "string",
+          "title": "目录登录名。"
+        },
+        "ldapPassword": {
+          "type": "string",
+          "title": "目录口令，不能为空。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "LinkAccountLdapIdentityRequest 关联本人的目录账号，两个口令分别用于本地和目录校验。",
+      "required": [
+        "provider",
+        "username",
+        "ldapPassword"
+      ]
+    },
+    "iot.iam.v1.LinkAccountLdapIdentityResponse": {
+      "type": "object",
+      "properties": {
+        "identity": {
+          "$ref": "#/definitions/iot.iam.v1.UserIdentity",
+          "title": "新关联的 LDAP 身份。",
+          "readOnly": true
+        }
+      },
+      "title": "LinkAccountLdapIdentityResponse 本人的关联结果。"
+    },
+    "iot.iam.v1.ListAccountIdentitiesResponse": {
+      "type": "object",
+      "properties": {
+        "identities": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.UserIdentity"
+          },
+          "title": "本人已关联的外部身份。",
+          "readOnly": true
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，末页为空。",
+          "readOnly": true
+        }
+      },
+      "title": "ListAccountIdentitiesResponse 本人的身份源关联，最多 5 项。"
     },
     "iot.iam.v1.ListAccountSessionsResponse": {
       "type": "object",
@@ -438,6 +906,41 @@
       "default": "KIND_UNSPECIFIED",
       "description": "- KIND_UNSPECIFIED: 未指定。\n - KIND_DIRECTORY: 目录（只用于分组）。\n - KIND_PAGE: 页面（路由）。\n - KIND_ACTION: 操作（按钮），对应一个权限码。",
       "title": "Kind 节点类型。"
+    },
+    "iot.iam.v1.RegenerateAccountRecoveryCodesRequest": {
+      "type": "object",
+      "properties": {
+        "password": {
+          "type": "string",
+          "title": "本人口令。仅无本地口令且会话创建不超过 10 分钟的用户可省略。"
+        },
+        "code": {
+          "type": "string",
+          "title": "当前验证器的 6 位动态验证码。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "RegenerateAccountRecoveryCodesRequest 重新生成本人的恢复码。",
+      "required": [
+        "code"
+      ]
+    },
+    "iot.iam.v1.RegenerateAccountRecoveryCodesResponse": {
+      "type": "object",
+      "properties": {
+        "recoveryCodes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "仅显示一次的 10 个恢复码，各为 16 位无填充 base32。",
+          "readOnly": true
+        }
+      },
+      "title": "RegenerateAccountRecoveryCodesResponse 重新生成的恢复码。"
     },
     "iot.iam.v1.RevokeAccountSessionResponse": {
       "type": "object",
@@ -532,6 +1035,112 @@
       "default": "STATE_UNSPECIFIED",
       "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_ACTIVE: 有效。\n - STATE_REVOKED: 已吊销（注销、强制下线、改密、禁用、refresh token 重放等）。\n - STATE_EXPIRED: 已过期（空闲超时或绝对超时）。",
       "title": "State 会话状态。"
+    },
+    "iot.iam.v1.StartAccountIdentityLinkRequest": {
+      "type": "object",
+      "properties": {
+        "password": {
+          "type": "string",
+          "title": "本人口令。仅无本地口令且会话创建不超过 10 分钟的用户可省略。"
+        },
+        "mfaCode": {
+          "type": "string",
+          "title": "本人已启用第二步时须提供动态验证码。"
+        },
+        "provider": {
+          "type": "string",
+          "title": "身份源资源名，格式 identityProviders/{identity_provider}。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "StartAccountIdentityLinkRequest 发起本人 OIDC 身份关联。",
+      "required": [
+        "provider"
+      ]
+    },
+    "iot.iam.v1.StartAccountIdentityLinkResponse": {
+      "type": "object",
+      "properties": {
+        "authorizationUrl": {
+          "type": "string",
+          "title": "带 state、nonce 与 PKCE 挑战值的授权地址。",
+          "readOnly": true
+        },
+        "browserBinding": {
+          "type": "string",
+          "title": "当前浏览器会话保存的随机绑定值，回调时原样提交。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "状态的到期时间，自签发起 10 分钟。",
+          "readOnly": true
+        }
+      },
+      "title": "StartAccountIdentityLinkResponse 跳转授权所需的绑定信息。"
+    },
+    "iot.iam.v1.StartAccountMfaEnrollmentRequest": {
+      "type": "object",
+      "properties": {
+        "password": {
+          "type": "string",
+          "title": "本人口令。仅无本地口令且会话创建不超过 10 分钟的用户可省略。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "StartAccountMfaEnrollmentRequest 初始化本人的验证器。"
+    },
+    "iot.iam.v1.StartAccountMfaEnrollmentResponse": {
+      "type": "object",
+      "properties": {
+        "secret": {
+          "type": "string",
+          "title": "验证器密钥，20 字节随机值的无填充 base32 编码。",
+          "readOnly": true
+        },
+        "otpauthUri": {
+          "type": "string",
+          "title": "包含密钥和 TOTP 参数的 otpauth URI，供验证器扫码。",
+          "readOnly": true
+        }
+      },
+      "title": "StartAccountMfaEnrollmentResponse 本人的验证器密钥，仅本次向客户端交付。"
+    },
+    "iot.iam.v1.UnlinkAccountIdentityRequest": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "title": "身份源资源名，格式 identityProviders/{identity_provider}。"
+        },
+        "password": {
+          "type": "string",
+          "title": "本人口令。"
+        },
+        "mfaCode": {
+          "type": "string",
+          "title": "本人已启用第二步时须提供动态验证码。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "UnlinkAccountIdentityRequest 解除本人的身份关联。",
+      "required": [
+        "provider"
+      ]
+    },
+    "iot.iam.v1.UnlinkAccountIdentityResponse": {
+      "type": "object",
+      "title": "UnlinkAccountIdentityResponse 本人的关联已解除。"
     },
     "iot.iam.v1.User": {
       "type": "object",
@@ -629,6 +1238,16 @@
         "etag": {
           "type": "string",
           "title": "乐观锁标记（AIP-154），由服务端根据 revision 生成，更新时原样回传。"
+        },
+        "mfaEnrolled": {
+          "type": "boolean",
+          "title": "是否已绑定验证器。",
+          "readOnly": true
+        },
+        "localPassword": {
+          "type": "boolean",
+          "title": "是否已设置本地口令。通过外部身份源自动开通或导入的用户初始为 false。",
+          "readOnly": true
         }
       },
       "title": "User 是租户内的控制台用户。",
@@ -646,6 +1265,40 @@
       "default": "STATE_UNSPECIFIED",
       "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_ACTIVE: 正常。\n - STATE_DISABLED: 已禁用。",
       "title": "State 用户状态。锁定是叠加在 ACTIVE 上的临时状态，见 locked 字段。"
+    },
+    "iot.iam.v1.UserIdentity": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "title": "身份源资源名。",
+          "readOnly": true
+        },
+        "externalUsername": {
+          "type": "string",
+          "title": "关联的外部登录名。",
+          "readOnly": true
+        },
+        "linkTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "建立关联的时间。",
+          "readOnly": true
+        },
+        "lastLoginTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "上次通过该身份源成功登录的时间。",
+          "readOnly": true
+        },
+        "directoryDisableTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "目录核对导致账号被禁用的时间，未发生时为空。",
+          "readOnly": true
+        }
+      },
+      "title": "UserIdentity 已关联外部身份的只读视图，同一用户在一个身份源至多一项。"
     }
   },
   "securityDefinitions": {

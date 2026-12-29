@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -126,6 +127,8 @@ func checkAdvisorySource(t *testing.T, env *testEnv) {
 	require.NoError(t, err)
 	_, err = c.ensure(ctx, StreamTasks)
 	require.NoError(t, err)
+	c.onAdvisory(&nats.Msg{Data: []byte(`{"stream":"TASKS","consumer":"svc-task-job","stream_seq":1,"deliveries":3}`)})
+	assert.InDelta(t, 1, testutil.ToFloat64(conn.metrics.dlqUnconfirmed.WithLabelValues(spec.Service, "advisory_read")), 0)
 	ack, err := conn.js.Publish(ctx, TaskSubject("svc", "job"), []byte("broken"))
 	require.NoError(t, err)
 	notify := func(consumer string) {

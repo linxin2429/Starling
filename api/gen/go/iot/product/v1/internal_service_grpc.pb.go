@@ -8,6 +8,7 @@ package productv1
 
 import (
 	context "context"
+	v1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	grpc "google.golang.org/grpc"
 	codes "google.golang.org/grpc/codes"
 	status "google.golang.org/grpc/status"
@@ -19,18 +20,21 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
+	InternalService_BatchGetTenantUsage_FullMethodName    = "/iot.product.v1.InternalService/BatchGetTenantUsage"
 	InternalService_ResolveProductConfig_FullMethodName   = "/iot.product.v1.InternalService/ResolveProductConfig"
 	InternalService_ResolveThingModel_FullMethodName      = "/iot.product.v1.InternalService/ResolveThingModel"
 	InternalService_ResolveStorageSchema_FullMethodName   = "/iot.product.v1.InternalService/ResolveStorageSchema"
 	InternalService_VerifyProductSignature_FullMethodName = "/iot.product.v1.InternalService/VerifyProductSignature"
 	InternalService_ResolveProductScript_FullMethodName   = "/iot.product.v1.InternalService/ResolveProductScript"
+	InternalService_ResolvePurge_FullMethodName           = "/iot.product.v1.InternalService/ResolvePurge"
+	InternalService_ReportPurge_FullMethodName            = "/iot.product.v1.InternalService/ReportPurge"
 )
 
 // InternalServiceClient is the client API for InternalService service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// InternalService 是只供平台内部服务读取已发布产品配置与物模型的接口（internal: true，仅 PRINCIPAL_TYPE_SERVICE），
+// InternalService 供平台内部服务读取产品配置、物模型、租户用量及参与产品清理（internal: true，仅 PRINCIPAL_TYPE_SERVICE），
 // 不声明 HTTP 映射，apigw 不得注册或转发。它是下游的权威来源（ADR-0033）：调用方必须经 pkg/productclient 在进程内缓存
 // ResolveProductConfig 与 ResolveThingModel 的结果，收到 dom.product.product.changed（core 订阅广播）时按 revision 失效，
 // NATS 重连与 slow consumer 时把条目标记为待复核并限速回源，并设置 TTL 兜底（默认 5 分钟；已发布物模型按版本缓存，
@@ -40,14 +44,21 @@ const (
 // 调用方的 kid 须登记在 product 的 principal_token.keys 中（ADR-0027）。P2 调用方 connector、processor、command、data
 // 已在白名单；新增 script 调用 ResolveProductScript；principal_token.keys 登记 connector、processor、command、script。
 // 按 productKey 查找时先经平台级路由表 product_key_route 定位租户，再在该租户的事务内读取（ADR-0034）。
-// 内部方法只读主库（不经只读副本）：调用方以 revision 判断新旧，副本延迟会返回比已广播的值更旧的 revision。
+// 内部查询只读主库（不经只读副本）：调用方以 revision 判断新旧，副本延迟会返回比已广播的值更旧的 revision。
 type InternalServiceClient interface {
+	// BatchGetTenantUsage 仅供 data 采样。返回 products_per_tenant、tsl_bytes_per_tenant。
+	// 无计数记录时略过对应租户，任一租户读取失败时整批报错。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0231::plural-method-name=disabled
+	//     aip.dev/not-precedent: 用量是按租户汇总的内部统计快照，七个提供方使用相同的方法名和消息，不开放 HTTP 映射。 --)
+	BatchGetTenantUsage(ctx context.Context, in *v1.BatchGetTenantUsageRequest, opts ...grpc.CallOption) (*v1.BatchGetTenantUsageResponse, error)
 	// ResolveProductConfig 按 productKey 或（租户, 产品 ID）返回产品的运行时配置。产品不存在或已删除返回 PRODUCT_NOT_FOUND
 	//（调用方可对 productKey 做短时负缓存，并在收到 CHANGE_CREATED 时清除）。产品行与 Topic 类在同一个 REPEATABLE READ
 	// 只读事务中读取，返回的 revision 与 Topic 类属于同一快照。产品行的 productKey 与路由不一致，或存储的配置无法解码时，返回
 	// INTERNAL（metadata cause=data_corrupted）。
 	// 调用方白名单：connector、processor、device、command、data、rule、alarm（P2 的 connector、processor、command、data 均已在白名单；
 	// processor 读取 script_version 选择透传解码的脚本版本，script 不调用本方法，只调用 ResolveProductScript）。
+	// P4 凭据与升级包业务接入时再登记 pki、ota，分别核对租户 CA 与升级包的产品归属并读取 product_key。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     api-linter: core::0136::response-message-name=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射；直接返回下游缓存的配置快照。 --)
@@ -94,6 +105,16 @@ type InternalServiceClient interface {
 	//     api-linter: core::0136::response-message-name=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射；直接返回下游缓存的脚本。 --)
 	ResolveProductScript(ctx context.Context, in *ResolveProductScriptRequest, opts ...grpc.CallOption) (*ProductScript, error)
+	// ResolvePurge 供产品清理参与方（device、data、command、pki、ota）回源核实范围、阶段与轮次。
+	// 只按服务身份核实调用方。清理不存在或与租户不符均返回 PURGE_NOT_FOUND。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅供清理参与方调用，不经 apigw 暴露。 --)
+	ResolvePurge(ctx context.Context, in *v1.ResolvePurgeRequest, opts ...grpc.CallOption) (*v1.ResolvePurgeResponse, error)
+	// ReportPurge 供相同的产品清理参与方上报进度与回执。按清理编号、轮次和调用方幂等。
+	// 租户不符或记录不存在返回 PURGE_NOT_FOUND，轮次不符返回 PURGE_ROUND_MISMATCH。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅供清理参与方调用，不经 apigw 暴露。 --)
+	ReportPurge(ctx context.Context, in *v1.ReportPurgeRequest, opts ...grpc.CallOption) (*v1.ReportPurgeResponse, error)
 }
 
 type internalServiceClient struct {
@@ -102,6 +123,16 @@ type internalServiceClient struct {
 
 func NewInternalServiceClient(cc grpc.ClientConnInterface) InternalServiceClient {
 	return &internalServiceClient{cc}
+}
+
+func (c *internalServiceClient) BatchGetTenantUsage(ctx context.Context, in *v1.BatchGetTenantUsageRequest, opts ...grpc.CallOption) (*v1.BatchGetTenantUsageResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(v1.BatchGetTenantUsageResponse)
+	err := c.cc.Invoke(ctx, InternalService_BatchGetTenantUsage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *internalServiceClient) ResolveProductConfig(ctx context.Context, in *ResolveProductConfigRequest, opts ...grpc.CallOption) (*ProductConfig, error) {
@@ -154,11 +185,31 @@ func (c *internalServiceClient) ResolveProductScript(ctx context.Context, in *Re
 	return out, nil
 }
 
+func (c *internalServiceClient) ResolvePurge(ctx context.Context, in *v1.ResolvePurgeRequest, opts ...grpc.CallOption) (*v1.ResolvePurgeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(v1.ResolvePurgeResponse)
+	err := c.cc.Invoke(ctx, InternalService_ResolvePurge_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) ReportPurge(ctx context.Context, in *v1.ReportPurgeRequest, opts ...grpc.CallOption) (*v1.ReportPurgeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(v1.ReportPurgeResponse)
+	err := c.cc.Invoke(ctx, InternalService_ReportPurge_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // InternalServiceServer is the server API for InternalService service.
 // All implementations must embed UnimplementedInternalServiceServer
 // for forward compatibility.
 //
-// InternalService 是只供平台内部服务读取已发布产品配置与物模型的接口（internal: true，仅 PRINCIPAL_TYPE_SERVICE），
+// InternalService 供平台内部服务读取产品配置、物模型、租户用量及参与产品清理（internal: true，仅 PRINCIPAL_TYPE_SERVICE），
 // 不声明 HTTP 映射，apigw 不得注册或转发。它是下游的权威来源（ADR-0033）：调用方必须经 pkg/productclient 在进程内缓存
 // ResolveProductConfig 与 ResolveThingModel 的结果，收到 dom.product.product.changed（core 订阅广播）时按 revision 失效，
 // NATS 重连与 slow consumer 时把条目标记为待复核并限速回源，并设置 TTL 兜底（默认 5 分钟；已发布物模型按版本缓存，
@@ -168,14 +219,21 @@ func (c *internalServiceClient) ResolveProductScript(ctx context.Context, in *Re
 // 调用方的 kid 须登记在 product 的 principal_token.keys 中（ADR-0027）。P2 调用方 connector、processor、command、data
 // 已在白名单；新增 script 调用 ResolveProductScript；principal_token.keys 登记 connector、processor、command、script。
 // 按 productKey 查找时先经平台级路由表 product_key_route 定位租户，再在该租户的事务内读取（ADR-0034）。
-// 内部方法只读主库（不经只读副本）：调用方以 revision 判断新旧，副本延迟会返回比已广播的值更旧的 revision。
+// 内部查询只读主库（不经只读副本）：调用方以 revision 判断新旧，副本延迟会返回比已广播的值更旧的 revision。
 type InternalServiceServer interface {
+	// BatchGetTenantUsage 仅供 data 采样。返回 products_per_tenant、tsl_bytes_per_tenant。
+	// 无计数记录时略过对应租户，任一租户读取失败时整批报错。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0231::plural-method-name=disabled
+	//     aip.dev/not-precedent: 用量是按租户汇总的内部统计快照，七个提供方使用相同的方法名和消息，不开放 HTTP 映射。 --)
+	BatchGetTenantUsage(context.Context, *v1.BatchGetTenantUsageRequest) (*v1.BatchGetTenantUsageResponse, error)
 	// ResolveProductConfig 按 productKey 或（租户, 产品 ID）返回产品的运行时配置。产品不存在或已删除返回 PRODUCT_NOT_FOUND
 	//（调用方可对 productKey 做短时负缓存，并在收到 CHANGE_CREATED 时清除）。产品行与 Topic 类在同一个 REPEATABLE READ
 	// 只读事务中读取，返回的 revision 与 Topic 类属于同一快照。产品行的 productKey 与路由不一致，或存储的配置无法解码时，返回
 	// INTERNAL（metadata cause=data_corrupted）。
 	// 调用方白名单：connector、processor、device、command、data、rule、alarm（P2 的 connector、processor、command、data 均已在白名单；
 	// processor 读取 script_version 选择透传解码的脚本版本，script 不调用本方法，只调用 ResolveProductScript）。
+	// P4 凭据与升级包业务接入时再登记 pki、ota，分别核对租户 CA 与升级包的产品归属并读取 product_key。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     api-linter: core::0136::response-message-name=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射；直接返回下游缓存的配置快照。 --)
@@ -222,6 +280,16 @@ type InternalServiceServer interface {
 	//     api-linter: core::0136::response-message-name=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射；直接返回下游缓存的脚本。 --)
 	ResolveProductScript(context.Context, *ResolveProductScriptRequest) (*ProductScript, error)
+	// ResolvePurge 供产品清理参与方（device、data、command、pki、ota）回源核实范围、阶段与轮次。
+	// 只按服务身份核实调用方。清理不存在或与租户不符均返回 PURGE_NOT_FOUND。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅供清理参与方调用，不经 apigw 暴露。 --)
+	ResolvePurge(context.Context, *v1.ResolvePurgeRequest) (*v1.ResolvePurgeResponse, error)
+	// ReportPurge 供相同的产品清理参与方上报进度与回执。按清理编号、轮次和调用方幂等。
+	// 租户不符或记录不存在返回 PURGE_NOT_FOUND，轮次不符返回 PURGE_ROUND_MISMATCH。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅供清理参与方调用，不经 apigw 暴露。 --)
+	ReportPurge(context.Context, *v1.ReportPurgeRequest) (*v1.ReportPurgeResponse, error)
 	mustEmbedUnimplementedInternalServiceServer()
 }
 
@@ -232,6 +300,9 @@ type InternalServiceServer interface {
 // pointer dereference when methods are called.
 type UnimplementedInternalServiceServer struct{}
 
+func (UnimplementedInternalServiceServer) BatchGetTenantUsage(context.Context, *v1.BatchGetTenantUsageRequest) (*v1.BatchGetTenantUsageResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchGetTenantUsage not implemented")
+}
 func (UnimplementedInternalServiceServer) ResolveProductConfig(context.Context, *ResolveProductConfigRequest) (*ProductConfig, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveProductConfig not implemented")
 }
@@ -246,6 +317,12 @@ func (UnimplementedInternalServiceServer) VerifyProductSignature(context.Context
 }
 func (UnimplementedInternalServiceServer) ResolveProductScript(context.Context, *ResolveProductScriptRequest) (*ProductScript, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveProductScript not implemented")
+}
+func (UnimplementedInternalServiceServer) ResolvePurge(context.Context, *v1.ResolvePurgeRequest) (*v1.ResolvePurgeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolvePurge not implemented")
+}
+func (UnimplementedInternalServiceServer) ReportPurge(context.Context, *v1.ReportPurgeRequest) (*v1.ReportPurgeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReportPurge not implemented")
 }
 func (UnimplementedInternalServiceServer) mustEmbedUnimplementedInternalServiceServer() {}
 func (UnimplementedInternalServiceServer) testEmbeddedByValue()                         {}
@@ -266,6 +343,24 @@ func RegisterInternalServiceServer(s grpc.ServiceRegistrar, srv InternalServiceS
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&InternalService_ServiceDesc, srv)
+}
+
+func _InternalService_BatchGetTenantUsage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(v1.BatchGetTenantUsageRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).BatchGetTenantUsage(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_BatchGetTenantUsage_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).BatchGetTenantUsage(ctx, req.(*v1.BatchGetTenantUsageRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _InternalService_ResolveProductConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -358,6 +453,42 @@ func _InternalService_ResolveProductScript_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
+func _InternalService_ResolvePurge_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(v1.ResolvePurgeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ResolvePurge(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ResolvePurge_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ResolvePurge(ctx, req.(*v1.ResolvePurgeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_ReportPurge_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(v1.ReportPurgeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ReportPurge(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ReportPurge_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ReportPurge(ctx, req.(*v1.ReportPurgeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // InternalService_ServiceDesc is the grpc.ServiceDesc for InternalService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -365,6 +496,10 @@ var InternalService_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "iot.product.v1.InternalService",
 	HandlerType: (*InternalServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "BatchGetTenantUsage",
+			Handler:    _InternalService_BatchGetTenantUsage_Handler,
+		},
 		{
 			MethodName: "ResolveProductConfig",
 			Handler:    _InternalService_ResolveProductConfig_Handler,
@@ -384,6 +519,14 @@ var InternalService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ResolveProductScript",
 			Handler:    _InternalService_ResolveProductScript_Handler,
+		},
+		{
+			MethodName: "ResolvePurge",
+			Handler:    _InternalService_ResolvePurge_Handler,
+		},
+		{
+			MethodName: "ReportPurge",
+			Handler:    _InternalService_ReportPurge_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

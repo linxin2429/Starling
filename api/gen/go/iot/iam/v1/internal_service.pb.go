@@ -135,6 +135,322 @@ func (RecipientFields) EnumDescriptor() ([]byte, []int) {
 	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{1}
 }
 
+// BatchGetTenantQuotasRequest 指定本次读取的租户。
+// (-- api-linter: core::0231::request-parent-field=disabled
+//
+//	api-linter: core::0231::request-names-field=disabled
+//	api-linter: core::0231::request-unknown-fields=disabled
+//	aip.dev/not-precedent: 限额是内部核对数据，按租户 UUID 读取，没有独立资源名或共同父资源。 --)
+type BatchGetTenantQuotasRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 1～100 个不重复的租户 UUID。
+	TenantIds     []string `protobuf:"bytes,1,rep,name=tenant_ids,json=tenantIds,proto3" json:"tenant_ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BatchGetTenantQuotasRequest) Reset() {
+	*x = BatchGetTenantQuotasRequest{}
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchGetTenantQuotasRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchGetTenantQuotasRequest) ProtoMessage() {}
+
+func (x *BatchGetTenantQuotasRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchGetTenantQuotasRequest.ProtoReflect.Descriptor instead.
+func (*BatchGetTenantQuotasRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *BatchGetTenantQuotasRequest) GetTenantIds() []string {
+	if x != nil {
+		return x.TenantIds
+	}
+	return nil
+}
+
+// BatchGetTenantQuotasResponse 按 tenant_id 关联请求，不存在的租户不返回。
+type BatchGetTenantQuotasResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 每个租户最多一项。
+	Quotas        []*TenantQuota `protobuf:"bytes,1,rep,name=quotas,proto3" json:"quotas,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BatchGetTenantQuotasResponse) Reset() {
+	*x = BatchGetTenantQuotasResponse{}
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchGetTenantQuotasResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchGetTenantQuotasResponse) ProtoMessage() {}
+
+func (x *BatchGetTenantQuotasResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchGetTenantQuotasResponse.ProtoReflect.Descriptor instead.
+func (*BatchGetTenantQuotasResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *BatchGetTenantQuotasResponse) GetQuotas() []*TenantQuota {
+	if x != nil {
+		return x.Quotas
+	}
+	return nil
+}
+
+// TenantQuota 是某个租户在指定修订的有效限额快照。
+type TenantQuota struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 租户 UUID。
+	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	// 套餐资源名，如 plans/standard，与 Tenant.plan 一致。
+	Plan string `protobuf:"bytes,2,opt,name=plan,proto3" json:"plan,omitempty"`
+	// 全部配额键的有效限额，已包含租户覆盖值。
+	Quotas map[string]int64 `protobuf:"bytes,3,rep,name=quotas,proto3" json:"quotas,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	// 租户修订，与 dom.iam.tenant.updated 的 aggregate_version 同源。
+	Revision      int64 `protobuf:"varint,4,opt,name=revision,proto3" json:"revision,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TenantQuota) Reset() {
+	*x = TenantQuota{}
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TenantQuota) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TenantQuota) ProtoMessage() {}
+
+func (x *TenantQuota) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TenantQuota.ProtoReflect.Descriptor instead.
+func (*TenantQuota) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *TenantQuota) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *TenantQuota) GetPlan() string {
+	if x != nil {
+		return x.Plan
+	}
+	return ""
+}
+
+func (x *TenantQuota) GetQuotas() map[string]int64 {
+	if x != nil {
+		return x.Quotas
+	}
+	return nil
+}
+
+func (x *TenantQuota) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+// ResolveResourceGrantsRequest 在指定租户内按主体或资源查询未过期的授权。
+type ResolveResourceGrantsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 受信任的调用方主体所属租户 ID。
+	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	// 主体查询时必填，格式 user:<uuid> 或 app:<uuid>。应用只通过角色取得授权。
+	Subject string `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
+	// 目标主体的角色编码，最多 50 个。
+	RoleCodes []string `protobuf:"bytes,3,rep,name=role_codes,json=roleCodes,proto3" json:"role_codes,omitempty"`
+	// 主体查询时必填，固定为 device.iot/DeviceGroup。
+	ResourceType string `protobuf:"bytes,4,opt,name=resource_type,json=resourceType,proto3" json:"resource_type,omitempty"`
+	// 反查的静态分组资源名，按请求顺序逐项答复。
+	ResourceNames []string `protobuf:"bytes,5,rep,name=resource_names,json=resourceNames,proto3" json:"resource_names,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResolveResourceGrantsRequest) Reset() {
+	*x = ResolveResourceGrantsRequest{}
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResolveResourceGrantsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResolveResourceGrantsRequest) ProtoMessage() {}
+
+func (x *ResolveResourceGrantsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResolveResourceGrantsRequest.ProtoReflect.Descriptor instead.
+func (*ResolveResourceGrantsRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *ResolveResourceGrantsRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *ResolveResourceGrantsRequest) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *ResolveResourceGrantsRequest) GetRoleCodes() []string {
+	if x != nil {
+		return x.RoleCodes
+	}
+	return nil
+}
+
+func (x *ResolveResourceGrantsRequest) GetResourceType() string {
+	if x != nil {
+		return x.ResourceType
+	}
+	return ""
+}
+
+func (x *ResolveResourceGrantsRequest) GetResourceNames() []string {
+	if x != nil {
+		return x.ResourceNames
+	}
+	return nil
+}
+
+// ResolveResourceGrantsResponse 包含同一快照内的授权及版本，旧版本不得覆盖新版本。
+type ResolveResourceGrantsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 主体及其角色命中的未过期授权，反查时为空。
+	Grants []*ResourceGrant `protobuf:"bytes,1,rep,name=grants,proto3" json:"grants,omitempty"`
+	// 反查模式下与 resource_names 同序、等长，表示资源是否仍被有效授权引用。
+	Referenced []bool `protobuf:"varint,2,rep,packed,name=referenced,proto3" json:"referenced,omitempty"`
+	// 租户资源授权版本，创建、撤销及清理过期授权时递增。
+	ResourceGrantVersion int64 `protobuf:"varint,3,opt,name=resource_grant_version,json=resourceGrantVersion,proto3" json:"resource_grant_version,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *ResolveResourceGrantsResponse) Reset() {
+	*x = ResolveResourceGrantsResponse{}
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResolveResourceGrantsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResolveResourceGrantsResponse) ProtoMessage() {}
+
+func (x *ResolveResourceGrantsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResolveResourceGrantsResponse.ProtoReflect.Descriptor instead.
+func (*ResolveResourceGrantsResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *ResolveResourceGrantsResponse) GetGrants() []*ResourceGrant {
+	if x != nil {
+		return x.Grants
+	}
+	return nil
+}
+
+func (x *ResolveResourceGrantsResponse) GetReferenced() []bool {
+	if x != nil {
+		return x.Referenced
+	}
+	return nil
+}
+
+func (x *ResolveResourceGrantsResponse) GetResourceGrantVersion() int64 {
+	if x != nil {
+		return x.ResourceGrantVersion
+	}
+	return 0
+}
+
 // ResolveRolePermissionsRequest 查询角色权限的请求。
 type ResolveRolePermissionsRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -148,7 +464,7 @@ type ResolveRolePermissionsRequest struct {
 
 func (x *ResolveRolePermissionsRequest) Reset() {
 	*x = ResolveRolePermissionsRequest{}
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[0]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -160,7 +476,7 @@ func (x *ResolveRolePermissionsRequest) String() string {
 func (*ResolveRolePermissionsRequest) ProtoMessage() {}
 
 func (x *ResolveRolePermissionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[0]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -173,7 +489,7 @@ func (x *ResolveRolePermissionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveRolePermissionsRequest.ProtoReflect.Descriptor instead.
 func (*ResolveRolePermissionsRequest) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{0}
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ResolveRolePermissionsRequest) GetTenantId() string {
@@ -203,7 +519,7 @@ type ResolveRolePermissionsResponse struct {
 
 func (x *ResolveRolePermissionsResponse) Reset() {
 	*x = ResolveRolePermissionsResponse{}
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[1]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -215,7 +531,7 @@ func (x *ResolveRolePermissionsResponse) String() string {
 func (*ResolveRolePermissionsResponse) ProtoMessage() {}
 
 func (x *ResolveRolePermissionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[1]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -228,7 +544,7 @@ func (x *ResolveRolePermissionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveRolePermissionsResponse.ProtoReflect.Descriptor instead.
 func (*ResolveRolePermissionsResponse) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{1}
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ResolveRolePermissionsResponse) GetPermissions() []string {
@@ -258,7 +574,7 @@ type ExpandDepartmentsRequest struct {
 
 func (x *ExpandDepartmentsRequest) Reset() {
 	*x = ExpandDepartmentsRequest{}
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[2]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -270,7 +586,7 @@ func (x *ExpandDepartmentsRequest) String() string {
 func (*ExpandDepartmentsRequest) ProtoMessage() {}
 
 func (x *ExpandDepartmentsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[2]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -283,7 +599,7 @@ func (x *ExpandDepartmentsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExpandDepartmentsRequest.ProtoReflect.Descriptor instead.
 func (*ExpandDepartmentsRequest) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{2}
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ExpandDepartmentsRequest) GetTenantId() string {
@@ -313,7 +629,7 @@ type ExpandDepartmentsResponse struct {
 
 func (x *ExpandDepartmentsResponse) Reset() {
 	*x = ExpandDepartmentsResponse{}
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[3]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -325,7 +641,7 @@ func (x *ExpandDepartmentsResponse) String() string {
 func (*ExpandDepartmentsResponse) ProtoMessage() {}
 
 func (x *ExpandDepartmentsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[3]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -338,7 +654,7 @@ func (x *ExpandDepartmentsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExpandDepartmentsResponse.ProtoReflect.Descriptor instead.
 func (*ExpandDepartmentsResponse) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{3}
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ExpandDepartmentsResponse) GetDepartmentIds() []string {
@@ -366,7 +682,7 @@ type ResolveAccessKeyRequest struct {
 
 func (x *ResolveAccessKeyRequest) Reset() {
 	*x = ResolveAccessKeyRequest{}
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[4]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -378,7 +694,7 @@ func (x *ResolveAccessKeyRequest) String() string {
 func (*ResolveAccessKeyRequest) ProtoMessage() {}
 
 func (x *ResolveAccessKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[4]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -391,7 +707,7 @@ func (x *ResolveAccessKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveAccessKeyRequest.ProtoReflect.Descriptor instead.
 func (*ResolveAccessKeyRequest) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{4}
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ResolveAccessKeyRequest) GetAccessKeyId() string {
@@ -436,7 +752,7 @@ type ResolveAccessKeyResponse struct {
 
 func (x *ResolveAccessKeyResponse) Reset() {
 	*x = ResolveAccessKeyResponse{}
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[5]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -448,7 +764,7 @@ func (x *ResolveAccessKeyResponse) String() string {
 func (*ResolveAccessKeyResponse) ProtoMessage() {}
 
 func (x *ResolveAccessKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[5]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -461,7 +777,7 @@ func (x *ResolveAccessKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveAccessKeyResponse.ProtoReflect.Descriptor instead.
 func (*ResolveAccessKeyResponse) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{5}
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ResolveAccessKeyResponse) GetTenantId() string {
@@ -568,7 +884,7 @@ type ListTenantStatesRequest struct {
 
 func (x *ListTenantStatesRequest) Reset() {
 	*x = ListTenantStatesRequest{}
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[6]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -580,7 +896,7 @@ func (x *ListTenantStatesRequest) String() string {
 func (*ListTenantStatesRequest) ProtoMessage() {}
 
 func (x *ListTenantStatesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[6]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -593,7 +909,7 @@ func (x *ListTenantStatesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTenantStatesRequest.ProtoReflect.Descriptor instead.
 func (*ListTenantStatesRequest) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{6}
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ListTenantStatesRequest) GetPageSize() int32 {
@@ -623,7 +939,7 @@ type ListTenantStatesResponse struct {
 
 func (x *ListTenantStatesResponse) Reset() {
 	*x = ListTenantStatesResponse{}
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[7]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -635,7 +951,7 @@ func (x *ListTenantStatesResponse) String() string {
 func (*ListTenantStatesResponse) ProtoMessage() {}
 
 func (x *ListTenantStatesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[7]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -648,7 +964,7 @@ func (x *ListTenantStatesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTenantStatesResponse.ProtoReflect.Descriptor instead.
 func (*ListTenantStatesResponse) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{7}
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ListTenantStatesResponse) GetTenantStates() []*TenantState {
@@ -670,21 +986,23 @@ type TenantState struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 租户 ID（UUID 标准形式）。
 	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	// 租户状态。
+	// 申请注销、清除中和已注销均以 STATE_DISABLED 返回，旧调用方仍会拒绝访问。
 	State Tenant_State `protobuf:"varint,2,opt,name=state,proto3,enum=iot.iam.v1.Tenant_State" json:"state,omitempty"`
 	// 设备数据保留档位。
 	StorageTier StorageTier `protobuf:"varint,3,opt,name=storage_tier,json=storageTier,proto3,enum=iot.iam.v1.StorageTier" json:"storage_tier,omitempty"`
 	// 租户聚合版本（即 tenant.revision），与 dom.iam.tenant.* 事件的 aggregate_version 同源、单调递增。
 	AggregateVersion int64 `protobuf:"varint,4,opt,name=aggregate_version,json=aggregateVersion,proto3" json:"aggregate_version,omitempty"`
 	// 租户授权代次，停用时递增，重新启用不会归还。
-	TenantEpoch   int64 `protobuf:"varint,5,opt,name=tenant_epoch,json=tenantEpoch,proto3" json:"tenant_epoch,omitempty"`
+	TenantEpoch int64 `protobuf:"varint,5,opt,name=tenant_epoch,json=tenantEpoch,proto3" json:"tenant_epoch,omitempty"`
+	// 注销阶段，0 未申请、1 冷静期、2 清除中、3 已注销。后台对账须跳过阶段不小于 2 的租户。
+	PurgePhase    int32 `protobuf:"varint,6,opt,name=purge_phase,json=purgePhase,proto3" json:"purge_phase,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TenantState) Reset() {
 	*x = TenantState{}
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[8]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -696,7 +1014,7 @@ func (x *TenantState) String() string {
 func (*TenantState) ProtoMessage() {}
 
 func (x *TenantState) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[8]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -709,7 +1027,7 @@ func (x *TenantState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TenantState.ProtoReflect.Descriptor instead.
 func (*TenantState) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{8}
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *TenantState) GetTenantId() string {
@@ -747,6 +1065,13 @@ func (x *TenantState) GetTenantEpoch() int64 {
 	return 0
 }
 
+func (x *TenantState) GetPurgePhase() int32 {
+	if x != nil {
+		return x.PurgePhase
+	}
+	return 0
+}
+
 // GrantEpochs 是同一份原始授权绑定的三个独立代次。任何代次变化都使旧授权失效。
 type GrantEpochs struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -762,7 +1087,7 @@ type GrantEpochs struct {
 
 func (x *GrantEpochs) Reset() {
 	*x = GrantEpochs{}
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[9]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -774,7 +1099,7 @@ func (x *GrantEpochs) String() string {
 func (*GrantEpochs) ProtoMessage() {}
 
 func (x *GrantEpochs) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[9]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -787,7 +1112,7 @@ func (x *GrantEpochs) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GrantEpochs.ProtoReflect.Descriptor instead.
 func (*GrantEpochs) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{9}
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *GrantEpochs) GetTenantEpoch() int64 {
@@ -838,7 +1163,7 @@ type GrantCheck struct {
 
 func (x *GrantCheck) Reset() {
 	*x = GrantCheck{}
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[10]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -850,7 +1175,7 @@ func (x *GrantCheck) String() string {
 func (*GrantCheck) ProtoMessage() {}
 
 func (x *GrantCheck) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[10]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -863,7 +1188,7 @@ func (x *GrantCheck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GrantCheck.ProtoReflect.Descriptor instead.
 func (*GrantCheck) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{10}
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *GrantCheck) GetCheckId() uint32 {
@@ -937,7 +1262,7 @@ type BatchCheckGrantsRequest struct {
 
 func (x *BatchCheckGrantsRequest) Reset() {
 	*x = BatchCheckGrantsRequest{}
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[11]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -949,7 +1274,7 @@ func (x *BatchCheckGrantsRequest) String() string {
 func (*BatchCheckGrantsRequest) ProtoMessage() {}
 
 func (x *BatchCheckGrantsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[11]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -962,7 +1287,7 @@ func (x *BatchCheckGrantsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BatchCheckGrantsRequest.ProtoReflect.Descriptor instead.
 func (*BatchCheckGrantsRequest) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{11}
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *BatchCheckGrantsRequest) GetTenantId() string {
@@ -1015,7 +1340,7 @@ type GrantResult struct {
 
 func (x *GrantResult) Reset() {
 	*x = GrantResult{}
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[12]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1027,7 +1352,7 @@ func (x *GrantResult) String() string {
 func (*GrantResult) ProtoMessage() {}
 
 func (x *GrantResult) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[12]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1040,7 +1365,7 @@ func (x *GrantResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GrantResult.ProtoReflect.Descriptor instead.
 func (*GrantResult) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{12}
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *GrantResult) GetCheckId() uint32 {
@@ -1133,7 +1458,7 @@ type BatchCheckGrantsResponse struct {
 
 func (x *BatchCheckGrantsResponse) Reset() {
 	*x = BatchCheckGrantsResponse{}
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[13]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1145,7 +1470,7 @@ func (x *BatchCheckGrantsResponse) String() string {
 func (*BatchCheckGrantsResponse) ProtoMessage() {}
 
 func (x *BatchCheckGrantsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[13]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1158,7 +1483,7 @@ func (x *BatchCheckGrantsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BatchCheckGrantsResponse.ProtoReflect.Descriptor instead.
 func (*BatchCheckGrantsResponse) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{13}
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *BatchCheckGrantsResponse) GetTenantId() string {
@@ -1243,7 +1568,7 @@ type RecipientSelector struct {
 
 func (x *RecipientSelector) Reset() {
 	*x = RecipientSelector{}
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[14]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1255,7 +1580,7 @@ func (x *RecipientSelector) String() string {
 func (*RecipientSelector) ProtoMessage() {}
 
 func (x *RecipientSelector) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[14]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1268,7 +1593,7 @@ func (x *RecipientSelector) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecipientSelector.ProtoReflect.Descriptor instead.
 func (*RecipientSelector) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{14}
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *RecipientSelector) GetSelector() isRecipientSelector_Selector {
@@ -1358,7 +1683,7 @@ type ResolveNotificationRecipientsRequest struct {
 
 func (x *ResolveNotificationRecipientsRequest) Reset() {
 	*x = ResolveNotificationRecipientsRequest{}
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[15]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1370,7 +1695,7 @@ func (x *ResolveNotificationRecipientsRequest) String() string {
 func (*ResolveNotificationRecipientsRequest) ProtoMessage() {}
 
 func (x *ResolveNotificationRecipientsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[15]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1383,7 +1708,7 @@ func (x *ResolveNotificationRecipientsRequest) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use ResolveNotificationRecipientsRequest.ProtoReflect.Descriptor instead.
 func (*ResolveNotificationRecipientsRequest) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{15}
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ResolveNotificationRecipientsRequest) GetTenantId() string {
@@ -1449,7 +1774,7 @@ type NotificationRecipient struct {
 
 func (x *NotificationRecipient) Reset() {
 	*x = NotificationRecipient{}
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[16]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1461,7 +1786,7 @@ func (x *NotificationRecipient) String() string {
 func (*NotificationRecipient) ProtoMessage() {}
 
 func (x *NotificationRecipient) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[16]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1474,7 +1799,7 @@ func (x *NotificationRecipient) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NotificationRecipient.ProtoReflect.Descriptor instead.
 func (*NotificationRecipient) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{16}
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *NotificationRecipient) GetUserId() string {
@@ -1536,7 +1861,7 @@ type ResolveNotificationRecipientsResponse struct {
 
 func (x *ResolveNotificationRecipientsResponse) Reset() {
 	*x = ResolveNotificationRecipientsResponse{}
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[17]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1548,7 +1873,7 @@ func (x *ResolveNotificationRecipientsResponse) String() string {
 func (*ResolveNotificationRecipientsResponse) ProtoMessage() {}
 
 func (x *ResolveNotificationRecipientsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[17]
+	mi := &file_iot_iam_v1_internal_service_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1561,7 +1886,7 @@ func (x *ResolveNotificationRecipientsResponse) ProtoReflect() protoreflect.Mess
 
 // Deprecated: Use ResolveNotificationRecipientsResponse.ProtoReflect.Descriptor instead.
 func (*ResolveNotificationRecipientsResponse) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{17}
+	return file_iot_iam_v1_internal_service_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ResolveNotificationRecipientsResponse) GetTenantId() string {
@@ -1597,7 +1922,39 @@ var File_iot_iam_v1_internal_service_proto protoreflect.FileDescriptor
 const file_iot_iam_v1_internal_service_proto_rawDesc = "" +
 	"\n" +
 	"!iot/iam/v1/internal_service.proto\x12\n" +
-	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x1ciot/iam/v1/app_service.proto\x1a\x1fiot/iam/v1/tenant_service.proto\x1a\x16iot/iam/v1/types.proto\"\x81\x01\n" +
+	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x19iot/common/v1/purge.proto\x1a\x19iot/common/v1/usage.proto\x1a\x1ciot/iam/v1/app_service.proto\x1a'iot/iam/v1/resource_grant_service.proto\x1a\x1fiot/iam/v1/tenant_service.proto\x1a\x16iot/iam/v1/types.proto\"U\n" +
+	"\x1bBatchGetTenantQuotasRequest\x126\n" +
+	"\n" +
+	"tenant_ids\x18\x01 \x03(\tB\x17\xe2A\x01\x02\xbaH\x10\x92\x01\r\b\x01\x10d\x18\x01\"\x05r\x03\xb0\x01\x01R\ttenantIds\"Y\n" +
+	"\x1cBatchGetTenantQuotasResponse\x129\n" +
+	"\x06quotas\x18\x01 \x03(\v2\x17.iot.iam.v1.TenantQuotaB\b\xbaH\x05\x92\x01\x02\x10dR\x06quotas\"\xcd\x02\n" +
+	"\vTenantQuota\x12%\n" +
+	"\ttenant_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12H\n" +
+	"\x04plan\x18\x02 \x01(\tB4\xfaA\x0e\n" +
+	"\fiam.iot/Plan\xbaH r\x1e2\x1c^plans/[a-z][a-z0-9_]{1,31}$R\x04plan\x12m\n" +
+	"\x06quotas\x18\x03 \x03(\v2#.iot.iam.v1.TenantQuota.QuotasEntryB0\xbaH-\x9a\x01*\b\x11\x10\x11\"\x15r\x132\x11^[a-z][a-z0-9_]*$*\r\"\v\x18\x80\x80\x9a\xa6\xea\xaf\xe3\x01 \x00R\x06quotas\x12#\n" +
+	"\brevision\x18\x04 \x01(\x03B\a\xbaH\x04\"\x02 \x00R\brevision\x1a9\n" +
+	"\vQuotasEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\x9a\x06\n" +
+	"\x1cResolveResourceGrantsRequest\x12)\n" +
+	"\ttenant_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12q\n" +
+	"\asubject\x18\x02 \x01(\tBW\xe2A\x01\x01\xbaHP\xd8\x01\x01rK2I^(user|app):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\asubject\x12I\n" +
+	"\n" +
+	"role_codes\x18\x03 \x03(\tB*\xe2A\x01\x01\xbaH#\x92\x01 \x102\x18\x01\"\x1ar\x182\x16^[a-z][a-z0-9_]{1,63}$R\troleCodes\x12I\n" +
+	"\rresource_type\x18\x04 \x01(\tB$\xe2A\x01\x01\xbaH\x1d\xd8\x01\x01r\x18\n" +
+	"\x16device.iot/DeviceGroupR\fresourceType\x12\xa1\x01\n" +
+	"\x0eresource_names\x18\x05 \x03(\tBz\xe2A\x01\x01\xfaA\x18\n" +
+	"\x16device.iot/DeviceGroup\xbaHX\x92\x01U\x10\n" +
+	"\x18\x01\"OrM2K^deviceGroups/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\rresourceNames:\xa1\x02\xbaH\x9d\x02\x1a\x9a\x02\n" +
+	"\x1cresolve_resource_grants.mode\x12A指定主体和资源类型，或单独指定 1～10 个资源名\x1a\xb6\x01this.resource_names.size() == 0 ? this.subject != '' && this.resource_type == 'device.iot/DeviceGroup' : this.subject == '' && this.role_codes.size() == 0 && this.resource_type == ''\"\xd2\x01\n" +
+	"\x1dResolveResourceGrantsResponse\x12@\n" +
+	"\x06grants\x18\x01 \x03(\v2\x19.iot.iam.v1.ResourceGrantB\r\xe2A\x01\x03\xbaH\x06\x92\x01\x03\x10\xf4\x03R\x06grants\x12,\n" +
+	"\n" +
+	"referenced\x18\x02 \x03(\bB\f\xe2A\x01\x03\xbaH\x05\x92\x01\x02\x10\n" +
+	"R\n" +
+	"referenced\x12A\n" +
+	"\x16resource_grant_version\x18\x03 \x01(\x03B\v\xe2A\x01\x03\xbaH\x04\"\x02(\x00R\x14resourceGrantVersion\"\x81\x01\n" +
 	"\x1dResolveRolePermissionsRequest\x12)\n" +
 	"\ttenant_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x125\n" +
 	"\x04role\x18\x02 \x01(\tB!\xe2A\x01\x02\xbaH\x1ar\x182\x16^[a-z][a-z0-9_]{1,63}$R\x04role\"e\n" +
@@ -1637,13 +1994,16 @@ const file_iot_iam_v1_internal_service_proto_rawDesc = "" +
 	"page_token\x18\x02 \x01(\tB\x04\xe2A\x01\x01R\tpageToken\"\x80\x01\n" +
 	"\x18ListTenantStatesResponse\x12<\n" +
 	"\rtenant_states\x18\x01 \x03(\v2\x17.iot.iam.v1.TenantStateR\ftenantStates\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xec\x01\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xdd\x03\n" +
 	"\vTenantState\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x124\n" +
 	"\x05state\x18\x02 \x01(\x0e2\x18.iot.iam.v1.Tenant.StateB\x04\xe2A\x01\x03R\x05state\x12:\n" +
 	"\fstorage_tier\x18\x03 \x01(\x0e2\x17.iot.iam.v1.StorageTierR\vstorageTier\x12+\n" +
 	"\x11aggregate_version\x18\x04 \x01(\x03R\x10aggregateVersion\x12!\n" +
-	"\ftenant_epoch\x18\x05 \x01(\x03R\vtenantEpoch\"\xa1\x01\n" +
+	"\ftenant_epoch\x18\x05 \x01(\x03R\vtenantEpoch\x12.\n" +
+	"\vpurge_phase\x18\x06 \x01(\x05B\r\xe2A\x01\x03\xbaH\x06\x1a\x04\x18\x03(\x00R\n" +
+	"purgePhase:\xbe\x01\xbaH\xba\x01\x1a\xb7\x01\n" +
+	"\x1btenant_state.purge_disabled\x12T注销期间和注销完成后，状态快照必须保持停用以兼容旧调用方\x1aBthis.state == 2 || (this.purge_phase == 0 && this.state in [0, 1])\"\xa1\x01\n" +
 	"\vGrantEpochs\x12.\n" +
 	"\ftenant_epoch\x18\x01 \x01(\x03B\v\xe2A\x01\x02\xbaH\x04\"\x02 \x00R\vtenantEpoch\x124\n" +
 	"\x0fprincipal_epoch\x18\x02 \x01(\x03B\v\xe2A\x01\x02\xbaH\x04\"\x02 \x00R\x0eprincipalEpoch\x12,\n" +
@@ -1728,8 +2088,12 @@ const file_iot_iam_v1_internal_service_proto_rawDesc = "" +
 	"\x1cRECIPIENT_FIELDS_UNSPECIFIED\x10\x00\x12\x19\n" +
 	"\x15RECIPIENT_FIELDS_NONE\x10\x01\x12\x1a\n" +
 	"\x16RECIPIENT_FIELDS_EMAIL\x10\x02\x12\x1a\n" +
-	"\x16RECIPIENT_FIELDS_PHONE\x10\x032\xe7\x06\n" +
-	"\x0fInternalService\x12~\n" +
+	"\x16RECIPIENT_FIELDS_PHONE\x10\x032\x85\f\n" +
+	"\x0fInternalService\x12\x8d\x01\n" +
+	"\x13BatchGetTenantUsage\x12).iot.common.v1.BatchGetTenantUsageRequest\x1a*.iot.common.v1.BatchGetTenantUsageResponse\"\x1f\xc2\xf3\x18\x1b\n" +
+	"\x14iam:tenantUsage:read\"\x01\x03(\x01\x12\x8a\x01\n" +
+	"\x14BatchGetTenantQuotas\x12'.iot.iam.v1.BatchGetTenantQuotasRequest\x1a(.iot.iam.v1.BatchGetTenantQuotasResponse\"\x1f\xc2\xf3\x18\x1b\n" +
+	"\x14iam:tenantQuota:read\"\x01\x03(\x01\x12~\n" +
 	"\x10BatchCheckGrants\x12#.iot.iam.v1.BatchCheckGrantsRequest\x1a$.iot.iam.v1.BatchCheckGrantsResponse\"\x1f\xc2\xf3\x18\x1b\n" +
 	"\x14iam:grant:batchCheck\"\x01\x03(\x01\x12\xb4\x01\n" +
 	"\x1dResolveNotificationRecipients\x120.iot.iam.v1.ResolveNotificationRecipientsRequest\x1a1.iot.iam.v1.ResolveNotificationRecipientsResponse\".\xc2\xf3\x18*\n" +
@@ -1741,7 +2105,13 @@ const file_iot_iam_v1_internal_service_proto_rawDesc = "" +
 	"\x10ResolveAccessKey\x12#.iot.iam.v1.ResolveAccessKeyRequest\x1a$.iot.iam.v1.ResolveAccessKeyResponse\" \xc2\xf3\x18\x1c\n" +
 	"\x15iam:accessKey:resolve\"\x01\x03(\x01\x12~\n" +
 	"\x10ListTenantStates\x12#.iot.iam.v1.ListTenantStatesRequest\x1a$.iot.iam.v1.ListTenantStatesResponse\"\x1f\xc2\xf3\x18\x1b\n" +
-	"\x14iam:tenantState:read\"\x01\x03(\x01B\xac\x01\n" +
+	"\x14iam:tenantState:read\"\x01\x03(\x01\x12u\n" +
+	"\fResolvePurge\x12\".iot.common.v1.ResolvePurgeRequest\x1a#.iot.common.v1.ResolvePurgeResponse\"\x1c\xc2\xf3\x18\x18\n" +
+	"\x11iam:purge:resolve\"\x01\x03(\x01\x12s\n" +
+	"\vReportPurge\x12!.iot.common.v1.ReportPurgeRequest\x1a\".iot.common.v1.ReportPurgeResponse\"\x1d\xc2\xf3\x18\x19\n" +
+	"\x10iam:purge:report\x18\x01\"\x01\x03(\x01\x12\x92\x01\n" +
+	"\x15ResolveResourceGrants\x12(.iot.iam.v1.ResolveResourceGrantsRequest\x1a).iot.iam.v1.ResolveResourceGrantsResponse\"$\xc2\xf3\x18 \n" +
+	"\x19iam:resourceGrant:resolve\"\x01\x03(\x01B\xac\x01\n" +
 	"\x0ecom.iot.iam.v1B\x14InternalServiceProtoP\x01Z:github.com/linxin2429/Starling/api/gen/go/iot/iam/v1;iamv1\xa2\x02\x03IIX\xaa\x02\n" +
 	"Iot.Iam.V1\xca\x02\n" +
 	"Iot\\Iam\\V1\xe2\x02\x16Iot\\Iam\\V1\\GPBMetadata\xea\x02\fIot::Iam::V1b\x06proto3"
@@ -1759,71 +2129,97 @@ func file_iot_iam_v1_internal_service_proto_rawDescGZIP() []byte {
 }
 
 var file_iot_iam_v1_internal_service_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_iot_iam_v1_internal_service_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
+var file_iot_iam_v1_internal_service_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_iot_iam_v1_internal_service_proto_goTypes = []any{
 	(GrantPurpose)(0),                             // 0: iot.iam.v1.GrantPurpose
 	(RecipientFields)(0),                          // 1: iot.iam.v1.RecipientFields
-	(*ResolveRolePermissionsRequest)(nil),         // 2: iot.iam.v1.ResolveRolePermissionsRequest
-	(*ResolveRolePermissionsResponse)(nil),        // 3: iot.iam.v1.ResolveRolePermissionsResponse
-	(*ExpandDepartmentsRequest)(nil),              // 4: iot.iam.v1.ExpandDepartmentsRequest
-	(*ExpandDepartmentsResponse)(nil),             // 5: iot.iam.v1.ExpandDepartmentsResponse
-	(*ResolveAccessKeyRequest)(nil),               // 6: iot.iam.v1.ResolveAccessKeyRequest
-	(*ResolveAccessKeyResponse)(nil),              // 7: iot.iam.v1.ResolveAccessKeyResponse
-	(*ListTenantStatesRequest)(nil),               // 8: iot.iam.v1.ListTenantStatesRequest
-	(*ListTenantStatesResponse)(nil),              // 9: iot.iam.v1.ListTenantStatesResponse
-	(*TenantState)(nil),                           // 10: iot.iam.v1.TenantState
-	(*GrantEpochs)(nil),                           // 11: iot.iam.v1.GrantEpochs
-	(*GrantCheck)(nil),                            // 12: iot.iam.v1.GrantCheck
-	(*BatchCheckGrantsRequest)(nil),               // 13: iot.iam.v1.BatchCheckGrantsRequest
-	(*GrantResult)(nil),                           // 14: iot.iam.v1.GrantResult
-	(*BatchCheckGrantsResponse)(nil),              // 15: iot.iam.v1.BatchCheckGrantsResponse
-	(*RecipientSelector)(nil),                     // 16: iot.iam.v1.RecipientSelector
-	(*ResolveNotificationRecipientsRequest)(nil),  // 17: iot.iam.v1.ResolveNotificationRecipientsRequest
-	(*NotificationRecipient)(nil),                 // 18: iot.iam.v1.NotificationRecipient
-	(*ResolveNotificationRecipientsResponse)(nil), // 19: iot.iam.v1.ResolveNotificationRecipientsResponse
-	(DataScope)(0),                                // 20: iot.iam.v1.DataScope
-	(*App_RateLimit)(nil),                         // 21: iot.iam.v1.App.RateLimit
-	(*timestamppb.Timestamp)(nil),                 // 22: google.protobuf.Timestamp
-	(Tenant_State)(0),                             // 23: iot.iam.v1.Tenant.State
-	(StorageTier)(0),                              // 24: iot.iam.v1.StorageTier
-	(v1.PrincipalType)(0),                         // 25: iot.common.v1.PrincipalType
+	(*BatchGetTenantQuotasRequest)(nil),           // 2: iot.iam.v1.BatchGetTenantQuotasRequest
+	(*BatchGetTenantQuotasResponse)(nil),          // 3: iot.iam.v1.BatchGetTenantQuotasResponse
+	(*TenantQuota)(nil),                           // 4: iot.iam.v1.TenantQuota
+	(*ResolveResourceGrantsRequest)(nil),          // 5: iot.iam.v1.ResolveResourceGrantsRequest
+	(*ResolveResourceGrantsResponse)(nil),         // 6: iot.iam.v1.ResolveResourceGrantsResponse
+	(*ResolveRolePermissionsRequest)(nil),         // 7: iot.iam.v1.ResolveRolePermissionsRequest
+	(*ResolveRolePermissionsResponse)(nil),        // 8: iot.iam.v1.ResolveRolePermissionsResponse
+	(*ExpandDepartmentsRequest)(nil),              // 9: iot.iam.v1.ExpandDepartmentsRequest
+	(*ExpandDepartmentsResponse)(nil),             // 10: iot.iam.v1.ExpandDepartmentsResponse
+	(*ResolveAccessKeyRequest)(nil),               // 11: iot.iam.v1.ResolveAccessKeyRequest
+	(*ResolveAccessKeyResponse)(nil),              // 12: iot.iam.v1.ResolveAccessKeyResponse
+	(*ListTenantStatesRequest)(nil),               // 13: iot.iam.v1.ListTenantStatesRequest
+	(*ListTenantStatesResponse)(nil),              // 14: iot.iam.v1.ListTenantStatesResponse
+	(*TenantState)(nil),                           // 15: iot.iam.v1.TenantState
+	(*GrantEpochs)(nil),                           // 16: iot.iam.v1.GrantEpochs
+	(*GrantCheck)(nil),                            // 17: iot.iam.v1.GrantCheck
+	(*BatchCheckGrantsRequest)(nil),               // 18: iot.iam.v1.BatchCheckGrantsRequest
+	(*GrantResult)(nil),                           // 19: iot.iam.v1.GrantResult
+	(*BatchCheckGrantsResponse)(nil),              // 20: iot.iam.v1.BatchCheckGrantsResponse
+	(*RecipientSelector)(nil),                     // 21: iot.iam.v1.RecipientSelector
+	(*ResolveNotificationRecipientsRequest)(nil),  // 22: iot.iam.v1.ResolveNotificationRecipientsRequest
+	(*NotificationRecipient)(nil),                 // 23: iot.iam.v1.NotificationRecipient
+	(*ResolveNotificationRecipientsResponse)(nil), // 24: iot.iam.v1.ResolveNotificationRecipientsResponse
+	nil,                                    // 25: iot.iam.v1.TenantQuota.QuotasEntry
+	(*ResourceGrant)(nil),                  // 26: iot.iam.v1.ResourceGrant
+	(DataScope)(0),                         // 27: iot.iam.v1.DataScope
+	(*App_RateLimit)(nil),                  // 28: iot.iam.v1.App.RateLimit
+	(*timestamppb.Timestamp)(nil),          // 29: google.protobuf.Timestamp
+	(Tenant_State)(0),                      // 30: iot.iam.v1.Tenant.State
+	(StorageTier)(0),                       // 31: iot.iam.v1.StorageTier
+	(v1.PrincipalType)(0),                  // 32: iot.common.v1.PrincipalType
+	(*v1.BatchGetTenantUsageRequest)(nil),  // 33: iot.common.v1.BatchGetTenantUsageRequest
+	(*v1.ResolvePurgeRequest)(nil),         // 34: iot.common.v1.ResolvePurgeRequest
+	(*v1.ReportPurgeRequest)(nil),          // 35: iot.common.v1.ReportPurgeRequest
+	(*v1.BatchGetTenantUsageResponse)(nil), // 36: iot.common.v1.BatchGetTenantUsageResponse
+	(*v1.ResolvePurgeResponse)(nil),        // 37: iot.common.v1.ResolvePurgeResponse
+	(*v1.ReportPurgeResponse)(nil),         // 38: iot.common.v1.ReportPurgeResponse
 }
 var file_iot_iam_v1_internal_service_proto_depIdxs = []int32{
-	20, // 0: iot.iam.v1.ResolveAccessKeyResponse.data_scope:type_name -> iot.iam.v1.DataScope
-	21, // 1: iot.iam.v1.ResolveAccessKeyResponse.rate_limit:type_name -> iot.iam.v1.App.RateLimit
-	22, // 2: iot.iam.v1.ResolveAccessKeyResponse.expire_time:type_name -> google.protobuf.Timestamp
-	10, // 3: iot.iam.v1.ListTenantStatesResponse.tenant_states:type_name -> iot.iam.v1.TenantState
-	23, // 4: iot.iam.v1.TenantState.state:type_name -> iot.iam.v1.Tenant.State
-	24, // 5: iot.iam.v1.TenantState.storage_tier:type_name -> iot.iam.v1.StorageTier
-	25, // 6: iot.iam.v1.GrantCheck.principal_type:type_name -> iot.common.v1.PrincipalType
-	0,  // 7: iot.iam.v1.GrantCheck.purpose:type_name -> iot.iam.v1.GrantPurpose
-	11, // 8: iot.iam.v1.GrantCheck.expected_epochs:type_name -> iot.iam.v1.GrantEpochs
-	12, // 9: iot.iam.v1.BatchCheckGrantsRequest.checks:type_name -> iot.iam.v1.GrantCheck
-	0,  // 10: iot.iam.v1.GrantResult.purpose:type_name -> iot.iam.v1.GrantPurpose
-	20, // 11: iot.iam.v1.GrantResult.scope:type_name -> iot.iam.v1.DataScope
-	22, // 12: iot.iam.v1.GrantResult.expire_time:type_name -> google.protobuf.Timestamp
-	22, // 13: iot.iam.v1.BatchCheckGrantsResponse.check_time:type_name -> google.protobuf.Timestamp
-	14, // 14: iot.iam.v1.BatchCheckGrantsResponse.results:type_name -> iot.iam.v1.GrantResult
-	16, // 15: iot.iam.v1.ResolveNotificationRecipientsRequest.selectors:type_name -> iot.iam.v1.RecipientSelector
-	1,  // 16: iot.iam.v1.ResolveNotificationRecipientsRequest.requested_fields:type_name -> iot.iam.v1.RecipientFields
-	18, // 17: iot.iam.v1.ResolveNotificationRecipientsResponse.recipients:type_name -> iot.iam.v1.NotificationRecipient
-	13, // 18: iot.iam.v1.InternalService.BatchCheckGrants:input_type -> iot.iam.v1.BatchCheckGrantsRequest
-	17, // 19: iot.iam.v1.InternalService.ResolveNotificationRecipients:input_type -> iot.iam.v1.ResolveNotificationRecipientsRequest
-	2,  // 20: iot.iam.v1.InternalService.ResolveRolePermissions:input_type -> iot.iam.v1.ResolveRolePermissionsRequest
-	4,  // 21: iot.iam.v1.InternalService.ExpandDepartments:input_type -> iot.iam.v1.ExpandDepartmentsRequest
-	6,  // 22: iot.iam.v1.InternalService.ResolveAccessKey:input_type -> iot.iam.v1.ResolveAccessKeyRequest
-	8,  // 23: iot.iam.v1.InternalService.ListTenantStates:input_type -> iot.iam.v1.ListTenantStatesRequest
-	15, // 24: iot.iam.v1.InternalService.BatchCheckGrants:output_type -> iot.iam.v1.BatchCheckGrantsResponse
-	19, // 25: iot.iam.v1.InternalService.ResolveNotificationRecipients:output_type -> iot.iam.v1.ResolveNotificationRecipientsResponse
-	3,  // 26: iot.iam.v1.InternalService.ResolveRolePermissions:output_type -> iot.iam.v1.ResolveRolePermissionsResponse
-	5,  // 27: iot.iam.v1.InternalService.ExpandDepartments:output_type -> iot.iam.v1.ExpandDepartmentsResponse
-	7,  // 28: iot.iam.v1.InternalService.ResolveAccessKey:output_type -> iot.iam.v1.ResolveAccessKeyResponse
-	9,  // 29: iot.iam.v1.InternalService.ListTenantStates:output_type -> iot.iam.v1.ListTenantStatesResponse
-	24, // [24:30] is the sub-list for method output_type
-	18, // [18:24] is the sub-list for method input_type
-	18, // [18:18] is the sub-list for extension type_name
-	18, // [18:18] is the sub-list for extension extendee
-	0,  // [0:18] is the sub-list for field type_name
+	4,  // 0: iot.iam.v1.BatchGetTenantQuotasResponse.quotas:type_name -> iot.iam.v1.TenantQuota
+	25, // 1: iot.iam.v1.TenantQuota.quotas:type_name -> iot.iam.v1.TenantQuota.QuotasEntry
+	26, // 2: iot.iam.v1.ResolveResourceGrantsResponse.grants:type_name -> iot.iam.v1.ResourceGrant
+	27, // 3: iot.iam.v1.ResolveAccessKeyResponse.data_scope:type_name -> iot.iam.v1.DataScope
+	28, // 4: iot.iam.v1.ResolveAccessKeyResponse.rate_limit:type_name -> iot.iam.v1.App.RateLimit
+	29, // 5: iot.iam.v1.ResolveAccessKeyResponse.expire_time:type_name -> google.protobuf.Timestamp
+	15, // 6: iot.iam.v1.ListTenantStatesResponse.tenant_states:type_name -> iot.iam.v1.TenantState
+	30, // 7: iot.iam.v1.TenantState.state:type_name -> iot.iam.v1.Tenant.State
+	31, // 8: iot.iam.v1.TenantState.storage_tier:type_name -> iot.iam.v1.StorageTier
+	32, // 9: iot.iam.v1.GrantCheck.principal_type:type_name -> iot.common.v1.PrincipalType
+	0,  // 10: iot.iam.v1.GrantCheck.purpose:type_name -> iot.iam.v1.GrantPurpose
+	16, // 11: iot.iam.v1.GrantCheck.expected_epochs:type_name -> iot.iam.v1.GrantEpochs
+	17, // 12: iot.iam.v1.BatchCheckGrantsRequest.checks:type_name -> iot.iam.v1.GrantCheck
+	0,  // 13: iot.iam.v1.GrantResult.purpose:type_name -> iot.iam.v1.GrantPurpose
+	27, // 14: iot.iam.v1.GrantResult.scope:type_name -> iot.iam.v1.DataScope
+	29, // 15: iot.iam.v1.GrantResult.expire_time:type_name -> google.protobuf.Timestamp
+	29, // 16: iot.iam.v1.BatchCheckGrantsResponse.check_time:type_name -> google.protobuf.Timestamp
+	19, // 17: iot.iam.v1.BatchCheckGrantsResponse.results:type_name -> iot.iam.v1.GrantResult
+	21, // 18: iot.iam.v1.ResolveNotificationRecipientsRequest.selectors:type_name -> iot.iam.v1.RecipientSelector
+	1,  // 19: iot.iam.v1.ResolveNotificationRecipientsRequest.requested_fields:type_name -> iot.iam.v1.RecipientFields
+	23, // 20: iot.iam.v1.ResolveNotificationRecipientsResponse.recipients:type_name -> iot.iam.v1.NotificationRecipient
+	33, // 21: iot.iam.v1.InternalService.BatchGetTenantUsage:input_type -> iot.common.v1.BatchGetTenantUsageRequest
+	2,  // 22: iot.iam.v1.InternalService.BatchGetTenantQuotas:input_type -> iot.iam.v1.BatchGetTenantQuotasRequest
+	18, // 23: iot.iam.v1.InternalService.BatchCheckGrants:input_type -> iot.iam.v1.BatchCheckGrantsRequest
+	22, // 24: iot.iam.v1.InternalService.ResolveNotificationRecipients:input_type -> iot.iam.v1.ResolveNotificationRecipientsRequest
+	7,  // 25: iot.iam.v1.InternalService.ResolveRolePermissions:input_type -> iot.iam.v1.ResolveRolePermissionsRequest
+	9,  // 26: iot.iam.v1.InternalService.ExpandDepartments:input_type -> iot.iam.v1.ExpandDepartmentsRequest
+	11, // 27: iot.iam.v1.InternalService.ResolveAccessKey:input_type -> iot.iam.v1.ResolveAccessKeyRequest
+	13, // 28: iot.iam.v1.InternalService.ListTenantStates:input_type -> iot.iam.v1.ListTenantStatesRequest
+	34, // 29: iot.iam.v1.InternalService.ResolvePurge:input_type -> iot.common.v1.ResolvePurgeRequest
+	35, // 30: iot.iam.v1.InternalService.ReportPurge:input_type -> iot.common.v1.ReportPurgeRequest
+	5,  // 31: iot.iam.v1.InternalService.ResolveResourceGrants:input_type -> iot.iam.v1.ResolveResourceGrantsRequest
+	36, // 32: iot.iam.v1.InternalService.BatchGetTenantUsage:output_type -> iot.common.v1.BatchGetTenantUsageResponse
+	3,  // 33: iot.iam.v1.InternalService.BatchGetTenantQuotas:output_type -> iot.iam.v1.BatchGetTenantQuotasResponse
+	20, // 34: iot.iam.v1.InternalService.BatchCheckGrants:output_type -> iot.iam.v1.BatchCheckGrantsResponse
+	24, // 35: iot.iam.v1.InternalService.ResolveNotificationRecipients:output_type -> iot.iam.v1.ResolveNotificationRecipientsResponse
+	8,  // 36: iot.iam.v1.InternalService.ResolveRolePermissions:output_type -> iot.iam.v1.ResolveRolePermissionsResponse
+	10, // 37: iot.iam.v1.InternalService.ExpandDepartments:output_type -> iot.iam.v1.ExpandDepartmentsResponse
+	12, // 38: iot.iam.v1.InternalService.ResolveAccessKey:output_type -> iot.iam.v1.ResolveAccessKeyResponse
+	14, // 39: iot.iam.v1.InternalService.ListTenantStates:output_type -> iot.iam.v1.ListTenantStatesResponse
+	37, // 40: iot.iam.v1.InternalService.ResolvePurge:output_type -> iot.common.v1.ResolvePurgeResponse
+	38, // 41: iot.iam.v1.InternalService.ReportPurge:output_type -> iot.common.v1.ReportPurgeResponse
+	6,  // 42: iot.iam.v1.InternalService.ResolveResourceGrants:output_type -> iot.iam.v1.ResolveResourceGrantsResponse
+	32, // [32:43] is the sub-list for method output_type
+	21, // [21:32] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_iot_iam_v1_internal_service_proto_init() }
@@ -1832,9 +2228,10 @@ func file_iot_iam_v1_internal_service_proto_init() {
 		return
 	}
 	file_iot_iam_v1_app_service_proto_init()
+	file_iot_iam_v1_resource_grant_service_proto_init()
 	file_iot_iam_v1_tenant_service_proto_init()
 	file_iot_iam_v1_types_proto_init()
-	file_iot_iam_v1_internal_service_proto_msgTypes[14].OneofWrappers = []any{
+	file_iot_iam_v1_internal_service_proto_msgTypes[19].OneofWrappers = []any{
 		(*RecipientSelector_UserId)(nil),
 		(*RecipientSelector_RoleId)(nil),
 		(*RecipientSelector_DepartmentId)(nil),
@@ -1845,7 +2242,7 @@ func file_iot_iam_v1_internal_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_iam_v1_internal_service_proto_rawDesc), len(file_iot_iam_v1_internal_service_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   18,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

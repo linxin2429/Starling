@@ -4,12 +4,88 @@ package iot.pki.v1;
 
 import "buf/validate/validate.proto";
 import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
 import "google/protobuf/timestamp.proto";
 import "iot/common/v1/annotations.proto";
+import "iot/common/v1/usage.proto";
+import "iot/pki/v1/tenant_ca_service.proto";
 
-// InternalService 仅供 connector 以服务身份调用，不注册北向路由。解析指纹前必须先验证证书链、有效期和 CN。
+// InternalService 按方法区分 connector 的证书操作和 data 的用量采样，只接受服务身份，不注册北向路由。
+// connector 解析指纹前必须先验证证书链、有效期和 CN。
 // 调用方还须把返回的 device_id 与认证上下文的设备 ID 比对，并检查设备未禁用。不可用时拒绝新会话。
 service InternalService {
+  // ListTrustedTenantCas 仅供 connector 在 5 秒内跨租户读取或按 ID 刷新信任集合。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+  rpc ListTrustedTenantCas(ListTrustedTenantCasRequest) returns (ListTrustedTenantCasResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "pki:trustedCa:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // AuthorizeCertificateProvisioning 仅供 connector 在 JITP 建设备前核实 CA、产品、证书和已绑定身份，时限 1 秒。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+  rpc AuthorizeCertificateProvisioning(AuthorizeCertificateProvisioningRequest) returns (AuthorizeCertificateProvisioningResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "pki:certificate:provision"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // BindDeviceCertificate 仅供 connector 完成 JITP 绑定，时限 1 秒。
+  // 事务内重新核实证书与授权，同一设备的既有绑定幂等返回，指纹或序列号冲突不得改绑。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+  rpc BindDeviceCertificate(BindDeviceCertificateRequest) returns (BindDeviceCertificateResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "pki:certificate:bind"
+      internal: true
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ReportCertificateFirstUse 仅供 connector 在会话建立或复核后异步调用，时限 1 秒。
+  // 按指纹只记首次使用，旧证书宽限期不得因重报延长。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+  rpc ReportCertificateFirstUse(ReportCertificateFirstUseRequest) returns (ReportCertificateFirstUseResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "pki:certificate:reportUse"
+      internal: true
+      audit: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // BatchResolveCertificateBindings 仅供 connector 在 2 秒内复核单租户的会话，吊销优先于过期。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+  rpc BatchResolveCertificateBindings(BatchResolveCertificateBindingsRequest) returns (BatchResolveCertificateBindingsResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "pki:certificate:resolve"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // BatchGetTenantUsage 仅供 data 采样。返回 tenant_cas_per_tenant。
+  // 无计数记录时略过对应租户，任一租户读取失败时整批报错。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0231::plural-method-name=disabled
+  //     aip.dev/not-precedent: 用量是按租户汇总的内部统计快照，七个提供方使用相同的方法名和消息，不开放 HTTP 映射。 --)
+  rpc BatchGetTenantUsage(iot.common.v1.BatchGetTenantUsageRequest) returns (iot.common.v1.BatchGetTenantUsageResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "pki:tenantUsage:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
   // ResolveCertificateBinding 从主库核对当前有效的指纹绑定，租户取自已核实的认证上下文。
   // 不存在、属于他租户、过期及已吊销均返回 PKI_CERTIFICATE_NOT_FOUND。
   // (-- api-linter: core::0127::http-annotation=disabled
@@ -22,7 +98,7 @@ service InternalService {
     };
   }
 
-  // ResolveCertificateRevocationList 按中间 CA 获取平台签名的完整 CRL。不包含租户和设备标识。
+  // ResolveCertificateRevocationList 按中间 CA 获取平台签名的 CRL，缺省仍为完整列表。不包含租户和设备标识。
   // (-- api-linter: core::0127::http-annotation=disabled
   //     aip.dev/not-precedent: 内部方法不暴露 HTTP，按签发 CA 标识读取签名的 DER 文件。 --)
   rpc ResolveCertificateRevocationList(ResolveCertificateRevocationListRequest) returns (ResolveCertificateRevocationListResponse) {
@@ -54,22 +130,26 @@ message ResolveCertificateBindingResponse {
   string device_id = 1;
   // 证书 ID，供关联吊销事件。
   string certificate_id = 2;
-  // 中间 CA 的 ID。
+  // 平台中间 CA 或租户 CA 的 ID。
   string issuer_id = 3;
   // 叶证书的到期时间。
   google.protobuf.Timestamp expire_time = 4;
+  // 仅轮换签发且尚未记录首次使用时为真。此时不缓存，连接成功后上报首次使用。
+  bool first_use_pending = 5;
 }
 
-// ResolveCertificateRevocationListRequest 按签发中间 CA 的 ID 取完整吊销列表。
+// ResolveCertificateRevocationListRequest 按签发中间 CA 的 ID 和兼容范围获取吊销列表。
 message ResolveCertificateRevocationListRequest {
   // 中间 CA 的 UUID，来自已认证的签发信息。
   string issuer_id = 1 [
     (google.api.field_behavior) = REQUIRED,
     (buf.validate.field).string.uuid = true
   ];
+  // 只取平台人工吊销且未过期或过期不超过 1 小时的证书。旧 connector 省略时仍取完整列表。
+  bool active_only = 2 [(google.api.field_behavior) = OPTIONAL];
 }
 
-// ResolveCertificateRevocationListResponse 为签名后的完整吊销列表，使用方须独立验签并核对签发者和更新时间。
+// ResolveCertificateRevocationListResponse 为签名后的吊销列表，使用方须独立验签并核对签发者和更新时间。
 message ResolveCertificateRevocationListResponse {
   // 签发 CA 标识。
   string issuer_id = 1;
@@ -81,4 +161,243 @@ message ResolveCertificateRevocationListResponse {
   google.protobuf.Timestamp this_update_time = 4;
   // 下次更新的最晚时间。
   google.protobuf.Timestamp next_update_time = 5;
+}
+
+// ListTrustedTenantCasRequest 按页全量扫描，或只刷新指定 CA。
+// (-- api-linter: core::0132::request-parent-required=disabled
+//     api-linter: core::0132::request-unknown-fields=disabled
+//     aip.dev/not-precedent: connector 跨租户同步公开信任集合，按广播中的 CA ID 增量刷新。 --)
+message ListTrustedTenantCasRequest {
+  option (buf.validate.message).cel = {
+    id: "trusted_tenant_cas.mode"
+    message: "按 ID 刷新不能同时使用分页参数"
+    expression: "size(this.tenant_ca_ids) == 0 || (this.page_size == 0 && this.page_token == '')"
+  };
+
+  // 全量扫描时每页最多 200 张 CA。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 200
+    }
+  ];
+  // 全量扫描时上一页返回的令牌。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 2048
+  ];
+  // 只查指定的 CA，空时全量扫描。
+  repeated string tenant_ca_ids = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 200
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+}
+
+// TrustedTenantCa 是节点核对设备证书所需的公开信任信息。
+message TrustedTenantCa {
+  // Product 是 CA 允许接入的产品，供节点按 product_key 查询。
+  message Product {
+    // 产品 ID。
+    string product_id = 1 [(buf.validate.field).string.uuid = true];
+    // 产品标识。
+    string product_key = 2 [(buf.validate.field).string.pattern = "^[A-Za-z0-9]{8,32}$"];
+  }
+
+  // 租户 ID。
+  string tenant_id = 1 [(buf.validate.field).string.uuid = true];
+  // 受信任的租户 CA ID。
+  string tenant_ca_id = 2 [(buf.validate.field).string.uuid = true];
+  // 仅返回已验证且未被删除的 ENABLED 或 DISABLED，停用的 CA 不允许新绑定。
+  TenantCa.State state = 3 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).enum = {
+      in: [
+        2,
+        3
+      ]
+    }
+  ];
+  // CA 证书 DER。
+  bytes certificate_der = 4 [(buf.validate.field).bytes = {
+    min_len: 1
+    max_len: 8192
+  }];
+  // 允许接入的产品。产品被清除后可能为空。
+  repeated Product products = 5 [(buf.validate.field).repeated.max_items = 100];
+  // 信任配置版本，仅用更大的版本更新节点快照。
+  int64 revision = 6 [(buf.validate.field).int64.gt = 0];
+}
+
+// ListTrustedTenantCasResponse 只返回公开证书与产品范围，不包含验证码或任何私钥。
+message ListTrustedTenantCasResponse {
+  // 当前页的信任集合。按 ID 查询时未出现的项须从节点快照移除。
+  repeated TrustedTenantCa trusted_tenant_cas = 1 [(buf.validate.field).repeated.max_items = 200];
+  // 下一页令牌，仅全量扫描时使用。
+  string next_page_token = 2 [(buf.validate.field).string.max_bytes = 2048];
+}
+
+// AuthorizeCertificateProvisioningRequest 要求以主库核实叶证书、CA 和产品范围。
+message AuthorizeCertificateProvisioningRequest {
+  // 租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 签发设备证书的租户 CA ID。
+  string tenant_ca_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 设备提交的叶证书 DER，最多 4096 字节。
+  bytes certificate_der = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes = {
+      min_len: 1
+      max_len: 4096
+    }
+  ];
+}
+
+// AuthorizeCertificateProvisioningResponse 返回证书授权确定的身份。
+message AuthorizeCertificateProvisioningResponse {
+  // 产品 ID。
+  string product_id = 1;
+  // 证书 CN 中的产品标识。
+  string product_key = 2;
+  // 证书 CN 中的设备名。
+  string device_name = 3;
+  // 指纹已有绑定时返回该设备 ID，不得改绑到同名新设备。
+  string bound_device_id = 4;
+}
+
+// BindDeviceCertificateRequest 请求将证书指纹绑定到设备 ID。
+message BindDeviceCertificateRequest {
+  // 租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 签发设备证书的租户 CA ID。
+  string tenant_ca_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 设备提交的叶证书 DER，最多 4096 字节。
+  bytes certificate_der = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes = {
+      min_len: 1
+      max_len: 4096
+    }
+  ];
+  // 设备 ID。
+  string device_id = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // connector 核实的来源 IP。
+  string source_ip = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.ip = true
+  ];
+  // 本次即时注册是否新建设备，供记录已有设备的绑定审计。
+  bool device_created = 6 [(google.api.field_behavior) = OPTIONAL];
+  // 调用方生成的 UUIDv4。
+  string request_id = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string = {pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"},
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// BindDeviceCertificateResponse 返回不可变的绑定。
+message BindDeviceCertificateResponse {
+  // 证书 ID。
+  string certificate_id = 1;
+  // 是否新建绑定，已有同设备的有效绑定返回 false。
+  bool created = 2;
+}
+
+// ReportCertificateFirstUseRequest 上报轮换证书的首次使用。
+message ReportCertificateFirstUseRequest {
+  // 租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 叶证书 DER 的 SHA-256，64 位小写十六进制。
+  string fingerprint_sha256 = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$"
+  ];
+  // 调用方生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string = {pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"},
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ReportCertificateFirstUseResponse 确认已记录首次使用或已幂等处理。
+message ReportCertificateFirstUseResponse {}
+
+// BatchResolveCertificateBindingsRequest 按租户复核设备会话绑定。
+message BatchResolveCertificateBindingsRequest {
+  // 租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 同一租户的 1～500 个叶证书指纹，小写十六进制。
+  repeated string fingerprints = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 500
+      items: {
+        string: {pattern: "^[0-9a-f]{64}$"}
+      }
+    }
+  ];
+}
+
+// BatchResolveCertificateBindingsResponse 中的结果与输入指纹逐项同序。
+message BatchResolveCertificateBindingsResponse {
+  // Result 记录一次主库读取的判定，返回的设备 ID 必须与会话核对。
+  message Result {
+    // State 按吊销优先于过期的顺序判定。
+    enum State {
+      // 未指定，不能据此放行。
+      STATE_UNSPECIFIED = 0;
+      // 有效绑定。
+      STATE_ACTIVE = 1;
+      // 已吊销、签发 CA 已删除或该产品的授权已移除。
+      STATE_REVOKED = 2;
+      // 自然到期，保留已建会话。
+      STATE_EXPIRED = 3;
+      // 该租户中不存在该绑定。
+      STATE_NOT_FOUND = 4;
+    }
+
+    // 绑定状态。
+    State state = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+    // 已绑定的设备 ID，未找到时为空。
+    string device_id = 2;
+    // 证书 ID，未找到时为空。
+    string certificate_id = 3;
+    // 当前为有效的轮换证书且首次使用尚未登记，connector 须补报。
+    bool first_use_pending = 4;
+  }
+
+  // 每个指纹对应一项，缺失绑定不能省略。
+  repeated Result results = 1;
 }

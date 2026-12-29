@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+import "google/api/field_behavior.proto";
+import "google/protobuf/timestamp.proto";
+
+// TaskResultFile 导入导出的结果文件元数据，保留 7 天。短期下载凭据须单独申请，不放入任务。
+message TaskResultFile {
+  // 文件大小，单位为字节。
+  int64 size_bytes = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 文件的到期时间。
+  google.protobuf.Timestamp expire_time = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否已到期。
+  bool expired = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// LogExportResult 审计或登录日志导出结果。
+message LogExportResult {
+  // 导出的日志条数。
+  int32 row_count = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 未压缩的 UTF-8 文件 result.csv。
+  TaskResultFile file = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+}

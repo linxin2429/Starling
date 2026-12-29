@@ -300,6 +300,10 @@ sequenceDiagram
 3. P3 新 WorkQueue 和 SUB 首建 `DeliverAll`。EVENTS 与领域 durable 首建同样从仍可用的记录开始，早于本期启用点的事实不能产生动作。复核相同 durable 的过滤集合、起始策略、确认策略、MaxDeliver、MaxAckPending、AckWait 及停机后的持久性。脚本池 R0 不消费 P2 SCRIPT_RETRY。
 4. 总线和接收侧就绪后才能开启新 outbox、计划或实际下发。整条链退役时先停生产者并收敛存量。单 Pod 退出按 MQ-62 先撤就绪、停拉、限时等待在途、逐条确认或退回，再 Drain 和释放 relay。不得为消除积压删除 durable。容量告警和运维操作按[部署 §6～§8](p3-operations.md)。
 
+#### TLA+ 模型
+
+[InterestCutover](tla/operations/InterestCutover.tla) 用一个分区、一条 RAW、writer 和 rule 两个读者检查放流。两者就绪且 durable 持续存在时，9 个状态满足消费前保留。另有 29 个状态允许放流后丢失一个 durable。此时即便拿到 PubAck，另一读者确认后也可能[失去保留依据](tla/operations/README.md#放流后丢失消费者)。演练须分别核对 Pod 重启时原 durable 仍在，以及 durable 真正丢失时冻结与核损，不能用重新建好代替补齐缺口。未建模容量淘汰、MaxAge、检测时延或跨分区恢复。
+
 ## 7. 消费登记与背压
 
 ### 7.1 参数

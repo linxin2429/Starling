@@ -100,16 +100,18 @@ func (c *Catalog) loadMode(ctx context.Context, tenant string, mode scopeMode, f
 	}
 	epoch := s.invalidation.Load()
 	old := s.view.Load()
-	snap, err := c.snapshot(ctx, tenant, mode, old, epoch)
+	v, err := c.snapshot(ctx, tenant, mode, old, epoch)
 	if err != nil {
-		return nil, err
-	}
-	v, err := renewView(ctx, old, snap)
-	if err != nil {
+		if c.metrics != nil && errors.Is(err, ErrRuntimeUnavailable) {
+			c.metrics.Blocked(ctx, "version")
+			if mode != scopeSkip {
+				c.metrics.ScopeGap(ctx, "version")
+			}
+		}
 		return nil, err
 	}
 	start := c.clock.Now()
-	m, err := c.store.Cover(ctx, snap.Mark, c.replica, v.readyDigest)
+	m, err := c.store.Cover(ctx, v.Mark, c.replica, v.readyDigest)
 	if err != nil {
 		return nil, err
 	}
@@ -153,39 +155,45 @@ func (v *view) scopeGap(at time.Time) bool {
 }
 
 func (c *Catalog) snapshot(ctx context.Context, tenant string, mode scopeMode, old *view, epoch uint64) (
-	Snapshot, error,
+	*view, error,
 ) {
 	if old == nil {
 		if err := c.Ensure(ctx, tenant); err != nil {
-			return Snapshot{}, err
+			return nil, err
 		}
 	}
 	m, err := c.store.Mark(ctx, tenant, false)
 	if err != nil {
-		return Snapshot{}, err
+		return nil, err
 	}
 	snap := Snapshot{Mark: m}
 	if old == nil || old.Generation != m.Generation {
 		snap, err = c.store.Snapshot(ctx, tenant)
 		if err != nil {
-			return Snapshot{}, err
+			return nil, err
 		}
 	} else {
 		snap = old.Snapshot
 		snap.Mark = m
 	}
-	if !mode.needs(snap.Ready) {
-		return snap, nil
+	// 范围投影会写入取消和首次激活意图。须在领租前确认能解释这一代的全部规则。
+	v, err := renewView(ctx, old, snap, c.engine)
+	if err != nil || !mode.needs(snap.Ready) {
+		return v, err
 	}
 	if snap.Ready && old.confirmedScope(epoch, snap.ScopeSeq) &&
 		!c.now().Before(snap.CheckedAt) && c.now().Sub(snap.CheckedAt) < 2*time.Second {
-		return snap, nil
+		return v, nil
 	}
-	return c.syncScope(ctx, snap)
+	synced, err := c.syncScope(ctx, snap)
+	if err != nil {
+		return nil, err
+	}
+	return renewView(ctx, v, synced, c.engine)
 }
 
 func (c *Catalog) syncScope(ctx context.Context, s Snapshot) (Snapshot, error) {
-	m, err := c.store.Acquire(ctx, s.TenantID, c.replica)
+	m, err := c.store.Acquire(ctx, s.TenantID, c.replica, s.Generation)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -241,16 +249,16 @@ func (c *Catalog) renewScope(ctx context.Context, s Snapshot, m Mark) (Snapshot,
 }
 
 // renewView 在代次和范围水位不变时只替换凭证，已发布的索引和计划保持不可变。
-func renewView(ctx context.Context, old *view, s Snapshot) (*view, error) {
+func renewView(ctx context.Context, old *view, s Snapshot, engine ruleengine.Runtime) (*view, error) {
 	if old != nil && old.Generation == s.Generation && old.ScopeSeq == s.ScopeSeq && old.Ready == s.Ready {
 		next := *old
 		next.Mark = s.Mark
 		return &next, nil
 	}
-	return buildView(ctx, s)
+	return buildView(ctx, s, engine)
 }
 
-func buildView(ctx context.Context, s Snapshot) (*view, error) {
+func buildView(ctx context.Context, s Snapshot, engine ruleengine.Runtime) (*view, error) {
 	v := &view{Snapshot: s, scope: newTimeline(s.Segments), plans: map[string]compiled{}}
 	hashes := make(map[string][32]byte)
 	var indexed []ruleengine.IndexEntry
@@ -259,9 +267,12 @@ func buildView(ctx context.Context, s Snapshot) (*view, error) {
 		if r.State != "COMMITTED" && r.State != "PREPARING" {
 			continue
 		}
-		plan, diags := compile(ctx, r.Version.RuleID, r.Version.Spec, 1)
+		plan, diags := compile(ctx, r.Version.RuleID, r.Version.Spec, engine)
 		if len(diags) > 0 {
-			return nil, fmt.Errorf("rule: 编译目录版本 %s: %w", r.Version.ID, ErrIncomplete)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("rule: 编译目录版本 %s (%s): %w", r.Version.ID, diags[0].Reason, ErrRuntimeUnavailable)
 		}
 		v.plans[r.ID] = plan
 		hashes[r.ID] = plan.main.Digest()
@@ -284,7 +295,7 @@ func buildView(ctx context.Context, s Snapshot) (*view, error) {
 		}
 	}
 	var err error
-	v.index, err = ruleengine.NewIndex(indexed)
+	v.index, err = engine.NewIndex(indexed)
 	if err != nil {
 		return nil, fmt.Errorf("rule: 创建版本索引: %w", err)
 	}
@@ -336,6 +347,7 @@ func (c *Catalog) selected(ctx context.Context, v *view, q workflow.Selection, s
 		if !ok {
 			continue
 		}
+		b.ValidUntil = c.waitDeadline(v.entries[index])
 		if !q.Restore && !checked[b.VersionID] {
 			spec := v.entries[index].release.Version.Spec
 			if err := c.verifySelection(ctx, q, spec); err != nil {
@@ -357,6 +369,14 @@ func (c *Catalog) selected(ctx context.Context, v *view, q workflow.Selection, s
 		return nil, err
 	}
 	return out, nil
+}
+
+// 托管规则由 Guard 锁定信号头时确定结算顺序。取得锁后跨过 T 仍先于封口。
+func (c *Catalog) waitDeadline(e entry) time.Time {
+	if !c.engine.Advanced || e.release.Version.Spec.Draft.Managed.PolicyID != "" {
+		return time.Time{}
+	}
+	return e.item.Until
 }
 
 func (c *Catalog) verifySelection(ctx context.Context, q workflow.Selection, spec Spec) error {
@@ -397,6 +417,19 @@ func (c *Catalog) coveredView(ctx context.Context, q workflow.Selection) (*view,
 		return nil, ErrIncomplete
 	}
 	return v, nil
+}
+
+// WorkGuard 在事务外装载完整目录，后台作业领取时在同一事务中复核目录代和范围水位。
+// 这里只授予领取权，执行和派发仍要复核具体绑定及其权限。
+func (c *Catalog) WorkGuard(ctx context.Context, tenant string) (func(context.Context) error, error) {
+	v, err := c.load(ctx, tenant, false, false)
+	if err != nil {
+		return nil, err
+	}
+	expected := []workflow.Binding{{TenantID: tenant, CatalogGeneration: v.Generation, ScopeRevision: v.ScopeSeq}}
+	return func(tx context.Context) error {
+		return c.store.Guard(tx, tenant, expected)
+	}, nil
 }
 
 // Lock 在与执行持久化相同的事务内检查目录代和托管策略头。

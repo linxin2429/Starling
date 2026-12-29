@@ -5,10 +5,10 @@
 | 范围 | `services/connector`、`services/device`、`services/pki`，共享库 `protocol/devicesign`、`pkg/crypto`、`pkg/ratelimit`，`sdk/device-go`、`apps/simulator`。rule 与 alarm 只增加两类安全样本 |
 | 负责人 / 评审人 | 接入组 / 架构组 |
 | 状态与日期 | 设计已确定，2026-12-28，实施阶段 P4 |
-| 代码基线 | `main` 的 `62fcc7b9`。标明「新增」的表、列、方法、配置、指标尚未实现 |
+| 代码基线 | `main` 的 `62fcc7b9`。批次 1 交付见[CR-1](../0273-p4-credential-contracts.md)，服务实现与部署见后续任务 |
 | 决策 | [ADR-0058](../adr/0058-device-registration-and-tenant-ca.md)、[ADR-0059](../adr/0059-certificate-renewal-and-crl-scope.md)，设备请求走事件见 [ADR-0056](../adr/0056-device-request-events.md) |
 | 上游 | [共享契约](p4-contracts.md)、[设备接入协议](../protocol/device-protocol-v1.md) §2.6、§2.7、§7.6、§9.3，[connector 设计](connector.md)、[device 设计](device.md)、[PKI 设计](pki.md) |
-| 改动记录 | [0265](../0265-p4-detailed-design.md) |
+| 改动记录 | [0265](../0265-p4-detailed-design.md)、[0300](../0300-tla-findings.md)（按 ADR-0059 明确宽限判定，CR-9、CR-10 待实施） |
 
 ## 1. 背景
 
@@ -300,7 +300,7 @@ HTTP 状态按协议 §13.1 映射。MQTT 应答阶段使用与 HTTPS 相同的�
 | 函数 | 在哪里调用 | 作用 |
 |---|---|---|
 | `PrepareRegistration(ctx, tenant_id, items)` | 事务外 | 第 5.5 节第一步，一次准备 1～50 台 |
-| `RegisterInTx(ctx, prepared, locked, at)` | 网关用例已开启的事务内 | 第 5.5 节第二步。`locked` 为调用方已锁定的设备行，非空时不再取产品状态行与设备行的锁。`at` 写入 `registered_at`，网关用例传事件的 `receive_time`，据此拒绝早于它的请求。按请求次序返回每台的设备 ID、是否新建与明文密钥，或返回「需要重做」 |
+| `RegisterInTx(ctx, prepared, locked, at)` | 网关用例已开启的事务内 | 第 5.5 节第二步。`locked` 为调用方已锁定的设备行，非空时不再取产品状态行与设备行的锁。`at` 写入 `registered_at`，网关用例传事件的 `receive_time`，次序判定见[网关第 5.2 节](p4-gateway.md)的同刻待审方案。按请求次序返回每台的设备 ID、是否新建与明文密钥，或返回「需要重做」 |
 | `LoadPendingSecrets(ctx, tenant_id, gateway_id, items)` | 事务外 | 重投命中 inbox 后再次应答时使用。读取未删除、归属仍为该网关、`activate_time` 为空的设备，解密并按请求次序返回当前密钥，不生成新密钥。任何一台不满足时不返回密钥，指出第一台不满足的原因：已激活，或已删除、归属已变 |
 
 网关用例的调用次序：处理时刻晚于 `receive_time` 30 秒的消息直接确认，不调用这组函数，因为应答已经送不到网关，注册只会作废现有密钥；重投的消息先查 inbox，已处理的只调用 `LoadPendingSecrets`；其余先调用 `PrepareRegistration`，再开启事务写 inbox，按 `product_id` 升序对每个产品执行 `ShareProduct`，用一条语句按 `id` 升序锁定网关行与 `prepared` 中的已有设备行（`FOR NO KEY UPDATE`），调用 `RegisterInTx`，最后写入归属。返回「需要重做」时回滚整个事务，包括 inbox 行，从 `PrepareRegistration` 重新开始，最多 3 次。取得行锁后再核对一次 30 秒的期限，已超过时回滚并确认。重投的消息若不先查 inbox，会再次扣减限速，设备已上线时还会得到错误的结果码。
@@ -523,7 +523,7 @@ sequenceDiagram
 | 5 | 设备不存在或已删除 | 404 |
 | 6 | 设备已禁用 | 6901 |
 | 7 | 已有未吊销的后继，公钥与 CSR 相同 | 200，返回同一证书 |
-| 8 | 旧证书已进入宽限期，且后继仍有效 | 409 |
+| 8 | 旧证书的 `retire_at` 非空 | 409，不另签 |
 | 9 | 后继创建时间晚于本请求的 `receive_time` | 只确认，不应答 |
 | 10 | 后继在 60 秒内签发 | 429 |
 | 11 | 签发者剩余有效期不足 1 小时 | 503 |
@@ -533,8 +533,8 @@ sequenceDiagram
 - 身份以事件的 `device_id` 与指纹为准。pki 不按 `(pk, dn)` 重新解析，因此同名重建后，旧设备即使仍有存活的连接，也不能为新设备取得证书。
 - 事件的 `certificate_fingerprint` 在三种情况下为空：连接不是证书认证，属性格式不符时 processor 按空值转发，connector 仍是不写该属性的旧版本。pki 不查库，直接按第 2 条拒绝。
 - 应答的 `caChain` 为 PEM 数组，第一张是签发新证书的平台中间 CA 证书，其后为根 CA 证书。设备用新证书连接时须同时提交第一张。
-- 第 7 条使设备没收到应答时可以用同一 CSR 重发。
-- 第 8 条防止旧密钥续期。旧证书被盗后，攻击者在宽限期内能连接，但不能再换出一张长期有效的证书。设备在宽限期内丢失新证书时，由用户在平台重新签发。
+- 第 7 条只取回已有且未吊销的后继，不改变签发记录。第 8 条禁止进入宽限期的旧证书另签，单独吊销后继也不清空旧证书的 `retire_at`。设备在宽限期内丢失新证书或新证书已吊销时，由用户在平台重新签发。
+- 与首次使用事务按相同顺序先锁旧证书行，再锁已有后继行，复读第 2、7～10 条所用的证书状态后再决定是否保存事务外签出的证书。`retire_at` 的写入不提升 `revision`，只比较版本会漏掉首次使用。
 - 第 9 条使迟到的重投不会作废更新的证书。
 - 第 13 条作废的证书以 `superseded` 吊销。每张旧证书最多有一张未吊销的后继，由部分唯一索引保证。
 
@@ -1081,7 +1081,7 @@ device 在产品清理时删除 `device_registration_source` 与 `device_product
 | JITP 绑定与停用 CA 同时发生 | CA 行锁串行。停用提交后不再有新绑定 |
 | JITP 绑定与导入 CRL 同时发生 | CA 行锁串行。绑定先提交时由清扫任务在 1 分钟内吊销 |
 | 轮换申请与人工吊销同时发生 | 旧证书行锁串行。吊销先提交回 403；轮换先提交时，人工吊销只针对被指定的证书 |
-| 轮换申请与新证书首次使用同时发生 | 旧证书行锁串行。首次使用先提交时回 409 |
+| 轮换申请与新证书首次使用同时发生 | 旧证书行锁串行。首次使用先提交后，符合第 7 条的重发取回原证书，另签申请回 409 |
 
 人工吊销旧证书不会连带吊销它的后继。怀疑私钥泄露时，应在控制台查看该设备的全部有效证书并逐张吊销，runbook 写明。
 
@@ -1263,6 +1263,12 @@ func (c *Client) Reconnect(ctx context.Context) error
 | e2e `test/e2e/credentials_test.go` | HTTPS、MQTT、子设备注册后上线；JITP 后上报；轮换后新旧证书；同名重建后旧证书不能轮换与连接；删除租户 CA 后设备断开；经 apigw 的租户 CA 全流程 |
 | 互通 | 16.4 节四种 TLS 客户端，加 Paho C、ESP-IDF 与一种 RTOS 上的 mbedTLS |
 | 压测 | 第 20.2 节三个场景 |
+
+### TLA+ 模型
+
+[Renewal](tla/edge/Renewal.tla) 用一张旧证书、两次申请检查首次使用前不退役、进入宽限期后不能另签。正常场景 7 个不同状态，允许单独吊销后继时 9 个。省略自然到期、首次使用回报晚于后继替换及会话缓存。其他凭据模型见[验证附录](tla/edge/README.md#设备凭据)。
+
+CR-9 集成用例在新证书首次使用提交后，以同一公钥重发取回原证书。单独吊销后继，等签发节流期结束，再用旧证书分别提交相同与不同公钥。两次均须得到 409，签发记录不增加，退役时间不变。另让首次使用在事务外签发与锁内复核之间提交，确保候选证书未保存。
 
 ## 22. 发布与回滚
 

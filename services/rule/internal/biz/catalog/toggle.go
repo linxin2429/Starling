@@ -140,6 +140,10 @@ func (c *Catalog) fixedPlan(ctx context.Context, p Publish, r Rule, prior *Relea
 	}
 	p.Operation, p.Grant = "PUBLISH", g
 	r.Draft = prior.Version.Spec.Draft
+	// 内部启用只能沿用原目标版本，后续仍核对当前能力、原授权和固定的完整依赖摘要。
+	if r.Draft.Definition.FormatVersion == 2 {
+		p.CapabilityDigest = ruleengine.CapabilityDigest(r.Draft.RequiredCapabilities)
+	}
 	x, err := c.assess(ctx, p, r, []Binding{item.Binding})
 	if err != nil {
 		return candidate{}, err

@@ -44,13 +44,13 @@ func TestScopeStore(t *testing.T) {
 func scopeWatermark(t *testing.T, s *Store, clk *clock.Fake, tenant string) {
 	t.Helper()
 	ctx := t.Context()
-	_, err := s.Acquire(ctx, tenant, "")
+	_, err := s.Acquire(ctx, tenant, "", 0)
 	require.ErrorIs(t, err, catalog.ErrDenied)
-	_, err = s.Acquire(ctx, idgen.NewString(), "a")
+	_, err = s.Acquire(ctx, idgen.NewString(), "a", 0)
 	require.ErrorIs(t, err, catalog.ErrMissing)
-	m, err := s.Acquire(ctx, tenant, "a")
+	m, err := s.Acquire(ctx, tenant, "a", 0)
 	require.NoError(t, err)
-	b, err := s.Acquire(ctx, tenant, "b")
+	b, err := s.Acquire(ctx, tenant, "b", 0)
 	require.NoError(t, err)
 	require.Equal(t, m.Owner, b.Owner)
 	require.Equal(t, m.Fence, b.Fence)
@@ -68,7 +68,12 @@ func scopeWatermark(t *testing.T, s *Store, clk *clock.Fake, tenant string) {
 	require.True(t, covered.CoveredBefore.Equal(snap.LastCutover))
 	require.True(t, snap.CheckedAt.Equal(m.LeaseUntil.Add(-scopeLease)))
 	require.ErrorIs(t, s.UpdateScope(ctx, m, d), catalog.ErrConflict)
-	m, err = s.Acquire(ctx, tenant, "a")
+	_, err = s.Acquire(ctx, tenant, "a", m.Generation)
+	require.ErrorIs(t, err, catalog.ErrConflict)
+	unchanged, err := s.Mark(ctx, tenant, false)
+	require.NoError(t, err)
+	require.Equal(t, snap.Mark, unchanged)
+	m, err = s.Acquire(ctx, tenant, "a", snap.Generation)
 	require.NoError(t, err)
 	require.ErrorIs(t, s.UpdateScope(ctx, m, catalog.Delta{Through: 4}), catalog.ErrConflict)
 	require.ErrorIs(t, s.UpdateScope(ctx, m, catalog.Delta{Through: 5, Seeds: []catalog.Seed{{}}}), catalog.ErrConflict)
@@ -82,7 +87,7 @@ func scopeWatermark(t *testing.T, s *Store, clk *clock.Fake, tenant string) {
 	require.True(t, check.CheckedAt.Equal(clk.Now()))
 	clk.Advance(scopeLease)
 	require.ErrorIs(t, s.UpdateScope(ctx, m, d), catalog.ErrConflict)
-	b, err = s.Acquire(ctx, tenant, "b")
+	b, err = s.Acquire(ctx, tenant, "b", check.Generation)
 	require.NoError(t, err)
 	require.Equal(t, "b", b.Owner)
 	require.Greater(t, b.Fence, m.Fence)
@@ -108,7 +113,7 @@ func scopeBatchDelta(n int, at time.Time) catalog.Delta {
 func scopeBatches(t *testing.T, s *Store, clk *clock.Fake, tenant string) {
 	t.Helper()
 	ctx := t.Context()
-	m, err := s.Acquire(ctx, tenant, "a")
+	m, err := s.Acquire(ctx, tenant, "a", 0)
 	require.NoError(t, err)
 	d := scopeBatchDelta(scopeBatch+1, clk.Now())
 	require.NoError(t, s.UpdateScope(ctx, m, d))
@@ -127,7 +132,7 @@ func scopeBatches(t *testing.T, s *Store, clk *clock.Fake, tenant string) {
 	cross, err := s.Snapshot(ctx, other)
 	require.NoError(t, err)
 	require.Empty(t, cross.Segments)
-	m, err = s.Acquire(ctx, tenant, "a")
+	m, err = s.Acquire(ctx, tenant, "a", snap.Generation)
 	require.NoError(t, err)
 	remove := catalog.Delta{Through: 2, At: clk.Now().Add(time.Millisecond), Ends: snap.Segments, Seeds: d.Seeds}
 	for i := range remove.Seeds {
@@ -166,11 +171,11 @@ func requireSeeds(t *testing.T, s *Store, tenant string, at time.Time, n int, ca
 func scopeTimeline(t *testing.T, s *Store, clk *clock.Fake, tenant string) {
 	t.Helper()
 	ctx := t.Context()
-	m, err := s.Acquire(ctx, tenant, "a")
+	m, err := s.Acquire(ctx, tenant, "a", 0)
 	require.NoError(t, err)
 	d := scopeBatchDelta(1, clk.Now())
 	require.NoError(t, s.UpdateScope(ctx, m, d))
-	m, err = s.Acquire(ctx, tenant, "a")
+	m, err = s.Acquire(ctx, tenant, "a", 1)
 	require.NoError(t, err)
 	old := d.Adds[0]
 	transient := old
@@ -216,7 +221,7 @@ func (c *scopeExpiryClock) Now() time.Time {
 func scopeExpiry(t *testing.T, s *Store, clk *clock.Fake, tenant string) {
 	t.Helper()
 	ctx := t.Context()
-	m, err := s.Acquire(ctx, tenant, "a")
+	m, err := s.Acquire(ctx, tenant, "a", 0)
 	require.NoError(t, err)
 	d := scopeBatchDelta(2, clk.Now())
 	s.Clock = &scopeExpiryClock{Clock: clk}
@@ -234,7 +239,7 @@ func scopeCorruption(t *testing.T, s *Store, clk *clock.Fake, tenant string) {
 	ctx := t.Context()
 	_, err := s.Snapshot(ctx, idgen.NewString())
 	require.ErrorIs(t, err, catalog.ErrMissing)
-	m, err := s.Acquire(ctx, tenant, "a")
+	m, err := s.Acquire(ctx, tenant, "a", 0)
 	require.NoError(t, err)
 	d := scopeBatchDelta(1, clk.Now())
 	d.Adds[0].Data.Tags["bad"] = "\xff"
@@ -266,7 +271,7 @@ func (a *scopeRebuild) Changes(_ context.Context, m catalog.Mark) (catalog.Chang
 func scopeHistoryGap(t *testing.T, s *Store, clk *clock.Fake, tenant string) {
 	t.Helper()
 	ctx := t.Context()
-	m, err := s.Acquire(ctx, tenant, "before")
+	m, err := s.Acquire(ctx, tenant, "before", 0)
 	require.NoError(t, err)
 	d := scopeBatchDelta(1, clk.Now())
 	before := &d.Adds[0]
@@ -341,7 +346,7 @@ func checkScopeGap(t *testing.T, reader *catalog.Catalog, q workflow.Selection, 
 func scopeEmptyGap(t *testing.T, s *Store, clk *clock.Fake, tenant string) {
 	t.Helper()
 	ctx := t.Context()
-	m, err := s.Acquire(ctx, tenant, "leader")
+	m, err := s.Acquire(ctx, tenant, "leader", 0)
 	require.NoError(t, err)
 	require.ErrorIs(t, s.UpdateScope(ctx, m, catalog.Delta{Gap: true}), catalog.ErrConflict)
 	require.NoError(t, s.UpdateScope(ctx, m, catalog.Delta{At: clk.Now()}))
@@ -349,7 +354,7 @@ func scopeEmptyGap(t *testing.T, s *Store, clk *clock.Fake, tenant string) {
 	require.NoError(t, err)
 	require.Empty(t, snap.Segments)
 	clk.Advance(8 * 24 * time.Hour)
-	m, err = s.Acquire(ctx, tenant, "leader")
+	m, err = s.Acquire(ctx, tenant, "leader", 1)
 	require.NoError(t, err)
 	require.NoError(t, s.UpdateScope(ctx, m, catalog.Delta{At: clk.Now(), Gap: true, Through: 10}))
 	clk.Advance(32 * 24 * time.Hour)

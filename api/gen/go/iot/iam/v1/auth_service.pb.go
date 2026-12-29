@@ -26,6 +26,59 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// Method 可用于完成第二步的方式。
+type MfaChallenge_Method int32
+
+const (
+	// 未指定。
+	MfaChallenge_METHOD_UNSPECIFIED MfaChallenge_Method = 0
+	// 验证器的动态验证码。
+	MfaChallenge_METHOD_TOTP MfaChallenge_Method = 1
+	// 一次性恢复码。
+	MfaChallenge_METHOD_RECOVERY_CODE MfaChallenge_Method = 2
+)
+
+// Enum value maps for MfaChallenge_Method.
+var (
+	MfaChallenge_Method_name = map[int32]string{
+		0: "METHOD_UNSPECIFIED",
+		1: "METHOD_TOTP",
+		2: "METHOD_RECOVERY_CODE",
+	}
+	MfaChallenge_Method_value = map[string]int32{
+		"METHOD_UNSPECIFIED":   0,
+		"METHOD_TOTP":          1,
+		"METHOD_RECOVERY_CODE": 2,
+	}
+)
+
+func (x MfaChallenge_Method) Enum() *MfaChallenge_Method {
+	p := new(MfaChallenge_Method)
+	*p = x
+	return p
+}
+
+func (x MfaChallenge_Method) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (MfaChallenge_Method) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_iam_v1_auth_service_proto_enumTypes[0].Descriptor()
+}
+
+func (MfaChallenge_Method) Type() protoreflect.EnumType {
+	return &file_iot_iam_v1_auth_service_proto_enumTypes[0]
+}
+
+func (x MfaChallenge_Method) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use MfaChallenge_Method.Descriptor instead.
+func (MfaChallenge_Method) EnumDescriptor() ([]byte, []int) {
+	return file_iot_iam_v1_auth_service_proto_rawDescGZIP(), []int{11, 0}
+}
+
 // AuthTokens 是登录、刷新成功后签发的令牌对。
 type AuthTokens struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -41,7 +94,7 @@ type AuthTokens struct {
 	RefreshTokenExpireTime *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=refresh_token_expire_time,json=refreshTokenExpireTime,proto3" json:"refresh_token_expire_time,omitempty"`
 	// 会话资源名，格式 users/{user}/sessions/{session}。
 	Session string `protobuf:"bytes,6,opt,name=session,proto3" json:"session,omitempty"`
-	// 口令过期时间；为空表示口令不过期。客户端可据此提前提醒用户改密。
+	// 口令过期时间。外部登录或口令不过期时为空。客户端可据此提前提醒用户改密。
 	PasswordExpireTime *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=password_expire_time,json=passwordExpireTime,proto3" json:"password_expire_time,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
@@ -323,7 +376,9 @@ func (x *LoginRequest) GetCaptchaAnswer() string {
 type LoginResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 签发的令牌对。
-	Tokens        *AuthTokens `protobuf:"bytes,1,opt,name=tokens,proto3" json:"tokens,omitempty"`
+	Tokens *AuthTokens `protobuf:"bytes,1,opt,name=tokens,proto3" json:"tokens,omitempty"`
+	// 需要完成第二步时只返回挑战，不创建会话。
+	MfaChallenge  *MfaChallenge `protobuf:"bytes,2,opt,name=mfa_challenge,json=mfaChallenge,proto3" json:"mfa_challenge,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -361,6 +416,13 @@ func (*LoginResponse) Descriptor() ([]byte, []int) {
 func (x *LoginResponse) GetTokens() *AuthTokens {
 	if x != nil {
 		return x.Tokens
+	}
+	return nil
+}
+
+func (x *LoginResponse) GetMfaChallenge() *MfaChallenge {
+	if x != nil {
+		return x.MfaChallenge
 	}
 	return nil
 }
@@ -546,6 +608,8 @@ type ChangeExpiredPasswordRequest struct {
 	CaptchaId string `protobuf:"bytes,5,opt,name=captcha_id,json=captchaId,proto3" json:"captcha_id,omitempty"`
 	// 验证码答案。
 	CaptchaAnswer string `protobuf:"bytes,6,opt,name=captcha_answer,json=captchaAnswer,proto3" json:"captcha_answer,omitempty"`
+	// 已绑定验证器时提供当前 6 位动态验证码。
+	MfaCode       string `protobuf:"bytes,7,opt,name=mfa_code,json=mfaCode,proto3" json:"mfa_code,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -622,11 +686,20 @@ func (x *ChangeExpiredPasswordRequest) GetCaptchaAnswer() string {
 	return ""
 }
 
+func (x *ChangeExpiredPasswordRequest) GetMfaCode() string {
+	if x != nil {
+		return x.MfaCode
+	}
+	return ""
+}
+
 // ChangeExpiredPasswordResponse 过期改密并登录的响应。
 type ChangeExpiredPasswordResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 改密成功后签发的令牌对。
-	Tokens        *AuthTokens `protobuf:"bytes,1,opt,name=tokens,proto3" json:"tokens,omitempty"`
+	Tokens *AuthTokens `protobuf:"bytes,1,opt,name=tokens,proto3" json:"tokens,omitempty"`
+	// 需要完成第二步时只返回挑战，不创建会话。
+	MfaChallenge  *MfaChallenge `protobuf:"bytes,2,opt,name=mfa_challenge,json=mfaChallenge,proto3" json:"mfa_challenge,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -668,12 +741,934 @@ func (x *ChangeExpiredPasswordResponse) GetTokens() *AuthTokens {
 	return nil
 }
 
+func (x *ChangeExpiredPasswordResponse) GetMfaChallenge() *MfaChallenge {
+	if x != nil {
+		return x.MfaChallenge
+	}
+	return nil
+}
+
+// MfaChallenge 登录第二步，绑定当前来源和凭据。有效期为 300 秒，最多尝试 5 次。
+type MfaChallenge struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 不透明挑战令牌，后续步骤原样提交，不能代替访问令牌。
+	ChallengeToken string `protobuf:"bytes,1,opt,name=challenge_token,json=challengeToken,proto3" json:"challenge_token,omitempty"`
+	// 可用方式。连续失败 20 次后仅允许恢复码。
+	Methods []MfaChallenge_Method `protobuf:"varint,2,rep,packed,name=methods,proto3,enum=iot.iam.v1.MfaChallenge_Method" json:"methods,omitempty"`
+	// 须先调用 StartLoginMfaEnrollment 并完成绑定。
+	EnrollmentRequired bool `protobuf:"varint,3,opt,name=enrollment_required,json=enrollmentRequired,proto3" json:"enrollment_required,omitempty"`
+	// 挑战的到期时间。
+	ExpireTime    *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MfaChallenge) Reset() {
+	*x = MfaChallenge{}
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MfaChallenge) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MfaChallenge) ProtoMessage() {}
+
+func (x *MfaChallenge) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MfaChallenge.ProtoReflect.Descriptor instead.
+func (*MfaChallenge) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_auth_service_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *MfaChallenge) GetChallengeToken() string {
+	if x != nil {
+		return x.ChallengeToken
+	}
+	return ""
+}
+
+func (x *MfaChallenge) GetMethods() []MfaChallenge_Method {
+	if x != nil {
+		return x.Methods
+	}
+	return nil
+}
+
+func (x *MfaChallenge) GetEnrollmentRequired() bool {
+	if x != nil {
+		return x.EnrollmentRequired
+	}
+	return false
+}
+
+func (x *MfaChallenge) GetExpireTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpireTime
+	}
+	return nil
+}
+
+// VerifyLoginMfaRequest 提交验证码或恢复码。
+type VerifyLoginMfaRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 本次登录挑战的令牌。
+	ChallengeToken string `protobuf:"bytes,1,opt,name=challenge_token,json=challengeToken,proto3" json:"challenge_token,omitempty"`
+	// 本次使用的验证方式，二选一。
+	//
+	// Types that are valid to be assigned to Proof:
+	//
+	//	*VerifyLoginMfaRequest_Code
+	//	*VerifyLoginMfaRequest_RecoveryCode
+	Proof isVerifyLoginMfaRequest_Proof `protobuf_oneof:"proof"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,4,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifyLoginMfaRequest) Reset() {
+	*x = VerifyLoginMfaRequest{}
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyLoginMfaRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyLoginMfaRequest) ProtoMessage() {}
+
+func (x *VerifyLoginMfaRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyLoginMfaRequest.ProtoReflect.Descriptor instead.
+func (*VerifyLoginMfaRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_auth_service_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *VerifyLoginMfaRequest) GetChallengeToken() string {
+	if x != nil {
+		return x.ChallengeToken
+	}
+	return ""
+}
+
+func (x *VerifyLoginMfaRequest) GetProof() isVerifyLoginMfaRequest_Proof {
+	if x != nil {
+		return x.Proof
+	}
+	return nil
+}
+
+func (x *VerifyLoginMfaRequest) GetCode() string {
+	if x != nil {
+		if x, ok := x.Proof.(*VerifyLoginMfaRequest_Code); ok {
+			return x.Code
+		}
+	}
+	return ""
+}
+
+func (x *VerifyLoginMfaRequest) GetRecoveryCode() string {
+	if x != nil {
+		if x, ok := x.Proof.(*VerifyLoginMfaRequest_RecoveryCode); ok {
+			return x.RecoveryCode
+		}
+	}
+	return ""
+}
+
+func (x *VerifyLoginMfaRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+type isVerifyLoginMfaRequest_Proof interface {
+	isVerifyLoginMfaRequest_Proof()
+}
+
+type VerifyLoginMfaRequest_Code struct {
+	// 验证器当前的 6 位动态验证码。
+	Code string `protobuf:"bytes,2,opt,name=code,proto3,oneof"`
+}
+
+type VerifyLoginMfaRequest_RecoveryCode struct {
+	// 一次性恢复码，16 位大写 base32。
+	RecoveryCode string `protobuf:"bytes,3,opt,name=recovery_code,json=recoveryCode,proto3,oneof"`
+}
+
+func (*VerifyLoginMfaRequest_Code) isVerifyLoginMfaRequest_Proof() {}
+
+func (*VerifyLoginMfaRequest_RecoveryCode) isVerifyLoginMfaRequest_Proof() {}
+
+// VerifyLoginMfaResponse 第二步验证成功的结果。
+type VerifyLoginMfaResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 完成认证后签发的令牌对。
+	Tokens        *AuthTokens `protobuf:"bytes,1,opt,name=tokens,proto3" json:"tokens,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifyLoginMfaResponse) Reset() {
+	*x = VerifyLoginMfaResponse{}
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyLoginMfaResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyLoginMfaResponse) ProtoMessage() {}
+
+func (x *VerifyLoginMfaResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyLoginMfaResponse.ProtoReflect.Descriptor instead.
+func (*VerifyLoginMfaResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_auth_service_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *VerifyLoginMfaResponse) GetTokens() *AuthTokens {
+	if x != nil {
+		return x.Tokens
+	}
+	return nil
+}
+
+// StartLoginMfaEnrollmentRequest 开始绑定本次登录挑战的验证器。
+type StartLoginMfaEnrollmentRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 本次登录挑战的令牌。
+	ChallengeToken string `protobuf:"bytes,1,opt,name=challenge_token,json=challengeToken,proto3" json:"challenge_token,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StartLoginMfaEnrollmentRequest) Reset() {
+	*x = StartLoginMfaEnrollmentRequest{}
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartLoginMfaEnrollmentRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartLoginMfaEnrollmentRequest) ProtoMessage() {}
+
+func (x *StartLoginMfaEnrollmentRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StartLoginMfaEnrollmentRequest.ProtoReflect.Descriptor instead.
+func (*StartLoginMfaEnrollmentRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_auth_service_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *StartLoginMfaEnrollmentRequest) GetChallengeToken() string {
+	if x != nil {
+		return x.ChallengeToken
+	}
+	return ""
+}
+
+func (x *StartLoginMfaEnrollmentRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// StartLoginMfaEnrollmentResponse 验证器初始化材料，不得记录或缓存。
+type StartLoginMfaEnrollmentResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 验证器密钥，20 字节随机值的无填充 base32 编码。
+	Secret string `protobuf:"bytes,1,opt,name=secret,proto3" json:"secret,omitempty"`
+	// 包含密钥和 TOTP 参数的 otpauth URI，供验证器扫码。
+	OtpauthUri    string `protobuf:"bytes,2,opt,name=otpauth_uri,json=otpauthUri,proto3" json:"otpauth_uri,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StartLoginMfaEnrollmentResponse) Reset() {
+	*x = StartLoginMfaEnrollmentResponse{}
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartLoginMfaEnrollmentResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartLoginMfaEnrollmentResponse) ProtoMessage() {}
+
+func (x *StartLoginMfaEnrollmentResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StartLoginMfaEnrollmentResponse.ProtoReflect.Descriptor instead.
+func (*StartLoginMfaEnrollmentResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_auth_service_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *StartLoginMfaEnrollmentResponse) GetSecret() string {
+	if x != nil {
+		return x.Secret
+	}
+	return ""
+}
+
+func (x *StartLoginMfaEnrollmentResponse) GetOtpauthUri() string {
+	if x != nil {
+		return x.OtpauthUri
+	}
+	return ""
+}
+
+// CompleteLoginMfaEnrollmentRequest 确认验证器绑定。
+type CompleteLoginMfaEnrollmentRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 本次登录挑战的令牌。
+	ChallengeToken string `protobuf:"bytes,1,opt,name=challenge_token,json=challengeToken,proto3" json:"challenge_token,omitempty"`
+	// 新验证器生成的 6 位动态验证码。
+	Code string `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CompleteLoginMfaEnrollmentRequest) Reset() {
+	*x = CompleteLoginMfaEnrollmentRequest{}
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CompleteLoginMfaEnrollmentRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CompleteLoginMfaEnrollmentRequest) ProtoMessage() {}
+
+func (x *CompleteLoginMfaEnrollmentRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CompleteLoginMfaEnrollmentRequest.ProtoReflect.Descriptor instead.
+func (*CompleteLoginMfaEnrollmentRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_auth_service_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *CompleteLoginMfaEnrollmentRequest) GetChallengeToken() string {
+	if x != nil {
+		return x.ChallengeToken
+	}
+	return ""
+}
+
+func (x *CompleteLoginMfaEnrollmentRequest) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *CompleteLoginMfaEnrollmentRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// CompleteLoginMfaEnrollmentResponse 绑定成功并建立会话。
+type CompleteLoginMfaEnrollmentResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 完成认证后签发的令牌对。
+	Tokens *AuthTokens `protobuf:"bytes,1,opt,name=tokens,proto3" json:"tokens,omitempty"`
+	// 仅显示一次的 10 个恢复码，各为 16 位无填充 base32。
+	RecoveryCodes []string `protobuf:"bytes,2,rep,name=recovery_codes,json=recoveryCodes,proto3" json:"recovery_codes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CompleteLoginMfaEnrollmentResponse) Reset() {
+	*x = CompleteLoginMfaEnrollmentResponse{}
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CompleteLoginMfaEnrollmentResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CompleteLoginMfaEnrollmentResponse) ProtoMessage() {}
+
+func (x *CompleteLoginMfaEnrollmentResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CompleteLoginMfaEnrollmentResponse.ProtoReflect.Descriptor instead.
+func (*CompleteLoginMfaEnrollmentResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_auth_service_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *CompleteLoginMfaEnrollmentResponse) GetTokens() *AuthTokens {
+	if x != nil {
+		return x.Tokens
+	}
+	return nil
+}
+
+func (x *CompleteLoginMfaEnrollmentResponse) GetRecoveryCodes() []string {
+	if x != nil {
+		return x.RecoveryCodes
+	}
+	return nil
+}
+
+// GetLoginOptionsRequest 查询登录方式。
+// (-- api-linter: core::0131::request-unknown-fields=disabled
+//
+//	api-linter: core::0131::request-required-fields=disabled
+//	api-linter: core::0131::request-name-required=disabled
+//	aip.dev/not-precedent: 匿名查询以租户编码选择公开登录方式，登录前没有租户资源名。 --)
+type GetLoginOptionsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 登录租户编码。
+	Tenant        string `protobuf:"bytes,1,opt,name=tenant,proto3" json:"tenant,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetLoginOptionsRequest) Reset() {
+	*x = GetLoginOptionsRequest{}
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetLoginOptionsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetLoginOptionsRequest) ProtoMessage() {}
+
+func (x *GetLoginOptionsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetLoginOptionsRequest.ProtoReflect.Descriptor instead.
+func (*GetLoginOptionsRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_auth_service_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *GetLoginOptionsRequest) GetTenant() string {
+	if x != nil {
+		return x.Tenant
+	}
+	return ""
+}
+
+// LoginOptions 登录前公开的身份源信息，不包含端点、客户端或目录配置。
+type LoginOptions struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 当前可用的身份源，每个租户最多 5 个。
+	Providers     []*LoginOptions_Provider `protobuf:"bytes,1,rep,name=providers,proto3" json:"providers,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LoginOptions) Reset() {
+	*x = LoginOptions{}
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LoginOptions) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LoginOptions) ProtoMessage() {}
+
+func (x *LoginOptions) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LoginOptions.ProtoReflect.Descriptor instead.
+func (*LoginOptions) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_auth_service_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *LoginOptions) GetProviders() []*LoginOptions_Provider {
+	if x != nil {
+		return x.Providers
+	}
+	return nil
+}
+
+// StartOidcLoginRequest 发起 OIDC 授权。
+type StartOidcLoginRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 登录租户编码。
+	Tenant string `protobuf:"bytes,1,opt,name=tenant,proto3" json:"tenant,omitempty"`
+	// 身份源资源名，格式 identityProviders/{identity_provider}。
+	Provider string `protobuf:"bytes,2,opt,name=provider,proto3" json:"provider,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StartOidcLoginRequest) Reset() {
+	*x = StartOidcLoginRequest{}
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartOidcLoginRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartOidcLoginRequest) ProtoMessage() {}
+
+func (x *StartOidcLoginRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StartOidcLoginRequest.ProtoReflect.Descriptor instead.
+func (*StartOidcLoginRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_auth_service_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *StartOidcLoginRequest) GetTenant() string {
+	if x != nil {
+		return x.Tenant
+	}
+	return ""
+}
+
+func (x *StartOidcLoginRequest) GetProvider() string {
+	if x != nil {
+		return x.Provider
+	}
+	return ""
+}
+
+func (x *StartOidcLoginRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// StartOidcLoginResponse 当前浏览器使用的授权信息。
+type StartOidcLoginResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 带 state、nonce 与 PKCE 挑战值的授权地址。
+	AuthorizationUrl string `protobuf:"bytes,1,opt,name=authorization_url,json=authorizationUrl,proto3" json:"authorization_url,omitempty"`
+	// 当前浏览器会话保存的随机绑定值，回调时原样提交。
+	BrowserBinding string `protobuf:"bytes,2,opt,name=browser_binding,json=browserBinding,proto3" json:"browser_binding,omitempty"`
+	// 状态的到期时间，自签发起 10 分钟。
+	ExpireTime    *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StartOidcLoginResponse) Reset() {
+	*x = StartOidcLoginResponse{}
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartOidcLoginResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartOidcLoginResponse) ProtoMessage() {}
+
+func (x *StartOidcLoginResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StartOidcLoginResponse.ProtoReflect.Descriptor instead.
+func (*StartOidcLoginResponse) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_auth_service_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *StartOidcLoginResponse) GetAuthorizationUrl() string {
+	if x != nil {
+		return x.AuthorizationUrl
+	}
+	return ""
+}
+
+func (x *StartOidcLoginResponse) GetBrowserBinding() string {
+	if x != nil {
+		return x.BrowserBinding
+	}
+	return ""
+}
+
+func (x *StartOidcLoginResponse) GetExpireTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpireTime
+	}
+	return nil
+}
+
+// CompleteOidcLoginRequest 提交 OIDC 回调。
+type CompleteOidcLoginRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 发起授权时生成的单次状态，含租户路由信息。
+	State string `protobuf:"bytes,1,opt,name=state,proto3" json:"state,omitempty"`
+	// 身份源返回的单次授权码。
+	Code string `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
+	// 发起授权的浏览器会话持有的绑定值。
+	BrowserBinding string `protobuf:"bytes,3,opt,name=browser_binding,json=browserBinding,proto3" json:"browser_binding,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,4,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CompleteOidcLoginRequest) Reset() {
+	*x = CompleteOidcLoginRequest{}
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CompleteOidcLoginRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CompleteOidcLoginRequest) ProtoMessage() {}
+
+func (x *CompleteOidcLoginRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CompleteOidcLoginRequest.ProtoReflect.Descriptor instead.
+func (*CompleteOidcLoginRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_auth_service_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *CompleteOidcLoginRequest) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *CompleteOidcLoginRequest) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *CompleteOidcLoginRequest) GetBrowserBinding() string {
+	if x != nil {
+		return x.BrowserBinding
+	}
+	return ""
+}
+
+func (x *CompleteOidcLoginRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// LoginWithLdapRequest 通过独立的 LDAP 入口登录，沿用登录锁定和验证码策略。
+type LoginWithLdapRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 登录租户编码。
+	Tenant string `protobuf:"bytes,1,opt,name=tenant,proto3" json:"tenant,omitempty"`
+	// 身份源资源名，格式 identityProviders/{identity_provider}。
+	Provider string `protobuf:"bytes,2,opt,name=provider,proto3" json:"provider,omitempty"`
+	// 目录登录名。
+	Username string `protobuf:"bytes,3,opt,name=username,proto3" json:"username,omitempty"`
+	// 目录口令，不能为空。
+	Password string `protobuf:"bytes,4,opt,name=password,proto3" json:"password,omitempty"`
+	// 需要图形验证码时提交 GenerateCaptcha 返回的标识。
+	CaptchaId string `protobuf:"bytes,5,opt,name=captcha_id,json=captchaId,proto3" json:"captcha_id,omitempty"`
+	// 图形验证码答案。
+	CaptchaAnswer string `protobuf:"bytes,6,opt,name=captcha_answer,json=captchaAnswer,proto3" json:"captcha_answer,omitempty"`
+	// 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,7,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LoginWithLdapRequest) Reset() {
+	*x = LoginWithLdapRequest{}
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LoginWithLdapRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LoginWithLdapRequest) ProtoMessage() {}
+
+func (x *LoginWithLdapRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LoginWithLdapRequest.ProtoReflect.Descriptor instead.
+func (*LoginWithLdapRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_auth_service_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *LoginWithLdapRequest) GetTenant() string {
+	if x != nil {
+		return x.Tenant
+	}
+	return ""
+}
+
+func (x *LoginWithLdapRequest) GetProvider() string {
+	if x != nil {
+		return x.Provider
+	}
+	return ""
+}
+
+func (x *LoginWithLdapRequest) GetUsername() string {
+	if x != nil {
+		return x.Username
+	}
+	return ""
+}
+
+func (x *LoginWithLdapRequest) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+func (x *LoginWithLdapRequest) GetCaptchaId() string {
+	if x != nil {
+		return x.CaptchaId
+	}
+	return ""
+}
+
+func (x *LoginWithLdapRequest) GetCaptchaAnswer() string {
+	if x != nil {
+		return x.CaptchaAnswer
+	}
+	return ""
+}
+
+func (x *LoginWithLdapRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// Provider 单个已启用的身份源。
+type LoginOptions_Provider struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 身份源 UUID，可构造资源名 identityProviders/{id}。
+	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	// 认证协议。
+	Type IdentityProvider_Type `protobuf:"varint,2,opt,name=type,proto3,enum=iot.iam.v1.IdentityProvider_Type" json:"type,omitempty"`
+	// 身份源显示名。
+	DisplayName   string `protobuf:"bytes,3,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LoginOptions_Provider) Reset() {
+	*x = LoginOptions_Provider{}
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LoginOptions_Provider) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LoginOptions_Provider) ProtoMessage() {}
+
+func (x *LoginOptions_Provider) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_auth_service_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LoginOptions_Provider.ProtoReflect.Descriptor instead.
+func (*LoginOptions_Provider) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_auth_service_proto_rawDescGZIP(), []int{19, 0}
+}
+
+func (x *LoginOptions_Provider) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *LoginOptions_Provider) GetType() IdentityProvider_Type {
+	if x != nil {
+		return x.Type
+	}
+	return IdentityProvider_TYPE_UNSPECIFIED
+}
+
+func (x *LoginOptions_Provider) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
 var File_iot_iam_v1_auth_service_proto protoreflect.FileDescriptor
 
 const file_iot_iam_v1_auth_service_proto_rawDesc = "" +
 	"\n" +
 	"\x1diot/iam/v1/auth_service.proto\x12\n" +
-	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x19google/api/resource.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xcd\x03\n" +
+	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a*iot/iam/v1/identity_provider_service.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xcd\x03\n" +
 	"\n" +
 	"AuthTokens\x12+\n" +
 	"\faccess_token\x18\x01 \x01(\tB\b\xe2A\x01\x03\xd8\xf3\x18\x01R\vaccessToken\x12#\n" +
@@ -692,38 +1687,126 @@ const file_iot_iam_v1_auth_service_proto_rawDesc = "" +
 	"\x05image\x18\x02 \x01(\fB\x04\xe2A\x01\x03R\x05image\x122\n" +
 	"\x12image_content_type\x18\x03 \x01(\tB\x04\xe2A\x01\x03R\x10imageContentType\x12A\n" +
 	"\vexpire_time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
-	"expireTime\"\x87\x02\n" +
+	"expireTime\"\x8b\x02\n" +
 	"\fLoginRequest\x12<\n" +
 	"\x06tenant\x18\x01 \x01(\tB$\xe2A\x01\x01\xbaH\x1d\xd8\x01\x01r\x182\x16^[a-z][a-z0-9-]{1,31}$R\x06tenant\x12)\n" +
 	"\busername\x18\x02 \x01(\tB\r\xe2A\x01\x02\xbaH\x06r\x04\x10\x01\x18@R\busername\x12.\n" +
 	"\bpassword\x18\x03 \x01(\tB\x12\xe2A\x01\x02\xbaH\ar\x05\x10\x01\x18\x80\x01\xd8\xf3\x18\x01R\bpassword\x12*\n" +
 	"\n" +
-	"captcha_id\x18\x04 \x01(\tB\v\xe2A\x01\x01\xbaH\x04r\x02\x18@R\tcaptchaId\x122\n" +
-	"\x0ecaptcha_answer\x18\x05 \x01(\tB\v\xe2A\x01\x01\xbaH\x04r\x02\x18\x10R\rcaptchaAnswer\"E\n" +
+	"captcha_id\x18\x04 \x01(\tB\v\xe2A\x01\x01\xbaH\x04r\x02\x18@R\tcaptchaId\x126\n" +
+	"\x0ecaptcha_answer\x18\x05 \x01(\tB\x0f\xe2A\x01\x01\xbaH\x04r\x02\x18\x10\xd8\xf3\x18\x01R\rcaptchaAnswer\"\xfe\x01\n" +
 	"\rLoginResponse\x124\n" +
-	"\x06tokens\x18\x01 \x01(\v2\x16.iot.iam.v1.AuthTokensB\x04\xe2A\x01\x03R\x06tokens\"N\n" +
+	"\x06tokens\x18\x01 \x01(\v2\x16.iot.iam.v1.AuthTokensB\x04\xe2A\x01\x03R\x06tokens\x12C\n" +
+	"\rmfa_challenge\x18\x02 \x01(\v2\x18.iot.iam.v1.MfaChallengeB\x04\xe2A\x01\x03R\fmfaChallenge:r\xbaHo\x1am\n" +
+	"\flogin.result\x120登录必须且只能返回令牌或挑战之一\x1a+has(this.tokens) != has(this.mfa_challenge)\"N\n" +
 	"\x13RefreshTokenRequest\x127\n" +
 	"\rrefresh_token\x18\x01 \x01(\tB\x12\xe2A\x01\x02\xbaH\ar\x05\x10\x01\x18\x80\x04\xd8\xf3\x18\x01R\frefreshToken\"L\n" +
 	"\x14RefreshTokenResponse\x124\n" +
 	"\x06tokens\x18\x01 \x01(\v2\x16.iot.iam.v1.AuthTokensB\x04\xe2A\x01\x03R\x06tokens\"\x0f\n" +
 	"\rLogoutRequest\"\x10\n" +
-	"\x0eLogoutResponse\"\xce\x02\n" +
+	"\x0eLogoutResponse\"\x8b\x03\n" +
 	"\x1cChangeExpiredPasswordRequest\x12<\n" +
 	"\x06tenant\x18\x01 \x01(\tB$\xe2A\x01\x01\xbaH\x1d\xd8\x01\x01r\x182\x16^[a-z][a-z0-9-]{1,31}$R\x06tenant\x12)\n" +
 	"\busername\x18\x02 \x01(\tB\r\xe2A\x01\x02\xbaH\x06r\x04\x10\x01\x18@R\busername\x12.\n" +
 	"\bpassword\x18\x03 \x01(\tB\x12\xe2A\x01\x02\xbaH\ar\x05\x10\x01\x18\x80\x01\xd8\xf3\x18\x01R\bpassword\x125\n" +
 	"\fnew_password\x18\x04 \x01(\tB\x12\xe2A\x01\x02\xbaH\ar\x05\x10\b\x18\x80\x01\xd8\xf3\x18\x01R\vnewPassword\x12*\n" +
 	"\n" +
-	"captcha_id\x18\x05 \x01(\tB\v\xe2A\x01\x01\xbaH\x04r\x02\x18@R\tcaptchaId\x122\n" +
-	"\x0ecaptcha_answer\x18\x06 \x01(\tB\v\xe2A\x01\x01\xbaH\x04r\x02\x18\x10R\rcaptchaAnswer\"U\n" +
+	"captcha_id\x18\x05 \x01(\tB\v\xe2A\x01\x01\xbaH\x04r\x02\x18@R\tcaptchaId\x126\n" +
+	"\x0ecaptcha_answer\x18\x06 \x01(\tB\x0f\xe2A\x01\x01\xbaH\x04r\x02\x18\x10\xd8\xf3\x18\x01R\rcaptchaAnswer\x127\n" +
+	"\bmfa_code\x18\a \x01(\tB\x1c\xe2A\x01\x01\xbaH\x11\xd8\x01\x01r\f2\n" +
+	"^[0-9]{6}$\xd8\xf3\x18\x01R\amfaCode\"\xa2\x02\n" +
 	"\x1dChangeExpiredPasswordResponse\x124\n" +
-	"\x06tokens\x18\x01 \x01(\v2\x16.iot.iam.v1.AuthTokensB\x04\xe2A\x01\x03R\x06tokens2\x8b\x05\n" +
+	"\x06tokens\x18\x01 \x01(\v2\x16.iot.iam.v1.AuthTokensB\x04\xe2A\x01\x03R\x06tokens\x12C\n" +
+	"\rmfa_challenge\x18\x02 \x01(\v2\x18.iot.iam.v1.MfaChallengeB\x04\xe2A\x01\x03R\fmfaChallenge:\x85\x01\xbaH\x81\x01\x1a\x7f\n" +
+	"\x1echange_expired_password.result\x120登录必须且只能返回令牌或挑战之一\x1a+has(this.tokens) != has(this.mfa_challenge)\"\x8b\x03\n" +
+	"\fMfaChallenge\x12`\n" +
+	"\x0fchallenge_token\x18\x01 \x01(\tB7\xe2A\x01\x03\xbaH,r*2(^mc1[.][a-f0-9]{32}[.][A-Za-z0-9_-]{43}$\xd8\xf3\x18\x01R\x0echallengeToken\x12R\n" +
+	"\amethods\x18\x02 \x03(\x0e2\x1f.iot.iam.v1.MfaChallenge.MethodB\x17\xe2A\x01\x03\xbaH\x10\x92\x01\r\x10\x02\x18\x01\"\a\x82\x01\x04\x10\x01 \x00R\amethods\x125\n" +
+	"\x13enrollment_required\x18\x03 \x01(\bB\x04\xe2A\x01\x03R\x12enrollmentRequired\x12A\n" +
+	"\vexpire_time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
+	"expireTime\"K\n" +
+	"\x06Method\x12\x16\n" +
+	"\x12METHOD_UNSPECIFIED\x10\x00\x12\x0f\n" +
+	"\vMETHOD_TOTP\x10\x01\x12\x18\n" +
+	"\x14METHOD_RECOVERY_CODE\x10\x02\"\xb8\x02\n" +
+	"\x15VerifyLoginMfaRequest\x12`\n" +
+	"\x0fchallenge_token\x18\x01 \x01(\tB7\xe2A\x01\x02\xbaH,r*2(^mc1[.][a-f0-9]{32}[.][A-Za-z0-9_-]{43}$\xd8\xf3\x18\x01R\x0echallengeToken\x12/\n" +
+	"\x04code\x18\x02 \x01(\tB\x19\xe2A\x01\x01\xbaH\x0er\f2\n" +
+	"^[0-9]{6}$\xd8\xf3\x18\x01H\x00R\x04code\x12D\n" +
+	"\rrecovery_code\x18\x03 \x01(\tB\x1d\xe2A\x01\x01\xbaH\x12r\x102\x0e^[A-Z2-7]{16}$\xd8\xf3\x18\x01H\x00R\frecoveryCode\x126\n" +
+	"\n" +
+	"request_id\x18\x04 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestIdB\x0e\n" +
+	"\x05proof\x12\x05\xbaH\x02\b\x01\"N\n" +
+	"\x16VerifyLoginMfaResponse\x124\n" +
+	"\x06tokens\x18\x01 \x01(\v2\x16.iot.iam.v1.AuthTokensB\x04\xe2A\x01\x03R\x06tokens\"\xba\x01\n" +
+	"\x1eStartLoginMfaEnrollmentRequest\x12`\n" +
+	"\x0fchallenge_token\x18\x01 \x01(\tB7\xe2A\x01\x02\xbaH,r*2(^mc1[.][a-f0-9]{32}[.][A-Za-z0-9_-]{43}$\xd8\xf3\x18\x01R\x0echallengeToken\x126\n" +
+	"\n" +
+	"request_id\x18\x02 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\x83\x01\n" +
+	"\x1fStartLoginMfaEnrollmentResponse\x125\n" +
+	"\x06secret\x18\x01 \x01(\tB\x1d\xe2A\x01\x03\xbaH\x12r\x102\x0e^[A-Z2-7]{32}$\xd8\xf3\x18\x01R\x06secret\x12)\n" +
+	"\votpauth_uri\x18\x02 \x01(\tB\b\xe2A\x01\x03\xd8\xf3\x18\x01R\n" +
+	"otpauthUri\"\xec\x01\n" +
+	"!CompleteLoginMfaEnrollmentRequest\x12`\n" +
+	"\x0fchallenge_token\x18\x01 \x01(\tB7\xe2A\x01\x02\xbaH,r*2(^mc1[.][a-f0-9]{32}[.][A-Za-z0-9_-]{43}$\xd8\xf3\x18\x01R\x0echallengeToken\x12-\n" +
+	"\x04code\x18\x02 \x01(\tB\x19\xe2A\x01\x02\xbaH\x0er\f2\n" +
+	"^[0-9]{6}$\xd8\xf3\x18\x01R\x04code\x126\n" +
+	"\n" +
+	"request_id\x18\x03 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\xab\x01\n" +
+	"\"CompleteLoginMfaEnrollmentResponse\x124\n" +
+	"\x06tokens\x18\x01 \x01(\v2\x16.iot.iam.v1.AuthTokensB\x04\xe2A\x01\x03R\x06tokens\x12O\n" +
+	"\x0erecovery_codes\x18\x02 \x03(\tB(\xe2A\x01\x03\xbaH\x1d\x92\x01\x1a\b\n" +
+	"\x10\n" +
+	"\x18\x01\"\x12r\x102\x0e^[A-Z2-7]{16}$\xd8\xf3\x18\x01R\rrecoveryCodes\"S\n" +
+	"\x16GetLoginOptionsRequest\x129\n" +
+	"\x06tenant\x18\x01 \x01(\tB!\xe2A\x01\x02\xbaH\x1ar\x182\x16^[a-z][a-z0-9-]{1,31}$R\x06tenant\"\xee\x01\n" +
+	"\fLoginOptions\x12M\n" +
+	"\tproviders\x18\x01 \x03(\v2!.iot.iam.v1.LoginOptions.ProviderB\f\xe2A\x01\x03\xbaH\x05\x92\x01\x02\x10\x05R\tproviders\x1a\x8e\x01\n" +
+	"\bProvider\x12\x1c\n" +
+	"\x02id\x18\x01 \x01(\tB\f\xe2A\x01\x03\xbaH\x05r\x03\xb0\x01\x01R\x02id\x12;\n" +
+	"\x04type\x18\x02 \x01(\x0e2!.iot.iam.v1.IdentityProvider.TypeB\x04\xe2A\x01\x03R\x04type\x12'\n" +
+	"\fdisplay_name\x18\x03 \x01(\tB\x04\xe2A\x01\x03R\vdisplayName\"\xa1\x02\n" +
+	"\x15StartOidcLoginRequest\x129\n" +
+	"\x06tenant\x18\x01 \x01(\tB!\xe2A\x01\x02\xbaH\x1ar\x182\x16^[a-z][a-z0-9-]{1,31}$R\x06tenant\x12\x94\x01\n" +
+	"\bprovider\x18\x02 \x01(\tBx\xe2A\x01\x02\xfaA\x1a\n" +
+	"\x18iam.iot/IdentityProvider\xbaHTrR2P^identityProviders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\bprovider\x126\n" +
+	"\n" +
+	"request_id\x18\x03 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\xc5\x01\n" +
+	"\x16StartOidcLoginResponse\x125\n" +
+	"\x11authorization_url\x18\x01 \x01(\tB\b\xe2A\x01\x03\xd8\xf3\x18\x01R\x10authorizationUrl\x121\n" +
+	"\x0fbrowser_binding\x18\x02 \x01(\tB\b\xe2A\x01\x03\xd8\xf3\x18\x01R\x0ebrowserBinding\x12A\n" +
+	"\vexpire_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
+	"expireTime\"\xe1\x01\n" +
+	"\x18CompleteOidcLoginRequest\x12(\n" +
+	"\x05state\x18\x01 \x01(\tB\x12\xe2A\x01\x02\xbaH\ar\x05\x10\x01(\x80\x02\xd8\xf3\x18\x01R\x05state\x12&\n" +
+	"\x04code\x18\x02 \x01(\tB\x12\xe2A\x01\x02\xbaH\ar\x05\x10\x01(\x80 \xd8\xf3\x18\x01R\x04code\x12;\n" +
+	"\x0fbrowser_binding\x18\x03 \x01(\tB\x12\xe2A\x01\x02\xbaH\ar\x05\x10\x01(\x80\x02\xd8\xf3\x18\x01R\x0ebrowserBinding\x126\n" +
+	"\n" +
+	"request_id\x18\x04 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\xe0\x03\n" +
+	"\x14LoginWithLdapRequest\x129\n" +
+	"\x06tenant\x18\x01 \x01(\tB!\xe2A\x01\x02\xbaH\x1ar\x182\x16^[a-z][a-z0-9-]{1,31}$R\x06tenant\x12\x94\x01\n" +
+	"\bprovider\x18\x02 \x01(\tBx\xe2A\x01\x02\xfaA\x1a\n" +
+	"\x18iam.iot/IdentityProvider\xbaHTrR2P^identityProviders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\bprovider\x12*\n" +
+	"\busername\x18\x03 \x01(\tB\x0e\xe2A\x01\x02\xbaH\ar\x05\x10\x01\x18\x80\x01R\busername\x12.\n" +
+	"\bpassword\x18\x04 \x01(\tB\x12\xe2A\x01\x02\xbaH\ar\x05\x10\x01(\x80\b\xd8\xf3\x18\x01R\bpassword\x12*\n" +
+	"\n" +
+	"captcha_id\x18\x05 \x01(\tB\v\xe2A\x01\x01\xbaH\x04r\x02\x18@R\tcaptchaId\x126\n" +
+	"\x0ecaptcha_answer\x18\x06 \x01(\tB\x0f\xe2A\x01\x01\xbaH\x04r\x02\x18\x10\xd8\xf3\x18\x01R\rcaptchaAnswer\x126\n" +
+	"\n" +
+	"request_id\x18\a \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId2\xf9\f\n" +
 	"\vAuthService\x12\x89\x01\n" +
 	"\x0fGenerateCaptcha\x12\".iot.iam.v1.GenerateCaptchaRequest\x1a#.iot.iam.v1.GenerateCaptchaResponse\"-\xc2\xf3\x18\x02\x10\x01\x82\xd3\xe4\x93\x02!:\x01*\"\x1c/api/v1/auth:generateCaptcha\x12a\n" +
 	"\x05Login\x12\x18.iot.iam.v1.LoginRequest\x1a\x19.iot.iam.v1.LoginResponse\"#\xc2\xf3\x18\x02\x10\x01\x82\xd3\xe4\x93\x02\x17:\x01*\"\x12/api/v1/auth:login\x12}\n" +
 	"\fRefreshToken\x12\x1f.iot.iam.v1.RefreshTokenRequest\x1a .iot.iam.v1.RefreshTokenResponse\"*\xc2\xf3\x18\x02\x10\x01\x82\xd3\xe4\x93\x02\x1e:\x01*\"\x19/api/v1/auth:refreshToken\x12h\n" +
 	"\x06Logout\x12\x19.iot.iam.v1.LogoutRequest\x1a\x1a.iot.iam.v1.LogoutResponse\"'\xc2\xf3\x18\x05\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02\x18:\x01*\"\x13/api/v1/auth:logout\x12\xa3\x01\n" +
-	"\x15ChangeExpiredPassword\x12(.iot.iam.v1.ChangeExpiredPasswordRequest\x1a).iot.iam.v1.ChangeExpiredPasswordResponse\"5\xc2\xf3\x18\x04\x10\x01\x18\x01\x82\xd3\xe4\x93\x02':\x01*\"\"/api/v1/auth:changeExpiredPasswordB\xf5\x04\x92A\xc9\x03\x12\x16\n" +
+	"\x15ChangeExpiredPassword\x12(.iot.iam.v1.ChangeExpiredPasswordRequest\x1a).iot.iam.v1.ChangeExpiredPasswordResponse\"5\xc2\xf3\x18\x04\x10\x01\x18\x01\x82\xd3\xe4\x93\x02':\x01*\"\"/api/v1/auth:changeExpiredPassword\x12\x82\x01\n" +
+	"\x0eVerifyLoginMfa\x12!.iot.iam.v1.VerifyLoginMfaRequest\x1a\".iot.iam.v1.VerifyLoginMfaResponse\")\xc2\xf3\x18\x04\x10\x01\x18\x01\x82\xd3\xe4\x93\x02\x1b:\x01*\"\x16/api/v1/auth:verifyMfa\x12\xa6\x01\n" +
+	"\x17StartLoginMfaEnrollment\x12*.iot.iam.v1.StartLoginMfaEnrollmentRequest\x1a+.iot.iam.v1.StartLoginMfaEnrollmentResponse\"2\xc2\xf3\x18\x04\x10\x01\x18\x01\x82\xd3\xe4\x93\x02$:\x01*\"\x1f/api/v1/auth:startMfaEnrollment\x12\xb2\x01\n" +
+	"\x1aCompleteLoginMfaEnrollment\x12-.iot.iam.v1.CompleteLoginMfaEnrollmentRequest\x1a..iot.iam.v1.CompleteLoginMfaEnrollmentResponse\"5\xc2\xf3\x18\x04\x10\x01\x18\x01\x82\xd3\xe4\x93\x02':\x01*\"\"/api/v1/auth:completeMfaEnrollment\x12x\n" +
+	"\x0fGetLoginOptions\x12\".iot.iam.v1.GetLoginOptionsRequest\x1a\x18.iot.iam.v1.LoginOptions\"'\xc2\xf3\x18\x02\x10\x01\x82\xd3\xe4\x93\x02\x1b\x12\x19/api/v1/auth:loginOptions\x12\x87\x01\n" +
+	"\x0eStartOidcLogin\x12!.iot.iam.v1.StartOidcLoginRequest\x1a\".iot.iam.v1.StartOidcLoginResponse\".\xc2\xf3\x18\x04\x10\x01\x18\x01\x82\xd3\xe4\x93\x02 :\x01*\"\x1b/api/v1/auth:startOidcLogin\x12\x87\x01\n" +
+	"\x11CompleteOidcLogin\x12$.iot.iam.v1.CompleteOidcLoginRequest\x1a\x19.iot.iam.v1.LoginResponse\"1\xc2\xf3\x18\x04\x10\x01\x18\x01\x82\xd3\xe4\x93\x02#:\x01*\"\x1e/api/v1/auth:completeOidcLogin\x12{\n" +
+	"\rLoginWithLdap\x12 .iot.iam.v1.LoginWithLdapRequest\x1a\x19.iot.iam.v1.LoginResponse\"-\xc2\xf3\x18\x04\x10\x01\x18\x01\x82\xd3\xe4\x93\x02\x1f:\x01*\"\x1a/api/v1/auth:loginWithLdapB\xf5\x04\x92A\xc9\x03\x12\x16\n" +
 	"\x10Starling IAM API2\x02v1Z\x9c\x03\n" +
 	"\xed\x01\n" +
 	"\rAccessKeyAuth\x12\xdb\x01\b\x02\x12\xc3\x01应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。\x1a\x0fX-Iot-AccessKey \x02\n" +
@@ -749,44 +1832,84 @@ func file_iot_iam_v1_auth_service_proto_rawDescGZIP() []byte {
 	return file_iot_iam_v1_auth_service_proto_rawDescData
 }
 
-var file_iot_iam_v1_auth_service_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_iot_iam_v1_auth_service_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_iot_iam_v1_auth_service_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
 var file_iot_iam_v1_auth_service_proto_goTypes = []any{
-	(*AuthTokens)(nil),                    // 0: iot.iam.v1.AuthTokens
-	(*GenerateCaptchaRequest)(nil),        // 1: iot.iam.v1.GenerateCaptchaRequest
-	(*GenerateCaptchaResponse)(nil),       // 2: iot.iam.v1.GenerateCaptchaResponse
-	(*LoginRequest)(nil),                  // 3: iot.iam.v1.LoginRequest
-	(*LoginResponse)(nil),                 // 4: iot.iam.v1.LoginResponse
-	(*RefreshTokenRequest)(nil),           // 5: iot.iam.v1.RefreshTokenRequest
-	(*RefreshTokenResponse)(nil),          // 6: iot.iam.v1.RefreshTokenResponse
-	(*LogoutRequest)(nil),                 // 7: iot.iam.v1.LogoutRequest
-	(*LogoutResponse)(nil),                // 8: iot.iam.v1.LogoutResponse
-	(*ChangeExpiredPasswordRequest)(nil),  // 9: iot.iam.v1.ChangeExpiredPasswordRequest
-	(*ChangeExpiredPasswordResponse)(nil), // 10: iot.iam.v1.ChangeExpiredPasswordResponse
-	(*timestamppb.Timestamp)(nil),         // 11: google.protobuf.Timestamp
+	(MfaChallenge_Method)(0),                   // 0: iot.iam.v1.MfaChallenge.Method
+	(*AuthTokens)(nil),                         // 1: iot.iam.v1.AuthTokens
+	(*GenerateCaptchaRequest)(nil),             // 2: iot.iam.v1.GenerateCaptchaRequest
+	(*GenerateCaptchaResponse)(nil),            // 3: iot.iam.v1.GenerateCaptchaResponse
+	(*LoginRequest)(nil),                       // 4: iot.iam.v1.LoginRequest
+	(*LoginResponse)(nil),                      // 5: iot.iam.v1.LoginResponse
+	(*RefreshTokenRequest)(nil),                // 6: iot.iam.v1.RefreshTokenRequest
+	(*RefreshTokenResponse)(nil),               // 7: iot.iam.v1.RefreshTokenResponse
+	(*LogoutRequest)(nil),                      // 8: iot.iam.v1.LogoutRequest
+	(*LogoutResponse)(nil),                     // 9: iot.iam.v1.LogoutResponse
+	(*ChangeExpiredPasswordRequest)(nil),       // 10: iot.iam.v1.ChangeExpiredPasswordRequest
+	(*ChangeExpiredPasswordResponse)(nil),      // 11: iot.iam.v1.ChangeExpiredPasswordResponse
+	(*MfaChallenge)(nil),                       // 12: iot.iam.v1.MfaChallenge
+	(*VerifyLoginMfaRequest)(nil),              // 13: iot.iam.v1.VerifyLoginMfaRequest
+	(*VerifyLoginMfaResponse)(nil),             // 14: iot.iam.v1.VerifyLoginMfaResponse
+	(*StartLoginMfaEnrollmentRequest)(nil),     // 15: iot.iam.v1.StartLoginMfaEnrollmentRequest
+	(*StartLoginMfaEnrollmentResponse)(nil),    // 16: iot.iam.v1.StartLoginMfaEnrollmentResponse
+	(*CompleteLoginMfaEnrollmentRequest)(nil),  // 17: iot.iam.v1.CompleteLoginMfaEnrollmentRequest
+	(*CompleteLoginMfaEnrollmentResponse)(nil), // 18: iot.iam.v1.CompleteLoginMfaEnrollmentResponse
+	(*GetLoginOptionsRequest)(nil),             // 19: iot.iam.v1.GetLoginOptionsRequest
+	(*LoginOptions)(nil),                       // 20: iot.iam.v1.LoginOptions
+	(*StartOidcLoginRequest)(nil),              // 21: iot.iam.v1.StartOidcLoginRequest
+	(*StartOidcLoginResponse)(nil),             // 22: iot.iam.v1.StartOidcLoginResponse
+	(*CompleteOidcLoginRequest)(nil),           // 23: iot.iam.v1.CompleteOidcLoginRequest
+	(*LoginWithLdapRequest)(nil),               // 24: iot.iam.v1.LoginWithLdapRequest
+	(*LoginOptions_Provider)(nil),              // 25: iot.iam.v1.LoginOptions.Provider
+	(*timestamppb.Timestamp)(nil),              // 26: google.protobuf.Timestamp
+	(IdentityProvider_Type)(0),                 // 27: iot.iam.v1.IdentityProvider.Type
 }
 var file_iot_iam_v1_auth_service_proto_depIdxs = []int32{
-	11, // 0: iot.iam.v1.AuthTokens.access_token_expire_time:type_name -> google.protobuf.Timestamp
-	11, // 1: iot.iam.v1.AuthTokens.refresh_token_expire_time:type_name -> google.protobuf.Timestamp
-	11, // 2: iot.iam.v1.AuthTokens.password_expire_time:type_name -> google.protobuf.Timestamp
-	11, // 3: iot.iam.v1.GenerateCaptchaResponse.expire_time:type_name -> google.protobuf.Timestamp
-	0,  // 4: iot.iam.v1.LoginResponse.tokens:type_name -> iot.iam.v1.AuthTokens
-	0,  // 5: iot.iam.v1.RefreshTokenResponse.tokens:type_name -> iot.iam.v1.AuthTokens
-	0,  // 6: iot.iam.v1.ChangeExpiredPasswordResponse.tokens:type_name -> iot.iam.v1.AuthTokens
-	1,  // 7: iot.iam.v1.AuthService.GenerateCaptcha:input_type -> iot.iam.v1.GenerateCaptchaRequest
-	3,  // 8: iot.iam.v1.AuthService.Login:input_type -> iot.iam.v1.LoginRequest
-	5,  // 9: iot.iam.v1.AuthService.RefreshToken:input_type -> iot.iam.v1.RefreshTokenRequest
-	7,  // 10: iot.iam.v1.AuthService.Logout:input_type -> iot.iam.v1.LogoutRequest
-	9,  // 11: iot.iam.v1.AuthService.ChangeExpiredPassword:input_type -> iot.iam.v1.ChangeExpiredPasswordRequest
-	2,  // 12: iot.iam.v1.AuthService.GenerateCaptcha:output_type -> iot.iam.v1.GenerateCaptchaResponse
-	4,  // 13: iot.iam.v1.AuthService.Login:output_type -> iot.iam.v1.LoginResponse
-	6,  // 14: iot.iam.v1.AuthService.RefreshToken:output_type -> iot.iam.v1.RefreshTokenResponse
-	8,  // 15: iot.iam.v1.AuthService.Logout:output_type -> iot.iam.v1.LogoutResponse
-	10, // 16: iot.iam.v1.AuthService.ChangeExpiredPassword:output_type -> iot.iam.v1.ChangeExpiredPasswordResponse
-	12, // [12:17] is the sub-list for method output_type
-	7,  // [7:12] is the sub-list for method input_type
-	7,  // [7:7] is the sub-list for extension type_name
-	7,  // [7:7] is the sub-list for extension extendee
-	0,  // [0:7] is the sub-list for field type_name
+	26, // 0: iot.iam.v1.AuthTokens.access_token_expire_time:type_name -> google.protobuf.Timestamp
+	26, // 1: iot.iam.v1.AuthTokens.refresh_token_expire_time:type_name -> google.protobuf.Timestamp
+	26, // 2: iot.iam.v1.AuthTokens.password_expire_time:type_name -> google.protobuf.Timestamp
+	26, // 3: iot.iam.v1.GenerateCaptchaResponse.expire_time:type_name -> google.protobuf.Timestamp
+	1,  // 4: iot.iam.v1.LoginResponse.tokens:type_name -> iot.iam.v1.AuthTokens
+	12, // 5: iot.iam.v1.LoginResponse.mfa_challenge:type_name -> iot.iam.v1.MfaChallenge
+	1,  // 6: iot.iam.v1.RefreshTokenResponse.tokens:type_name -> iot.iam.v1.AuthTokens
+	1,  // 7: iot.iam.v1.ChangeExpiredPasswordResponse.tokens:type_name -> iot.iam.v1.AuthTokens
+	12, // 8: iot.iam.v1.ChangeExpiredPasswordResponse.mfa_challenge:type_name -> iot.iam.v1.MfaChallenge
+	0,  // 9: iot.iam.v1.MfaChallenge.methods:type_name -> iot.iam.v1.MfaChallenge.Method
+	26, // 10: iot.iam.v1.MfaChallenge.expire_time:type_name -> google.protobuf.Timestamp
+	1,  // 11: iot.iam.v1.VerifyLoginMfaResponse.tokens:type_name -> iot.iam.v1.AuthTokens
+	1,  // 12: iot.iam.v1.CompleteLoginMfaEnrollmentResponse.tokens:type_name -> iot.iam.v1.AuthTokens
+	25, // 13: iot.iam.v1.LoginOptions.providers:type_name -> iot.iam.v1.LoginOptions.Provider
+	26, // 14: iot.iam.v1.StartOidcLoginResponse.expire_time:type_name -> google.protobuf.Timestamp
+	27, // 15: iot.iam.v1.LoginOptions.Provider.type:type_name -> iot.iam.v1.IdentityProvider.Type
+	2,  // 16: iot.iam.v1.AuthService.GenerateCaptcha:input_type -> iot.iam.v1.GenerateCaptchaRequest
+	4,  // 17: iot.iam.v1.AuthService.Login:input_type -> iot.iam.v1.LoginRequest
+	6,  // 18: iot.iam.v1.AuthService.RefreshToken:input_type -> iot.iam.v1.RefreshTokenRequest
+	8,  // 19: iot.iam.v1.AuthService.Logout:input_type -> iot.iam.v1.LogoutRequest
+	10, // 20: iot.iam.v1.AuthService.ChangeExpiredPassword:input_type -> iot.iam.v1.ChangeExpiredPasswordRequest
+	13, // 21: iot.iam.v1.AuthService.VerifyLoginMfa:input_type -> iot.iam.v1.VerifyLoginMfaRequest
+	15, // 22: iot.iam.v1.AuthService.StartLoginMfaEnrollment:input_type -> iot.iam.v1.StartLoginMfaEnrollmentRequest
+	17, // 23: iot.iam.v1.AuthService.CompleteLoginMfaEnrollment:input_type -> iot.iam.v1.CompleteLoginMfaEnrollmentRequest
+	19, // 24: iot.iam.v1.AuthService.GetLoginOptions:input_type -> iot.iam.v1.GetLoginOptionsRequest
+	21, // 25: iot.iam.v1.AuthService.StartOidcLogin:input_type -> iot.iam.v1.StartOidcLoginRequest
+	23, // 26: iot.iam.v1.AuthService.CompleteOidcLogin:input_type -> iot.iam.v1.CompleteOidcLoginRequest
+	24, // 27: iot.iam.v1.AuthService.LoginWithLdap:input_type -> iot.iam.v1.LoginWithLdapRequest
+	3,  // 28: iot.iam.v1.AuthService.GenerateCaptcha:output_type -> iot.iam.v1.GenerateCaptchaResponse
+	5,  // 29: iot.iam.v1.AuthService.Login:output_type -> iot.iam.v1.LoginResponse
+	7,  // 30: iot.iam.v1.AuthService.RefreshToken:output_type -> iot.iam.v1.RefreshTokenResponse
+	9,  // 31: iot.iam.v1.AuthService.Logout:output_type -> iot.iam.v1.LogoutResponse
+	11, // 32: iot.iam.v1.AuthService.ChangeExpiredPassword:output_type -> iot.iam.v1.ChangeExpiredPasswordResponse
+	14, // 33: iot.iam.v1.AuthService.VerifyLoginMfa:output_type -> iot.iam.v1.VerifyLoginMfaResponse
+	16, // 34: iot.iam.v1.AuthService.StartLoginMfaEnrollment:output_type -> iot.iam.v1.StartLoginMfaEnrollmentResponse
+	18, // 35: iot.iam.v1.AuthService.CompleteLoginMfaEnrollment:output_type -> iot.iam.v1.CompleteLoginMfaEnrollmentResponse
+	20, // 36: iot.iam.v1.AuthService.GetLoginOptions:output_type -> iot.iam.v1.LoginOptions
+	22, // 37: iot.iam.v1.AuthService.StartOidcLogin:output_type -> iot.iam.v1.StartOidcLoginResponse
+	5,  // 38: iot.iam.v1.AuthService.CompleteOidcLogin:output_type -> iot.iam.v1.LoginResponse
+	5,  // 39: iot.iam.v1.AuthService.LoginWithLdap:output_type -> iot.iam.v1.LoginResponse
+	28, // [28:40] is the sub-list for method output_type
+	16, // [16:28] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_iot_iam_v1_auth_service_proto_init() }
@@ -794,18 +1917,24 @@ func file_iot_iam_v1_auth_service_proto_init() {
 	if File_iot_iam_v1_auth_service_proto != nil {
 		return
 	}
+	file_iot_iam_v1_identity_provider_service_proto_init()
+	file_iot_iam_v1_auth_service_proto_msgTypes[12].OneofWrappers = []any{
+		(*VerifyLoginMfaRequest_Code)(nil),
+		(*VerifyLoginMfaRequest_RecoveryCode)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_iam_v1_auth_service_proto_rawDesc), len(file_iot_iam_v1_auth_service_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   11,
+			NumEnums:      1,
+			NumMessages:   25,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_iot_iam_v1_auth_service_proto_goTypes,
 		DependencyIndexes: file_iot_iam_v1_auth_service_proto_depIdxs,
+		EnumInfos:         file_iot_iam_v1_auth_service_proto_enumTypes,
 		MessageInfos:      file_iot_iam_v1_auth_service_proto_msgTypes,
 	}.Build()
 	File_iot_iam_v1_auth_service_proto = out.File

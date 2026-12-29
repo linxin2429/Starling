@@ -1,0 +1,273 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling IAM API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "ResourceGrantService",
+      "description": "ResourceGrantService 管理用户或角色对静态设备分组的授权，只扩大数据范围。业务权限码仍须单独核对。\n创建和撤销要求数据范围为 ALL。每主体最多 50 条、每租户最多 500 条，修改需先撤销再创建。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/resourceGrants": {
+      "get": {
+        "summary": "ListResourceGrants 分页列出资源授权，支持按 subject、resource_name 精确过滤。",
+        "operationId": "ResourceGrantService_ListResourceGrants",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ListResourceGrantsResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20，超过 500 按 500 处理。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上页返回的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "按偏移翻页时跳过的条数，不超过 10000。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件（AIP-160），支持的字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ResourceGrantService"
+        ]
+      },
+      "post": {
+        "summary": "CreateResourceGrant 给本租户用户或角色授权。device 只采纳本租户的静态分组，重复授权返回 RESOURCE_GRANT_DUPLICATED。",
+        "operationId": "ResourceGrantService_CreateResourceGrant",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ResourceGrant"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "resourceGrant",
+            "description": "待创建的授权。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ResourceGrant"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ResourceGrantService"
+        ]
+      }
+    },
+    "/api/v1/resourceGrants/{resourceGrant}": {
+      "get": {
+        "summary": "GetResourceGrant 读取资源授权，不存在或不可见返回 RESOURCE_GRANT_NOT_FOUND。",
+        "operationId": "ResourceGrantService_GetResourceGrant",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ResourceGrant"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "resourceGrant",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ResourceGrantService"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteResourceGrant 撤销授权，递增本租户资源授权版本，不改变令牌权限版本。",
+        "operationId": "ResourceGrantService_DeleteResourceGrant",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "resourceGrant",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "etag",
+            "description": "当前修订的乐观锁标记，不匹配时返回 CONFLICT。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ResourceGrantService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.iam.v1.ListResourceGrantsResponse": {
+      "type": "object",
+      "properties": {
+        "resourceGrants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.ResourceGrant"
+          },
+          "title": "当前页的记录。",
+          "readOnly": true
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，末页为空。",
+          "readOnly": true
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "符合查询条件的总条数。",
+          "readOnly": true
+        }
+      },
+      "title": "ListResourceGrantsResponse 授权列表。"
+    },
+    "iot.iam.v1.ResourceGrant": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "资源名，格式 resourceGrants/{resource_grant}。"
+        },
+        "subject": {
+          "type": "string",
+          "title": "本租户用户或角色的资源名，格式 users/{user} 或 roles/{role}。"
+        },
+        "resourceType": {
+          "type": "string",
+          "title": "被授权的资源类型，仅支持 device.iot/DeviceGroup。"
+        },
+        "resourceName": {
+          "type": "string",
+          "title": "被授权的静态分组资源名。"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/iot.iam.v1.ResourceGrantAction"
+          },
+          "title": "从读取、资料更新和控制中选择，不能为空或重复。"
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "授权到期时间，省略表示长期有效。"
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "creator": {
+          "type": "string",
+          "title": "授予方用户资源名。",
+          "readOnly": true
+        },
+        "etag": {
+          "type": "string",
+          "title": "当前修订的乐观锁标记，不匹配时返回 CONFLICT。"
+        }
+      },
+      "title": "ResourceGrant 一项静态设备分组的数据范围授权，主体和动作集合在创建后不可修改。",
+      "required": [
+        "subject",
+        "resourceType",
+        "resourceName",
+        "actions"
+      ]
+    },
+    "iot.iam.v1.ResourceGrantAction": {
+      "type": "string",
+      "enum": [
+        "RESOURCE_GRANT_ACTION_UNSPECIFIED",
+        "RESOURCE_GRANT_ACTION_READ",
+        "RESOURCE_GRANT_ACTION_UPDATE",
+        "RESOURCE_GRANT_ACTION_CONTROL"
+      ],
+      "default": "RESOURCE_GRANT_ACTION_UNSPECIFIED",
+      "description": "- RESOURCE_GRANT_ACTION_UNSPECIFIED: 未指定。解析目标时只按原有数据范围判断。\n - RESOURCE_GRANT_ACTION_READ: 查看授权范围内的设备或关联数据。\n - RESOURCE_GRANT_ACTION_UPDATE: 更新设备资料，修改所属部门除外。\n - RESOURCE_GRANT_ACTION_CONTROL: 控制设备或写入影子期望值。",
+      "title": "ResourceGrantAction 是静态分组授权可放宽的设备操作范围。各业务仍须另行核对功能权限码。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

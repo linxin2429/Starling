@@ -254,6 +254,11 @@
         "keepalive": {
           "type": "string",
           "title": "协商后的 Keep Alive，只在连接建立时有值。"
+        },
+        "gateway": {
+          "type": "string",
+          "title": "网关设备的资源名 devices/{device}，直连时为空。",
+          "readOnly": true
         }
       },
       "title": "ConnectionLog 是一条连接事件。"
@@ -396,6 +401,11 @@
           "type": "integer",
           "format": "int32",
           "title": "被丢弃的数据点总数；大于 dropped 的条数时表示列表因存储上限而截断。"
+        },
+        "gateway": {
+          "type": "string",
+          "title": "网关设备的资源名 devices/{device}，直连时为空。",
+          "readOnly": true
         }
       },
       "title": "MessageLog 是一条上行报文的处理记录。满足以下任一条件的报文才有记录：code 不是 200；reason 或 dropped 非空；duplicate 或\nsimulated 为 true；处理时产品已开启 runtime.debug_enabled。"

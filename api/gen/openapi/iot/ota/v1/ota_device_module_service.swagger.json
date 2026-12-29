@@ -1,0 +1,180 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling OTA API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "OtaDeviceModuleService",
+      "description": "OtaDeviceModuleService 查询设备当前上报的版本和升级占用。历史记录由 data 提供。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/devices/{device}/otaModules": {
+      "get": {
+        "summary": "ListOtaDeviceModules 返回一台设备的全部模块。每台设备最多 20 个模块，无需分页。\n通过 device.ResolveDeviceTargets 核对当前数据范围。设备不可见、跨租户或不存在均返回 OTA_DEVICE_NOT_FOUND。",
+        "operationId": "OtaDeviceModuleService_ListOtaDeviceModules",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.ota.v1.ListOtaDeviceModulesResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "OtaDeviceModuleService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "iot.ota.v1.ListOtaDeviceModulesResponse": {
+      "type": "object",
+      "properties": {
+        "otaDeviceModules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.ota.v1.OtaDeviceModule"
+          },
+          "title": "设备已上报过的模块。"
+        }
+      },
+      "title": "ListOtaDeviceModulesResponse 不含下载地址和设备令牌。"
+    },
+    "iot.ota.v1.OtaDeviceModule": {
+      "type": "object",
+      "properties": {
+        "module": {
+          "type": "string",
+          "title": "模块标识。",
+          "readOnly": true
+        },
+        "version": {
+          "type": "string",
+          "title": "设备实际运行的版本，保留上报原文。",
+          "readOnly": true
+        },
+        "versionTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "最近一次被采纳的版本上报时间。",
+          "readOnly": true
+        },
+        "revision": {
+          "type": "string",
+          "format": "int64",
+          "title": "模块版本变化或一次升级占用结束时递增，与归档记录的修订号一致。",
+          "readOnly": true
+        },
+        "upgrade": {
+          "$ref": "#/definitions/iot.ota.v1.OtaModuleUpgrade",
+          "title": "当前升级占用，空表示没有升级。",
+          "readOnly": true
+        }
+      },
+      "title": "OtaDeviceModule 描述设备正在运行的固件。设备未指定模块时使用 default。"
+    },
+    "iot.ota.v1.OtaModuleUpgrade": {
+      "type": "object",
+      "properties": {
+        "job": {
+          "type": "string",
+          "title": "占用模块的任务资源名。",
+          "readOnly": true
+        },
+        "package": {
+          "type": "string",
+          "title": "任务使用的升级包资源名。",
+          "readOnly": true
+        },
+        "sourceVersion": {
+          "type": "string",
+          "title": "本次升级开始前的运行版本。",
+          "readOnly": true
+        },
+        "targetVersion": {
+          "type": "string",
+          "title": "目标版本。",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/iot.ota.v1.OtaModuleUpgrade.State",
+          "title": "当前占用阶段。",
+          "readOnly": true
+        },
+        "step": {
+          "type": "integer",
+          "format": "int32",
+          "title": "设备最近一次上报的升级步骤。负值表示失败，100 表示烧写完成，成功仍需核对实际版本。",
+          "readOnly": true
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "首次收到进度或取到升级通知的时间，尚未开始时为空。",
+          "readOnly": true
+        },
+        "deadlineTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "当前占用的截止时间。",
+          "readOnly": true
+        },
+        "errorReason": {
+          "type": "string",
+          "title": "判定失败的原因，不含设备原始报文。",
+          "readOnly": true
+        }
+      },
+      "title": "OtaModuleUpgrade 是当前占用该模块的升级信息。执行状态及重试以 command 为准。"
+    },
+    "iot.ota.v1.OtaModuleUpgrade.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_PREPARED",
+        "STATE_UPGRADING",
+        "STATE_SETTLED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_PREPARED: 已准备好通知。\n - STATE_UPGRADING: 设备已开始升级。\n - STATE_SETTLED: 结果已判定，等待 command 确认。",
+      "title": "State 是模块的占用阶段。"
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

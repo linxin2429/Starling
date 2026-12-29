@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+package iot.ota.v1;
+
+import "iot/common/v1/annotations.proto";
+
+// OtaErrorReason 为 ota.iot 的错误原因。字段格式错误使用公共 INVALID_ARGUMENT，
+// 乐观锁冲突使用 CONFLICT，存储字节配额不足使用 QUOTA_EXCEEDED，限额不可用使用 UNAVAILABLE。
+enum OtaErrorReason {
+  option (iot.common.v1.error_default_code) = FAILED_PRECONDITION;
+
+  // 未指定，禁止使用。
+  OTA_ERROR_REASON_UNSPECIFIED = 0;
+  // 升级包不存在、已删除或不属于当前租户。
+  OTA_ERROR_REASON_OTA_PACKAGE_NOT_FOUND = 1 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 产品不存在、已删除或不属于当前租户。
+  OTA_ERROR_REASON_OTA_PRODUCT_NOT_FOUND = 2 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 设备不存在、已删除、跨租户或不在当前主体的数据范围内。
+  OTA_ERROR_REASON_OTA_DEVICE_NOT_FOUND = 3 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 同一产品、模块、目标版本和差分源版本已存在未删除且未核对失败的升级包。
+  OTA_ERROR_REASON_OTA_PACKAGE_DUPLICATED = 4 [(iot.common.v1.error_code) = ALREADY_EXISTS];
+  // 升级包当前状态不允许执行此操作。metadata.state 为当前状态。
+  OTA_ERROR_REASON_OTA_PACKAGE_STATE_INVALID = 5;
+  // 上传对象缺失或内容与声明不符。metadata.rule 为 not_found、size_mismatch 或 digest_mismatch。
+  OTA_ERROR_REASON_OTA_PACKAGE_UPLOAD_INVALID = 6;
+  // 未结束的任务仍在引用该包。metadata.job 为引用任务的资源名。
+  OTA_ERROR_REASON_OTA_PACKAGE_IN_USE = 7;
+  // 当前租户已达到 1000 个升级包的数量上限。
+  OTA_ERROR_REASON_OTA_PACKAGE_LIMIT_EXCEEDED = 8 [(iot.common.v1.error_code) = RESOURCE_EXHAUSTED];
+  // 创建时指定的签名密钥没有私钥，或升级包的签名密钥已移除。
+  OTA_ERROR_REASON_OTA_SIGNING_KEY_UNAVAILABLE = 9;
+  // 升级包超过 16 MiB，不能通过 MQTT 分片下载。
+  OTA_ERROR_REASON_OTA_DOWNLOAD_PROTOCOL_UNSUPPORTED = 10;
+  // 任务已结束，不能再次准备升级。
+  OTA_ERROR_REASON_OTA_JOB_ENDED = 11;
+}

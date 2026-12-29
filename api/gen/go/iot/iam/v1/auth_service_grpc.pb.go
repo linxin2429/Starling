@@ -19,11 +19,18 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AuthService_GenerateCaptcha_FullMethodName       = "/iot.iam.v1.AuthService/GenerateCaptcha"
-	AuthService_Login_FullMethodName                 = "/iot.iam.v1.AuthService/Login"
-	AuthService_RefreshToken_FullMethodName          = "/iot.iam.v1.AuthService/RefreshToken"
-	AuthService_Logout_FullMethodName                = "/iot.iam.v1.AuthService/Logout"
-	AuthService_ChangeExpiredPassword_FullMethodName = "/iot.iam.v1.AuthService/ChangeExpiredPassword"
+	AuthService_GenerateCaptcha_FullMethodName            = "/iot.iam.v1.AuthService/GenerateCaptcha"
+	AuthService_Login_FullMethodName                      = "/iot.iam.v1.AuthService/Login"
+	AuthService_RefreshToken_FullMethodName               = "/iot.iam.v1.AuthService/RefreshToken"
+	AuthService_Logout_FullMethodName                     = "/iot.iam.v1.AuthService/Logout"
+	AuthService_ChangeExpiredPassword_FullMethodName      = "/iot.iam.v1.AuthService/ChangeExpiredPassword"
+	AuthService_VerifyLoginMfa_FullMethodName             = "/iot.iam.v1.AuthService/VerifyLoginMfa"
+	AuthService_StartLoginMfaEnrollment_FullMethodName    = "/iot.iam.v1.AuthService/StartLoginMfaEnrollment"
+	AuthService_CompleteLoginMfaEnrollment_FullMethodName = "/iot.iam.v1.AuthService/CompleteLoginMfaEnrollment"
+	AuthService_GetLoginOptions_FullMethodName            = "/iot.iam.v1.AuthService/GetLoginOptions"
+	AuthService_StartOidcLogin_FullMethodName             = "/iot.iam.v1.AuthService/StartOidcLogin"
+	AuthService_CompleteOidcLogin_FullMethodName          = "/iot.iam.v1.AuthService/CompleteOidcLogin"
+	AuthService_LoginWithLdap_FullMethodName              = "/iot.iam.v1.AuthService/LoginWithLdap"
 )
 
 // AuthServiceClient is the client API for AuthService service.
@@ -42,7 +49,7 @@ type AuthServiceClient interface {
 	// GenerateCaptcha 生成一次性图形验证码。匿名理由：登录前调用，此时还没有身份。
 	// 验证码 2 分钟内有效、只能使用一次；同一 IP 每分钟最多生成 20 个（超出返回 RATE_LIMITED）。
 	GenerateCaptcha(ctx context.Context, in *GenerateCaptchaRequest, opts ...grpc.CallOption) (*GenerateCaptchaResponse, error)
-	// Login 以「租户编码 + 登录名 + 口令」登录，成功时创建会话并签发访问令牌与 refresh token。
+	// Login 以「租户编码 + 登录名 + 口令」登录，需要第二步时只返回挑战，完成全部认证后才签发令牌。
 	// 匿名理由：登录本身就是取得身份的过程。
 	// (-- api-linter: core::0136::verb-noun=disabled
 	//     aip.dev/not-precedent: Login / Logout 是认证领域的通用术语，加名词反而含义不清。 --)
@@ -58,6 +65,7 @@ type AuthServiceClient interface {
 	// 错误：REFRESH_TOKEN_INVALID（令牌无效、会话已结束、或会话建立于租户停用之前）、REFRESH_TOKEN_REUSED、TENANT_DISABLED、
 	// USER_DISABLED、LOGIN_IP_DENIED（与登录相同的 IP 白名单判定：租户配置了白名单而来源不在其中或来源不可信；
 	// 平台租户未配置白名单）、RATE_LIMITED（每会话限额）。
+	// 现行策略要求第二步而会话未完成时返回 MFA_REQUIRED，须重新登录。
 	// 会话的空闲超时按租户当前策略计算，绝对超时取登录时与当前策略中较早者。
 	RefreshToken(ctx context.Context, in *RefreshTokenRequest, opts ...grpc.CallOption) (*RefreshTokenResponse, error)
 	// Logout 注销当前会话（取自访问令牌的 sid）：会话吊销、refresh token 失效，并通知 apigw 拒绝该会话的访问令牌。
@@ -69,8 +77,40 @@ type AuthServiceClient interface {
 	// 匿名理由：此时用户尚未取得访问令牌；原口令本身即凭据。它复用 Login 的完整流水线，判定顺序与对称处理都相同：
 	// 限流与客户端信息可信判定、锁标记预检、验证码、原口令校验（失败计入登录失败次数）、租户与用户状态、
 	// 登录 IP 白名单（含平台租户强制白名单）、会话上限与登录日志、平台管理员登录告警。
+	// 已绑定验证器的用户还需提交 mfa_code，否则返回 MFA_REQUIRED。首次强制绑定时返回挑战。
 	// 只有口令确实已过期或必须改密时才受理，否则按 LOGIN_FAILED 返回（不是一条较弱的登录旁路）。
 	ChangeExpiredPassword(ctx context.Context, in *ChangeExpiredPasswordRequest, opts ...grpc.CallOption) (*ChangeExpiredPasswordResponse, error)
+	// VerifyLoginMfa 核对动态验证码或一次性恢复码。匿名理由：挑战期间尚无会话。
+	// 挑战过期、次数耗尽或来源变化返回 MFA_CHALLENGE_INVALID，验证码或恢复码已用过返回 MFA_CODE_INVALID。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 登录入口已含 auth，按约定使用 :verifyMfa。 --)
+	VerifyLoginMfa(ctx context.Context, in *VerifyLoginMfaRequest, opts ...grpc.CallOption) (*VerifyLoginMfaResponse, error)
+	// StartLoginMfaEnrollment 为尚未绑定且必须绑定的用户生成验证器密钥。匿名理由：绑定完成前不签发令牌。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 登录入口已含 auth，按约定使用 :startMfaEnrollment。 --)
+	StartLoginMfaEnrollment(ctx context.Context, in *StartLoginMfaEnrollmentRequest, opts ...grpc.CallOption) (*StartLoginMfaEnrollmentResponse, error)
+	// CompleteLoginMfaEnrollment 用验证码确认绑定并完成登录。匿名理由：挑战代替尚未签发的访问令牌。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 登录入口已含 auth，按约定使用 :completeMfaEnrollment。 --)
+	CompleteLoginMfaEnrollment(ctx context.Context, in *CompleteLoginMfaEnrollmentRequest, opts ...grpc.CallOption) (*CompleteLoginMfaEnrollmentResponse, error)
+	// GetLoginOptions 列出租户已启用的身份源，不存在的租户返回空列表。匿名理由：登录前选择方式。
+	// (-- api-linter: core::0131::http-uri-name=disabled
+	//     api-linter: core::0131::method-signature=disabled
+	//     aip.dev/not-precedent: 登录前按租户编码查询可用认证方式，没有可引用的目标资源。 --)
+	GetLoginOptions(ctx context.Context, in *GetLoginOptionsRequest, opts ...grpc.CallOption) (*LoginOptions, error)
+	// StartOidcLogin 开始 OIDC 授权码登录，回调地址只取部署配置。匿名理由：尚无本地会话。
+	StartOidcLogin(ctx context.Context, in *StartOidcLoginRequest, opts ...grpc.CallOption) (*StartOidcLoginResponse, error)
+	// CompleteOidcLogin 核对单次状态和浏览器绑定，成功后返回令牌或挑战。匿名理由：用于浏览器登录回调。
+	// 换码失败后须重新发起登录，不能重放同一授权码。
+	// (-- api-linter: core::0136::response-message-name=disabled
+	//     aip.dev/not-precedent: 外部登录与本地登录复用 LoginResponse，以相同语义返回令牌或挑战。 --)
+	CompleteOidcLogin(ctx context.Context, in *CompleteOidcLoginRequest, opts ...grpc.CallOption) (*LoginResponse, error)
+	// LoginWithLdap 仅向指定目录校验凭据，成功后返回令牌或挑战。匿名理由：尚未取得本地身份。
+	// 空口令直接拒绝。目录不可用返回 IDENTITY_PROVIDER_UNAVAILABLE。
+	// (-- api-linter: core::0136::response-message-name=disabled
+	//     api-linter: core::0136::prepositions=disabled
+	//     aip.dev/not-precedent: LDAP 独立入口沿用登录语义，复用 LoginResponse 以区分挑战与会话。 --)
+	LoginWithLdap(ctx context.Context, in *LoginWithLdapRequest, opts ...grpc.CallOption) (*LoginResponse, error)
 }
 
 type authServiceClient struct {
@@ -131,6 +171,76 @@ func (c *authServiceClient) ChangeExpiredPassword(ctx context.Context, in *Chang
 	return out, nil
 }
 
+func (c *authServiceClient) VerifyLoginMfa(ctx context.Context, in *VerifyLoginMfaRequest, opts ...grpc.CallOption) (*VerifyLoginMfaResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(VerifyLoginMfaResponse)
+	err := c.cc.Invoke(ctx, AuthService_VerifyLoginMfa_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) StartLoginMfaEnrollment(ctx context.Context, in *StartLoginMfaEnrollmentRequest, opts ...grpc.CallOption) (*StartLoginMfaEnrollmentResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StartLoginMfaEnrollmentResponse)
+	err := c.cc.Invoke(ctx, AuthService_StartLoginMfaEnrollment_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) CompleteLoginMfaEnrollment(ctx context.Context, in *CompleteLoginMfaEnrollmentRequest, opts ...grpc.CallOption) (*CompleteLoginMfaEnrollmentResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CompleteLoginMfaEnrollmentResponse)
+	err := c.cc.Invoke(ctx, AuthService_CompleteLoginMfaEnrollment_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) GetLoginOptions(ctx context.Context, in *GetLoginOptionsRequest, opts ...grpc.CallOption) (*LoginOptions, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LoginOptions)
+	err := c.cc.Invoke(ctx, AuthService_GetLoginOptions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) StartOidcLogin(ctx context.Context, in *StartOidcLoginRequest, opts ...grpc.CallOption) (*StartOidcLoginResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StartOidcLoginResponse)
+	err := c.cc.Invoke(ctx, AuthService_StartOidcLogin_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) CompleteOidcLogin(ctx context.Context, in *CompleteOidcLoginRequest, opts ...grpc.CallOption) (*LoginResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LoginResponse)
+	err := c.cc.Invoke(ctx, AuthService_CompleteOidcLogin_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) LoginWithLdap(ctx context.Context, in *LoginWithLdapRequest, opts ...grpc.CallOption) (*LoginResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LoginResponse)
+	err := c.cc.Invoke(ctx, AuthService_LoginWithLdap_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AuthServiceServer is the server API for AuthService service.
 // All implementations must embed UnimplementedAuthServiceServer
 // for forward compatibility.
@@ -147,7 +257,7 @@ type AuthServiceServer interface {
 	// GenerateCaptcha 生成一次性图形验证码。匿名理由：登录前调用，此时还没有身份。
 	// 验证码 2 分钟内有效、只能使用一次；同一 IP 每分钟最多生成 20 个（超出返回 RATE_LIMITED）。
 	GenerateCaptcha(context.Context, *GenerateCaptchaRequest) (*GenerateCaptchaResponse, error)
-	// Login 以「租户编码 + 登录名 + 口令」登录，成功时创建会话并签发访问令牌与 refresh token。
+	// Login 以「租户编码 + 登录名 + 口令」登录，需要第二步时只返回挑战，完成全部认证后才签发令牌。
 	// 匿名理由：登录本身就是取得身份的过程。
 	// (-- api-linter: core::0136::verb-noun=disabled
 	//     aip.dev/not-precedent: Login / Logout 是认证领域的通用术语，加名词反而含义不清。 --)
@@ -163,6 +273,7 @@ type AuthServiceServer interface {
 	// 错误：REFRESH_TOKEN_INVALID（令牌无效、会话已结束、或会话建立于租户停用之前）、REFRESH_TOKEN_REUSED、TENANT_DISABLED、
 	// USER_DISABLED、LOGIN_IP_DENIED（与登录相同的 IP 白名单判定：租户配置了白名单而来源不在其中或来源不可信；
 	// 平台租户未配置白名单）、RATE_LIMITED（每会话限额）。
+	// 现行策略要求第二步而会话未完成时返回 MFA_REQUIRED，须重新登录。
 	// 会话的空闲超时按租户当前策略计算，绝对超时取登录时与当前策略中较早者。
 	RefreshToken(context.Context, *RefreshTokenRequest) (*RefreshTokenResponse, error)
 	// Logout 注销当前会话（取自访问令牌的 sid）：会话吊销、refresh token 失效，并通知 apigw 拒绝该会话的访问令牌。
@@ -174,8 +285,40 @@ type AuthServiceServer interface {
 	// 匿名理由：此时用户尚未取得访问令牌；原口令本身即凭据。它复用 Login 的完整流水线，判定顺序与对称处理都相同：
 	// 限流与客户端信息可信判定、锁标记预检、验证码、原口令校验（失败计入登录失败次数）、租户与用户状态、
 	// 登录 IP 白名单（含平台租户强制白名单）、会话上限与登录日志、平台管理员登录告警。
+	// 已绑定验证器的用户还需提交 mfa_code，否则返回 MFA_REQUIRED。首次强制绑定时返回挑战。
 	// 只有口令确实已过期或必须改密时才受理，否则按 LOGIN_FAILED 返回（不是一条较弱的登录旁路）。
 	ChangeExpiredPassword(context.Context, *ChangeExpiredPasswordRequest) (*ChangeExpiredPasswordResponse, error)
+	// VerifyLoginMfa 核对动态验证码或一次性恢复码。匿名理由：挑战期间尚无会话。
+	// 挑战过期、次数耗尽或来源变化返回 MFA_CHALLENGE_INVALID，验证码或恢复码已用过返回 MFA_CODE_INVALID。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 登录入口已含 auth，按约定使用 :verifyMfa。 --)
+	VerifyLoginMfa(context.Context, *VerifyLoginMfaRequest) (*VerifyLoginMfaResponse, error)
+	// StartLoginMfaEnrollment 为尚未绑定且必须绑定的用户生成验证器密钥。匿名理由：绑定完成前不签发令牌。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 登录入口已含 auth，按约定使用 :startMfaEnrollment。 --)
+	StartLoginMfaEnrollment(context.Context, *StartLoginMfaEnrollmentRequest) (*StartLoginMfaEnrollmentResponse, error)
+	// CompleteLoginMfaEnrollment 用验证码确认绑定并完成登录。匿名理由：挑战代替尚未签发的访问令牌。
+	// (-- api-linter: core::0136::http-uri-suffix=disabled
+	//     aip.dev/not-precedent: 登录入口已含 auth，按约定使用 :completeMfaEnrollment。 --)
+	CompleteLoginMfaEnrollment(context.Context, *CompleteLoginMfaEnrollmentRequest) (*CompleteLoginMfaEnrollmentResponse, error)
+	// GetLoginOptions 列出租户已启用的身份源，不存在的租户返回空列表。匿名理由：登录前选择方式。
+	// (-- api-linter: core::0131::http-uri-name=disabled
+	//     api-linter: core::0131::method-signature=disabled
+	//     aip.dev/not-precedent: 登录前按租户编码查询可用认证方式，没有可引用的目标资源。 --)
+	GetLoginOptions(context.Context, *GetLoginOptionsRequest) (*LoginOptions, error)
+	// StartOidcLogin 开始 OIDC 授权码登录，回调地址只取部署配置。匿名理由：尚无本地会话。
+	StartOidcLogin(context.Context, *StartOidcLoginRequest) (*StartOidcLoginResponse, error)
+	// CompleteOidcLogin 核对单次状态和浏览器绑定，成功后返回令牌或挑战。匿名理由：用于浏览器登录回调。
+	// 换码失败后须重新发起登录，不能重放同一授权码。
+	// (-- api-linter: core::0136::response-message-name=disabled
+	//     aip.dev/not-precedent: 外部登录与本地登录复用 LoginResponse，以相同语义返回令牌或挑战。 --)
+	CompleteOidcLogin(context.Context, *CompleteOidcLoginRequest) (*LoginResponse, error)
+	// LoginWithLdap 仅向指定目录校验凭据，成功后返回令牌或挑战。匿名理由：尚未取得本地身份。
+	// 空口令直接拒绝。目录不可用返回 IDENTITY_PROVIDER_UNAVAILABLE。
+	// (-- api-linter: core::0136::response-message-name=disabled
+	//     api-linter: core::0136::prepositions=disabled
+	//     aip.dev/not-precedent: LDAP 独立入口沿用登录语义，复用 LoginResponse 以区分挑战与会话。 --)
+	LoginWithLdap(context.Context, *LoginWithLdapRequest) (*LoginResponse, error)
 	mustEmbedUnimplementedAuthServiceServer()
 }
 
@@ -200,6 +343,27 @@ func (UnimplementedAuthServiceServer) Logout(context.Context, *LogoutRequest) (*
 }
 func (UnimplementedAuthServiceServer) ChangeExpiredPassword(context.Context, *ChangeExpiredPasswordRequest) (*ChangeExpiredPasswordResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ChangeExpiredPassword not implemented")
+}
+func (UnimplementedAuthServiceServer) VerifyLoginMfa(context.Context, *VerifyLoginMfaRequest) (*VerifyLoginMfaResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method VerifyLoginMfa not implemented")
+}
+func (UnimplementedAuthServiceServer) StartLoginMfaEnrollment(context.Context, *StartLoginMfaEnrollmentRequest) (*StartLoginMfaEnrollmentResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method StartLoginMfaEnrollment not implemented")
+}
+func (UnimplementedAuthServiceServer) CompleteLoginMfaEnrollment(context.Context, *CompleteLoginMfaEnrollmentRequest) (*CompleteLoginMfaEnrollmentResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CompleteLoginMfaEnrollment not implemented")
+}
+func (UnimplementedAuthServiceServer) GetLoginOptions(context.Context, *GetLoginOptionsRequest) (*LoginOptions, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetLoginOptions not implemented")
+}
+func (UnimplementedAuthServiceServer) StartOidcLogin(context.Context, *StartOidcLoginRequest) (*StartOidcLoginResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method StartOidcLogin not implemented")
+}
+func (UnimplementedAuthServiceServer) CompleteOidcLogin(context.Context, *CompleteOidcLoginRequest) (*LoginResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CompleteOidcLogin not implemented")
+}
+func (UnimplementedAuthServiceServer) LoginWithLdap(context.Context, *LoginWithLdapRequest) (*LoginResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method LoginWithLdap not implemented")
 }
 func (UnimplementedAuthServiceServer) mustEmbedUnimplementedAuthServiceServer() {}
 func (UnimplementedAuthServiceServer) testEmbeddedByValue()                     {}
@@ -312,6 +476,132 @@ func _AuthService_ChangeExpiredPassword_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AuthService_VerifyLoginMfa_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(VerifyLoginMfaRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).VerifyLoginMfa(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_VerifyLoginMfa_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).VerifyLoginMfa(ctx, req.(*VerifyLoginMfaRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_StartLoginMfaEnrollment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartLoginMfaEnrollmentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).StartLoginMfaEnrollment(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_StartLoginMfaEnrollment_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).StartLoginMfaEnrollment(ctx, req.(*StartLoginMfaEnrollmentRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_CompleteLoginMfaEnrollment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CompleteLoginMfaEnrollmentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).CompleteLoginMfaEnrollment(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_CompleteLoginMfaEnrollment_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).CompleteLoginMfaEnrollment(ctx, req.(*CompleteLoginMfaEnrollmentRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_GetLoginOptions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetLoginOptionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).GetLoginOptions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_GetLoginOptions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).GetLoginOptions(ctx, req.(*GetLoginOptionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_StartOidcLogin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartOidcLoginRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).StartOidcLogin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_StartOidcLogin_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).StartOidcLogin(ctx, req.(*StartOidcLoginRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_CompleteOidcLogin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CompleteOidcLoginRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).CompleteOidcLogin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_CompleteOidcLogin_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).CompleteOidcLogin(ctx, req.(*CompleteOidcLoginRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_LoginWithLdap_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LoginWithLdapRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).LoginWithLdap(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_LoginWithLdap_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).LoginWithLdap(ctx, req.(*LoginWithLdapRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AuthService_ServiceDesc is the grpc.ServiceDesc for AuthService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -338,6 +628,34 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ChangeExpiredPassword",
 			Handler:    _AuthService_ChangeExpiredPassword_Handler,
+		},
+		{
+			MethodName: "VerifyLoginMfa",
+			Handler:    _AuthService_VerifyLoginMfa_Handler,
+		},
+		{
+			MethodName: "StartLoginMfaEnrollment",
+			Handler:    _AuthService_StartLoginMfaEnrollment_Handler,
+		},
+		{
+			MethodName: "CompleteLoginMfaEnrollment",
+			Handler:    _AuthService_CompleteLoginMfaEnrollment_Handler,
+		},
+		{
+			MethodName: "GetLoginOptions",
+			Handler:    _AuthService_GetLoginOptions_Handler,
+		},
+		{
+			MethodName: "StartOidcLogin",
+			Handler:    _AuthService_StartOidcLogin_Handler,
+		},
+		{
+			MethodName: "CompleteOidcLogin",
+			Handler:    _AuthService_CompleteOidcLogin_Handler,
+		},
+		{
+			MethodName: "LoginWithLdap",
+			Handler:    _AuthService_LoginWithLdap_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

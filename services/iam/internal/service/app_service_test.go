@@ -23,7 +23,6 @@ import (
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
-	"github.com/linxin2429/Starling/services/iam/internal/data/catalog"
 )
 
 // appSvcEnv 是 AppService 的测试环境：真实 biz 用例 + mock 仓储，调用方为代租户的平台超级管理员
@@ -44,7 +43,7 @@ type appSvcEnv struct {
 func newAppSvcEnv(t *testing.T) *appSvcEnv {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	cat, err := catalog.Load()
+	cat, err := loadEmbeddedCatalog()
 	require.NoError(t, err)
 	e := &appSvcEnv{
 		apps: mock.NewMockAppRepo(ctrl), keys: mock.NewMockAccessKeyRepo(ctrl), roles: mock.NewMockRoleRepo(ctrl),
@@ -60,7 +59,7 @@ func newAppSvcEnv(t *testing.T) *appSvcEnv {
 	tx := snapshotTx{}
 	uc := biz.NewAppUsecase(biz.AppDeps{
 		Tx: tx, Callers: biz.NewCallerResolver(tx, e.roles, deps), Grants: biz.NewGrantChecker(cat),
-		Features: biz.NewFeatureGate(cat, tenants, nil), Apps: e.apps, Keys: e.keys, Roles: e.roles, Users: e.users,
+		Features: biz.NewFeatureGate(cat, tenants), Apps: e.apps, Keys: e.keys, Roles: e.roles, Users: e.users,
 		Departments: deps,
 		Versions: biz.NewVersions(e.vrepo, mock.NewMockSessionRevokeRepo(ctrl), mock.NewMockAppOwnerRepo(ctrl),
 			events, nil),

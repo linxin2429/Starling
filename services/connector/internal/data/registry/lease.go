@@ -28,7 +28,7 @@ func (r *Registry) Renew(ctx context.Context, node string, start time.Time, ttl 
 	ctx, cancel := context.WithTimeout(ctx, r.cfg.OpTimeout)
 	defer cancel()
 	now := r.clock.Now()
-	n, err := r.client.Eval(ctx, renewScript, []string{leaseKey(node)},
+	n, err := r.writeOnce(ctx, "eval", renewScript, 1, leaseKey(node),
 		fmt.Sprintf("alive:%d", start.UnixMilli()), ttl.Milliseconds()).Int()
 	if err != nil {
 		return false, fmt.Errorf("registry: 租约写入: %w", err)
@@ -36,8 +36,7 @@ func (r *Registry) Renew(ctx context.Context, node string, start time.Time, ttl 
 	if n == 0 {
 		return false, nil
 	}
-	entry := redis.Z{Member: node, Score: float64(now.Add(ttl).UnixMilli())}
-	if err := r.client.ZAdd(ctx, session.NodeIndexKey(), entry).Err(); err != nil {
+	if err := r.writeOnce(ctx, "zadd", session.NodeIndexKey(), now.Add(ttl).UnixMilli(), node).Err(); err != nil {
 		return false, fmt.Errorf("registry: 更新租约索引: %w", err)
 	}
 	return true, nil

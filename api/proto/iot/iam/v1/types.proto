@@ -32,3 +32,15 @@ enum StorageTier {
   // 保留 1095 天（iot_d1095）。
   STORAGE_TIER_D1095 = 4;
 }
+
+// ResourceGrantAction 是静态分组授权可放宽的设备操作范围。各业务仍须另行核对功能权限码。
+enum ResourceGrantAction {
+  // 未指定。解析目标时只按原有数据范围判断。
+  RESOURCE_GRANT_ACTION_UNSPECIFIED = 0;
+  // 查看授权范围内的设备或关联数据。
+  RESOURCE_GRANT_ACTION_READ = 1;
+  // 更新设备资料，修改所属部门除外。
+  RESOURCE_GRANT_ACTION_UPDATE = 2;
+  // 控制设备或写入影子期望值。
+  RESOURCE_GRANT_ACTION_CONTROL = 3;
+}

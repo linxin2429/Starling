@@ -91,6 +91,7 @@ type authority struct {
 	disabled, blocked      bool
 	result                 biz.Result
 	resolveCount, banCount atomic.Int64
+	onResolve              func()
 	withoutSecret          atomic.Bool
 	secret                 string
 }
@@ -98,6 +99,9 @@ type authority struct {
 func (a *authority) Cached(biz.Key, auth.Read) bool { return true }
 func (a *authority) Resolve(_ context.Context, k biz.Key, read auth.Read) (auth.Record, biz.Result) {
 	a.resolveCount.Add(1)
+	if a.onResolve != nil {
+		a.onResolve()
+	}
 	a.withoutSecret.Store(read.WithoutSecret)
 	d := a.device
 	d.Key = k

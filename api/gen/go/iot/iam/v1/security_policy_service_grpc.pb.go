@@ -35,7 +35,7 @@ type SecurityPolicyServiceClient interface {
 	// 平台禁止租户自定义登录策略（部署配置 allow_tenant_login_policy_override=false）时，锁定与验证码取平台默认值。
 	GetSecurityPolicy(ctx context.Context, in *GetSecurityPolicyRequest, opts ...grpc.CallOption) (*SecurityPolicy, error)
 	// UpdateSecurityPolicy 按 update_mask 更新当前租户的安全策略。可更新字段：password_policy、lockout_policy、
-	// captcha_policy、session_policy、login_ip_allowlist（以及它们的子字段）。
+	// captcha_policy、session_policy、mfa_policy、login_ip_allowlist（以及它们的子字段）。
 	// 以 GetSecurityPolicy 返回的生效策略为基准合并后整体校验并保存：
 	// - 显式 update_mask：路径为子字段时只替换该字段；路径为顶层消息时替换该消息的全部子字段（AIP-134，未设置的子字段按零值写入）；
 	//   "*" 替换全部字段。清空白名单、把 forbid_username 设为 false、把数值字段（如 history_count）设为 0 必须用显式掩码。
@@ -88,7 +88,7 @@ type SecurityPolicyServiceServer interface {
 	// 平台禁止租户自定义登录策略（部署配置 allow_tenant_login_policy_override=false）时，锁定与验证码取平台默认值。
 	GetSecurityPolicy(context.Context, *GetSecurityPolicyRequest) (*SecurityPolicy, error)
 	// UpdateSecurityPolicy 按 update_mask 更新当前租户的安全策略。可更新字段：password_policy、lockout_policy、
-	// captcha_policy、session_policy、login_ip_allowlist（以及它们的子字段）。
+	// captcha_policy、session_policy、mfa_policy、login_ip_allowlist（以及它们的子字段）。
 	// 以 GetSecurityPolicy 返回的生效策略为基准合并后整体校验并保存：
 	// - 显式 update_mask：路径为子字段时只替换该字段；路径为顶层消息时替换该消息的全部子字段（AIP-134，未设置的子字段按零值写入）；
 	//   "*" 替换全部字段。清空白名单、把 forbid_username 设为 false、把数值字段（如 history_count）设为 0 必须用显式掩码。

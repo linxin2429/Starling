@@ -3,7 +3,8 @@
 //   - Client：iam InternalService 客户端。调用前清除上游主体令牌，一律以本服务身份调用；令牌受众为
 //     iam 专用的 iot-internal-iam（NewTokenSource）。实现 authz.RoleProvider；
 //   - OrgExpander：部门展开（「本部门及下级」的数据范围过滤），按 (租户, 部门集合) 缓存并记录 org_tree_version；
-//   - Broadcast：dom.iam.permission.changed / dom.iam.app.changed 的 core 订阅广播（每个副本各收一份，无队列组），
+//   - QuotaCache：有效限额缓存，同一租户合并回源，Peek 异步批查。
+//   - Broadcast：权限、应用和租户变更的 core 订阅广播（每个副本各收一份，无队列组），
 //     NATS 重连与 slow consumer 时重置本地缓存（MQ-19 受控例外）。
 //
 // 典型装配（省略错误处理）：
@@ -13,10 +14,14 @@
 //	a.OnStop("iam", iam.Close)
 //	az := authz.New(iam, authz.WithMetrics(m))
 //	exp := iamclient.NewOrgExpander(iam)
+//	limits, err := iamclient.NewQuotaCache(iam, iamclient.QuotaCacheOptions{
+//		Keys: []string{quota.DevicesPerTenant}, Clock: clk, Registerer: a.Metrics(),
+//	})
 //	bc, err := iamclient.NewBroadcast(conn, logger, []iamclient.Handler{
 //		iamclient.NewPermissionHandler(az, exp, cfg.Broadcast.MaxVersionJump),
+//		limits,
 //	}, iamclient.WithRegisterer(a.Metrics()))
-//	a.Add(bc)
+//	a.Add(limits, bc)
 package iamclient
 
 import (

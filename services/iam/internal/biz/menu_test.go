@@ -82,7 +82,7 @@ func TestMenuReader(t *testing.T) {
 			tenants := mock.NewMockTenantReader(ctrl)
 			tenants.EXPECT().GetTenant(gomock.Any(), tenantA).Return(c.tenant, nil).AnyTimes()
 			cat := menuTestCatalog(t)
-			r := biz.NewMenuReader(cat, tenants, biz.NewFeatureGate(cat, tenants, nil))
+			r := biz.NewMenuReader(cat, tenants, biz.NewFeatureGate(cat, tenants))
 			got, err := r.ListMenus(t.Context(), tenantA)
 			require.NoError(t, err)
 			assert.Equal(t, c.want, menuCodes(got))
@@ -105,7 +105,7 @@ func TestMenuReaderErrors(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	tenants := mock.NewMockTenantReader(ctrl)
 	cat := menuTestCatalog(t)
-	r := biz.NewMenuReader(cat, tenants, biz.NewFeatureGate(cat, tenants, nil))
+	r := biz.NewMenuReader(cat, tenants, biz.NewFeatureGate(cat, tenants))
 
 	_, err := r.GetMenu(t.Context(), tenantA, "nope")
 	require.ErrorIs(t, err, biz.ErrMenuNotFound)

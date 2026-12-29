@@ -96,7 +96,7 @@ func branchStore(t *testing.T, clk clock.Clock, app, keys *db.DB, key []byte) *S
 	writer := outbox.NewWriter(outbox.WriterOptions{Service: "rule", Clock: clk})
 	rec, err := audit.NewRecorder("rule", writer, audit.WithClock(clk))
 	require.NoError(t, err)
-	return NewStore(Options{DB: app, Env: env, Clock: clk, Audit: rec, Writer: writer})
+	return NewStore(Options{DB: app, Env: env, Clock: clk, Audit: rec, Writer: writer, WorkGuard: allowWork})
 }
 
 func branchPlan(c *branchConfig) re.Definition {

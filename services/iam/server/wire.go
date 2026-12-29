@@ -142,7 +142,7 @@ func newWireCtx(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*
 	w.auditor = data.NewAuditor(w.data, recorder, w.auditCodec)
 	w.tenants = data.NewTenantReader(w.data)
 	w.policies = data.NewPolicyReader(w.data)
-	w.features = biz.NewFeatureGate(w.catalog, w.tenants, cfg.Features)
+	w.features = biz.NewFeatureGate(w.catalog, w.tenants)
 	w.loginState = data.NewLoginState(in.cache, []byte(cfg.Login.KeyHashKey), []byte(cfg.Captcha.Key), a.Clock())
 	versionRepo := data.NewVersionRepo(w.data)
 	revoker := data.NewRevokerRepo(w.data)

@@ -45,29 +45,45 @@ const (
 	DeviceEventType_DEVICE_EVENT_TYPE_DELIVERY DeviceEventType = 6
 	// 指令状态变化（主题段 cmd），command 经 outbox 发布，payload 为 command；data-writer 写 cmd_log。
 	DeviceEventType_DEVICE_EVENT_TYPE_COMMAND DeviceEventType = 7
+	// 设备发起的业务请求（主题段 req.<name>，占两段）。
+	DeviceEventType_DEVICE_EVENT_TYPE_REQUEST DeviceEventType = 8
+	// 设备上报的日志（主题段 log）。
+	DeviceEventType_DEVICE_EVENT_TYPE_LOG DeviceEventType = 9
+	// 任务逐次执行归档（主题段 job）。
+	DeviceEventType_DEVICE_EVENT_TYPE_JOB_EXECUTION DeviceEventType = 10
+	// 模块版本及升级结果归档（主题段 ota）。
+	DeviceEventType_DEVICE_EVENT_TYPE_OTA_MODULE DeviceEventType = 11
 )
 
 // Enum value maps for DeviceEventType.
 var (
 	DeviceEventType_name = map[int32]string{
-		0: "DEVICE_EVENT_TYPE_UNSPECIFIED",
-		1: "DEVICE_EVENT_TYPE_PROPERTY",
-		2: "DEVICE_EVENT_TYPE_EVENT",
-		3: "DEVICE_EVENT_TYPE_STATUS",
-		4: "DEVICE_EVENT_TYPE_REPLY",
-		5: "DEVICE_EVENT_TYPE_RAW",
-		6: "DEVICE_EVENT_TYPE_DELIVERY",
-		7: "DEVICE_EVENT_TYPE_COMMAND",
+		0:  "DEVICE_EVENT_TYPE_UNSPECIFIED",
+		1:  "DEVICE_EVENT_TYPE_PROPERTY",
+		2:  "DEVICE_EVENT_TYPE_EVENT",
+		3:  "DEVICE_EVENT_TYPE_STATUS",
+		4:  "DEVICE_EVENT_TYPE_REPLY",
+		5:  "DEVICE_EVENT_TYPE_RAW",
+		6:  "DEVICE_EVENT_TYPE_DELIVERY",
+		7:  "DEVICE_EVENT_TYPE_COMMAND",
+		8:  "DEVICE_EVENT_TYPE_REQUEST",
+		9:  "DEVICE_EVENT_TYPE_LOG",
+		10: "DEVICE_EVENT_TYPE_JOB_EXECUTION",
+		11: "DEVICE_EVENT_TYPE_OTA_MODULE",
 	}
 	DeviceEventType_value = map[string]int32{
-		"DEVICE_EVENT_TYPE_UNSPECIFIED": 0,
-		"DEVICE_EVENT_TYPE_PROPERTY":    1,
-		"DEVICE_EVENT_TYPE_EVENT":       2,
-		"DEVICE_EVENT_TYPE_STATUS":      3,
-		"DEVICE_EVENT_TYPE_REPLY":       4,
-		"DEVICE_EVENT_TYPE_RAW":         5,
-		"DEVICE_EVENT_TYPE_DELIVERY":    6,
-		"DEVICE_EVENT_TYPE_COMMAND":     7,
+		"DEVICE_EVENT_TYPE_UNSPECIFIED":   0,
+		"DEVICE_EVENT_TYPE_PROPERTY":      1,
+		"DEVICE_EVENT_TYPE_EVENT":         2,
+		"DEVICE_EVENT_TYPE_STATUS":        3,
+		"DEVICE_EVENT_TYPE_REPLY":         4,
+		"DEVICE_EVENT_TYPE_RAW":           5,
+		"DEVICE_EVENT_TYPE_DELIVERY":      6,
+		"DEVICE_EVENT_TYPE_COMMAND":       7,
+		"DEVICE_EVENT_TYPE_REQUEST":       8,
+		"DEVICE_EVENT_TYPE_LOG":           9,
+		"DEVICE_EVENT_TYPE_JOB_EXECUTION": 10,
+		"DEVICE_EVENT_TYPE_OTA_MODULE":    11,
 	}
 )
 
@@ -919,17 +935,20 @@ func (x *CommandReply) GetDataJson() string {
 	return ""
 }
 
-// DeviceEvent 是标准化设备事件，发布到 EVENTS 流 iot.evt.{p}.{type}.{tenant}.{pid} 供下游消费；COMMAND 由 command 经 outbox
-// 发布，其余类型由 processor 产出。各类型的 ce-type：
+// DeviceEvent 是标准化设备事件，发布到 EVENTS 流 iot.evt.{p}.{type}.{tenant}.{pid} 供下游消费。
+// COMMAND、JOB_EXECUTION 由 command 经 outbox 发布，OTA_MODULE 由 ota 经 outbox 发布，其余由 processor 产出。各类型的 ce-type：
 // PROPERTY 为 iot.device.property.reported.v1，EVENT 为 iot.device.event.reported.v1，
 // STATUS 为 iot.device.status.changed.v1，REPLY 为 iot.device.service.replied.v1，RAW 为 iot.device.raw.reported.v1，
 // DELIVERY 为 iot.device.command.delivered.v1，COMMAND 为 iot.command.command.state_changed.v1。
+// REQUEST 为 iot.device.request.received.v1，LOG 为 iot.device.log.reported.v1，
+// JOB_EXECUTION 为 iot.command.job_execution.recorded.v1，OTA_MODULE 为 iot.ota.module.recorded.v1。
 // ce-id 与 Nats-Msg-Id 均为 mid，ce-time 为 event_time。
 type DeviceEvent struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 内部消息 ID（ce-id 与 Nats-Msg-Id）。一对一转换沿用源 mid；一条信封产出多条事件时，按产出顺序对该信封的全部事件统一
 	// 编号（跨透传解码输出数组的元素、批量拆分出的各条、get_reply 的 REPLY 与 PROPERTY 连续编号），第 0 条沿用源 mid，
 	// 第 i 条（i ≥ 1）为 pkg/idgen.Derive(源 mid, i)（MQ-28）；COMMAND 事件为 command 的 outbox 记录 ID（每次状态变化一条）。
+	// JOB_EXECUTION 由执行 ID 和尝试序号派生，OTA_MODULE 取 outbox 记录 ID。
 	Mid string `protobuf:"bytes,1,opt,name=mid,proto3" json:"mid,omitempty"`
 	// 事件类型。
 	Type DeviceEventType `protobuf:"varint,2,opt,name=type,proto3,enum=iot.event.v1.DeviceEventType" json:"type,omitempty"`
@@ -947,6 +966,7 @@ type DeviceEvent struct {
 	// PropertyPoint.sample_time 同样取 receive_time，event_time_corrected 与 backfill 为 false；REPLY 取信封 receive_time
 	//（应答报文没有 ts）；STATUS 取连接或断开信封的 receive_time（防抖到期产出的 OFFLINE 也取断开时间）；RAW、DELIVERY 取
 	// 信封 receive_time；COMMAND 取状态变化时间。
+	// REQUEST、LOG 取接收时间，JOB_EXECUTION 取尝试结束时间，OTA_MODULE 取设备报告接收时间或平台释放占用的时间。
 	EventTime *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=event_time,json=eventTime,proto3" json:"event_time,omitempty"`
 	// 平台接收时间。
 	ReceiveTime *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=receive_time,json=receiveTime,proto3" json:"receive_time,omitempty"`
@@ -973,6 +993,10 @@ type DeviceEvent struct {
 	//	*DeviceEvent_Raw
 	//	*DeviceEvent_Delivery
 	//	*DeviceEvent_Command
+	//	*DeviceEvent_Request
+	//	*DeviceEvent_Log
+	//	*DeviceEvent_JobExecution
+	//	*DeviceEvent_OtaModule
 	Payload       isDeviceEvent_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1176,6 +1200,42 @@ func (x *DeviceEvent) GetCommand() *CommandRecord {
 	return nil
 }
 
+func (x *DeviceEvent) GetRequest() *DeviceRequest {
+	if x != nil {
+		if x, ok := x.Payload.(*DeviceEvent_Request); ok {
+			return x.Request
+		}
+	}
+	return nil
+}
+
+func (x *DeviceEvent) GetLog() *DeviceLogReport {
+	if x != nil {
+		if x, ok := x.Payload.(*DeviceEvent_Log); ok {
+			return x.Log
+		}
+	}
+	return nil
+}
+
+func (x *DeviceEvent) GetJobExecution() *JobExecutionRecord {
+	if x != nil {
+		if x, ok := x.Payload.(*DeviceEvent_JobExecution); ok {
+			return x.JobExecution
+		}
+	}
+	return nil
+}
+
+func (x *DeviceEvent) GetOtaModule() *OtaModuleRecord {
+	if x != nil {
+		if x, ok := x.Payload.(*DeviceEvent_OtaModule); ok {
+			return x.OtaModule
+		}
+	}
+	return nil
+}
+
 type isDeviceEvent_Payload interface {
 	isDeviceEvent_Payload()
 }
@@ -1215,6 +1275,26 @@ type DeviceEvent_Command struct {
 	Command *CommandRecord `protobuf:"bytes,26,opt,name=command,proto3,oneof"`
 }
 
+type DeviceEvent_Request struct {
+	// 转发给唯一业务属主的设备请求。
+	Request *DeviceRequest `protobuf:"bytes,27,opt,name=request,proto3,oneof"`
+}
+
+type DeviceEvent_Log struct {
+	// 一条设备上报的日志报文。
+	Log *DeviceLogReport `protobuf:"bytes,28,opt,name=log,proto3,oneof"`
+}
+
+type DeviceEvent_JobExecution struct {
+	// 一次已结束的任务执行尝试。
+	JobExecution *JobExecutionRecord `protobuf:"bytes,29,opt,name=job_execution,json=jobExecution,proto3,oneof"`
+}
+
+type DeviceEvent_OtaModule struct {
+	// 模块版本变化或升级占用结束。
+	OtaModule *OtaModuleRecord `protobuf:"bytes,30,opt,name=ota_module,json=otaModule,proto3,oneof"`
+}
+
 func (*DeviceEvent_Property) isDeviceEvent_Payload() {}
 
 func (*DeviceEvent_Event) isDeviceEvent_Payload() {}
@@ -1228,6 +1308,14 @@ func (*DeviceEvent_Raw) isDeviceEvent_Payload() {}
 func (*DeviceEvent_Delivery) isDeviceEvent_Payload() {}
 
 func (*DeviceEvent_Command) isDeviceEvent_Payload() {}
+
+func (*DeviceEvent_Request) isDeviceEvent_Payload() {}
+
+func (*DeviceEvent_Log) isDeviceEvent_Payload() {}
+
+func (*DeviceEvent_JobExecution) isDeviceEvent_Payload() {}
+
+func (*DeviceEvent_OtaModule) isDeviceEvent_Payload() {}
 
 // RawMessage 是自定义 Topic 上行（/{pk}/{dn}/user/{path}）。processor 不做物模型校验，原样携带 Topic 与报文；
 // P3 rule 消费，P2 不落库，自定义 Topic 不应答（协议 §3.3）。
@@ -1659,7 +1747,7 @@ var File_iot_event_v1_device_event_proto protoreflect.FileDescriptor
 
 const file_iot_event_v1_device_event_proto_rawDesc = "" +
 	"\n" +
-	"\x1fiot/event/v1/device_event.proto\x12\fiot.event.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1biot/event/v1/envelope.proto\"\xc3\x01\n" +
+	"\x1fiot/event/v1/device_event.proto\x12\fiot.event.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a$iot/event/v1/device_operations.proto\x1a\x1biot/event/v1/envelope.proto\"\xc3\x01\n" +
 	"\rPropertyValue\x12\x1d\n" +
 	"\tint_value\x18\x01 \x01(\x03H\x00R\bintValue\x12#\n" +
 	"\fdouble_value\x18\x02 \x01(\x01H\x00R\vdoubleValue\x12\x1f\n" +
@@ -1706,7 +1794,7 @@ const file_iot_event_v1_device_event_proto_rawDesc = "" +
 	"\x06method\x18\x03 \x01(\tR\x06method\x12\x12\n" +
 	"\x04code\x18\x04 \x01(\x05R\x04code\x12\x18\n" +
 	"\amessage\x18\x05 \x01(\tR\amessage\x12\x1b\n" +
-	"\tdata_json\x18\x06 \x01(\tR\bdataJson\"\xb6\a\n" +
+	"\tdata_json\x18\x06 \x01(\tR\bdataJson\"\x86\f\n" +
 	"\vDeviceEvent\x12\x10\n" +
 	"\x03mid\x18\x01 \x01(\tR\x03mid\x121\n" +
 	"\x04type\x18\x02 \x01(\x0e2\x1d.iot.event.v1.DeviceEventTypeR\x04type\x12\x1b\n" +
@@ -1732,7 +1820,13 @@ const file_iot_event_v1_device_event_proto_rawDesc = "" +
 	"\x05reply\x18\x17 \x01(\v2\x1a.iot.event.v1.CommandReplyH\x00R\x05reply\x12,\n" +
 	"\x03raw\x18\x18 \x01(\v2\x18.iot.event.v1.RawMessageH\x00R\x03raw\x12;\n" +
 	"\bdelivery\x18\x19 \x01(\v2\x1d.iot.event.v1.CommandDeliveryH\x00R\bdelivery\x127\n" +
-	"\acommand\x18\x1a \x01(\v2\x1b.iot.event.v1.CommandRecordH\x00R\acommandB\t\n" +
+	"\acommand\x18\x1a \x01(\v2\x1b.iot.event.v1.CommandRecordH\x00R\acommand\x127\n" +
+	"\arequest\x18\x1b \x01(\v2\x1b.iot.event.v1.DeviceRequestH\x00R\arequest\x121\n" +
+	"\x03log\x18\x1c \x01(\v2\x1d.iot.event.v1.DeviceLogReportH\x00R\x03log\x12G\n" +
+	"\rjob_execution\x18\x1d \x01(\v2 .iot.event.v1.JobExecutionRecordH\x00R\fjobExecution\x12>\n" +
+	"\n" +
+	"ota_module\x18\x1e \x01(\v2\x1d.iot.event.v1.OtaModuleRecordH\x00R\totaModule:\xd8\x02\xbaH\xd4\x02\x1a\xd1\x02\n" +
+	"\x17device_event.operations\x12T请求、日志与归档类型必须与载荷对应，模拟消息不得作为归档\x1a\xdf\x01(has(this.request) == (this.type == 8)) && (has(this.log) == (this.type == 9)) && (has(this.job_execution) == (this.type == 10)) && (has(this.ota_module) == (this.type == 11)) && (!this.simulated || !(this.type in [10,11]))B\t\n" +
 	"\apayload\"\xb7\x01\n" +
 	"\n" +
 	"RawMessage\x12 \n" +
@@ -1788,7 +1882,7 @@ const file_iot_event_v1_device_event_proto_rawDesc = "" +
 	"\x14delivery_unconfirmed\x18\x17 \x01(\bH\x00R\x13deliveryUnconfirmed\x88\x01\x01\x129\n" +
 	"\x11terminal_revision\x18\x18 \x01(\x03B\a\xbaH\x04\"\x02 \x00H\x01R\x10terminalRevision\x88\x01\x01B\x17\n" +
 	"\x15_delivery_unconfirmedB\x14\n" +
-	"\x12_terminal_revision*\x86\x02\n" +
+	"\x12_terminal_revision*\x87\x03\n" +
 	"\x0fDeviceEventType\x12!\n" +
 	"\x1dDEVICE_EVENT_TYPE_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aDEVICE_EVENT_TYPE_PROPERTY\x10\x01\x12\x1b\n" +
@@ -1797,7 +1891,12 @@ const file_iot_event_v1_device_event_proto_rawDesc = "" +
 	"\x17DEVICE_EVENT_TYPE_REPLY\x10\x04\x12\x19\n" +
 	"\x15DEVICE_EVENT_TYPE_RAW\x10\x05\x12\x1e\n" +
 	"\x1aDEVICE_EVENT_TYPE_DELIVERY\x10\x06\x12\x1d\n" +
-	"\x19DEVICE_EVENT_TYPE_COMMAND\x10\a*\xb9\x01\n" +
+	"\x19DEVICE_EVENT_TYPE_COMMAND\x10\a\x12\x1d\n" +
+	"\x19DEVICE_EVENT_TYPE_REQUEST\x10\b\x12\x19\n" +
+	"\x15DEVICE_EVENT_TYPE_LOG\x10\t\x12#\n" +
+	"\x1fDEVICE_EVENT_TYPE_JOB_EXECUTION\x10\n" +
+	"\x12 \n" +
+	"\x1cDEVICE_EVENT_TYPE_OTA_MODULE\x10\v*\xb9\x01\n" +
 	"\vCommandType\x12\x1c\n" +
 	"\x18COMMAND_TYPE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19COMMAND_TYPE_PROPERTY_SET\x10\x01\x12\x1d\n" +
@@ -1859,6 +1958,10 @@ var file_iot_event_v1_device_event_proto_goTypes = []any{
 	(*CommandRecord)(nil),         // 14: iot.event.v1.CommandRecord
 	(*timestamppb.Timestamp)(nil), // 15: google.protobuf.Timestamp
 	(Protocol)(0),                 // 16: iot.event.v1.Protocol
+	(*DeviceRequest)(nil),         // 17: iot.event.v1.DeviceRequest
+	(*DeviceLogReport)(nil),       // 18: iot.event.v1.DeviceLogReport
+	(*JobExecutionRecord)(nil),    // 19: iot.event.v1.JobExecutionRecord
+	(*OtaModuleRecord)(nil),       // 20: iot.event.v1.OtaModuleRecord
 }
 var file_iot_event_v1_device_event_proto_depIdxs = []int32{
 	5,  // 0: iot.event.v1.PropertyPoint.value:type_name -> iot.event.v1.PropertyValue
@@ -1876,19 +1979,23 @@ var file_iot_event_v1_device_event_proto_depIdxs = []int32{
 	12, // 12: iot.event.v1.DeviceEvent.raw:type_name -> iot.event.v1.RawMessage
 	13, // 13: iot.event.v1.DeviceEvent.delivery:type_name -> iot.event.v1.CommandDelivery
 	14, // 14: iot.event.v1.DeviceEvent.command:type_name -> iot.event.v1.CommandRecord
-	1,  // 15: iot.event.v1.CommandRecord.type:type_name -> iot.event.v1.CommandType
-	2,  // 16: iot.event.v1.CommandRecord.mode:type_name -> iot.event.v1.CommandMode
-	3,  // 17: iot.event.v1.CommandRecord.state:type_name -> iot.event.v1.CommandState
-	15, // 18: iot.event.v1.CommandRecord.create_time:type_name -> google.protobuf.Timestamp
-	15, // 19: iot.event.v1.CommandRecord.sent_time:type_name -> google.protobuf.Timestamp
-	15, // 20: iot.event.v1.CommandRecord.delivered_time:type_name -> google.protobuf.Timestamp
-	15, // 21: iot.event.v1.CommandRecord.finish_time:type_name -> google.protobuf.Timestamp
-	15, // 22: iot.event.v1.CommandRecord.expire_time:type_name -> google.protobuf.Timestamp
-	23, // [23:23] is the sub-list for method output_type
-	23, // [23:23] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	17, // 15: iot.event.v1.DeviceEvent.request:type_name -> iot.event.v1.DeviceRequest
+	18, // 16: iot.event.v1.DeviceEvent.log:type_name -> iot.event.v1.DeviceLogReport
+	19, // 17: iot.event.v1.DeviceEvent.job_execution:type_name -> iot.event.v1.JobExecutionRecord
+	20, // 18: iot.event.v1.DeviceEvent.ota_module:type_name -> iot.event.v1.OtaModuleRecord
+	1,  // 19: iot.event.v1.CommandRecord.type:type_name -> iot.event.v1.CommandType
+	2,  // 20: iot.event.v1.CommandRecord.mode:type_name -> iot.event.v1.CommandMode
+	3,  // 21: iot.event.v1.CommandRecord.state:type_name -> iot.event.v1.CommandState
+	15, // 22: iot.event.v1.CommandRecord.create_time:type_name -> google.protobuf.Timestamp
+	15, // 23: iot.event.v1.CommandRecord.sent_time:type_name -> google.protobuf.Timestamp
+	15, // 24: iot.event.v1.CommandRecord.delivered_time:type_name -> google.protobuf.Timestamp
+	15, // 25: iot.event.v1.CommandRecord.finish_time:type_name -> google.protobuf.Timestamp
+	15, // 26: iot.event.v1.CommandRecord.expire_time:type_name -> google.protobuf.Timestamp
+	27, // [27:27] is the sub-list for method output_type
+	27, // [27:27] is the sub-list for method input_type
+	27, // [27:27] is the sub-list for extension type_name
+	27, // [27:27] is the sub-list for extension extendee
+	0,  // [0:27] is the sub-list for field type_name
 }
 
 func init() { file_iot_event_v1_device_event_proto_init() }
@@ -1896,6 +2003,7 @@ func file_iot_event_v1_device_event_proto_init() {
 	if File_iot_event_v1_device_event_proto != nil {
 		return
 	}
+	file_iot_event_v1_device_operations_proto_init()
 	file_iot_event_v1_envelope_proto_init()
 	file_iot_event_v1_device_event_proto_msgTypes[0].OneofWrappers = []any{
 		(*PropertyValue_IntValue)(nil),
@@ -1914,6 +2022,10 @@ func file_iot_event_v1_device_event_proto_init() {
 		(*DeviceEvent_Raw)(nil),
 		(*DeviceEvent_Delivery)(nil),
 		(*DeviceEvent_Command)(nil),
+		(*DeviceEvent_Request)(nil),
+		(*DeviceEvent_Log)(nil),
+		(*DeviceEvent_JobExecution)(nil),
+		(*DeviceEvent_OtaModule)(nil),
 	}
 	file_iot_event_v1_device_event_proto_msgTypes[9].OneofWrappers = []any{}
 	type x struct{}

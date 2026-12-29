@@ -16,7 +16,6 @@ import (
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/biz/mock"
-	"github.com/linxin2429/Starling/services/iam/internal/data/catalog"
 )
 
 // AK 解析的测试数据：租户 A 的 AK、密文与解密后的 SK；appResolveDeptC 为部门 A 的子部门。
@@ -75,10 +74,10 @@ func newAppResolveEnv(t *testing.T) *appResolveEnv {
 
 // resolver 以 e 的依赖构造解析器（metrics 可为 nil）。
 func (e *appResolveEnv) resolver(metrics biz.AccessKeyMetrics) *biz.AccessKeyResolver {
-	cat, err := catalog.Load()
+	cat, err := loadEmbeddedCatalog()
 	require.NoError(e.t, err)
 	return biz.NewAccessKeyResolver(biz.AccessKeyResolverDeps{
-		Tx: e.tx, Tenants: e.tenants, Features: biz.NewFeatureGate(cat, e.tenants, nil), Apps: e.apps, Keys: e.keys,
+		Tx: e.tx, Tenants: e.tenants, Features: biz.NewFeatureGate(cat, e.tenants), Apps: e.apps, Keys: e.keys,
 		Roles: e.roles, Users: e.users, Departments: e.deps, Sealer: e.sealer,
 		Composer: biz.NewDataScopeComposer(e.trunc), Metrics: metrics, Clock: clock.NewFake(appNow),
 	})
@@ -421,7 +420,7 @@ func TestAccessKeyResolverFound(t *testing.T) {
 			scopes: []string{"*"}, codes: []string{"d", "s"}, want: biz.ComposedScope{Scope: biz.DataScopeDepartment},
 		},
 		{
-			name:   "预留功能未打开平台开关不影响 open_api",
+			name:   "历史覆盖中的已移除功能不影响 open_api",
 			tenant: func(t *biz.Tenant) { t.FeatureOverrides = map[string]bool{"totp": true} },
 			roles:  []*biz.Role{role("a", biz.DataScopeAll)}, scopes: []string{"*"}, codes: []string{"a"},
 			want: biz.ComposedScope{Scope: biz.DataScopeAll},

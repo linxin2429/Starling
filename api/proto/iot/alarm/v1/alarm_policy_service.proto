@@ -262,7 +262,7 @@ message AlarmPolicy {
   ];
   // 存在时按阶段封桶，缺省直接通知。
   AlarmStorm storm = 10 [(google.api.field_behavior) = OPTIONAL];
-  // 单层显式父离线抑制。
+  // 单层父设备离线抑制，可按网关归属自动确定父子关系。
   AlarmInhibition inhibition = 11 [(google.api.field_behavior) = OPTIONAL];
   // 最近提交的期望修订。
   int64 desired_revision = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
@@ -694,23 +694,29 @@ message AlarmStorm {
   ];
 }
 
-// AlarmInhibition 单层显式父子关系。
+// AlarmInhibition 通过显式列表或当前网关归属确定单层父子关系。
 message AlarmInhibition {
+  option (buf.validate.message).cel = {
+    id: "alarm_inhibition.devices"
+    message: "自动按网关抑制时禁止填写父子设备，显式抑制时必须同时指定父设备和子设备"
+    expression: "this.by_gateway ? this.parent_device_id == '' && size(this.child_device_ids) == 0 : this.parent_device_id != '' && size(this.child_device_ids) > 0"
+  };
+
   // 父策略，必须为离线策略。
   string parent_policy_id = 1 [
     (google.api.field_behavior) = REQUIRED,
     (buf.validate.field).string.uuid = true
   ];
-  // 父设备。
+  // 显式父设备 ID，仅 by_gateway 为假时必填。
   string parent_device_id = 2 [
-    (google.api.field_behavior) = REQUIRED,
-    (buf.validate.field).string.uuid = true
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
-  // 受该父设备抑制的子设备。
+  // 受该父设备抑制的子设备，仅 by_gateway 为假时必填。
   repeated string child_device_ids = 3 [
-    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = OPTIONAL,
     (buf.validate.field).repeated = {
-      min_items: 1
       max_items: 1000
       unique: true
       items: {
@@ -718,4 +724,8 @@ message AlarmInhibition {
       }
     }
   ];
+  // 按网关归属自动确定父子关系，缺省沿用显式列表。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     aip.dev/not-precedent: P4 共享契约固定使用 by_gateway 表示抑制关系取自网关归属。 --)
+  bool by_gateway = 4 [(google.api.field_behavior) = OPTIONAL];
 }

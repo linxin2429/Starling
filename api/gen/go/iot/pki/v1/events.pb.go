@@ -7,6 +7,7 @@
 package pkiv1
 
 import (
+	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
@@ -22,9 +23,70 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// Change 只描述影响信任集合的变化。待验证的 CA 不发布事件。
+type TenantCaChangedPayload_Change int32
+
+const (
+	// 未指定。
+	TenantCaChangedPayload_CHANGE_UNSPECIFIED TenantCaChangedPayload_Change = 0
+	// 通过持有证明或重新启用。
+	TenantCaChangedPayload_CHANGE_ENABLED TenantCaChangedPayload_Change = 1
+	// 停止新建绑定，保留已有绑定。
+	TenantCaChangedPayload_CHANGE_DISABLED TenantCaChangedPayload_Change = 2
+	// 允许接入的产品集合变化。
+	TenantCaChangedPayload_CHANGE_PRODUCTS_CHANGED TenantCaChangedPayload_Change = 3
+	// 已从信任集合移除。
+	TenantCaChangedPayload_CHANGE_DELETED TenantCaChangedPayload_Change = 4
+)
+
+// Enum value maps for TenantCaChangedPayload_Change.
+var (
+	TenantCaChangedPayload_Change_name = map[int32]string{
+		0: "CHANGE_UNSPECIFIED",
+		1: "CHANGE_ENABLED",
+		2: "CHANGE_DISABLED",
+		3: "CHANGE_PRODUCTS_CHANGED",
+		4: "CHANGE_DELETED",
+	}
+	TenantCaChangedPayload_Change_value = map[string]int32{
+		"CHANGE_UNSPECIFIED":      0,
+		"CHANGE_ENABLED":          1,
+		"CHANGE_DISABLED":         2,
+		"CHANGE_PRODUCTS_CHANGED": 3,
+		"CHANGE_DELETED":          4,
+	}
+)
+
+func (x TenantCaChangedPayload_Change) Enum() *TenantCaChangedPayload_Change {
+	p := new(TenantCaChangedPayload_Change)
+	*p = x
+	return p
+}
+
+func (x TenantCaChangedPayload_Change) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (TenantCaChangedPayload_Change) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_pki_v1_events_proto_enumTypes[0].Descriptor()
+}
+
+func (TenantCaChangedPayload_Change) Type() protoreflect.EnumType {
+	return &file_iot_pki_v1_events_proto_enumTypes[0]
+}
+
+func (x TenantCaChangedPayload_Change) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use TenantCaChangedPayload_Change.Descriptor instead.
+func (TenantCaChangedPayload_Change) EnumDescriptor() ([]byte, []int) {
+	return file_iot_pki_v1_events_proto_rawDescGZIP(), []int{1, 0}
+}
+
 // CertificateRevokedPayload 是 dom.pki.certificate.revoked 的领域载荷，封装于 iot.event.v1.DomainEvent。
 // aggregate_type 为 certificate，aggregate_id 为证书 ID，aggregate_version 为吊销后的 revision。
-// 仅触发连接侧绑定失效与 CRL 刷新。不得凭未核实的重放消息修改设备身份或签发证书。
+// 仅触发连接侧绑定失效、会话断开与按需 CRL 刷新。不得凭未核实的重放消息修改设备身份或签发证书。
 type CertificateRevokedPayload struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 证书 ID。
@@ -33,10 +95,12 @@ type CertificateRevokedPayload struct {
 	DeviceId string `protobuf:"bytes,2,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
 	// 叶证书 DER 的 SHA-256，64 位小写十六进制。
 	FingerprintSha256 string `protobuf:"bytes,3,opt,name=fingerprint_sha256,json=fingerprintSha256,proto3" json:"fingerprint_sha256,omitempty"`
-	// 中间 CA 标识。
+	// 签发 CA 标识。
 	IssuerId string `protobuf:"bytes,4,opt,name=issuer_id,json=issuerId,proto3" json:"issuer_id,omitempty"`
 	// 吊销时间。
-	RevokeTime    *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=revoke_time,json=revokeTime,proto3" json:"revoke_time,omitempty"`
+	RevokeTime *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=revoke_time,json=revokeTime,proto3" json:"revoke_time,omitempty"`
+	// 旧消息省略时按 manual 处理。只有人工吊销需要刷新平台 CRL。
+	Reason        string `protobuf:"bytes,6,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -106,19 +170,107 @@ func (x *CertificateRevokedPayload) GetRevokeTime() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *CertificateRevokedPayload) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+// TenantCaChangedPayload 是 dom.pki.tenant_ca.changed 的领域载荷，封装于 iot.event.v1.DomainEvent。
+// aggregate_type 为 tenant_ca，aggregate_id 为 CA ID，aggregate_version 为 revision。
+// connector 须按 ID 重新读取信任集合，不得凭广播内容直接信任证书。
+type TenantCaChangedPayload struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 租户 CA ID。
+	TenantCaId string `protobuf:"bytes,1,opt,name=tenant_ca_id,json=tenantCaId,proto3" json:"tenant_ca_id,omitempty"`
+	// 当前信任配置版本。
+	Revision int64 `protobuf:"varint,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	// 变化类型。
+	Change        TenantCaChangedPayload_Change `protobuf:"varint,3,opt,name=change,proto3,enum=iot.pki.v1.TenantCaChangedPayload_Change" json:"change,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TenantCaChangedPayload) Reset() {
+	*x = TenantCaChangedPayload{}
+	mi := &file_iot_pki_v1_events_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TenantCaChangedPayload) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TenantCaChangedPayload) ProtoMessage() {}
+
+func (x *TenantCaChangedPayload) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_pki_v1_events_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TenantCaChangedPayload.ProtoReflect.Descriptor instead.
+func (*TenantCaChangedPayload) Descriptor() ([]byte, []int) {
+	return file_iot_pki_v1_events_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *TenantCaChangedPayload) GetTenantCaId() string {
+	if x != nil {
+		return x.TenantCaId
+	}
+	return ""
+}
+
+func (x *TenantCaChangedPayload) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *TenantCaChangedPayload) GetChange() TenantCaChangedPayload_Change {
+	if x != nil {
+		return x.Change
+	}
+	return TenantCaChangedPayload_CHANGE_UNSPECIFIED
+}
+
 var File_iot_pki_v1_events_proto protoreflect.FileDescriptor
 
 const file_iot_pki_v1_events_proto_rawDesc = "" +
 	"\n" +
 	"\x17iot/pki/v1/events.proto\x12\n" +
-	"iot.pki.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xe8\x01\n" +
+	"iot.pki.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xc2\x02\n" +
 	"\x19CertificateRevokedPayload\x12%\n" +
 	"\x0ecertificate_id\x18\x01 \x01(\tR\rcertificateId\x12\x1b\n" +
 	"\tdevice_id\x18\x02 \x01(\tR\bdeviceId\x12-\n" +
 	"\x12fingerprint_sha256\x18\x03 \x01(\tR\x11fingerprintSha256\x12\x1b\n" +
 	"\tissuer_id\x18\x04 \x01(\tR\bissuerId\x12;\n" +
 	"\vrevoke_time\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"revokeTimeB\xa3\x01\n" +
+	"revokeTime\x12X\n" +
+	"\x06reason\x18\x06 \x01(\tB@\xbaH=\xd8\x01\x01r8R\x06manualR\n" +
+	"supersededR\x0edevice_deletedR\n" +
+	"ca_deletedR\x06ca_crlR\x06reason\"\xb4\x02\n" +
+	"\x16TenantCaChangedPayload\x12*\n" +
+	"\ftenant_ca_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\n" +
+	"tenantCaId\x12#\n" +
+	"\brevision\x18\x02 \x01(\x03B\a\xbaH\x04\"\x02 \x00R\brevision\x12M\n" +
+	"\x06change\x18\x03 \x01(\x0e2).iot.pki.v1.TenantCaChangedPayload.ChangeB\n" +
+	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\x06change\"z\n" +
+	"\x06Change\x12\x16\n" +
+	"\x12CHANGE_UNSPECIFIED\x10\x00\x12\x12\n" +
+	"\x0eCHANGE_ENABLED\x10\x01\x12\x13\n" +
+	"\x0fCHANGE_DISABLED\x10\x02\x12\x1b\n" +
+	"\x17CHANGE_PRODUCTS_CHANGED\x10\x03\x12\x12\n" +
+	"\x0eCHANGE_DELETED\x10\x04B\xa3\x01\n" +
 	"\x0ecom.iot.pki.v1B\vEventsProtoP\x01Z:github.com/linxin2429/Starling/api/gen/go/iot/pki/v1;pkiv1\xa2\x02\x03IPX\xaa\x02\n" +
 	"Iot.Pki.V1\xca\x02\n" +
 	"Iot\\Pki\\V1\xe2\x02\x16Iot\\Pki\\V1\\GPBMetadata\xea\x02\fIot::Pki::V1b\x06proto3"
@@ -135,18 +287,22 @@ func file_iot_pki_v1_events_proto_rawDescGZIP() []byte {
 	return file_iot_pki_v1_events_proto_rawDescData
 }
 
-var file_iot_pki_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
+var file_iot_pki_v1_events_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_iot_pki_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
 var file_iot_pki_v1_events_proto_goTypes = []any{
-	(*CertificateRevokedPayload)(nil), // 0: iot.pki.v1.CertificateRevokedPayload
-	(*timestamppb.Timestamp)(nil),     // 1: google.protobuf.Timestamp
+	(TenantCaChangedPayload_Change)(0), // 0: iot.pki.v1.TenantCaChangedPayload.Change
+	(*CertificateRevokedPayload)(nil),  // 1: iot.pki.v1.CertificateRevokedPayload
+	(*TenantCaChangedPayload)(nil),     // 2: iot.pki.v1.TenantCaChangedPayload
+	(*timestamppb.Timestamp)(nil),      // 3: google.protobuf.Timestamp
 }
 var file_iot_pki_v1_events_proto_depIdxs = []int32{
-	1, // 0: iot.pki.v1.CertificateRevokedPayload.revoke_time:type_name -> google.protobuf.Timestamp
-	1, // [1:1] is the sub-list for method output_type
-	1, // [1:1] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	3, // 0: iot.pki.v1.CertificateRevokedPayload.revoke_time:type_name -> google.protobuf.Timestamp
+	0, // 1: iot.pki.v1.TenantCaChangedPayload.change:type_name -> iot.pki.v1.TenantCaChangedPayload.Change
+	2, // [2:2] is the sub-list for method output_type
+	2, // [2:2] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_iot_pki_v1_events_proto_init() }
@@ -159,13 +315,14 @@ func file_iot_pki_v1_events_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_pki_v1_events_proto_rawDesc), len(file_iot_pki_v1_events_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   1,
+			NumEnums:      1,
+			NumMessages:   2,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_iot_pki_v1_events_proto_goTypes,
 		DependencyIndexes: file_iot_pki_v1_events_proto_depIdxs,
+		EnumInfos:         file_iot_pki_v1_events_proto_enumTypes,
 		MessageInfos:      file_iot_pki_v1_events_proto_msgTypes,
 	}.Build()
 	File_iot_pki_v1_events_proto = out.File

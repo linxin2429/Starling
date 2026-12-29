@@ -6,6 +6,9 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
+	"golang.org/x/sync/semaphore"
+
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/metrics"
 	"github.com/linxin2429/Starling/services/connector/conf"
@@ -20,6 +23,7 @@ type Service struct {
 	parts                *Partitions
 	publisher            biz.Publisher
 	regular, unconfirmed *Budget
+	input                []*semaphore.Weighted
 	tasks                *biz.Tasks
 	metrics              *telemetry.Metrics
 }
@@ -28,11 +32,42 @@ type Service struct {
 func New(cfg conf.Uplink, parts *Partitions, pub biz.Publisher, clk clock.Clock,
 	tasks *biz.Tasks, m *telemetry.Metrics,
 ) *Service {
+	input := make([]*semaphore.Weighted, len(parts.states))
+	// 256 MiB 由各分区独享各自份额，即使分成 1024 份仍可接收最大 256 KiB 报文。
+	for i := range input {
+		input[i] = semaphore.NewWeighted((256 << 20) / int64(len(input)))
+	}
 	return &Service{
-		cfg: cfg, clock: clk, parts: parts, publisher: pub, tasks: tasks, metrics: m,
+		input: input,
+		cfg:   cfg, clock: clk, parts: parts, publisher: pub, tasks: tasks, metrics: m,
 		regular:     NewBudget(cfg.InflightPerNode, len(parts.states)),
 		unconfirmed: NewBudget(cfg.QoS0Inflight, len(parts.states)),
 	}
+}
+
+// ReserveInput 在读正文前等待，连接关闭中断等待。每个成功的调用只向最终持有者移交一次。
+func (s *Service) ReserveInput(ctx context.Context, id uuid.UUID, size int, deadline time.Time) (func(), error) {
+	start := s.clock.Now()
+	pool := s.input[s.publisher.Partition(id)]
+	err := ctx.Err()
+	if err == nil && !pool.TryAcquire(int64(size)) {
+		// 网络时限不会中断信号量等待。只在争用时为本次读取的剩余时间建立定时器。
+		if !deadline.IsZero() {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, deadline)
+			defer cancel()
+		}
+		err = pool.Acquire(ctx, int64(size))
+	}
+	s.metrics.ByteWaitDuration.Observe(s.clock.Since(start).Seconds())
+	if err != nil {
+		return nil, err
+	}
+	s.metrics.PublishBytes.Add(float64(size))
+	return func() {
+		s.metrics.PublishBytes.Sub(float64(size))
+		pool.Release(int64(size))
+	}, nil
 }
 
 // Record 只记录最终结果。调用方对进入提交路径之前被拒绝的报文使用该入口。
@@ -70,7 +105,7 @@ func (s *Service) FireAndForget(ctx context.Context, e *biz.Envelope) biz.Ack {
 
 // Commit 同步处理 QoS2 和遗嘱。
 func (s *Service) Commit(ctx context.Context, e *biz.Envelope) biz.Ack {
-	pending := s.start(ctx, e)
+	pending := s.start(ctx, e, s.clock.Now())
 	if pending == nil {
 		return biz.Ack{Result: biz.Unavailable}
 	}
@@ -79,7 +114,7 @@ func (s *Service) Commit(ctx context.Context, e *biz.Envelope) biz.Ack {
 
 // Delivered 在读循环取得节点与分区名额之后再异步等待，避免总线停顿时产生无界等待。
 func (s *Service) Delivered(ctx context.Context, e *biz.Envelope) {
-	p := s.start(ctx, e)
+	p := s.start(ctx, e, s.clock.Now())
 	if p != nil && !s.tasks.Go(func() { p.await(ctx) }) {
 		p.release()
 	}
@@ -94,9 +129,11 @@ type submission struct {
 	future              <-chan error
 }
 
-func (s *Service) start(ctx context.Context, e *biz.Envelope) *submission {
+func (s *Service) start(ctx context.Context, e *biz.Envelope, started time.Time) *submission {
 	part := s.publisher.Partition(e.Session.DeviceID)
-	if !s.regular.Acquire(ctx, part, s.tasks.Done()) {
+	acquired := s.regular.Acquire(ctx, part, s.tasks.Done())
+	metrics.ObserveCtx(ctx, s.metrics.AdmissionDuration, s.clock.Since(started).Seconds())
+	if !acquired {
 		s.Record(e.Message.QoS, biz.Unavailable)
 		return nil
 	}
@@ -122,6 +159,8 @@ func (p *submission) await(ctx context.Context) biz.Ack {
 	result := p.retry(ctx)
 	metrics.ObserveCtx(ctx, p.metrics.CommitDuration, p.clock.Since(p.startTime).Seconds())
 	p.Record(p.event.Message.QoS, result)
+	// 晚到的确认只需分区和结果，及时断开对原始载荷的引用。
+	p.event = nil
 	if p.future == nil || !p.tasks.Go(p.late) {
 		p.release()
 	}

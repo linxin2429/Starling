@@ -64,11 +64,12 @@ sequenceDiagram
   |---|---|
   | 对称加密 | AES-256-GCM |
   | 签名（JWT、OTA 包、出站请求） | Ed25519（JWT 为 EdDSA）、HMAC-SHA256 |
+  | 验证器 TOTP（[ADR-0063](../adr/0063-mfa-and-external-identity.md)） | RFC 6238 HMAC-SHA1，20 字节随机密钥，6 位数字，30 秒一步，前后各容忍一步 |
   | 设备与服务端证书 | ECDSA P-256（RSA 至少 2048 位，仅用于兼容） |
   | 摘要 | SHA-256 及以上 |
   | 口令哈希 | argon2id，参数不低于 OWASP 推荐的下限（19 MiB 内存、2 次迭代、并行度 1），按压测结果上调 |
 
-- **SEC-32 禁止**：MD5、SHA-1 用于安全目的（OTA 包的 MD5 只作为与设备约定的完整性校验，安全性由平台签名保证，代码中用带理由的 `//nolint:gosec` 标注）；DES、3DES、RC4、ECB 模式、自研加密算法。
+- **SEC-32 禁止**：DES、3DES、RC4、ECB 模式和自研加密算法。禁止将 MD5、SHA-1 用于安全目的，唯一例外是 SEC-31 的 RFC 6238 TOTP 使用 HMAC-SHA1。OTA 的 MD5 包仅供旧设备校验传输完整性，**没有平台签名**，无法验证固件来源。需要验证来源时必须使用 SHA-256 并核对平台 Ed25519 签名（[ADR-0062](../adr/0062-ota-ownership-and-signing.md)）。HMAC-SHA1 与 MD5 的调用均用带理由的 `//nolint:gosec` 标注。
 - **SEC-33 必须**：比较 MAC、令牌、签名时使用常量时间比较（`hmac.Equal`、`subtle.ConstantTimeCompare`）。
 - **SEC-34 必须**：TLS 最低版本 1.2，优先 1.3；使用 Go 默认的安全套件，禁止 `InsecureSkipVerify: true`（测试代码除外）。
 

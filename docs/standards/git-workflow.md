@@ -222,7 +222,7 @@ BREAKING CHANGE: Device.secret 字段已删除，请改用 GetDeviceSecret 获�
 
 - **基线分支**：取环境变量 `CHANGE_RECORD_BASE`，默认 `main`。基线分支不存在时不放行（按严格规则处理）。
 - **直接在基线分支上提交**：分叉点改为基线分支的上游（如 `origin/main`），即「尚未推送的提交」视为本分支的提交；没有上游时只看暂存区。
-- 自测脚本 `scripts/check-change-record-test.sh` 覆盖上述全部场景，由 `make test-scripts`（属于 `make ci`）执行。
+- 自测脚本 `scripts/check-change-record-test.sh` 覆盖上述全部场景，由 `make test-scripts-local`（属于 `make ci`）和完整的 `make test-scripts` 执行。
 
 ```mermaid
 flowchart TD
@@ -262,6 +262,7 @@ flowchart TD
 | pre-commit | `buf-format` | 暂存了 `api/**/*.proto` | `buf format -d --exit-code` | 在 `api/` 目录执行 `buf format -w` 后重新暂存 |
 | pre-commit | `gitleaks` | 每次提交 | `gitleaks git --staged --no-banner --redact` 扫描暂存区 | 移除密钥；已经泄露的密钥立即轮换；确认是误报时登记到 `.gitleaksignore` 并在改动记录中说明 |
 | pre-commit | `change-record` | 每次提交 | `scripts/check-change-record.sh --staged` | 新增改动记录（见第 5 节） |
+| pre-commit | `tla-staged` | 暂存了设计、模型或改动记录 | `make tla-staged` 核对暂存的设计依据、模型版本和审查记录 | 核对待提交版本，按[文档规范第 5.1 节](documentation.md#51-tla-模型)复验 |
 | commit-msg | `commit-message` | 每次提交 | `scripts/check-commit-msg.sh` 校验提交信息 | 按第 4 节修改提交信息 |
 
 ```mermaid
@@ -279,6 +280,8 @@ sequenceDiagram
     LH->>LH: gitleaks（暂存区）
   and
     LH->>LH: 改动记录检查
+  and
+    LH->>LH: 暂存的设计与模型审查依据
   end
   LH-->>Git: 全部通过
   Git->>LH: commit-msg
@@ -294,7 +297,8 @@ sequenceDiagram
 ## 7. 提交前检查清单
 
 - [ ] 改动记录已新增，「实际改动」已补全（文件清单、偏差、验证结果、遗留问题），状态为「已完成」
-- [ ] `make ci` 通过（lint、docs-lint、test、cover-check、cover-diff、secrets）
+- [ ] `make ci` 通过（lint、docs-lint、test、test-third-party、test-scripts-local、cover-check、cover-diff、secrets）
+- [ ] 涉及功能设计时已按[文档规范第 5.1 节](documentation.md#51-tla-模型)单独运行 `make tla`
 - [ ] 改动了数据访问代码或外部依赖时，`make test-integration` 通过
 - [ ] 改动了 proto 时，`make lint-breaking` 没有意料之外的破坏性变更
 - [ ] 生成代码已用 `make generate` 重新生成，并与源文件一起提交
@@ -333,7 +337,7 @@ sequenceDiagram
   | job | 内容 | PR 上额外执行 |
   |---|---|---|
   | lint | `make lint check-generated`、[`make lint-helm`](../../deploy/helm/starling/README.md)（工具经 `.github/actions/setup-tools` 缓存后 `make tools`）（golangci-lint、buf lint / format、api-linter、archcheck、actionlint、[Squawk、Hadolint](../ops/deployment-lint.md)、生成代码漂移） | `make lint-breaking BREAKING_BRANCH=<目标分支>` |
-  | docs | `make docs-lint` | `scripts/check-change-record.sh --range origin/<目标分支>...HEAD`；`make lint-commits BASE=origin/<目标分支>` |
+  | docs | `make docs-lint`、`make tla` | `scripts/check-change-record.sh --range origin/<目标分支>...HEAD`；`make lint-commits BASE=origin/<目标分支>` |
   | test | `make test cover-check`，上传覆盖率产物 `coverage` | — |
   | integration | 分三个 job 并行执行 `make test-integration SHARD=<序号>/3`，各自上传覆盖率产物 `coverage-integration-<序号>` | — |
   | cover-diff | 仅 PR：依赖 test 与 integration，下载全部覆盖率产物 | `make cover-diff BASE=origin/<目标分支>`（合并单元与集成测试覆盖率），报告写入 Step Summary |

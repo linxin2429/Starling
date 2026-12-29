@@ -9,6 +9,7 @@ package iot.command.v1;
 import "google/api/field_behavior.proto";
 import "iot/command/v1/command_script_circuit_service.proto";
 import "iot/command/v1/command_service.proto";
+import "iot/command/v1/job.proto";
 
 // CommandAuditSummary 是 command 实体的创建、取消、规则结算及迟到确认审计摘要。
 message CommandAuditSummary {
@@ -96,4 +97,29 @@ message PlatformTaskAuditSummary {
   int64 processed_count = 3;
   // 本租约周期失败的条数。
   int64 failed_count = 4;
+}
+
+// JobAuditSummary 是 audit.command.job.* 的任务级摘要，覆盖创建、暂停、恢复、取消和结束。
+// 不写操作参数、目标列表、设备返回值与上传地址。逐台结果保存在任务执行明细与归档中。
+message JobAuditSummary {
+  // 任务资源名。
+  string job = 1;
+  // 操作类型。
+  Job.Type type = 2;
+  // 目标种类。
+  Job.TargetKind target_kind = 3;
+  // 审计时的任务状态。
+  Job.State state = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 暂停原因。
+  Job.PauseReason pause_reason = 5;
+  // 逐台计数。
+  JobStats counts = 6;
+  // 创建时冻结的操作参数的 SHA-256 摘要。
+  bytes operation_sha256 = 7;
+  // 创建时冻结的目标快照的 SHA-256 摘要。
+  bytes target_sha256 = 8;
+  // 当前授权人，恢复时记录恢复者。
+  string authorizer = 9;
+  // 任务修订。
+  int64 revision = 10;
 }

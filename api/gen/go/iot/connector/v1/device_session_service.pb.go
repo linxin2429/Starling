@@ -46,7 +46,9 @@ type DeviceSession struct {
 	// MQTT 协议版本，取值 3.1.1 或 5，与连接日志的 mqtt_version 相同。
 	MqttVersion string `protobuf:"bytes,8,opt,name=mqtt_version,json=mqttVersion,proto3" json:"mqtt_version,omitempty"`
 	// 上线时间。
-	ConnectTime   *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=connect_time,json=connectTime,proto3" json:"connect_time,omitempty"`
+	ConnectTime *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=connect_time,json=connectTime,proto3" json:"connect_time,omitempty"`
+	// 网关设备的资源名 devices/{device}，直连时为空。
+	Gateway       string `protobuf:"bytes,10,opt,name=gateway,proto3" json:"gateway,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -142,6 +144,13 @@ func (x *DeviceSession) GetConnectTime() *timestamppb.Timestamp {
 		return x.ConnectTime
 	}
 	return nil
+}
+
+func (x *DeviceSession) GetGateway() string {
+	if x != nil {
+		return x.Gateway
+	}
+	return ""
 }
 
 // GetDeviceSessionRequest 请求读取一台设备的当前会话。
@@ -296,7 +305,7 @@ var File_iot_connector_v1_device_session_service_proto protoreflect.FileDescript
 
 const file_iot_connector_v1_device_session_service_proto_rawDesc = "" +
 	"\n" +
-	"-iot/connector/v1/device_session_service.proto\x12\x10iot.connector.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xdc\x03\n" +
+	"-iot/connector/v1/device_session_service.proto\x12\x10iot.connector.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\x92\x04\n" +
 	"\rDeviceSession\x12\x18\n" +
 	"\x04name\x18\x01 \x01(\tB\x04\xe2A\x01\bR\x04name\x122\n" +
 	"\x06device\x18\x02 \x01(\tB\x1a\xe2A\x01\x03\xfaA\x13\n" +
@@ -309,7 +318,10 @@ const file_iot_connector_v1_device_session_service_proto_rawDesc = "" +
 	"\rconnection_id\x18\x06 \x01(\tB\x04\xe2A\x01\x03R\fconnectionId\x12\x1a\n" +
 	"\x05epoch\x18\a \x01(\x03B\x04\xe2A\x01\x03R\x05epoch\x12'\n" +
 	"\fmqtt_version\x18\b \x01(\tB\x04\xe2A\x01\x03R\vmqttVersion\x12C\n" +
-	"\fconnect_time\x18\t \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\vconnectTime:`\xeaA]\n" +
+	"\fconnect_time\x18\t \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\vconnectTime\x124\n" +
+	"\agateway\x18\n" +
+	" \x01(\tB\x1a\xe2A\x01\x03\xfaA\x13\n" +
+	"\x11device.iot/DeviceR\agateway:`\xeaA]\n" +
 	"\x1bconnector.iot/DeviceSession\x12\x1fdeviceSessions/{device_session}*\x0edeviceSessions2\rdeviceSession\"x\n" +
 	"\x17GetDeviceSessionRequest\x12]\n" +
 	"\x04name\x18\x01 \x01(\tBI\xe2A\x01\x02\xfaA\x1d\n" +

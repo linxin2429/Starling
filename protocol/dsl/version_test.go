@@ -36,6 +36,9 @@ func TestCompareVersion(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			if !ValidVersion(tt.a) || !ValidVersion(tt.b) {
+				t.Fatal("合法版本串未通过语法检查")
+			}
 			got, err := CompareVersion(tt.a, tt.b)
 			if err != nil || got != tt.want {
 				t.Fatalf("CompareVersion(%q, %q) = (%d, %v)，期望 %d", tt.a, tt.b, got, err, tt.want)
@@ -76,6 +79,9 @@ func TestVersionInvalid(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			if ValidVersion(tt.v) {
+				t.Fatalf("ValidVersion(%q) = true", tt.v)
+			}
 			if _, err := VersionKey(tt.v); !errors.Is(err, ErrInvalidVersion) {
 				t.Fatalf("VersionKey(%q) = %v，期望 ErrInvalidVersion", tt.v, err)
 			}

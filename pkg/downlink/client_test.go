@@ -87,7 +87,8 @@ func subscribe(t *testing.T, conn *mq.Conn, h mq.CoreHandler) {
 
 func TestClientSendAndReply(t *testing.T) {
 	conn := connect(t, mqtest.RunServer(t))
-	client := NewClient(conn, ClientOptions{})
+	client := NewClient(conn, ClientOptions{Service: "command"})
+	processor := NewClient(conn, ClientOptions{Service: "processor"})
 	require.Equal(t, 2*time.Second, client.timeout)
 	pub := mq.NewPublisher(conn, mq.PublisherOptions{Service: "connector"})
 	seen := make(chan *mq.Message, 2)
@@ -107,7 +108,7 @@ func TestClientSendAndReply(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, written, ack.Result)
 		} else {
-			require.NoError(t, client.Reply(t.Context(), testNode, msg))
+			require.NoError(t, processor.Reply(t.Context(), testNode, msg))
 		}
 		req := receive(t, seen)
 		require.Equal(t, mq.DownSubject(testNode), req.Subject)
@@ -131,7 +132,7 @@ func TestClientSendAndReply(t *testing.T) {
 
 func TestClientRequestErrors(t *testing.T) {
 	conn := connect(t, mqtest.RunServer(t))
-	client := NewClient(conn, ClientOptions{Timeout: 100 * time.Millisecond})
+	client := NewClient(conn, ClientOptions{Service: "command", Timeout: 100 * time.Millisecond})
 	msg := message(command)
 	ack, err := client.Send(t.Context(), testNode, msg)
 	require.Nil(t, ack)
@@ -163,7 +164,7 @@ func TestClientRequestErrors(t *testing.T) {
 
 func TestClientRejectsUnrelatedAcks(t *testing.T) {
 	conn := connect(t, mqtest.RunServer(t))
-	client := NewClient(conn, ClientOptions{})
+	client := NewClient(conn, ClientOptions{Service: "command"})
 	pub := mq.NewPublisher(conn, mq.PublisherOptions{Service: "connector"})
 	type mutate func(*mq.Event, *eventv1.DeliveryAck)
 	next := make(chan mutate, 1)
@@ -196,7 +197,7 @@ func TestClientRejectsUnrelatedAcks(t *testing.T) {
 
 func TestClosedConnection(t *testing.T) {
 	conn := connect(t, mqtest.RunServer(t))
-	client := NewClient(conn, ClientOptions{})
+	client := NewClient(conn, ClientOptions{Service: "command"})
 	require.NoError(t, conn.Close(t.Context()))
 	require.Error(t, client.Reply(t.Context(), testNode, message(systemReply)))
 	_, err := Serve(t.Context(), conn, testNode, func(context.Context, *eventv1.DownlinkMessage, bool) *eventv1.DeliveryAck { return nil }, ServeOptions{})

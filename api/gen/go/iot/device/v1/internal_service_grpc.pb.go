@@ -8,6 +8,7 @@ package devicev1
 
 import (
 	context "context"
+	v1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	grpc "google.golang.org/grpc"
 	codes "google.golang.org/grpc/codes"
 	status "google.golang.org/grpc/status"
@@ -19,14 +20,30 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	InternalService_CountProductDevices_FullMethodName      = "/iot.device.v1.InternalService/CountProductDevices"
-	InternalService_ResolveDeviceAuthContext_FullMethodName = "/iot.device.v1.InternalService/ResolveDeviceAuthContext"
-	InternalService_ResolveDeviceTargets_FullMethodName     = "/iot.device.v1.InternalService/ResolveDeviceTargets"
-	InternalService_ResolveDeviceIdentity_FullMethodName    = "/iot.device.v1.InternalService/ResolveDeviceIdentity"
-	InternalService_ListRuleScope_FullMethodName            = "/iot.device.v1.InternalService/ListRuleScope"
-	InternalService_ListRuleScopeChanges_FullMethodName     = "/iot.device.v1.InternalService/ListRuleScopeChanges"
-	InternalService_BatchGetRuleScope_FullMethodName        = "/iot.device.v1.InternalService/BatchGetRuleScope"
-	InternalService_ReportSecurityWindow_FullMethodName     = "/iot.device.v1.InternalService/ReportSecurityWindow"
+	InternalService_BatchGetTenantUsage_FullMethodName         = "/iot.device.v1.InternalService/BatchGetTenantUsage"
+	InternalService_SummarizeDevices_FullMethodName            = "/iot.device.v1.InternalService/SummarizeDevices"
+	InternalService_CountProductDevices_FullMethodName         = "/iot.device.v1.InternalService/CountProductDevices"
+	InternalService_ResolveDeviceAuthContext_FullMethodName    = "/iot.device.v1.InternalService/ResolveDeviceAuthContext"
+	InternalService_BatchResolveSubDevices_FullMethodName      = "/iot.device.v1.InternalService/BatchResolveSubDevices"
+	InternalService_CheckAttachedProducts_FullMethodName       = "/iot.device.v1.InternalService/CheckAttachedProducts"
+	InternalService_BatchGetDeviceGateways_FullMethodName      = "/iot.device.v1.InternalService/BatchGetDeviceGateways"
+	InternalService_ResolveDeviceTargets_FullMethodName        = "/iot.device.v1.InternalService/ResolveDeviceTargets"
+	InternalService_ResolveDeviceIdentity_FullMethodName       = "/iot.device.v1.InternalService/ResolveDeviceIdentity"
+	InternalService_AuthorizeDeviceRegistration_FullMethodName = "/iot.device.v1.InternalService/AuthorizeDeviceRegistration"
+	InternalService_RegisterDevice_FullMethodName              = "/iot.device.v1.InternalService/RegisterDevice"
+	InternalService_ProvisionDevice_FullMethodName             = "/iot.device.v1.InternalService/ProvisionDevice"
+	InternalService_BatchGetDeviceStatus_FullMethodName        = "/iot.device.v1.InternalService/BatchGetDeviceStatus"
+	InternalService_ListRuleScope_FullMethodName               = "/iot.device.v1.InternalService/ListRuleScope"
+	InternalService_ListRuleScopeChanges_FullMethodName        = "/iot.device.v1.InternalService/ListRuleScopeChanges"
+	InternalService_BatchGetRuleScope_FullMethodName           = "/iot.device.v1.InternalService/BatchGetRuleScope"
+	InternalService_WriteRuleShadow_FullMethodName             = "/iot.device.v1.InternalService/WriteRuleShadow"
+	InternalService_GetRuleShadowWrite_FullMethodName          = "/iot.device.v1.InternalService/GetRuleShadowWrite"
+	InternalService_WriteJobShadow_FullMethodName              = "/iot.device.v1.InternalService/WriteJobShadow"
+	InternalService_BuildConfigPush_FullMethodName             = "/iot.device.v1.InternalService/BuildConfigPush"
+	InternalService_ReportSecurityWindow_FullMethodName        = "/iot.device.v1.InternalService/ReportSecurityWindow"
+	InternalService_ResolvePurge_FullMethodName                = "/iot.device.v1.InternalService/ResolvePurge"
+	InternalService_ReportPurge_FullMethodName                 = "/iot.device.v1.InternalService/ReportPurge"
+	InternalService_ListTenantDeviceIds_FullMethodName         = "/iot.device.v1.InternalService/ListTenantDeviceIds"
 )
 
 // InternalServiceClient is the client API for InternalService service.
@@ -41,6 +58,17 @@ const (
 // 带 scope 的方法信任白名单内调用方提供的数据范围快照（device 无法核实它来自真实用户），只保证结果不超出快照。
 // 设计见第 6.5、6.7、6.11、6.12 节及 P3 接入设计第 3、4 节。
 type InternalServiceClient interface {
+	// BatchGetTenantUsage 仅供 data 采样。返回 devices_per_tenant、file_storage_bytes_per_tenant，文件字节含预留及删除中的对象。
+	// 无计数记录时略过对应租户，任一租户读取失败时整批报错。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0231::plural-method-name=disabled
+	//     aip.dev/not-precedent: 用量是按租户汇总的内部统计快照，七个提供方使用相同的方法名和消息，不开放 HTTP 映射。 --)
+	BatchGetTenantUsage(ctx context.Context, in *v1.BatchGetTenantUsageRequest, opts ...grpc.CallOption) (*v1.BatchGetTenantUsageResponse, error)
+	// SummarizeDevices 仅供 data 读取调用者可见的设备数量。统计限制在租户、数据范围与可选产品列表的交集内。
+	// 单租户并发最多 2 个，查询超过 3 秒返回 TIMEOUT。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 服务内核实设备可见范围后返回计数，不经 apigw 直接访问。 --)
+	SummarizeDevices(ctx context.Context, in *SummarizeDevicesRequest, opts ...grpc.CallOption) (*SummarizeDevicesResponse, error)
 	// CountProductDevices 返回租户内某个产品下未删除的设备数，供 product 删除产品前确认没有设备（product 设计 D13）。
 	// 产品不存在或已删除时返回 0（不报错）。调用方白名单：product。
 	// (-- api-linter: core::0127::http-annotation=disabled
@@ -59,6 +87,21 @@ type InternalServiceClient interface {
 	//     api-linter: core::0136::response-message-name=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射；直接返回下游缓存的认证上下文。 --)
 	ResolveDeviceAuthContext(ctx context.Context, in *ResolveDeviceAuthContextRequest, opts ...grpc.CallOption) (*DeviceAuthContext, error)
+	// BatchResolveSubDevices 仅供 processor 按产品与设备名核实子设备身份和归属，不返回凭据。
+	// 读取主库，按请求顺序逐项返回，调用超时 500 ms。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 服务间的只读批量查询，不暴露 HTTP 路由。 --)
+	BatchResolveSubDevices(ctx context.Context, in *BatchResolveSubDevicesRequest, opts ...grpc.CallOption) (*BatchResolveSubDevicesResponse, error)
+	// CheckAttachedProducts 仅供 connector 核对网关是否有指定产品的子设备以授权广播订阅。
+	// 读取主库，按请求顺序逐项返回，调用超时 500 ms。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 服务间只读查询，不暴露 HTTP 路由。 --)
+	CheckAttachedProducts(ctx context.Context, in *CheckAttachedProductsRequest, opts ...grpc.CallOption) (*CheckAttachedProductsResponse, error)
+	// BatchGetDeviceGateways 仅供 alarm 在同一主库快照读取设备的当前网关与网关产品。
+	// 按请求顺序逐项返回，调用超时 500 ms。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 服务间的只读批量查询，不暴露 HTTP 路由。 --)
+	BatchGetDeviceGateways(ctx context.Context, in *BatchGetDeviceGatewaysRequest, opts ...grpc.CallOption) (*BatchGetDeviceGatewaysResponse, error)
 	// ResolveDeviceTargets 把目标（设备检索 DSL、分组、设备 ID 列表或设备名列表，四选一）解析为设备集合，键集分页，
 	// 供 command（单设备指令的对象级授权与取 device_name；Jobs 含列表 / CSV 目标）、data-api（TD-23）、push（订阅设备的
 	// 可见性）、connector（管理 API 的对象级授权）与 ota 确定操作对象。结果总是与 scope（发起者的数据范围快照）取交集，并排除
@@ -84,6 +127,26 @@ type InternalServiceClient interface {
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ResolveDeviceIdentity(ctx context.Context, in *ResolveDeviceIdentityRequest, opts ...grpc.CallOption) (*ResolveDeviceIdentityResponse, error)
+	// AuthorizeDeviceRegistration 仅供 connector 校验 IP 与产品限速、过期时间、nonce 和产品签名。
+	// 占用 nonce 后不可重试，调用时限 2 秒。失败后设备须重新生成过期时间与随机串。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+	AuthorizeDeviceRegistration(ctx context.Context, in *AuthorizeDeviceRegistrationRequest, opts ...grpc.CallOption) (*AuthorizeDeviceRegistrationResponse, error)
+	// RegisterDevice 仅供 connector 在验签且确认租户启用后调用，时限 3 秒，不自动重试。
+	// 行锁内复核设备与注册资格，未激活设备每次成功注册都会获得新密钥，旧密钥立即失效。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+	RegisterDevice(ctx context.Context, in *RegisterDeviceRequest, opts ...grpc.CallOption) (*RegisterDeviceResponse, error)
+	// ProvisionDevice 仅供 connector 在租户 CA 校验通过后调用，时限 1 秒。
+	// 按名称取得或创建 JITP 设备，禁用的设备拒绝接入。同名设备存在时返回原 ID。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+	ProvisionDevice(ctx context.Context, in *ProvisionDeviceRequest, opts ...grpc.CallOption) (*ProvisionDeviceResponse, error)
+	// BatchGetDeviceStatus 仅供 pki 在证书轮换时按租户和设备 ID 复核身份。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0231::plural-method-name=disabled
+	//     aip.dev/not-precedent: 核实多台设备各自的状态，返回同序投影，不经 apigw 暴露。 --)
+	BatchGetDeviceStatus(ctx context.Context, in *BatchGetDeviceStatusRequest, opts ...grpc.CallOption) (*BatchGetDeviceStatusResponse, error)
 	// ListRuleScope 分段扫描规则目录。仅 rule 可用，首次从设备开始，续页同时传回 next_section 和 next_page_token。
 	// 本方法返回多个异构集合的分段切片，协议按 3 MiB 限制编码大小，截止时间为 2 秒。
 	// (-- api-linter: core::0127::http-annotation=disabled
@@ -99,11 +162,47 @@ type InternalServiceClient interface {
 	//     api-linter: core::0231::plural-method-name=disabled
 	//     aip.dev/not-precedent: 内部按交叉条件复核一份范围视图，无 HTTP 路由。 --)
 	BatchGetRuleScope(ctx context.Context, in *BatchGetRuleScopeRequest, opts ...grpc.CallOption) (*BatchGetRuleScopeResponse, error)
+	// WriteRuleShadow 只允许 rule 写入期望值。按租户、action_id 幂等，内容不符返回 CONFLICT。
+	// 执行记录由 rule 保存，device 只登记幂等结果。超时 3 秒，结果不明先查询 GetRuleShadowWrite。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0136::response-message-name=disabled
+	//     aip.dev/not-precedent: 仅内部调用，写入和结果查询共用首次写入的记录。 --)
+	WriteRuleShadow(ctx context.Context, in *WriteRuleShadowRequest, opts ...grpc.CallOption) (*RuleShadowWrite, error)
+	// GetRuleShadowWrite 只允许 rule 按动作 ID 查询首次写入结果。超时 1 秒，无记录返回 NOT_FOUND。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0131::method-signature=disabled
+	//     aip.dev/not-precedent: 仅内部调用，按租户和动作 ID 查询幂等记录。 --)
+	GetRuleShadowWrite(ctx context.Context, in *GetRuleShadowWriteRequest, opts ...grpc.CallOption) (*RuleShadowWrite, error)
+	// WriteJobShadow 只允许 command 写入 1～200 台设备的期望值，按租户、execution_id 逐项幂等。
+	// 审计由 command 在创建任务时写入。单个租户一次事务，按请求顺序返回部分成功结果，超时 3 秒。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅内部调用，不提供北向路由。 --)
+	WriteJobShadow(ctx context.Context, in *WriteJobShadowRequest, opts ...grpc.CallOption) (*WriteJobShadowResponse, error)
+	// BuildConfigPush 只允许 command 获取当前生效版本的推送参数，可在 refresh_time 前共用。
+	// 配置未生效返回 DEVICE_PRODUCT_CONFIG_STATE_INVALID。超时 3 秒。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅内部调用，不提供北向路由。 --)
+	BuildConfigPush(ctx context.Context, in *BuildConfigPushRequest, opts ...grpc.CallOption) (*BuildConfigPushResponse, error)
 	// ReportSecurityWindow 仅供 connector 上报已知租户的不可变分钟汇总。重试必须使用同一请求 ID 与计数。
 	// 不含用户、IP、密钥、设备明细。按 SEC-120 留存窗口和去重证据、记录质量指标，不为每个桶重复写业务审计。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部采样写入无 HTTP 路由。 --)
 	ReportSecurityWindow(ctx context.Context, in *ReportSecurityWindowRequest, opts ...grpc.CallOption) (*ReportSecurityWindowResponse, error)
+	// ResolvePurge 供设备批次清理参与方（data、command、alarm、rule、pki、ota）回源核实范围、阶段与轮次。
+	// 只按服务身份核实调用方。清理不存在或与租户不符均返回 PURGE_NOT_FOUND。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅供清理参与方调用，不经 apigw 暴露。 --)
+	ResolvePurge(ctx context.Context, in *v1.ResolvePurgeRequest, opts ...grpc.CallOption) (*v1.ResolvePurgeResponse, error)
+	// ReportPurge 供相同的设备批次清理参与方上报进度与回执。按清理编号、轮次和调用方幂等。
+	// 租户不符或记录不存在返回 PURGE_NOT_FOUND，轮次不符返回 PURGE_ROUND_MISMATCH。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅供清理参与方调用，不经 apigw 暴露。 --)
+	ReportPurge(ctx context.Context, in *v1.ReportPurgeRequest, opts ...grpc.CallOption) (*v1.ReportPurgeResponse, error)
+	// ListTenantDeviceIds 按 ID 升序分页返回设备 ID，含软删除的行，不含已物理删除的行。
+	// 仅供 data、command 在租户清理时按键删除缓存，不得用作用户查询接口。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部清理接口不经 apigw 暴露。 --)
+	ListTenantDeviceIds(ctx context.Context, in *ListTenantDeviceIdsRequest, opts ...grpc.CallOption) (*ListTenantDeviceIdsResponse, error)
 }
 
 type internalServiceClient struct {
@@ -112,6 +211,26 @@ type internalServiceClient struct {
 
 func NewInternalServiceClient(cc grpc.ClientConnInterface) InternalServiceClient {
 	return &internalServiceClient{cc}
+}
+
+func (c *internalServiceClient) BatchGetTenantUsage(ctx context.Context, in *v1.BatchGetTenantUsageRequest, opts ...grpc.CallOption) (*v1.BatchGetTenantUsageResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(v1.BatchGetTenantUsageResponse)
+	err := c.cc.Invoke(ctx, InternalService_BatchGetTenantUsage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) SummarizeDevices(ctx context.Context, in *SummarizeDevicesRequest, opts ...grpc.CallOption) (*SummarizeDevicesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SummarizeDevicesResponse)
+	err := c.cc.Invoke(ctx, InternalService_SummarizeDevices_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *internalServiceClient) CountProductDevices(ctx context.Context, in *CountProductDevicesRequest, opts ...grpc.CallOption) (*CountProductDevicesResponse, error) {
@@ -134,6 +253,36 @@ func (c *internalServiceClient) ResolveDeviceAuthContext(ctx context.Context, in
 	return out, nil
 }
 
+func (c *internalServiceClient) BatchResolveSubDevices(ctx context.Context, in *BatchResolveSubDevicesRequest, opts ...grpc.CallOption) (*BatchResolveSubDevicesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BatchResolveSubDevicesResponse)
+	err := c.cc.Invoke(ctx, InternalService_BatchResolveSubDevices_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) CheckAttachedProducts(ctx context.Context, in *CheckAttachedProductsRequest, opts ...grpc.CallOption) (*CheckAttachedProductsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CheckAttachedProductsResponse)
+	err := c.cc.Invoke(ctx, InternalService_CheckAttachedProducts_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) BatchGetDeviceGateways(ctx context.Context, in *BatchGetDeviceGatewaysRequest, opts ...grpc.CallOption) (*BatchGetDeviceGatewaysResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BatchGetDeviceGatewaysResponse)
+	err := c.cc.Invoke(ctx, InternalService_BatchGetDeviceGateways_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *internalServiceClient) ResolveDeviceTargets(ctx context.Context, in *ResolveDeviceTargetsRequest, opts ...grpc.CallOption) (*ResolveDeviceTargetsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ResolveDeviceTargetsResponse)
@@ -148,6 +297,46 @@ func (c *internalServiceClient) ResolveDeviceIdentity(ctx context.Context, in *R
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ResolveDeviceIdentityResponse)
 	err := c.cc.Invoke(ctx, InternalService_ResolveDeviceIdentity_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) AuthorizeDeviceRegistration(ctx context.Context, in *AuthorizeDeviceRegistrationRequest, opts ...grpc.CallOption) (*AuthorizeDeviceRegistrationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AuthorizeDeviceRegistrationResponse)
+	err := c.cc.Invoke(ctx, InternalService_AuthorizeDeviceRegistration_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) RegisterDevice(ctx context.Context, in *RegisterDeviceRequest, opts ...grpc.CallOption) (*RegisterDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RegisterDeviceResponse)
+	err := c.cc.Invoke(ctx, InternalService_RegisterDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) ProvisionDevice(ctx context.Context, in *ProvisionDeviceRequest, opts ...grpc.CallOption) (*ProvisionDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ProvisionDeviceResponse)
+	err := c.cc.Invoke(ctx, InternalService_ProvisionDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) BatchGetDeviceStatus(ctx context.Context, in *BatchGetDeviceStatusRequest, opts ...grpc.CallOption) (*BatchGetDeviceStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BatchGetDeviceStatusResponse)
+	err := c.cc.Invoke(ctx, InternalService_BatchGetDeviceStatus_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -184,10 +373,80 @@ func (c *internalServiceClient) BatchGetRuleScope(ctx context.Context, in *Batch
 	return out, nil
 }
 
+func (c *internalServiceClient) WriteRuleShadow(ctx context.Context, in *WriteRuleShadowRequest, opts ...grpc.CallOption) (*RuleShadowWrite, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RuleShadowWrite)
+	err := c.cc.Invoke(ctx, InternalService_WriteRuleShadow_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) GetRuleShadowWrite(ctx context.Context, in *GetRuleShadowWriteRequest, opts ...grpc.CallOption) (*RuleShadowWrite, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RuleShadowWrite)
+	err := c.cc.Invoke(ctx, InternalService_GetRuleShadowWrite_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) WriteJobShadow(ctx context.Context, in *WriteJobShadowRequest, opts ...grpc.CallOption) (*WriteJobShadowResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(WriteJobShadowResponse)
+	err := c.cc.Invoke(ctx, InternalService_WriteJobShadow_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) BuildConfigPush(ctx context.Context, in *BuildConfigPushRequest, opts ...grpc.CallOption) (*BuildConfigPushResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BuildConfigPushResponse)
+	err := c.cc.Invoke(ctx, InternalService_BuildConfigPush_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *internalServiceClient) ReportSecurityWindow(ctx context.Context, in *ReportSecurityWindowRequest, opts ...grpc.CallOption) (*ReportSecurityWindowResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ReportSecurityWindowResponse)
 	err := c.cc.Invoke(ctx, InternalService_ReportSecurityWindow_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) ResolvePurge(ctx context.Context, in *v1.ResolvePurgeRequest, opts ...grpc.CallOption) (*v1.ResolvePurgeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(v1.ResolvePurgeResponse)
+	err := c.cc.Invoke(ctx, InternalService_ResolvePurge_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) ReportPurge(ctx context.Context, in *v1.ReportPurgeRequest, opts ...grpc.CallOption) (*v1.ReportPurgeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(v1.ReportPurgeResponse)
+	err := c.cc.Invoke(ctx, InternalService_ReportPurge_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) ListTenantDeviceIds(ctx context.Context, in *ListTenantDeviceIdsRequest, opts ...grpc.CallOption) (*ListTenantDeviceIdsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListTenantDeviceIdsResponse)
+	err := c.cc.Invoke(ctx, InternalService_ListTenantDeviceIds_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -206,6 +465,17 @@ func (c *internalServiceClient) ReportSecurityWindow(ctx context.Context, in *Re
 // 带 scope 的方法信任白名单内调用方提供的数据范围快照（device 无法核实它来自真实用户），只保证结果不超出快照。
 // 设计见第 6.5、6.7、6.11、6.12 节及 P3 接入设计第 3、4 节。
 type InternalServiceServer interface {
+	// BatchGetTenantUsage 仅供 data 采样。返回 devices_per_tenant、file_storage_bytes_per_tenant，文件字节含预留及删除中的对象。
+	// 无计数记录时略过对应租户，任一租户读取失败时整批报错。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0231::plural-method-name=disabled
+	//     aip.dev/not-precedent: 用量是按租户汇总的内部统计快照，七个提供方使用相同的方法名和消息，不开放 HTTP 映射。 --)
+	BatchGetTenantUsage(context.Context, *v1.BatchGetTenantUsageRequest) (*v1.BatchGetTenantUsageResponse, error)
+	// SummarizeDevices 仅供 data 读取调用者可见的设备数量。统计限制在租户、数据范围与可选产品列表的交集内。
+	// 单租户并发最多 2 个，查询超过 3 秒返回 TIMEOUT。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 服务内核实设备可见范围后返回计数，不经 apigw 直接访问。 --)
+	SummarizeDevices(context.Context, *SummarizeDevicesRequest) (*SummarizeDevicesResponse, error)
 	// CountProductDevices 返回租户内某个产品下未删除的设备数，供 product 删除产品前确认没有设备（product 设计 D13）。
 	// 产品不存在或已删除时返回 0（不报错）。调用方白名单：product。
 	// (-- api-linter: core::0127::http-annotation=disabled
@@ -224,6 +494,21 @@ type InternalServiceServer interface {
 	//     api-linter: core::0136::response-message-name=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射；直接返回下游缓存的认证上下文。 --)
 	ResolveDeviceAuthContext(context.Context, *ResolveDeviceAuthContextRequest) (*DeviceAuthContext, error)
+	// BatchResolveSubDevices 仅供 processor 按产品与设备名核实子设备身份和归属，不返回凭据。
+	// 读取主库，按请求顺序逐项返回，调用超时 500 ms。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 服务间的只读批量查询，不暴露 HTTP 路由。 --)
+	BatchResolveSubDevices(context.Context, *BatchResolveSubDevicesRequest) (*BatchResolveSubDevicesResponse, error)
+	// CheckAttachedProducts 仅供 connector 核对网关是否有指定产品的子设备以授权广播订阅。
+	// 读取主库，按请求顺序逐项返回，调用超时 500 ms。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 服务间只读查询，不暴露 HTTP 路由。 --)
+	CheckAttachedProducts(context.Context, *CheckAttachedProductsRequest) (*CheckAttachedProductsResponse, error)
+	// BatchGetDeviceGateways 仅供 alarm 在同一主库快照读取设备的当前网关与网关产品。
+	// 按请求顺序逐项返回，调用超时 500 ms。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 服务间的只读批量查询，不暴露 HTTP 路由。 --)
+	BatchGetDeviceGateways(context.Context, *BatchGetDeviceGatewaysRequest) (*BatchGetDeviceGatewaysResponse, error)
 	// ResolveDeviceTargets 把目标（设备检索 DSL、分组、设备 ID 列表或设备名列表，四选一）解析为设备集合，键集分页，
 	// 供 command（单设备指令的对象级授权与取 device_name；Jobs 含列表 / CSV 目标）、data-api（TD-23）、push（订阅设备的
 	// 可见性）、connector（管理 API 的对象级授权）与 ota 确定操作对象。结果总是与 scope（发起者的数据范围快照）取交集，并排除
@@ -249,6 +534,26 @@ type InternalServiceServer interface {
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ResolveDeviceIdentity(context.Context, *ResolveDeviceIdentityRequest) (*ResolveDeviceIdentityResponse, error)
+	// AuthorizeDeviceRegistration 仅供 connector 校验 IP 与产品限速、过期时间、nonce 和产品签名。
+	// 占用 nonce 后不可重试，调用时限 2 秒。失败后设备须重新生成过期时间与随机串。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+	AuthorizeDeviceRegistration(context.Context, *AuthorizeDeviceRegistrationRequest) (*AuthorizeDeviceRegistrationResponse, error)
+	// RegisterDevice 仅供 connector 在验签且确认租户启用后调用，时限 3 秒，不自动重试。
+	// 行锁内复核设备与注册资格，未激活设备每次成功注册都会获得新密钥，旧密钥立即失效。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+	RegisterDevice(context.Context, *RegisterDeviceRequest) (*RegisterDeviceResponse, error)
+	// ProvisionDevice 仅供 connector 在租户 CA 校验通过后调用，时限 1 秒。
+	// 按名称取得或创建 JITP 设备，禁用的设备拒绝接入。同名设备存在时返回原 ID。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+	ProvisionDevice(context.Context, *ProvisionDeviceRequest) (*ProvisionDeviceResponse, error)
+	// BatchGetDeviceStatus 仅供 pki 在证书轮换时按租户和设备 ID 复核身份。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0231::plural-method-name=disabled
+	//     aip.dev/not-precedent: 核实多台设备各自的状态，返回同序投影，不经 apigw 暴露。 --)
+	BatchGetDeviceStatus(context.Context, *BatchGetDeviceStatusRequest) (*BatchGetDeviceStatusResponse, error)
 	// ListRuleScope 分段扫描规则目录。仅 rule 可用，首次从设备开始，续页同时传回 next_section 和 next_page_token。
 	// 本方法返回多个异构集合的分段切片，协议按 3 MiB 限制编码大小，截止时间为 2 秒。
 	// (-- api-linter: core::0127::http-annotation=disabled
@@ -264,11 +569,47 @@ type InternalServiceServer interface {
 	//     api-linter: core::0231::plural-method-name=disabled
 	//     aip.dev/not-precedent: 内部按交叉条件复核一份范围视图，无 HTTP 路由。 --)
 	BatchGetRuleScope(context.Context, *BatchGetRuleScopeRequest) (*BatchGetRuleScopeResponse, error)
+	// WriteRuleShadow 只允许 rule 写入期望值。按租户、action_id 幂等，内容不符返回 CONFLICT。
+	// 执行记录由 rule 保存，device 只登记幂等结果。超时 3 秒，结果不明先查询 GetRuleShadowWrite。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0136::response-message-name=disabled
+	//     aip.dev/not-precedent: 仅内部调用，写入和结果查询共用首次写入的记录。 --)
+	WriteRuleShadow(context.Context, *WriteRuleShadowRequest) (*RuleShadowWrite, error)
+	// GetRuleShadowWrite 只允许 rule 按动作 ID 查询首次写入结果。超时 1 秒，无记录返回 NOT_FOUND。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0131::method-signature=disabled
+	//     aip.dev/not-precedent: 仅内部调用，按租户和动作 ID 查询幂等记录。 --)
+	GetRuleShadowWrite(context.Context, *GetRuleShadowWriteRequest) (*RuleShadowWrite, error)
+	// WriteJobShadow 只允许 command 写入 1～200 台设备的期望值，按租户、execution_id 逐项幂等。
+	// 审计由 command 在创建任务时写入。单个租户一次事务，按请求顺序返回部分成功结果，超时 3 秒。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅内部调用，不提供北向路由。 --)
+	WriteJobShadow(context.Context, *WriteJobShadowRequest) (*WriteJobShadowResponse, error)
+	// BuildConfigPush 只允许 command 获取当前生效版本的推送参数，可在 refresh_time 前共用。
+	// 配置未生效返回 DEVICE_PRODUCT_CONFIG_STATE_INVALID。超时 3 秒。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅内部调用，不提供北向路由。 --)
+	BuildConfigPush(context.Context, *BuildConfigPushRequest) (*BuildConfigPushResponse, error)
 	// ReportSecurityWindow 仅供 connector 上报已知租户的不可变分钟汇总。重试必须使用同一请求 ID 与计数。
 	// 不含用户、IP、密钥、设备明细。按 SEC-120 留存窗口和去重证据、记录质量指标，不为每个桶重复写业务审计。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部采样写入无 HTTP 路由。 --)
 	ReportSecurityWindow(context.Context, *ReportSecurityWindowRequest) (*ReportSecurityWindowResponse, error)
+	// ResolvePurge 供设备批次清理参与方（data、command、alarm、rule、pki、ota）回源核实范围、阶段与轮次。
+	// 只按服务身份核实调用方。清理不存在或与租户不符均返回 PURGE_NOT_FOUND。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅供清理参与方调用，不经 apigw 暴露。 --)
+	ResolvePurge(context.Context, *v1.ResolvePurgeRequest) (*v1.ResolvePurgeResponse, error)
+	// ReportPurge 供相同的设备批次清理参与方上报进度与回执。按清理编号、轮次和调用方幂等。
+	// 租户不符或记录不存在返回 PURGE_NOT_FOUND，轮次不符返回 PURGE_ROUND_MISMATCH。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 仅供清理参与方调用，不经 apigw 暴露。 --)
+	ReportPurge(context.Context, *v1.ReportPurgeRequest) (*v1.ReportPurgeResponse, error)
+	// ListTenantDeviceIds 按 ID 升序分页返回设备 ID，含软删除的行，不含已物理删除的行。
+	// 仅供 data、command 在租户清理时按键删除缓存，不得用作用户查询接口。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部清理接口不经 apigw 暴露。 --)
+	ListTenantDeviceIds(context.Context, *ListTenantDeviceIdsRequest) (*ListTenantDeviceIdsResponse, error)
 	mustEmbedUnimplementedInternalServiceServer()
 }
 
@@ -279,17 +620,44 @@ type InternalServiceServer interface {
 // pointer dereference when methods are called.
 type UnimplementedInternalServiceServer struct{}
 
+func (UnimplementedInternalServiceServer) BatchGetTenantUsage(context.Context, *v1.BatchGetTenantUsageRequest) (*v1.BatchGetTenantUsageResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchGetTenantUsage not implemented")
+}
+func (UnimplementedInternalServiceServer) SummarizeDevices(context.Context, *SummarizeDevicesRequest) (*SummarizeDevicesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SummarizeDevices not implemented")
+}
 func (UnimplementedInternalServiceServer) CountProductDevices(context.Context, *CountProductDevicesRequest) (*CountProductDevicesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CountProductDevices not implemented")
 }
 func (UnimplementedInternalServiceServer) ResolveDeviceAuthContext(context.Context, *ResolveDeviceAuthContextRequest) (*DeviceAuthContext, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveDeviceAuthContext not implemented")
 }
+func (UnimplementedInternalServiceServer) BatchResolveSubDevices(context.Context, *BatchResolveSubDevicesRequest) (*BatchResolveSubDevicesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchResolveSubDevices not implemented")
+}
+func (UnimplementedInternalServiceServer) CheckAttachedProducts(context.Context, *CheckAttachedProductsRequest) (*CheckAttachedProductsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CheckAttachedProducts not implemented")
+}
+func (UnimplementedInternalServiceServer) BatchGetDeviceGateways(context.Context, *BatchGetDeviceGatewaysRequest) (*BatchGetDeviceGatewaysResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchGetDeviceGateways not implemented")
+}
 func (UnimplementedInternalServiceServer) ResolveDeviceTargets(context.Context, *ResolveDeviceTargetsRequest) (*ResolveDeviceTargetsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveDeviceTargets not implemented")
 }
 func (UnimplementedInternalServiceServer) ResolveDeviceIdentity(context.Context, *ResolveDeviceIdentityRequest) (*ResolveDeviceIdentityResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveDeviceIdentity not implemented")
+}
+func (UnimplementedInternalServiceServer) AuthorizeDeviceRegistration(context.Context, *AuthorizeDeviceRegistrationRequest) (*AuthorizeDeviceRegistrationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AuthorizeDeviceRegistration not implemented")
+}
+func (UnimplementedInternalServiceServer) RegisterDevice(context.Context, *RegisterDeviceRequest) (*RegisterDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RegisterDevice not implemented")
+}
+func (UnimplementedInternalServiceServer) ProvisionDevice(context.Context, *ProvisionDeviceRequest) (*ProvisionDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ProvisionDevice not implemented")
+}
+func (UnimplementedInternalServiceServer) BatchGetDeviceStatus(context.Context, *BatchGetDeviceStatusRequest) (*BatchGetDeviceStatusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchGetDeviceStatus not implemented")
 }
 func (UnimplementedInternalServiceServer) ListRuleScope(context.Context, *ListRuleScopeRequest) (*ListRuleScopeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListRuleScope not implemented")
@@ -300,8 +668,29 @@ func (UnimplementedInternalServiceServer) ListRuleScopeChanges(context.Context, 
 func (UnimplementedInternalServiceServer) BatchGetRuleScope(context.Context, *BatchGetRuleScopeRequest) (*BatchGetRuleScopeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method BatchGetRuleScope not implemented")
 }
+func (UnimplementedInternalServiceServer) WriteRuleShadow(context.Context, *WriteRuleShadowRequest) (*RuleShadowWrite, error) {
+	return nil, status.Error(codes.Unimplemented, "method WriteRuleShadow not implemented")
+}
+func (UnimplementedInternalServiceServer) GetRuleShadowWrite(context.Context, *GetRuleShadowWriteRequest) (*RuleShadowWrite, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetRuleShadowWrite not implemented")
+}
+func (UnimplementedInternalServiceServer) WriteJobShadow(context.Context, *WriteJobShadowRequest) (*WriteJobShadowResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method WriteJobShadow not implemented")
+}
+func (UnimplementedInternalServiceServer) BuildConfigPush(context.Context, *BuildConfigPushRequest) (*BuildConfigPushResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BuildConfigPush not implemented")
+}
 func (UnimplementedInternalServiceServer) ReportSecurityWindow(context.Context, *ReportSecurityWindowRequest) (*ReportSecurityWindowResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReportSecurityWindow not implemented")
+}
+func (UnimplementedInternalServiceServer) ResolvePurge(context.Context, *v1.ResolvePurgeRequest) (*v1.ResolvePurgeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolvePurge not implemented")
+}
+func (UnimplementedInternalServiceServer) ReportPurge(context.Context, *v1.ReportPurgeRequest) (*v1.ReportPurgeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReportPurge not implemented")
+}
+func (UnimplementedInternalServiceServer) ListTenantDeviceIds(context.Context, *ListTenantDeviceIdsRequest) (*ListTenantDeviceIdsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListTenantDeviceIds not implemented")
 }
 func (UnimplementedInternalServiceServer) mustEmbedUnimplementedInternalServiceServer() {}
 func (UnimplementedInternalServiceServer) testEmbeddedByValue()                         {}
@@ -322,6 +711,42 @@ func RegisterInternalServiceServer(s grpc.ServiceRegistrar, srv InternalServiceS
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&InternalService_ServiceDesc, srv)
+}
+
+func _InternalService_BatchGetTenantUsage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(v1.BatchGetTenantUsageRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).BatchGetTenantUsage(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_BatchGetTenantUsage_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).BatchGetTenantUsage(ctx, req.(*v1.BatchGetTenantUsageRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_SummarizeDevices_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SummarizeDevicesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).SummarizeDevices(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_SummarizeDevices_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).SummarizeDevices(ctx, req.(*SummarizeDevicesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _InternalService_CountProductDevices_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -360,6 +785,60 @@ func _InternalService_ResolveDeviceAuthContext_Handler(srv interface{}, ctx cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _InternalService_BatchResolveSubDevices_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BatchResolveSubDevicesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).BatchResolveSubDevices(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_BatchResolveSubDevices_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).BatchResolveSubDevices(ctx, req.(*BatchResolveSubDevicesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_CheckAttachedProducts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CheckAttachedProductsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).CheckAttachedProducts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_CheckAttachedProducts_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).CheckAttachedProducts(ctx, req.(*CheckAttachedProductsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_BatchGetDeviceGateways_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BatchGetDeviceGatewaysRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).BatchGetDeviceGateways(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_BatchGetDeviceGateways_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).BatchGetDeviceGateways(ctx, req.(*BatchGetDeviceGatewaysRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _InternalService_ResolveDeviceTargets_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ResolveDeviceTargetsRequest)
 	if err := dec(in); err != nil {
@@ -392,6 +871,78 @@ func _InternalService_ResolveDeviceIdentity_Handler(srv interface{}, ctx context
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(InternalServiceServer).ResolveDeviceIdentity(ctx, req.(*ResolveDeviceIdentityRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_AuthorizeDeviceRegistration_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AuthorizeDeviceRegistrationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).AuthorizeDeviceRegistration(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_AuthorizeDeviceRegistration_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).AuthorizeDeviceRegistration(ctx, req.(*AuthorizeDeviceRegistrationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_RegisterDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RegisterDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).RegisterDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_RegisterDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).RegisterDevice(ctx, req.(*RegisterDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_ProvisionDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ProvisionDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ProvisionDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ProvisionDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ProvisionDevice(ctx, req.(*ProvisionDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_BatchGetDeviceStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BatchGetDeviceStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).BatchGetDeviceStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_BatchGetDeviceStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).BatchGetDeviceStatus(ctx, req.(*BatchGetDeviceStatusRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -450,6 +1001,78 @@ func _InternalService_BatchGetRuleScope_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _InternalService_WriteRuleShadow_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(WriteRuleShadowRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).WriteRuleShadow(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_WriteRuleShadow_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).WriteRuleShadow(ctx, req.(*WriteRuleShadowRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_GetRuleShadowWrite_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetRuleShadowWriteRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).GetRuleShadowWrite(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_GetRuleShadowWrite_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).GetRuleShadowWrite(ctx, req.(*GetRuleShadowWriteRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_WriteJobShadow_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(WriteJobShadowRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).WriteJobShadow(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_WriteJobShadow_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).WriteJobShadow(ctx, req.(*WriteJobShadowRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_BuildConfigPush_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BuildConfigPushRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).BuildConfigPush(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_BuildConfigPush_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).BuildConfigPush(ctx, req.(*BuildConfigPushRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _InternalService_ReportSecurityWindow_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ReportSecurityWindowRequest)
 	if err := dec(in); err != nil {
@@ -468,6 +1091,60 @@ func _InternalService_ReportSecurityWindow_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
+func _InternalService_ResolvePurge_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(v1.ResolvePurgeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ResolvePurge(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ResolvePurge_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ResolvePurge(ctx, req.(*v1.ResolvePurgeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_ReportPurge_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(v1.ReportPurgeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ReportPurge(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ReportPurge_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ReportPurge(ctx, req.(*v1.ReportPurgeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_ListTenantDeviceIds_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListTenantDeviceIdsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ListTenantDeviceIds(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ListTenantDeviceIds_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ListTenantDeviceIds(ctx, req.(*ListTenantDeviceIdsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // InternalService_ServiceDesc is the grpc.ServiceDesc for InternalService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -475,6 +1152,14 @@ var InternalService_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "iot.device.v1.InternalService",
 	HandlerType: (*InternalServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "BatchGetTenantUsage",
+			Handler:    _InternalService_BatchGetTenantUsage_Handler,
+		},
+		{
+			MethodName: "SummarizeDevices",
+			Handler:    _InternalService_SummarizeDevices_Handler,
+		},
 		{
 			MethodName: "CountProductDevices",
 			Handler:    _InternalService_CountProductDevices_Handler,
@@ -484,12 +1169,40 @@ var InternalService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _InternalService_ResolveDeviceAuthContext_Handler,
 		},
 		{
+			MethodName: "BatchResolveSubDevices",
+			Handler:    _InternalService_BatchResolveSubDevices_Handler,
+		},
+		{
+			MethodName: "CheckAttachedProducts",
+			Handler:    _InternalService_CheckAttachedProducts_Handler,
+		},
+		{
+			MethodName: "BatchGetDeviceGateways",
+			Handler:    _InternalService_BatchGetDeviceGateways_Handler,
+		},
+		{
 			MethodName: "ResolveDeviceTargets",
 			Handler:    _InternalService_ResolveDeviceTargets_Handler,
 		},
 		{
 			MethodName: "ResolveDeviceIdentity",
 			Handler:    _InternalService_ResolveDeviceIdentity_Handler,
+		},
+		{
+			MethodName: "AuthorizeDeviceRegistration",
+			Handler:    _InternalService_AuthorizeDeviceRegistration_Handler,
+		},
+		{
+			MethodName: "RegisterDevice",
+			Handler:    _InternalService_RegisterDevice_Handler,
+		},
+		{
+			MethodName: "ProvisionDevice",
+			Handler:    _InternalService_ProvisionDevice_Handler,
+		},
+		{
+			MethodName: "BatchGetDeviceStatus",
+			Handler:    _InternalService_BatchGetDeviceStatus_Handler,
 		},
 		{
 			MethodName: "ListRuleScope",
@@ -504,8 +1217,36 @@ var InternalService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _InternalService_BatchGetRuleScope_Handler,
 		},
 		{
+			MethodName: "WriteRuleShadow",
+			Handler:    _InternalService_WriteRuleShadow_Handler,
+		},
+		{
+			MethodName: "GetRuleShadowWrite",
+			Handler:    _InternalService_GetRuleShadowWrite_Handler,
+		},
+		{
+			MethodName: "WriteJobShadow",
+			Handler:    _InternalService_WriteJobShadow_Handler,
+		},
+		{
+			MethodName: "BuildConfigPush",
+			Handler:    _InternalService_BuildConfigPush_Handler,
+		},
+		{
 			MethodName: "ReportSecurityWindow",
 			Handler:    _InternalService_ReportSecurityWindow_Handler,
+		},
+		{
+			MethodName: "ResolvePurge",
+			Handler:    _InternalService_ResolvePurge_Handler,
+		},
+		{
+			MethodName: "ReportPurge",
+			Handler:    _InternalService_ReportPurge_Handler,
+		},
+		{
+			MethodName: "ListTenantDeviceIds",
+			Handler:    _InternalService_ListTenantDeviceIds_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

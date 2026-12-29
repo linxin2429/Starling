@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"buf.build/go/protovalidate"
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -32,6 +33,7 @@ import (
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
@@ -536,6 +538,13 @@ func validRequests() map[string]proto.Message {
 		devicev1.DeviceService_DebugDevice_FullMethodName: &devicev1.DebugDeviceRequest{
 			Name: device, Topic: "/sys/pk/dev-0001/thing/property/post", Payload: []byte("{}"),
 		},
+		devicev1.DeviceService_ListSubDevices_FullMethodName: &devicev1.ListSubDevicesRequest{Parent: device},
+		devicev1.DeviceService_AttachSubDevices_FullMethodName: &devicev1.AttachSubDevicesRequest{
+			Name: device, SubDevices: []string{"devices/" + idgen.New().String()},
+		},
+		devicev1.DeviceService_DetachSubDevices_FullMethodName: &devicev1.DetachSubDevicesRequest{
+			Name: device, SubDevices: []string{"devices/" + idgen.New().String()},
+		},
 		devicev1.DeviceGroupService_GetDeviceGroup_FullMethodName:   &devicev1.GetDeviceGroupRequest{Name: group},
 		devicev1.DeviceGroupService_ListDeviceGroups_FullMethodName: &devicev1.ListDeviceGroupsRequest{},
 		devicev1.DeviceGroupService_CreateDeviceGroup_FullMethodName: &devicev1.CreateDeviceGroupRequest{
@@ -580,6 +589,63 @@ func validRequests() map[string]proto.Message {
 		},
 		devicev1.DeviceExportTaskService_GenerateDeviceExportTaskDownloadUrl_FullMethodName: &devicev1.
 			GenerateDeviceExportTaskDownloadUrlRequest{Name: exportTask},
+		devicev1.InternalService_BatchResolveSubDevices_FullMethodName: &devicev1.BatchResolveSubDevicesRequest{
+			TenantId: id, GatewayId: idgen.New().String(),
+			Devices: []*devicev1.BatchResolveSubDevicesRequest_Key{{ProductKey: "a1B2c3D4e5F", DeviceName: "sub-0001"}},
+		},
+		devicev1.InternalService_CheckAttachedProducts_FullMethodName: &devicev1.CheckAttachedProductsRequest{
+			TenantId: id, GatewayId: idgen.New().String(), ProductKeys: []string{"a1B2c3D4e5F"},
+		},
+		devicev1.InternalService_BatchGetDeviceGateways_FullMethodName: &devicev1.BatchGetDeviceGatewaysRequest{
+			TenantId: id, DeviceIds: []string{id},
+		},
+		devicev1.InternalService_AuthorizeDeviceRegistration_FullMethodName: &devicev1.AuthorizeDeviceRegistrationRequest{
+			ProductKey: "a1B2c3D4e5F", DeviceName: "dev-0001", ExpireTime: fmt.Sprint(end.Add(5 * time.Minute).Unix()),
+			Nonce: "nonce-0001", Signature: strings.Repeat("ab", 32), SourceIp: "192.0.2.1",
+			Channel: devicev1.RegistrationChannel_REGISTRATION_CHANNEL_HTTPS,
+		},
+		devicev1.InternalService_RegisterDevice_FullMethodName: &devicev1.RegisterDeviceRequest{
+			TenantId: id, ProductId: id, DeviceName: "dev-0001", SourceIp: "192.0.2.1",
+			Channel: devicev1.RegistrationChannel_REGISTRATION_CHANNEL_HTTPS,
+		},
+		devicev1.InternalService_ProvisionDevice_FullMethodName: &devicev1.ProvisionDeviceRequest{
+			TenantId: id, ProductId: id, DeviceName: "dev-0001", TenantCaId: idgen.New().String(), SourceIp: "192.0.2.1",
+		},
+		devicev1.InternalService_BatchGetDeviceStatus_FullMethodName: &devicev1.BatchGetDeviceStatusRequest{
+			TenantId: id, DeviceIds: []string{id},
+		},
+		devicev1.InternalService_WriteRuleShadow_FullMethodName: &devicev1.WriteRuleShadowRequest{
+			TenantId: id, RuleId: id, VersionId: id, ActionId: id, DeviceId: id, Desired: []byte(`{"level":1}`),
+			DeadlineTime: timestamppb.New(end.Add(5 * time.Minute)), RootMid: id, CausationMid: id, Hop: 1,
+			Grant: &devicev1.RuleShadowGrant{
+				AuthorizerId: id, TenantEpoch: 1, PrincipalEpoch: 1, GrantEpoch: 1,
+				RequiredPermissions: []string{"device:device:read", "device:deviceShadow:update"},
+				MembershipDigest:    make([]byte, 32),
+			},
+		},
+		devicev1.InternalService_GetRuleShadowWrite_FullMethodName: &devicev1.GetRuleShadowWriteRequest{
+			TenantId: id, ActionId: id,
+		},
+		devicev1.InternalService_WriteJobShadow_FullMethodName: &devicev1.WriteJobShadowRequest{
+			TenantId: id, JobId: id, Scope: scope, Desired: []byte(`{"level":1}`),
+			Items: []*devicev1.JobShadowItem{{ExecutionId: id, DeviceId: id}},
+		},
+		devicev1.InternalService_BuildConfigPush_FullMethodName: &devicev1.BuildConfigPushRequest{
+			TenantId: id, ProductId: id, ConfigId: id,
+		},
+		devicev1.InternalService_BatchGetTenantUsage_FullMethodName: &commonv1.BatchGetTenantUsageRequest{
+			TenantIds: []string{id},
+		},
+		devicev1.InternalService_SummarizeDevices_FullMethodName: &devicev1.SummarizeDevicesRequest{
+			TenantId: id, Scope: scope,
+		},
+		devicev1.InternalService_ResolvePurge_FullMethodName: &commonv1.ResolvePurgeRequest{
+			TenantId: id, PurgeId: idgen.New().String(),
+		},
+		devicev1.InternalService_ReportPurge_FullMethodName: &commonv1.ReportPurgeRequest{
+			TenantId: id, PurgeId: idgen.New().String(), Round: 1, State: commonv1.ReportPurgeRequest_STATE_RUNNING,
+		},
+		devicev1.InternalService_ListTenantDeviceIds_FullMethodName: &devicev1.ListTenantDeviceIdsRequest{TenantId: id},
 		devicev1.InternalService_ListRuleScope_FullMethodName: &devicev1.ListRuleScopeRequest{
 			TenantId: id, Section: devicev1.RuleScopeSection_RULE_SCOPE_SECTION_DEVICE,
 		},
@@ -634,7 +700,7 @@ var viewerAllowed = map[string]bool{
 	devicev1.DeviceService_ListDevices_FullMethodName: true,
 }
 
-// internalCaller 返回内部方法在默认白名单中的合法调用方。
+// internalCaller 返回内部方法在默认白名单中的合法调用方。尚未启用的方法返回 nil。
 func (e *testEnv) internalCaller(method string) *testutil.Signer {
 	switch method {
 	case devicev1.InternalService_CountProductDevices_FullMethodName:
@@ -647,8 +713,10 @@ func (e *testEnv) internalCaller(method string) *testutil.Signer {
 		return e.rule
 	case devicev1.InternalService_ResolveDeviceIdentity_FullMethodName:
 		return e.pki
-	default:
+	case devicev1.InternalService_ResolveDeviceTargets_FullMethodName:
 		return e.data
+	default:
+		return nil
 	}
 }
 
@@ -664,7 +732,7 @@ func TestServeAllRPCsAuthorized(t *testing.T) {
 	e := startServer(t)
 	reqs := validRequests()
 	methods := allMethods()
-	require.Len(t, methods, 38, "DeviceService 12、DeviceGroupService 7、导入 6、导出 5、内部 8")
+	require.Len(t, methods, 57, "DeviceService 15、DeviceGroupService 7、导入 6、导出 5、内部 24")
 	require.Len(t, reqs, len(methods), "每个方法都有合法请求")
 	tenant := biz.PlatformTenantID.String()
 
@@ -689,12 +757,23 @@ func TestServeAllRPCsAuthorized(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			req, ok := reqs[method]
 			require.True(t, ok, "缺少请求")
+			require.NoError(t, protovalidate.Validate(req), "请求须通过契约校验")
 			assert.Equal(t, errorx.CodeUnauthenticated, e.call(t, "", method, req), "无令牌")
 			if strings.HasPrefix(method, "/iot.device.v1.InternalService/") {
-				assertPassed(t, method, e.call(t, serviceToken(t, e.internalCaller(method)), method, req), "白名单调用方")
+				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, appToken, method, req), "应用主体")
 				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, rogue, method, req), "未登记的调用方")
 				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, admin, method, req), "用户主体")
 				assert.Equal(t, errorx.CodePermissionDenied, e.call(t, gwService, method, req), "apigw 服务主体")
+				if caller := e.internalCaller(method); caller != nil {
+					assertPassed(t, method, e.call(t, serviceToken(t, caller), method, req), "白名单调用方")
+					return
+				}
+				// 批次 1 仅发布契约，启用前所有已登记的服务都应在到达处理器前被拒绝。
+				for _, signer := range []*testutil.Signer{
+					e.productSv, e.pki, e.data, e.connector, e.command, e.push, e.rule, e.alarm,
+				} {
+					assert.Equal(t, errorx.CodePermissionDenied, e.call(t, serviceToken(t, signer), method, req), signer.Verifier.Service)
+				}
 				return
 			}
 			assertPassed(t, method, e.call(t, admin, method, req), "有权限的用户")

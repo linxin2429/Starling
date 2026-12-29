@@ -25,7 +25,7 @@ func propertyCandidate(t *testing.T, field string, count int) candidate {
 		Draft: Draft{Definition: d}, Targets: map[string]ruleengine.Target{"channel": {Revision: 1, CanComplete: true}},
 		SourceFields: map[string]ruleengine.Field{field: {Type: ruleengine.Double}},
 	}
-	plan, diags := compile(t.Context(), "rule", s, 1)
+	plan, diags := compile(t.Context(), "rule", s, ruleengine.Runtime{})
 	require.Empty(t, diags)
 	x := candidate{rule: Rule{Draft: s.Draft}, plan: plan, spec: s, Preview: Preview{Cost: plan.main.Cost()}}
 	for range count {

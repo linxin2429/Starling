@@ -33,6 +33,19 @@ message RuleScopeDevice {
   bool found = 10;
   // 仅批量复核按需提供，缺失不能推断离线。
   DeviceConnectivity connectivity = 11;
+  // 设备自行上报的标签。旧消息缺少时视为空，不覆盖用户标签。
+  map<string, string> reported_tags = 12 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).map = {
+      max_pairs: 100
+      keys: {
+        string: {pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$"}
+      }
+      values: {
+        string: {max_bytes: 256}
+      }
+    }
+  ];
 }
 
 // RuleScopeGroup 是静态或动态组投影，不包含展示信息。

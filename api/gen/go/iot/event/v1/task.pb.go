@@ -24,7 +24,8 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// State 是任务状态，取值与各服务任务资源的 State 一一对应（API-72）。
+// State 是任务状态，普通长任务与 API-72 一致。command 的 job 把 SCHEDULED 映射为 QUEUED，
+// RESOLVING、RUNNING、CANCELING 映射为 RUNNING，COMPLETED 映射为 SUCCEEDED，其余同名。
 type TaskUpdate_State int32
 
 const (
@@ -40,6 +41,8 @@ const (
 	TaskUpdate_STATE_FAILED TaskUpdate_State = 4
 	// 已取消。
 	TaskUpdate_STATE_CANCELED TaskUpdate_State = 5
+	// 批量任务已暂停。仍可恢复，不得按枚举大小推断是否进入终态。
+	TaskUpdate_STATE_PAUSED TaskUpdate_State = 6
 )
 
 // Enum value maps for TaskUpdate_State.
@@ -51,6 +54,7 @@ var (
 		3: "STATE_SUCCEEDED",
 		4: "STATE_FAILED",
 		5: "STATE_CANCELED",
+		6: "STATE_PAUSED",
 	}
 	TaskUpdate_State_value = map[string]int32{
 		"STATE_UNSPECIFIED": 0,
@@ -59,6 +63,7 @@ var (
 		"STATE_SUCCEEDED":   3,
 		"STATE_FAILED":      4,
 		"STATE_CANCELED":    5,
+		"STATE_PAUSED":      6,
 	}
 )
 
@@ -166,7 +171,7 @@ func (x *TaskStep) GetStep() int64 {
 	return 0
 }
 
-// TaskUpdate 是长任务的实时状态推送（ADR-0036 约定 10，API-73）。任务状态或进度变化提交后，由 pkg/lro 经 core subject
+// TaskUpdate 是长任务和批量任务的实时状态推送（ADR-0036、ADR-0061）。任务状态或进度变化提交后，由 pkg/lro 或 Jobs 循环经 core subject
 // rt.{tenant}.task（mq.RealtimeSubject）发布给 push，至多一次、不持久化，发布失败只计指标；客户端漏收时经任务的 Get 接口读取
 // 最新状态。ce-type 为 iot.<svc>.<kind>.task_updated.v1（如 iot.device.import.task_updated.v1），ce-id 为新的 UUIDv7，
 // ce-time 为状态变化时间，ce-tenant 为 tenant_id。
@@ -188,7 +193,7 @@ type TaskUpdate struct {
 	Kind string `protobuf:"bytes,4,opt,name=kind,proto3" json:"kind,omitempty"`
 	// 任务状态。
 	State TaskUpdate_State `protobuf:"varint,5,opt,name=state,proto3,enum=iot.event.v1.TaskUpdate_State" json:"state,omitempty"`
-	// 进度百分比，0～100；与任务资源的 progress_percent 相同。
+	// 进度百分比，0～100；批量任务取已结束数的百分比，未展开完为 0，其他任务取 progress_percent。
 	ProgressPercent int32 `protobuf:"varint,6,opt,name=progress_percent,json=progressPercent,proto3" json:"progress_percent,omitempty"`
 	// 任务创建者的主体标识（PG-15 格式 user:<ID> 或 app:<ID>），push 据此与用户数据范围过滤可见性。
 	// (-- api-linter: core::0140::prepositions=disabled
@@ -304,7 +309,7 @@ const file_iot_event_v1_task_proto_rawDesc = "" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12\x12\n" +
 	"\x04kind\x18\x03 \x01(\tR\x04kind\x12\x12\n" +
-	"\x04step\x18\x04 \x01(\x03R\x04step\"\xb3\x05\n" +
+	"\x04step\x18\x04 \x01(\x03R\x04step\"\xf7\x06\n" +
 	"\n" +
 	"TaskUpdate\x12%\n" +
 	"\ttenant_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12A\n" +
@@ -317,14 +322,16 @@ const file_iot_event_v1_task_proto_rawDesc = "" +
 	"created_by\x18\a \x01(\tB!\xbaH\x1er\x1c2\x1a^(user|app):[0-9a-f-]{36}$R\tcreatedBy\x12C\n" +
 	"\vupdate_time\x18\b \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\n" +
 	"updateTime\x12K\n" +
-	"\ferror_reason\x18\t \x01(\tB(\xbaH%r#2!^([A-Z][A-Z0-9_]{1,61}[A-Z0-9])?$R\verrorReason\"~\n" +
+	"\ferror_reason\x18\t \x01(\tB(\xbaH%r#2!^([A-Z][A-Z0-9_]{1,61}[A-Z0-9])?$R\verrorReason\"\x90\x01\n" +
 	"\x05State\x12\x15\n" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\x10\n" +
 	"\fSTATE_QUEUED\x10\x01\x12\x11\n" +
 	"\rSTATE_RUNNING\x10\x02\x12\x13\n" +
 	"\x0fSTATE_SUCCEEDED\x10\x03\x12\x10\n" +
 	"\fSTATE_FAILED\x10\x04\x12\x12\n" +
-	"\x0eSTATE_CANCELED\x10\x05B\xaf\x01\n" +
+	"\x0eSTATE_CANCELED\x10\x05\x12\x10\n" +
+	"\fSTATE_PAUSED\x10\x06:\xae\x01\xbaH\xaa\x01\x1a\xa7\x01\n" +
+	"\x12task_update.paused\x12*只有 command 的批量任务可以暂停\x1aethis.state != 6 || (this.service == 'command' && this.kind == 'job' && this.name.startsWith('jobs/'))B\xaf\x01\n" +
 	"\x10com.iot.event.v1B\tTaskProtoP\x01Z>github.com/linxin2429/Starling/api/gen/go/iot/event/v1;eventv1\xa2\x02\x03IEX\xaa\x02\fIot.Event.V1\xca\x02\fIot\\Event\\V1\xe2\x02\x18Iot\\Event\\V1\\GPBMetadata\xea\x02\x0eIot::Event::V1b\x06proto3"
 
 var (

@@ -7,7 +7,7 @@
   "tags": [
     {
       "name": "InternalService",
-      "description": "InternalService 只接受 rule 的服务身份。动作身份、内容与原授权在首次受理时冻结，后续每次写出前独立复核。\n未确认的投递只能查询和接收回执，重放请求不会再次下发。参见 docs/design/p3-integration.md 第 6 节。"
+      "description": "InternalService 按方法区分 rule 的指令操作、ota 的执行回报与 data 的用量采样，调用方须匹配服务身份及权限白名单。\n规则动作身份、内容与原授权在首次受理时冻结，后续每次写出前独立复核。\n未确认的投递只能查询和接收回执，重放请求不会再次下发。参见 docs/design/p3-integration.md 第 6 节。"
     }
   ],
   "consumes": [

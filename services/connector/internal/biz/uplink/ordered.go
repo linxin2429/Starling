@@ -31,11 +31,12 @@ func (s *Service) NewStream() *Stream {
 
 // Submit 在读循环中按接收顺序发起发布，后台等待 PubAck 和必要的重试。
 func (s *Stream) Submit(ctx context.Context, event *biz.Envelope, done func(biz.Ack)) biz.Ack {
+	started := s.service.clock.Now()
 	slot := s.enqueue(ctx, done)
 	if slot == nil {
 		return biz.Ack{Result: biz.TakenOver}
 	}
-	pending := s.service.start(ctx, event)
+	pending := s.service.start(ctx, event, started)
 	if pending == nil {
 		s.complete(slot, biz.Ack{Result: biz.Unavailable})
 	} else if !s.service.tasks.Go(func() { s.complete(slot, pending.await(ctx)) }) {

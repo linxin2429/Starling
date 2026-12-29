@@ -14,7 +14,16 @@ import (
 	"github.com/linxin2429/Starling/pkg/mq"
 )
 
-// Handler 投递一条下行，可被并发调用。实现应在 ctx 取消时退出。
+type sourceKey struct{}
+
+// Source 返回已按类别核对的 ce-source 服务名（例如 command）。非下行处理上下文返回空串。
+// 该字段仅声明消息来源，发布权限仍由 NATS 控制。
+func Source(ctx context.Context) string {
+	service, _ := ctx.Value(sourceKey{}).(string)
+	return service
+}
+
+// Handler 投递一条下行，可被并发调用。实现可通过 Source(ctx) 获取来源，并应在 ctx 取消时退出。
 // wantAck 为真时返回处理结果，框架填写 Mid 和 Node。系统应答不发送回执。
 type Handler func(ctx context.Context, msg *eventv1.DownlinkMessage, wantAck bool) *eventv1.DeliveryAck
 

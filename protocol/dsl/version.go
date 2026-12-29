@@ -25,11 +25,21 @@ type segment struct {
 	isNum bool
 }
 
-// parseVersion 解析版本串：main [ "+" build ]，main 与 build 都是以 . 或 - 分隔的非空段，段只含 [A-Za-z0-9_]；
-// 只返回 main 的段（构建元数据不参与比较）。
-func parseVersion(v string) ([]segment, bool) {
+// ValidVersion 报告 v 是否符合版本序的语法。只检查语法，保留构建元数据等原文供固件签名使用。
+func ValidVersion(v string) bool {
+	_, ok := splitVersion(v)
+	return ok
+}
+
+// splitVersion 校验 main [ "+" build ] 的两个部分，比较版本序时只使用 main。
+func splitVersion(v string) (string, bool) {
 	main, build, hasBuild := strings.Cut(v, "+")
-	if hasBuild && !validSegments(build) || !validSegments(main) {
+	return main, validSegments(main) && (!hasBuild || validSegments(build))
+}
+
+func parseVersion(v string) ([]segment, bool) {
+	main, ok := splitVersion(v)
+	if !ok {
 		return nil, false
 	}
 	parts := strings.FieldsFunc(main, func(r rune) bool { return r == '.' || r == '-' })

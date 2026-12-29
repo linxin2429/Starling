@@ -640,6 +640,61 @@ func (x *AnalyticsAuditSummary) GetReason() string {
 	return ""
 }
 
+// DashboardAuditSummary 是仪表盘创建、修改和删除的审计摘要，不包含布局内容。
+type DashboardAuditSummary struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 仪表盘显示名。
+	DisplayName string `protobuf:"bytes,1,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	// 布局 JSON 的字节数。
+	SizeBytes     int64 `protobuf:"varint,2,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DashboardAuditSummary) Reset() {
+	*x = DashboardAuditSummary{}
+	mi := &file_iot_data_v1_audit_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DashboardAuditSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DashboardAuditSummary) ProtoMessage() {}
+
+func (x *DashboardAuditSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_data_v1_audit_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DashboardAuditSummary.ProtoReflect.Descriptor instead.
+func (*DashboardAuditSummary) Descriptor() ([]byte, []int) {
+	return file_iot_data_v1_audit_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *DashboardAuditSummary) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
+func (x *DashboardAuditSummary) GetSizeBytes() int64 {
+	if x != nil {
+		return x.SizeBytes
+	}
+	return 0
+}
+
 var File_iot_data_v1_audit_proto protoreflect.FileDescriptor
 
 const file_iot_data_v1_audit_proto_rawDesc = "" +
@@ -692,7 +747,11 @@ const file_iot_data_v1_audit_proto_rawDesc = "" +
 	"\x05state\x18\x04 \x01(\tR\x05state\x12\x1d\n" +
 	"\n" +
 	"item_count\x18\x05 \x01(\x03R\titemCount\x12\x16\n" +
-	"\x06reason\x18\x06 \x01(\tR\x06reasonB\xa9\x01\n" +
+	"\x06reason\x18\x06 \x01(\tR\x06reason\"Y\n" +
+	"\x15DashboardAuditSummary\x12!\n" +
+	"\fdisplay_name\x18\x01 \x01(\tR\vdisplayName\x12\x1d\n" +
+	"\n" +
+	"size_bytes\x18\x02 \x01(\x03R\tsizeBytesB\xa9\x01\n" +
 	"\x0fcom.iot.data.v1B\n" +
 	"AuditProtoP\x01Z<github.com/linxin2429/Starling/api/gen/go/iot/data/v1;datav1\xa2\x02\x03IDX\xaa\x02\vIot.Data.V1\xca\x02\vIot\\Data\\V1\xe2\x02\x17Iot\\Data\\V1\\GPBMetadata\xea\x02\rIot::Data::V1b\x06proto3"
 
@@ -709,7 +768,7 @@ func file_iot_data_v1_audit_proto_rawDescGZIP() []byte {
 }
 
 var file_iot_data_v1_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_iot_data_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_iot_data_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_iot_data_v1_audit_proto_goTypes = []any{
 	(SchemaChangeAuditSummary_Trigger)(0), // 0: iot.data.v1.SchemaChangeAuditSummary.Trigger
 	(*SchemaChangeAuditSummary)(nil),      // 1: iot.data.v1.SchemaChangeAuditSummary
@@ -719,12 +778,13 @@ var file_iot_data_v1_audit_proto_goTypes = []any{
 	(*TaskCleanupAuditSummary)(nil),       // 5: iot.data.v1.TaskCleanupAuditSummary
 	(*TenantStorageAuditSummary)(nil),     // 6: iot.data.v1.TenantStorageAuditSummary
 	(*AnalyticsAuditSummary)(nil),         // 7: iot.data.v1.AnalyticsAuditSummary
-	(*timestamppb.Timestamp)(nil),         // 8: google.protobuf.Timestamp
+	(*DashboardAuditSummary)(nil),         // 8: iot.data.v1.DashboardAuditSummary
+	(*timestamppb.Timestamp)(nil),         // 9: google.protobuf.Timestamp
 }
 var file_iot_data_v1_audit_proto_depIdxs = []int32{
 	0, // 0: iot.data.v1.SchemaChangeAuditSummary.trigger:type_name -> iot.data.v1.SchemaChangeAuditSummary.Trigger
 	4, // 1: iot.data.v1.DlqReplayBatchAuditSummary.items:type_name -> iot.data.v1.DlqReplayAuditItem
-	8, // 2: iot.data.v1.TenantStorageAuditSummary.effective_time:type_name -> google.protobuf.Timestamp
+	9, // 2: iot.data.v1.TenantStorageAuditSummary.effective_time:type_name -> google.protobuf.Timestamp
 	3, // [3:3] is the sub-list for method output_type
 	3, // [3:3] is the sub-list for method input_type
 	3, // [3:3] is the sub-list for extension type_name
@@ -743,7 +803,7 @@ func file_iot_data_v1_audit_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_data_v1_audit_proto_rawDesc), len(file_iot_data_v1_audit_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   7,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

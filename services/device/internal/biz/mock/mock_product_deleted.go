@@ -151,6 +151,21 @@ func (mr *MockProductDevicesRepoMockRecorder) CountRetainedDevices(ctx, tenantID
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CountRetainedDevices", reflect.TypeOf((*MockProductDevicesRepo)(nil).CountRetainedDevices), ctx, tenantID, productID, since)
 }
 
+// HasWindowDevices mocks base method.
+func (m *MockProductDevicesRepo) HasWindowDevices(ctx context.Context, tenantID, productID uuid.UUID, since time.Time) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "HasWindowDevices", ctx, tenantID, productID, since)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// HasWindowDevices indicates an expected call of HasWindowDevices.
+func (mr *MockProductDevicesRepoMockRecorder) HasWindowDevices(ctx, tenantID, productID, since any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HasWindowDevices", reflect.TypeOf((*MockProductDevicesRepo)(nil).HasWindowDevices), ctx, tenantID, productID, since)
+}
+
 // LockDeviceGroups mocks base method.
 func (m *MockProductDevicesRepo) LockDeviceGroups(ctx context.Context, tenantID uuid.UUID, deviceIDs []uuid.UUID) error {
 	m.ctrl.T.Helper()

@@ -38,4 +38,6 @@ enum RuleErrorReason {
   RULE_ERROR_REASON_RULE_GROUP_PAUSED = 13;
   // 对应分发通道不可用，须保留待接管记录。
   RULE_ERROR_REASON_RULE_DISPATCH_UNAVAILABLE = 14 [(iot.common.v1.error_code) = UNAVAILABLE];
+  // 当前求值副本不支持已发布或准备中的版本，保留原待办供兼容副本重试。
+  RULE_ERROR_REASON_RULE_RUNTIME_UNAVAILABLE = 15 [(iot.common.v1.error_code) = UNAVAILABLE];
 }

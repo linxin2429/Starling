@@ -13,7 +13,7 @@
 | scheduler | gRPC 9000 | PgBouncer、Valkey，受理 processor、command、rule、alarm 与 data 的内部调用 |
 | processor | gRPC 9000 | Valkey、product、scheduler 和产品脚本池 |
 | command | gRPC 9000 | PgBouncer、分区维护直连池、Valkey、iam、device、product、scheduler、rule-eval 和产品脚本池 |
-| data-writer | 仅管理端口 | PgBouncer、Valkey、写入用 taosAdapter、iam、product、S3 暂存只读与独立计划维护连接 |
+| data-writer | 仅管理端口 | PgBouncer、Valkey、写入用 taosAdapter、iam、product、S3 数据前缀读写、列举与独立计划维护连接 |
 | data-api | gRPC 9000 | PgBouncer、Valkey、专用 taosAdapter、iam、product、device、scheduler、S3 导出与暂存 |
 | script-p0、script-p1 | gRPC 9000 | 每池独立副本，调用 product 读取脚本源码 |
 | push | HTTP 8080 | iam、device 和 iam 的 JWKS，承载 WebSocket 与 SSE |
@@ -105,7 +105,8 @@ helm template p1-access deploy/helm/starling -f "$values" --set-string migration
 - processor 使用 StatefulSet 与无头 Service `p1-processor-instances`。集群须启用 [PodIndexLabel](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#pod-index-label)。每个序号只挂自身账号 `processor-<序号>` 的口令，来自 `<prefix>/processor-<序号>/serve` 的 `NATS__PASSWORD`。按 `workloadScaling.processor.maxReplicas` 预置连续槽位，默认 0～3。NATS 只允许当前来源代每个分区的同序号验证槽。轮换后须递增 `configRevision` 并逐个重启，`subPathExpr` 不会热更新。
 - data-writer 以 `data_writer_app` 连接 PG。其维护口令由 `p1-ingest-plan-maintainer` 单独同步，远端路径为 `<prefix>/ingest-plan-maintainer/serve`，属性为 `NATS__PASSWORD`。配置 `writer.ingest.plan_maintainer_nats.servers` 指向同一总线。仅维护身份可推进 guard 并清理指定计划段，禁止读取正文。普通写入者不能清理计划。
 - [离线补证与换代](../../../docs/design/p3-ingest-recovery.md)使用独立的 `ingest-recovery` 身份。按[授权清单](../../../docs/ops/local-environment.md#8-nats-生产环境-subject-授权方案)逐分区、已登记脚本池签发短期 NATS 凭据，只查询元数据并读取 PROC_GUARD。常驻工作负载、迁移 hook 与各访问层均不包含此身份。独立短期作业使用[专用配置](../../../configs/data-recovery.yaml)的受控副本、审批公钥、相应基线和获准的主库访问材料。按集群设置三副本与实际分区数。使用 JWT 时单独只读挂载 `.creds` 至 `recovery.nats.creds_path` 指向的路径，移除本地用户名及口令。作业完成后撤销授权并清理挂载。
-- 配置 `objectIdentities` 为四个互不相同的访问标识。各自的 `OSS__SECRET_KEY` 来自所属工作负载。device 与 alarm 只用各自的服务前缀，data-api 拥有数据导出与聚合暂存，writer 仅可读取 `{tenant}/data/rollup/`。按[对象权限要求](../../../docs/design/p3-operations.md#32-运行凭据与最小连接集合)逐路径验证拒绝行为。
+- 配置 `objectIdentities` 为四个互不相同的访问标识。各自的 `OSS__SECRET_KEY` 来自所属工作负载。在 `iot-exports` 为 device、alarm 分别授予 `{tenant}/device/`、`{tenant}/alarm/` 的读写、列举权限。data-api 与 data-writer 在 `{tenant}/data/` 的权限相同，writer 用于清理导出和暂存对象。按[对象权限要求](../../../docs/design/p4-operations.md#34-对象存储)验证其他服务的前缀和整桶列举均被拒绝。
+- 给 `objectIdentities.device` 增加 `iot-files/{tenant}/device/*` 的读写和列举权限，撤销 `iot-app` 对该桶的全部权限。设备文件预签名入口需保留原请求的 `Host`、查询参数、长度、类型与 `x-amz-checksum-sha256`。在实际网关验证摘要不符的 PUT 返回 400、改头返回 403，已上传的内容保持不变。内部 HEAD 携带 `x-amz-checksum-mode: ENABLED` 时应返回上传的摘要。
 
 ### 2.3 规则、告警、通知与外发
 

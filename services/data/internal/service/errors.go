@@ -36,4 +36,9 @@ var englishMessages = map[string]string{
 	biz.ErrIngestPending.Reason():           "Ingestion or aggregation is pending",
 	biz.ErrRollupPolicyNotFound.Reason():    "Rollup policy not found",
 	biz.ErrRollupPolicyExists.Reason():      "Rollup policy already exists",
+
+	biz.ErrMessageReplayTaskNotFound.Reason():  "Message replay task not found",
+	biz.ErrMessageReplayTaskFinished.Reason():  "The message replay task has finished and cannot be canceled",
+	biz.ErrMessageReplaySourceEmpty.Reason():   "No saved payloads in this range. Enable product debugging first.",
+	biz.ErrMessageReplayLimitExceeded.Reason(): "Replay count {count} exceeds the limit of {limit}.",
 }

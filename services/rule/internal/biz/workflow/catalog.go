@@ -37,6 +37,8 @@ type Selection struct {
 
 // Binding 是一次只读的目录命中，不能将未验证的设备输入当作授权依据。
 type Binding struct {
+	// KeepWait 仅在切换事务内判定同一绑定中哪些对象沿用原状态段。
+	KeepWait func(device, product string) bool `json:"-"`
 	// Settlement 是兼容旧观测的活动出口。Retired 表示已断段，只持久化选版终态。
 	Settlement                                        *Binding `json:"-"`
 	Retired                                           bool     `json:"-"`
@@ -45,18 +47,20 @@ type Binding struct {
 	ProductID, DeviceID, MembershipSegmentID          string
 	ModelVersion, ScriptVersion                       int64
 	StateEpoch                                        string
-	ValidFrom                                         time.Time
-	PolicyID                                          string
-	PolicyRevision                                    int64
-	Grant                                             Grant
-	Members                                           []Member
-	Plan                                              *ruleengine.Plan
-	Definition                                        ruleengine.Definition
-	Parameters                                        ruleengine.Parameters
-	Dimensions                                        []Dimension
-	SignalDimensions                                  map[string][]Dimension
-	Synchronous                                       map[string]bool
-	Diagnostic                                        bool
+	// ValidUntil 为已选发布区间的开上界，仅在等待结算事务内复核。
+	ValidUntil       time.Time `json:"-"`
+	ValidFrom        time.Time
+	PolicyID         string
+	PolicyRevision   int64
+	Grant            Grant
+	Members          []Member
+	Plan             *ruleengine.Plan
+	Definition       ruleengine.Definition
+	Parameters       ruleengine.Parameters
+	Dimensions       []Dimension
+	SignalDimensions map[string][]Dimension
+	Synchronous      map[string]bool
+	Diagnostic       bool
 }
 
 // Dimension 为发布时确定的信号去重分量。常量为空时，从经过类型校验的输入参数取值。

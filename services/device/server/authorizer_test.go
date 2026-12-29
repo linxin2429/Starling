@@ -27,10 +27,19 @@ func TestCallerAuthorizerPreinitsDenials(t *testing.T) {
 
 	methods := internalMethods()
 	assert.ElementsMatch(t, []string{
+		"/iot.device.v1.InternalService/BatchGetTenantUsage", "/iot.device.v1.InternalService/SummarizeDevices",
 		"/iot.device.v1.InternalService/CountProductDevices", "/iot.device.v1.InternalService/ResolveDeviceAuthContext",
+		"/iot.device.v1.InternalService/BatchResolveSubDevices", "/iot.device.v1.InternalService/CheckAttachedProducts",
+		"/iot.device.v1.InternalService/BatchGetDeviceGateways",
 		"/iot.device.v1.InternalService/ResolveDeviceTargets", "/iot.device.v1.InternalService/ResolveDeviceIdentity",
+		"/iot.device.v1.InternalService/AuthorizeDeviceRegistration", "/iot.device.v1.InternalService/RegisterDevice",
+		"/iot.device.v1.InternalService/ProvisionDevice", "/iot.device.v1.InternalService/BatchGetDeviceStatus",
 		"/iot.device.v1.InternalService/ListRuleScope", "/iot.device.v1.InternalService/ListRuleScopeChanges",
 		"/iot.device.v1.InternalService/BatchGetRuleScope", "/iot.device.v1.InternalService/ReportSecurityWindow",
+		"/iot.device.v1.InternalService/WriteRuleShadow", "/iot.device.v1.InternalService/GetRuleShadowWrite",
+		"/iot.device.v1.InternalService/WriteJobShadow", "/iot.device.v1.InternalService/BuildConfigPush",
+		"/iot.device.v1.InternalService/ResolvePurge", "/iot.device.v1.InternalService/ReportPurge",
+		"/iot.device.v1.InternalService/ListTenantDeviceIds",
 	}, methods)
 	// 白名单与 unknown 对应全部内部方法，均为 result="denied" 且值为 0
 	n, err := promtestutil.GatherAndCount(reg, "iot_device_internal_calls_total")

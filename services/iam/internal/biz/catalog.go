@@ -135,8 +135,6 @@ type Feature struct {
 	Code string
 	// Name 为显示名。
 	Name I18nText
-	// Reserved 为 true 表示预留功能（P4），只有平台级开关打开时才可能生效。
-	Reserved bool
 }
 
 // Catalog 是加载并校验后的平台目录，不可变，可并发使用。

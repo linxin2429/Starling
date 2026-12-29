@@ -129,9 +129,15 @@ func (c *Catalog) command(
 	if len(products) == 0 {
 		return ruleengine.Target{}, invalid("动作目标缺少产品模型")
 	}
+	target := ruleengine.Target{Revision: a.Revision, CanComplete: true}
+	// P3 的 Inputs 必须保持 nil。第二版按节点冻结属性或服务实际使用的字段。
+	if s.Draft.Definition.FormatVersion == 2 &&
+		(a.Kind == ruleengine.SetProperty || a.Kind == ruleengine.InvokeService) {
+		target.Inputs = make(map[string]ruleengine.Field, len(a.Inputs))
+	}
 	for _, p := range slices.Sorted(maps.Keys(products)) {
 		model := s.Models[p]
-		if err := checkCommand(a, model); err != nil {
+		if err := checkCommand(a, model, target.Inputs); err != nil {
 			return ruleengine.Target{}, err
 		}
 		if s.validateOnly {
@@ -143,10 +149,10 @@ func (c *Catalog) command(
 		}
 		s.Risks[node+"/"+p] = risk
 	}
-	return ruleengine.Target{Revision: a.Revision, CanComplete: true}, nil
+	return target, nil
 }
 
-func checkCommand(a ruleengine.Action, m Model) error {
+func checkCommand(a ruleengine.Action, m Model, inputs map[string]ruleengine.Field) error {
 	if a.Kind != ruleengine.SetProperty && a.Kind != ruleengine.InvokeService {
 		return nil
 	}
@@ -166,7 +172,25 @@ func checkCommand(a ruleengine.Action, m Model) error {
 		if a.Kind == ruleengine.SetProperty && !m.Writable[arg.Key] {
 			return invalid("属性只读")
 		}
+		if err := bindCommandInput(inputs, arg.Key, f); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+func bindCommandInput(inputs map[string]ruleengine.Field, key string, f ruleengine.Field) error {
+	if inputs == nil {
+		return nil
+	}
+	if f.Type == ruleengine.Enum && len(f.Members) == 0 {
+		return ErrIncomplete
+	}
+	f.Members = slices.Sorted(slices.Values(f.Members))
+	if prev, found := inputs[key]; found && !slices.Equal(prev.Members, f.Members) {
+		return invalid("指令参数在不同产品中的枚举范围不一致")
+	}
+	inputs[key] = f
 	return nil
 }
 

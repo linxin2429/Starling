@@ -189,7 +189,7 @@ func (e *stack) connectRaw(t *testing.T) {
 	key := session.Key("raw12345678", "lamp")
 	s := session.Session{
 		TenantID: e.tenant, ProductID: e.rawProduct, DeviceID: e.rawDevice, Epoch: 50,
-		Node: node, ConnectionID: "lamp#50", Revision: 2, ConnectTime: clock.Real().Now(), MQTTVersion: "5",
+		Node: node, ConnectionID: "raw12345678.lamp#50", Revision: 2, ConnectTime: clock.Real().Now(), MQTTVersion: "5",
 	}
 	require.NoError(t, e.vk.HSet(ctx, key, session.Encode(s)).Err())
 	t.Cleanup(func() { require.NoError(t, e.vk.Del(context.WithoutCancel(ctx), key).Err()) })

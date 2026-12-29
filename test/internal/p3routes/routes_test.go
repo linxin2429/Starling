@@ -47,7 +47,8 @@ func TestP3RPCInventory(t *testing.T) {
 	// 数量是独立核对项，避免包未链接、服务删除或筛选错误时静默少测。
 	require.Equal(t, map[string]int{"alarm": 46, "data": 12, "notify": 67, "rule": 89}, public)
 	require.Equal(t, map[string]int{
-		"alarm": 6, "command": 2, "data": 3, "device": 8, "iam": 6, "notify": 7, "product": 5, "rule": 11, "scheduler": 7, "script": 6,
+		"alarm": 6, "command": 4, "data": 3, "device": 24, "iam": 11, "notify": 7,
+		"product": 8, "rule": 12, "scheduler": 8, "script": 6,
 	}, internal)
 }
 

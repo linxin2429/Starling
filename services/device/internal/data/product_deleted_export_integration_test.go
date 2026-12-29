@@ -13,13 +13,9 @@ import (
 	"github.com/linxin2429/Starling/pkg/db"
 )
 
-// 本文件把产品删除处理的两条设备表查询暴露给外部测试包（data_test）的集成测试，用于记录 EXPLAIN（PG-37），只在
-// -tags integration 的测试中编译。
-
-// ExplainProductDeleted 在 pool 的租户读写事务内（窗口查询带 FOR UPDATE，不能在只读事务中执行）对窗口加锁查询与保留设备
-// 计数执行 EXPLAIN (ANALYZE, BUFFERS)，返回两段计划文本。
+// ExplainProductDeleted 在租户读写事务内记录窗口加锁、空批复核与保留设备计数的实际计划（PG-37）。
 func ExplainProductDeleted(ctx context.Context, pool *db.DB, tenantID, productID uuid.UUID, since time.Time, limit int,
-) (window, retained string, err error) {
+) (window, remaining, retained string, err error) {
 	windowSQL := "SELECT " + deviceSelectColumns + deviceFrom + lockWindowDevicesSQL
 	err = pool.InTx(db.WithTenant(ctx, tenantID.String()), func(ctx context.Context) error {
 		tx, ok := pool.Tx(ctx)
@@ -31,10 +27,14 @@ func ExplainProductDeleted(ctx context.Context, pool *db.DB, tenantID, productID
 		if err != nil {
 			return err
 		}
+		remaining, err = explainPlan(ctx, tx, hasWindowDevicesSQL, []any{tenantID, productID, since.UTC()})
+		if err != nil {
+			return err
+		}
 		retained, err = explainPlan(ctx, tx, countRetainedDevicesSQL, []any{tenantID, productID, since.UTC()})
 		return err
 	})
-	return window, retained, err
+	return window, remaining, retained, err
 }
 
 // explainPlan 在事务 tx 内执行 EXPLAIN (ANALYZE, BUFFERS)，返回计划文本。

@@ -52,4 +52,8 @@ enum CommonErrorReason {
     (iot.common.v1.error_code) = INVALID_ARGUMENT,
     (iot.common.v1.http_status) = 413
   ];
+  // 清理记录不存在或与目标租户不符。metadata：无。
+  COMMON_ERROR_REASON_PURGE_NOT_FOUND = 18 [(iot.common.v1.error_code) = NOT_FOUND];
+  // 回执轮次与编排方的当前轮次不符，参与方应重新核实。metadata：round（当前轮次）。
+  COMMON_ERROR_REASON_PURGE_ROUND_MISMATCH = 19 [(iot.common.v1.error_code) = ABORTED];
 }

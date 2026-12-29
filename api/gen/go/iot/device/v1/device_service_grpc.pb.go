@@ -32,6 +32,9 @@ const (
 	DeviceService_RevealDeviceSecret_FullMethodName       = "/iot.device.v1.DeviceService/RevealDeviceSecret"
 	DeviceService_BatchRevealDeviceSecrets_FullMethodName = "/iot.device.v1.DeviceService/BatchRevealDeviceSecrets"
 	DeviceService_DebugDevice_FullMethodName              = "/iot.device.v1.DeviceService/DebugDevice"
+	DeviceService_ListSubDevices_FullMethodName           = "/iot.device.v1.DeviceService/ListSubDevices"
+	DeviceService_AttachSubDevices_FullMethodName         = "/iot.device.v1.DeviceService/AttachSubDevices"
+	DeviceService_DetachSubDevices_FullMethodName         = "/iot.device.v1.DeviceService/DetachSubDevices"
 )
 
 // DeviceServiceClient is the client API for DeviceService service.
@@ -46,8 +49,8 @@ const (
 // 的专用响应中，Device 资源不含密钥：这五个方法的响应含 SENSITIVITY_SECRET 字段，apigw 只记录「已完成」、不保存响应体，
 // 同一 Idempotency-Key 的重复请求返回 409（apigw 设计 D10）；其余写方法返回的资源可由 apigw 回放首次结果。
 // request_id 只接受、不去重（北向去重由 apigw 的 Idempotency-Key 负责，设计文档第 9.7 节）。
-// 对认证可见的变化（创建、禁用、启用、重置密钥、删除）在同一事务内经 outbox 发布 dom.device.device.changed，
-// 需要断开连接的变化（禁用、重置密钥、删除）另发布 dom.device.device.access_revoked（ADR-0035）。
+// 对认证可见的变化（创建、禁用、启用、重置密钥、删除、归属变化）在同一事务内经 outbox 发布 dom.device.device.changed，
+// 需要断开连接的变化（禁用、重置密钥、删除、解除与改挂）另发布 dom.device.device.access_revoked（ADR-0035）。
 type DeviceServiceClient interface {
 	// GetDevice 获取单个设备。设备不可见返回 DEVICE_NOT_FOUND。
 	GetDevice(ctx context.Context, in *GetDeviceRequest, opts ...grpc.CallOption) (*Device, error)
@@ -142,6 +145,18 @@ type DeviceServiceClient interface {
 	// UNAVAILABLE，报文没有注入，可以重试；消息系统没有在时限内确认返回 TIMEOUT（metadata mid），报文可能已经注入，先按该 mid
 	// 查询结果再决定是否重试。
 	DebugDevice(ctx context.Context, in *DebugDeviceRequest, opts ...grpc.CallOption) (*DebugDeviceResponse, error)
+	// ListSubDevices 按设备 ID 升序列出网关下对调用方可见的子设备，按 READ 动作核对资源授权。
+	// 网关不可见返回 DEVICE_NOT_FOUND，节点类型不符返回 DEVICE_NOT_GATEWAY。
+	ListSubDevices(ctx context.Context, in *ListSubDevicesRequest, opts ...grpc.CallOption) (*ListSubDevicesResponse, error)
+	// AttachSubDevices 以整批事务挂载子设备。重复挂载到同一网关不改变归属，禁用设备可以挂载。
+	// 网关与成员均须在调用方数据范围内，任一不可见返回 DEVICE_NOT_FOUND。不允许直接改挂（DEVICE_ALREADY_ATTACHED），
+	// 节点类型不符返回 DEVICE_NOT_GATEWAY 或 DEVICE_NOT_SUB_DEVICE，超过 sub_devices_per_gateway 返回 QUOTA_EXCEEDED。
+	AttachSubDevices(ctx context.Context, in *AttachSubDevicesRequest, opts ...grpc.CallOption) (*AttachSubDevicesResponse, error)
+	// DetachSubDevices 以整批事务解除归属，网关与子设备的可见性和节点类型检查同 AttachSubDevices。
+	// 未挂载在该网关的成员视为已解除，禁用设备可以解除。只断开被解除的旧子设备会话。
+	// (-- api-linter: core::0136::response-message-name=disabled
+	//     aip.dev/not-precedent: 解除关系不删除设备，按网关契约返回空响应。 --)
+	DetachSubDevices(ctx context.Context, in *DetachSubDevicesRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 }
 
 type deviceServiceClient struct {
@@ -272,6 +287,36 @@ func (c *deviceServiceClient) DebugDevice(ctx context.Context, in *DebugDeviceRe
 	return out, nil
 }
 
+func (c *deviceServiceClient) ListSubDevices(ctx context.Context, in *ListSubDevicesRequest, opts ...grpc.CallOption) (*ListSubDevicesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListSubDevicesResponse)
+	err := c.cc.Invoke(ctx, DeviceService_ListSubDevices_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *deviceServiceClient) AttachSubDevices(ctx context.Context, in *AttachSubDevicesRequest, opts ...grpc.CallOption) (*AttachSubDevicesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AttachSubDevicesResponse)
+	err := c.cc.Invoke(ctx, DeviceService_AttachSubDevices_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *deviceServiceClient) DetachSubDevices(ctx context.Context, in *DetachSubDevicesRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, DeviceService_DetachSubDevices_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // DeviceServiceServer is the server API for DeviceService service.
 // All implementations must embed UnimplementedDeviceServiceServer
 // for forward compatibility.
@@ -284,8 +329,8 @@ func (c *deviceServiceClient) DebugDevice(ctx context.Context, in *DebugDeviceRe
 // 的专用响应中，Device 资源不含密钥：这五个方法的响应含 SENSITIVITY_SECRET 字段，apigw 只记录「已完成」、不保存响应体，
 // 同一 Idempotency-Key 的重复请求返回 409（apigw 设计 D10）；其余写方法返回的资源可由 apigw 回放首次结果。
 // request_id 只接受、不去重（北向去重由 apigw 的 Idempotency-Key 负责，设计文档第 9.7 节）。
-// 对认证可见的变化（创建、禁用、启用、重置密钥、删除）在同一事务内经 outbox 发布 dom.device.device.changed，
-// 需要断开连接的变化（禁用、重置密钥、删除）另发布 dom.device.device.access_revoked（ADR-0035）。
+// 对认证可见的变化（创建、禁用、启用、重置密钥、删除、归属变化）在同一事务内经 outbox 发布 dom.device.device.changed，
+// 需要断开连接的变化（禁用、重置密钥、删除、解除与改挂）另发布 dom.device.device.access_revoked（ADR-0035）。
 type DeviceServiceServer interface {
 	// GetDevice 获取单个设备。设备不可见返回 DEVICE_NOT_FOUND。
 	GetDevice(context.Context, *GetDeviceRequest) (*Device, error)
@@ -380,6 +425,18 @@ type DeviceServiceServer interface {
 	// UNAVAILABLE，报文没有注入，可以重试；消息系统没有在时限内确认返回 TIMEOUT（metadata mid），报文可能已经注入，先按该 mid
 	// 查询结果再决定是否重试。
 	DebugDevice(context.Context, *DebugDeviceRequest) (*DebugDeviceResponse, error)
+	// ListSubDevices 按设备 ID 升序列出网关下对调用方可见的子设备，按 READ 动作核对资源授权。
+	// 网关不可见返回 DEVICE_NOT_FOUND，节点类型不符返回 DEVICE_NOT_GATEWAY。
+	ListSubDevices(context.Context, *ListSubDevicesRequest) (*ListSubDevicesResponse, error)
+	// AttachSubDevices 以整批事务挂载子设备。重复挂载到同一网关不改变归属，禁用设备可以挂载。
+	// 网关与成员均须在调用方数据范围内，任一不可见返回 DEVICE_NOT_FOUND。不允许直接改挂（DEVICE_ALREADY_ATTACHED），
+	// 节点类型不符返回 DEVICE_NOT_GATEWAY 或 DEVICE_NOT_SUB_DEVICE，超过 sub_devices_per_gateway 返回 QUOTA_EXCEEDED。
+	AttachSubDevices(context.Context, *AttachSubDevicesRequest) (*AttachSubDevicesResponse, error)
+	// DetachSubDevices 以整批事务解除归属，网关与子设备的可见性和节点类型检查同 AttachSubDevices。
+	// 未挂载在该网关的成员视为已解除，禁用设备可以解除。只断开被解除的旧子设备会话。
+	// (-- api-linter: core::0136::response-message-name=disabled
+	//     aip.dev/not-precedent: 解除关系不删除设备，按网关契约返回空响应。 --)
+	DetachSubDevices(context.Context, *DetachSubDevicesRequest) (*emptypb.Empty, error)
 	mustEmbedUnimplementedDeviceServiceServer()
 }
 
@@ -425,6 +482,15 @@ func (UnimplementedDeviceServiceServer) BatchRevealDeviceSecrets(context.Context
 }
 func (UnimplementedDeviceServiceServer) DebugDevice(context.Context, *DebugDeviceRequest) (*DebugDeviceResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DebugDevice not implemented")
+}
+func (UnimplementedDeviceServiceServer) ListSubDevices(context.Context, *ListSubDevicesRequest) (*ListSubDevicesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListSubDevices not implemented")
+}
+func (UnimplementedDeviceServiceServer) AttachSubDevices(context.Context, *AttachSubDevicesRequest) (*AttachSubDevicesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AttachSubDevices not implemented")
+}
+func (UnimplementedDeviceServiceServer) DetachSubDevices(context.Context, *DetachSubDevicesRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method DetachSubDevices not implemented")
 }
 func (UnimplementedDeviceServiceServer) mustEmbedUnimplementedDeviceServiceServer() {}
 func (UnimplementedDeviceServiceServer) testEmbeddedByValue()                       {}
@@ -663,6 +729,60 @@ func _DeviceService_DebugDevice_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DeviceService_ListSubDevices_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListSubDevicesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeviceServiceServer).ListSubDevices(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeviceService_ListSubDevices_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeviceServiceServer).ListSubDevices(ctx, req.(*ListSubDevicesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DeviceService_AttachSubDevices_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AttachSubDevicesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeviceServiceServer).AttachSubDevices(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeviceService_AttachSubDevices_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeviceServiceServer).AttachSubDevices(ctx, req.(*AttachSubDevicesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DeviceService_DetachSubDevices_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DetachSubDevicesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeviceServiceServer).DetachSubDevices(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeviceService_DetachSubDevices_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeviceServiceServer).DetachSubDevices(ctx, req.(*DetachSubDevicesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // DeviceService_ServiceDesc is the grpc.ServiceDesc for DeviceService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -717,6 +837,18 @@ var DeviceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DebugDevice",
 			Handler:    _DeviceService_DebugDevice_Handler,
+		},
+		{
+			MethodName: "ListSubDevices",
+			Handler:    _DeviceService_ListSubDevices_Handler,
+		},
+		{
+			MethodName: "AttachSubDevices",
+			Handler:    _DeviceService_AttachSubDevices_Handler,
+		},
+		{
+			MethodName: "DetachSubDevices",
+			Handler:    _DeviceService_DetachSubDevices_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -187,7 +187,7 @@ func (c *decisionCase) instance(t *testing.T, app, dek, platform *db.DB, client 
 	require.NoError(t, err)
 	s := NewStore(Options{
 		DB: app, Env: env, Clock: clk, Writer: outbox.NewWriter(outbox.WriterOptions{Service: "rule", Clock: clk}),
-		Targets: target(c.Tenant, c.Product, "set", "speed"),
+		Targets: target(c.Tenant, c.Product, "set", "speed"), WorkGuard: allowWork,
 	})
 	bs := c.bindings(t)
 	cat := &decisionCatalog{testCatalog: &testCatalog{now: c.At, b: bs[0]}, bindings: bs}

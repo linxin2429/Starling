@@ -7,6 +7,7 @@
 package eventv1
 
 import (
+	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	structpb "google.golang.org/protobuf/types/known/structpb"
@@ -31,7 +32,7 @@ const (
 	AuditRecord_RESULT_UNSPECIFIED AuditRecord_Result = 0
 	// 操作成功并已提交；action 以 _requested 结尾时只表示请求已受理，不表示已执行（ADR-0043）。
 	AuditRecord_RESULT_SUCCEEDED AuditRecord_Result = 1
-	// 操作失败（拒绝或出错）。经 outbox 的审计在 P1 只记录成功操作，失败审计随拦截器能力补齐；同步发布的两项例外记录失败。
+	// 操作失败（拒绝或出错），相同原因的重复失败可按 ADR-0065 合并。
 	AuditRecord_RESULT_FAILED AuditRecord_Result = 2
 )
 
@@ -79,8 +80,8 @@ func (AuditRecord_Result) EnumDescriptor() ([]byte, []int) {
 // AuditRecord 是业务审计记录，全平台共用一种消息类型（ADR-0028）。
 // 各服务在业务事务内经 outbox 发布到 AUDIT 流，主题为 audit.{svc}.{entity}.{action}，
 // ce-type 固定为 iot.audit.record.created.v1；iam 的 iam-audit 消费者落库，保留不少于 180 天。
-// 同步发布的例外有两项（logging.md LOG-01）：apigw 对代租户读操作的审计（ADR-0032）；没有 PostgreSQL 的服务对登记过的写操作，
-// 执行前后各写一条（ADR-0043）。
+// 同步发布的例外包括（logging.md LOG-01）：apigw 对代租户读操作的审计（ADR-0032）；没有 PostgreSQL 的服务对登记过的写操作，
+// 执行前后各写一条（ADR-0043），以及经拦截器合并的失败审计（ADR-0065）。
 // 记录中不得出现机密字段的明文：old_value / new_value 在生产方按字段敏感级别脱敏后再写入。
 // 发布授权：audit.{svc}.> 只允许服务 {svc} 的 NATS 用户发布，唯一例外是 data-api 的 DLQ 重放（原主题、原 ce-id 与消息体，
 // messaging-nats.md 第 13 节）。iam 落库前校验：id 等于 ce-id；source 等于主题第 2 段；tenant_id 非空且等于 ce-tenant；
@@ -136,7 +137,9 @@ type AuditRecord struct {
 	// 客户端 IP（由 apigw 还原），无法取得时为空。
 	ClientIp string `protobuf:"bytes,20,opt,name=client_ip,json=clientIp,proto3" json:"client_ip,omitempty"`
 	// 事件发生时间（业务事务内取自 pkg/clock，与 id 同一次时钟读数），同时作为 ce-time 与落库分区键。
-	OccurTime     *timestamppb.Timestamp `protobuf:"bytes,21,opt,name=occur_time,json=occurTime,proto3" json:"occur_time,omitempty"`
+	OccurTime *timestamppb.Timestamp `protobuf:"bytes,21,opt,name=occur_time,json=occurTime,proto3" json:"occur_time,omitempty"`
+	// 同一窗口合并的操作次数，上限 100 万。未填写时按 1 处理，兼容旧生产者。
+	RepeatCount   int32 `protobuf:"varint,22,opt,name=repeat_count,json=repeatCount,proto3" json:"repeat_count,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -318,11 +321,18 @@ func (x *AuditRecord) GetOccurTime() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *AuditRecord) GetRepeatCount() int32 {
+	if x != nil {
+		return x.RepeatCount
+	}
+	return 0
+}
+
 var File_iot_event_v1_audit_record_proto protoreflect.FileDescriptor
 
 const file_iot_event_v1_audit_record_proto_rawDesc = "" +
 	"\n" +
-	"\x1fiot/event/v1/audit_record.proto\x12\fiot.event.v1\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/event/v1/domain_event.proto\"\xc9\x06\n" +
+	"\x1fiot/event/v1/audit_record.proto\x12\fiot.event.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/event/v1/domain_event.proto\"\xfc\x06\n" +
 	"\vAuditRecord\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
 	"\x06source\x18\x02 \x01(\tR\x06source\x12\x1b\n" +
@@ -350,7 +360,8 @@ const file_iot_event_v1_audit_record_proto_rawDesc = "" +
 	"\btrace_id\x18\x13 \x01(\tR\atraceId\x12\x1b\n" +
 	"\tclient_ip\x18\x14 \x01(\tR\bclientIp\x129\n" +
 	"\n" +
-	"occur_time\x18\x15 \x01(\v2\x1a.google.protobuf.TimestampR\toccurTime\"I\n" +
+	"occur_time\x18\x15 \x01(\v2\x1a.google.protobuf.TimestampR\toccurTime\x121\n" +
+	"\frepeat_count\x18\x16 \x01(\x05B\x0e\xbaH\v\xd8\x01\x01\x1a\x06\x18\xc0\x84=(\x01R\vrepeatCount\"I\n" +
 	"\x06Result\x12\x16\n" +
 	"\x12RESULT_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10RESULT_SUCCEEDED\x10\x01\x12\x11\n" +

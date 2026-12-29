@@ -7,7 +7,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -16,6 +15,7 @@ import (
 	"math/big"
 	"time"
 
+	platformcrypto "github.com/linxin2429/Starling/pkg/crypto"
 	"github.com/linxin2429/Starling/protocol/identity"
 	"github.com/linxin2429/Starling/services/pki/internal/biz"
 )
@@ -59,28 +59,10 @@ func csrKey(raw, cn string) (crypto.PublicKey, error) {
 	return req.PublicKey, nil
 }
 
-func allowedKey(key crypto.PublicKey) bool {
-	switch k := key.(type) {
-	case *ecdsa.PublicKey:
-		return k.Curve == elliptic.P256()
-	case *rsa.PublicKey:
-		n := k.N.BitLen()
-		return n >= 2048 && n <= 4096 && k.E >= 65537 && k.E%2 == 1
-	default:
-		return false
-	}
-}
+// CSR 与接入端的证书检查共用同一策略。
+func allowedKey(key crypto.PublicKey) bool { return platformcrypto.AllowedKey(key) }
 
-func allowedSignature(a x509.SignatureAlgorithm) bool {
-	switch a {
-	case x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512,
-		x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA,
-		x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS:
-		return true
-	default:
-		return false
-	}
-}
+func allowedSignature(a x509.SignatureAlgorithm) bool { return platformcrypto.AllowedSignature(a) }
 
 func deviceKey(in biz.IssueInput, cn string) (crypto.PublicKey, []byte, error) {
 	if !in.Generate {

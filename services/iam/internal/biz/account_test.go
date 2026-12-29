@@ -36,7 +36,7 @@ func (e *accountEnv) account() *biz.AccountUsecase {
 	return biz.NewAccountUsecase(biz.AccountDeps{
 		Tx: e.tx, Tenants: e.tenants, Users: e.users, Sessions: e.sessions,
 		Grants: biz.NewSubjectGrants(e.roles, e.deps, biz.NewDataScopeComposer(nil)),
-		Menus:  biz.NewMenuReader(e.cat, e.tenants, biz.NewFeatureGate(e.cat, e.tenants, nil)), Sealer: e.sealer,
+		Menus:  biz.NewMenuReader(e.cat, e.tenants, biz.NewFeatureGate(e.cat, e.tenants)), Sealer: e.sealer,
 		Auth: e.uc(), Auditor: e.auditor, Clock: e.clk,
 	})
 }

@@ -47,7 +47,7 @@ option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
   }
 };
 
-// DeviceCertificateService 管理平台中间 CA 签发的设备客户端证书。租户与数据范围来自认证主体。
+// DeviceCertificateService 管理平台中间 CA 与租户 CA 签发的设备客户端证书。租户与数据范围来自认证主体。
 // 签发和代生成均先由 device 核实产品与设备的身份，绑定不可变设备 ID。拒绝代租户签发。
 // 证书资源及审计中没有私钥。代生成响应含 SECRET 字段，apigw 禁止保存响应体或回放。
 service DeviceCertificateService {
@@ -66,6 +66,7 @@ service DeviceCertificateService {
 
   // ListDeviceCertificates 分页列出证书。可按 product_key 和 device_name 的等值组合过滤，
   // 例如 product_key="a1B2c3D4e5F" AND device_name="pump-001"。非 ALL 范围必须指定该组合。
+  // 还可按 issuer_id 的等值条件筛选某个 CA 签发的设备证书。
   // 过滤时按当前可见设备 ID 查询，旧设备的同名证书不会混入。仅支持按 create_time 排序。
   rpc ListDeviceCertificates(ListDeviceCertificatesRequest) returns (ListDeviceCertificatesResponse) {
     option (google.api.http) = {get: "/api/v1/deviceCertificates"};
@@ -152,6 +153,16 @@ message DeviceCertificate {
     STATE_EXPIRED = 3;
   }
 
+  // IssuerType 表示证书签发方。
+  enum IssuerType {
+    // 旧版本未设置，按平台中间 CA 处理。
+    ISSUER_TYPE_UNSPECIFIED = 0;
+    // 平台中间 CA。
+    ISSUER_TYPE_PLATFORM = 1;
+    // 租户登记的 CA。
+    ISSUER_TYPE_TENANT = 2;
+  }
+
   // 资源名，由服务端分配。
   string name = 1 [(google.api.field_behavior) = IDENTIFIER];
   // 签发时绑定的设备资源名，同名重建后保持原值。
@@ -167,11 +178,11 @@ message DeviceCertificate {
   string serial_number = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
   // 叶证书 DER 的 SHA-256，64 位小写十六进制。
   string fingerprint_sha256 = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
-  // 签发中间 CA 的 ID（UUID）。
+  // 平台中间 CA 或租户 CA 的 ID（UUID）。
   string issuer_id = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
   // 叶证书，PEM 格式。
   string certificate_pem = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
-  // PEM 证书链，依次为中间 CA 和根 CA。
+  // 平台证书的 PEM 证书链依次为中间 CA 和根 CA。租户证书只返回直接签发者的 CA 证书。
   string ca_chain_pem = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
   // 当前状态。
   State state = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
@@ -187,6 +198,19 @@ message DeviceCertificate {
   google.protobuf.Timestamp update_time = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
   // 并发令牌。自然过期不递增版本。
   string etag = 16 [(google.api.field_behavior) = OPTIONAL];
+  // 证书签发方。
+  IssuerType issuer_type = 17 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 轮换签发时被替换的旧证书资源名。
+  string replaces = 18 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "pki.iot/DeviceCertificate"
+  ];
+  // 轮换证书首次用于成功建立会话的时间。
+  google.protobuf.Timestamp first_use_time = 19 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 后继证书首次使用后，本证书宽限期的结束时间。
+  google.protobuf.Timestamp retire_time = 20 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 吊销原因，取 manual、superseded、device_deleted、ca_deleted 或 ca_crl。未吊销时为空。
+  string revoke_reason = 21 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
 
 // GetDeviceCertificateRequest 请求读取一张证书。
@@ -219,7 +243,7 @@ message ListDeviceCertificatesRequest {
       lte: 10000
     }
   ];
-  // 同时指定 product_key 和 device_name 的等值条件。仅 ALL 可以省略。
+  // 支持 issuer_id 和 product_key、device_name 组合的等值过滤。仅 ALL 可省略产品与设备组合。
   string filter = 4 [
     (google.api.field_behavior) = OPTIONAL,
     (buf.validate.field).string.max_bytes = 512

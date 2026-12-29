@@ -47,9 +47,9 @@ option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
   }
 };
 
-// DeviceLogService 按设备查询 TDengine 中的流水：事件、上下线、报文与连接日志（设计文档第 6.6 节）。
+// DeviceLogService 按设备查询 TDengine 中的流水：事件、上下线、报文、连接、设备日志、批量任务与升级记录。
 // 全部方法只查一台设备，按（时间, mid）游标分页（TD-43），按时间倒序或正序；对象级授权与公共错误同 PropertyService。
-// 事件与上下线按租户档位保留；报文与连接日志保留 15 天（iot_trace），属尽力记录：TDengine 不可用期间可能缺失（数据面契约 §5.14）。
+// 事件、上下线、设备日志、任务与升级记录按租户档位保留；报文与连接日志保留 15 天（iot_trace），属尽力记录：TDengine 不可用期间可能缺失（数据面契约 §5.14）。
 // 指令流水由 command 服务提供查询，本服务只在全链路查询中引用（MessageTraceService）。
 service DeviceLogService {
   // ListEventLogs 列出一台设备在 [start_time, end_time) 内上报的事件，时间为事件时间。
@@ -107,6 +107,51 @@ service DeviceLogService {
     option (google.api.method_signature) = "parent,start_time,end_time";
     option (iot.common.v1.auth) = {
       permission: "data:connectionLog:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListDeviceLogs 按记录时间查询一台设备上报的日志，内容由设备填写，可能包含敏感信息。
+  // (-- api-linter: core::0132::method-signature=disabled
+  //     aip.dev/not-precedent: 同 ListEventLogs。 --)
+  rpc ListDeviceLogs(ListDeviceLogsRequest) returns (ListDeviceLogsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=devices/*}/deviceLogs"};
+    option (google.api.method_signature) = "parent,start_time,end_time";
+    option (iot.common.v1.auth) = {
+      permission: "data:deviceLog:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListJobLogs 按尝试结束时间查询一台设备的任务执行记录，每次已结束的尝试单独一条。
+  // (-- api-linter: core::0132::method-signature=disabled
+  //     aip.dev/not-precedent: 同 ListEventLogs。 --)
+  rpc ListJobLogs(ListJobLogsRequest) returns (ListJobLogsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=devices/*}/jobLogs"};
+    option (google.api.method_signature) = "parent,start_time,end_time";
+    option (iot.common.v1.auth) = {
+      permission: "data:jobLog:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListOtaLogs 按变化时间查询一台设备的模块版本变更和升级占用结束记录。
+  // (-- api-linter: core::0132::method-signature=disabled
+  //     aip.dev/not-precedent: 同 ListEventLogs。 --)
+  rpc ListOtaLogs(ListOtaLogsRequest) returns (ListOtaLogsResponse) {
+    option (google.api.http) = {get: "/api/v1/{parent=devices/*}/otaLogs"};
+    option (google.api.method_signature) = "parent,start_time,end_time";
+    option (iot.common.v1.auth) = {
+      permission: "data:otaLog:read"
       principal_types: [
         PRINCIPAL_TYPE_USER,
         PRINCIPAL_TYPE_APP
@@ -202,6 +247,11 @@ message MessageLog {
   repeated string dropped = 17;
   // 被丢弃的数据点总数；大于 dropped 的条数时表示列表因存储上限而截断。
   int32 dropped_count = 18;
+  // 网关设备的资源名 devices/{device}，直连时为空。
+  string gateway = 19 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "device.iot/Device"
+  ];
 }
 
 // ConnectionLog 是一条连接事件。
@@ -250,6 +300,11 @@ message ConnectionLog {
   string auth_method = 13;
   // 协商后的 Keep Alive，只在连接建立时有值。
   google.protobuf.Duration keepalive = 14;
+  // 网关设备的资源名 devices/{device}，直连时为空。
+  string gateway = 15 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "device.iot/Device"
+  ];
 }
 
 // ListEventLogsRequest 列出设备事件的请求。
@@ -467,6 +522,337 @@ message ListConnectionLogsRequest {
 message ListConnectionLogsResponse {
   // 当前页的记录。
   repeated ConnectionLog connection_logs = 1;
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+}
+
+// DeviceLog 是一条设备日志，平台不解析日志正文。
+message DeviceLog {
+  // 单条日志的标识，不能用于 GetMessageTrace，定位原报文请按 receive_time 查询报文日志。
+  string mid = 1;
+  // 修正后的记录时间。
+  // (-- api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 与设备日志 DeviceLogEntry.time 的契约字段一致。 --)
+  google.protobuf.Timestamp time = 2;
+  // 设备时间是否因越界而修正。
+  bool time_corrected = 3;
+  // 平台接收报文的时间。
+  google.protobuf.Timestamp receive_time = 4;
+  // 设备上报的级别，ERROR、WARN、INFO 或 DEBUG。
+  string level = 5;
+  // 模块名。
+  string module = 6;
+  // 日志码。
+  string code = 7;
+  // 设备定义的追踪 ID。
+  string trace_id = 8;
+  // 原始日志内容。
+  string content = 9;
+}
+
+// JobLog 是一次任务执行尝试的归档，当前执行状态以 command 为准。
+message JobLog {
+  // Type 是本次操作的种类。
+  enum Type {
+    // 未指定。
+    TYPE_UNSPECIFIED = 0;
+    // 设置属性。
+    TYPE_PROPERTY_SET = 1;
+    // 调用服务。
+    TYPE_SERVICE_INVOKE = 2;
+    // 发送任务文档。
+    TYPE_MESSAGE = 3;
+    // 推送配置。
+    TYPE_CONFIG_PUSH = 4;
+    // 写入影子期望值。
+    TYPE_SHADOW_UPDATE = 5;
+    // 升级固件。
+    TYPE_OTA_UPGRADE = 6;
+  }
+  // State 沿用 command.JobExecution.State 的终态编号。排队与进行中不归档。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    reserved 1, 2;
+    // 成功，包括已经满足目标版本。
+    STATE_SUCCEEDED = 3;
+    // 失败。
+    STATE_FAILED = 4;
+    // 超时。
+    STATE_TIMED_OUT = 5;
+    // 设备拒绝。
+    STATE_REJECTED = 6;
+    // 取消或跳过。
+    STATE_CANCELED = 7;
+  }
+
+  // 本次尝试的归档 mid。
+  string mid = 1;
+  // 所属任务，格式 jobs/{job}。
+  string job = 2 [(google.api.resource_reference).type = "command.iot/Job"];
+  // 逐设备执行，格式 jobs/{job}/executions/{execution}。
+  string execution = 3 [(google.api.resource_reference).type = "command.iot/JobExecution"];
+  // 从 1 开始的尝试序号。
+  int32 attempt = 4;
+  // 操作类型。
+  Type type = 5;
+  // 本次尝试的结束状态。
+  State state = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 仅任务文档与升级操作可能返回，未报告时缺省。
+  optional int32 progress = 7;
+  // 结束原因。
+  string error_reason = 8;
+  // 属性设置或服务调用的指令 mid。
+  string command_mid = 9;
+  // 执行创建时间。
+  google.protobuf.Timestamp create_time = 10;
+  // 本次尝试的发送时间，未写出时为空。
+  google.protobuf.Timestamp start_time = 11;
+  // 本次尝试的结束时间。
+  google.protobuf.Timestamp end_time = 12;
+}
+
+// OtaLog 是一次模块版本变化或升级占用结束的归档，版本保留设备原文。
+message OtaLog {
+  // Kind 是记录种类。
+  enum Kind {
+    // 未指定。
+    KIND_UNSPECIFIED = 0;
+    // 模块版本变化。
+    KIND_VERSION_CHANGED = 1;
+    // 升级占用结束，可能伴随版本变化。
+    KIND_UPGRADE_FINISHED = 2;
+  }
+  // State 是升级结束状态。
+  enum State {
+    // 仅版本变化。
+    STATE_UNSPECIFIED = 0;
+    // 成功。
+    STATE_SUCCEEDED = 1;
+    // 失败。
+    STATE_FAILED = 2;
+    // 占用过期。
+    STATE_EXPIRED = 3;
+    // 释放占用。
+    STATE_RELEASED = 4;
+  }
+
+  // 归档 mid。
+  string mid = 1;
+  // 变化发生的时间。
+  google.protobuf.Timestamp event_time = 2;
+  // 模块的单调递增修订号。
+  int64 revision = 3;
+  // 记录种类。
+  Kind kind = 4;
+  // 模块名。
+  string module = 5;
+  // 变化前版本，首次报告为空。
+  string previous_version = 6;
+  // 当前实际版本，可能与目标不同。
+  string version = 7;
+  // 目标版本，仅占用结束时填写。
+  string target_version = 8;
+  // 所属任务，格式 jobs/{job}，仅占用结束时填写。
+  string job = 9 [(google.api.resource_reference).type = "command.iot/Job"];
+  // 逐设备执行资源名，仅占用结束时填写。
+  string execution = 10 [(google.api.resource_reference).type = "command.iot/JobExecution"];
+  // 尝试序号，纯版本变化时为 0。
+  int32 attempt = 11;
+  // 升级结果，纯版本变化时为 STATE_UNSPECIFIED。
+  State state = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失败原因。
+  string error_reason = 13;
+}
+
+// ListDeviceLogsRequest 列出设备日志的请求。
+// (-- api-linter: core::0132::request-unknown-fields=disabled
+//     api-linter: core::0132::request-required-fields=disabled
+//     aip.dev/not-precedent: 时序查询必须带时间范围（TD-40），时间范围与排序方向用类型化字段校验，不放进 filter 字符串。 --)
+message ListDeviceLogsRequest {
+  // 设备资源名，格式 devices/{device}。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+  ];
+  // 每页条数，默认 20；超过 200 时按 200 处理，负数报错。一页的编码大小达到 2 MiB 时提前结束。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token；其他参数必须与上一页相同，否则返回 INVALID_ARGUMENT。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 起始时间（含），不早于保留期。
+  google.protobuf.Timestamp start_time = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 结束时间（不含），必须晚于 start_time。
+  google.protobuf.Timestamp end_time = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 排序方向，未指定时按时间倒序。
+  SortDirection sort_direction = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 按设备协议日志级别精确匹配，省略时不限级别。
+  string level = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      in: [
+        "ERROR",
+        "WARN",
+        "INFO",
+        "DEBUG"
+      ]
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 按模块名精确匹配。
+  string module = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+  // 按日志码精确匹配。
+  string code = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 64
+  ];
+
+  option (buf.validate.message).cel = {
+    id: "time_range"
+    message: "end_time 必须晚于 start_time"
+    expression: "!has(this.start_time) || !has(this.end_time) || this.start_time < this.end_time"
+  };
+}
+
+// ListDeviceLogsResponse 列出设备日志的响应。
+message ListDeviceLogsResponse {
+  // 当前页的记录。
+  repeated DeviceLog device_logs = 1 [(buf.validate.field).repeated.max_items = 200];
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+}
+
+// ListJobLogsRequest 列出任务执行流水的请求。
+// (-- api-linter: core::0132::request-unknown-fields=disabled
+//     api-linter: core::0132::request-required-fields=disabled
+//     aip.dev/not-precedent: 时序查询必须带时间范围（TD-40），时间范围与排序方向用类型化字段校验，不放进 filter 字符串。 --)
+message ListJobLogsRequest {
+  // 设备资源名，格式 devices/{device}。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+  ];
+  // 每页条数，默认 20；超过 200 时按 200 处理，负数报错。一页的编码大小达到 2 MiB 时提前结束。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token；其他参数必须与上一页相同，否则返回 INVALID_ARGUMENT。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 起始时间（含），不早于保留期。
+  google.protobuf.Timestamp start_time = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 结束时间（不含），必须晚于 start_time。
+  google.protobuf.Timestamp end_time = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 排序方向，未指定时按时间倒序。
+  SortDirection sort_direction = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 可选的任务资源名，格式 jobs/{job}。
+  string job = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "command.iot/Job",
+    (buf.validate.field).string.pattern = "^jobs/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+
+  option (buf.validate.message).cel = {
+    id: "time_range"
+    message: "end_time 必须晚于 start_time"
+    expression: "!has(this.start_time) || !has(this.end_time) || this.start_time < this.end_time"
+  };
+}
+
+// ListJobLogsResponse 列出任务执行流水的响应。
+message ListJobLogsResponse {
+  // 当前页的记录。
+  repeated JobLog job_logs = 1 [(buf.validate.field).repeated.max_items = 200];
+  // 下一页令牌，为空表示没有更多数据。
+  string next_page_token = 2;
+}
+
+// ListOtaLogsRequest 列出模块版本与升级流水的请求。
+// (-- api-linter: core::0132::request-unknown-fields=disabled
+//     api-linter: core::0132::request-required-fields=disabled
+//     aip.dev/not-precedent: 时序查询必须带时间范围（TD-40），时间范围与排序方向用类型化字段校验，不放进 filter 字符串。 --)
+message ListOtaLogsRequest {
+  // 设备资源名，格式 devices/{device}。
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/Device",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+  ];
+  // 每页条数，默认 20；超过 200 时按 200 处理，负数报错。一页的编码大小达到 2 MiB 时提前结束。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上一页响应中的 next_page_token；其他参数必须与上一页相同，否则返回 INVALID_ARGUMENT。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 起始时间（含），不早于保留期。
+  google.protobuf.Timestamp start_time = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 结束时间（不含），必须晚于 start_time。
+  google.protobuf.Timestamp end_time = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 排序方向，未指定时按时间倒序。
+  SortDirection sort_direction = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // 按固件模块名精确匹配。
+  string module = 7 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9._-]{1,64}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+
+  option (buf.validate.message).cel = {
+    id: "time_range"
+    message: "end_time 必须晚于 start_time"
+    expression: "!has(this.start_time) || !has(this.end_time) || this.start_time < this.end_time"
+  };
+}
+
+// ListOtaLogsResponse 列出模块版本与升级流水的响应。
+message ListOtaLogsResponse {
+  // 当前页的记录。
+  repeated OtaLog ota_logs = 1 [(buf.validate.field).repeated.max_items = 200];
   // 下一页令牌，为空表示没有更多数据。
   string next_page_token = 2;
 }

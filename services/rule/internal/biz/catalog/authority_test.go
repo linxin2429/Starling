@@ -207,7 +207,7 @@ func TestDispatchRefusesUnprovenHistory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f, r, q := authorizedSignal(t)
 			scheduleBinding(t, f, r, f.now().Add(time.Second), r.Items[0].Binding.Selector, true)
-			v, err := buildView(t.Context(), f.store.view)
+			v, err := buildView(t.Context(), f.store.view, f.engine)
 			require.NoError(t, err)
 			tc.mutate(v)
 			_, err = v.dispatchPath(q, f.now())

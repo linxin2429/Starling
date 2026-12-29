@@ -94,6 +94,8 @@ const (
 	LoginLog_EVENT_CHANGE_EXPIRED_PASSWORD LoginLog_Event = 3
 	// 检测到 refresh token 重放，会话族被吊销。
 	LoginLog_EVENT_REFRESH_TOKEN_REUSED LoginLog_Event = 4
+	// 已签发多因素认证挑战，尚未创建会话。
+	LoginLog_EVENT_MFA_CHALLENGE LoginLog_Event = 5
 )
 
 // Enum value maps for LoginLog_Event.
@@ -104,6 +106,7 @@ var (
 		2: "EVENT_LOGOUT",
 		3: "EVENT_CHANGE_EXPIRED_PASSWORD",
 		4: "EVENT_REFRESH_TOKEN_REUSED",
+		5: "EVENT_MFA_CHALLENGE",
 	}
 	LoginLog_Event_value = map[string]int32{
 		"EVENT_UNSPECIFIED":             0,
@@ -111,6 +114,7 @@ var (
 		"EVENT_LOGOUT":                  2,
 		"EVENT_CHANGE_EXPIRED_PASSWORD": 3,
 		"EVENT_REFRESH_TOKEN_REUSED":    4,
+		"EVENT_MFA_CHALLENGE":           5,
 	}
 )
 
@@ -249,8 +253,10 @@ type AuditLog struct {
 	Tenant string `protobuf:"bytes,24,opt,name=tenant,proto3" json:"tenant,omitempty"`
 	// 本记录为跨租户副本时，原记录的资源名（auditLogs/{id}，位于 tenant 所指租户）；原记录本身为空。
 	SourceAuditLog string `protobuf:"bytes,25,opt,name=source_audit_log,json=sourceAuditLog,proto3" json:"source_audit_log,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// 该条审计代表的操作次数，旧记录为 1。
+	RepeatCount   int32 `protobuf:"varint,26,opt,name=repeat_count,json=repeatCount,proto3" json:"repeat_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AuditLog) Reset() {
@@ -458,6 +464,13 @@ func (x *AuditLog) GetSourceAuditLog() string {
 	return ""
 }
 
+func (x *AuditLog) GetRepeatCount() int32 {
+	if x != nil {
+		return x.RepeatCount
+	}
+	return 0
+}
+
 // LoginLog 是一条登录日志（登录、注销、改密登录、refresh token 重放检测），由 iam 在认证流程中直接写入。
 type LoginLog struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -473,7 +486,7 @@ type LoginLog struct {
 	Result LoginLog_Result `protobuf:"varint,5,opt,name=result,proto3,enum=iot.iam.v1.LoginLog_Result" json:"result,omitempty"`
 	// 失败原因代码（小写），成功时为空：bad_credentials、locked、captcha_required、captcha_invalid、tenant_disabled、
 	// user_disabled、ip_denied、password_expired、password_not_expired、password_policy、user_changed、
-	// refresh_token_reused。
+	// refresh_token_reused、mfa_invalid。
 	FailureReason string `protobuf:"bytes,6,opt,name=failure_reason,json=failureReason,proto3" json:"failure_reason,omitempty"`
 	// 客户端 IP。
 	ClientIp string `protobuf:"bytes,7,opt,name=client_ip,json=clientIp,proto3" json:"client_ip,omitempty"`
@@ -485,8 +498,10 @@ type LoginLog struct {
 	OccurTime *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=occur_time,json=occurTime,proto3" json:"occur_time,omitempty"`
 	// 提交的租户编码不存在时记录在平台租户的登录日志中，本字段保存提交的编码（截断到 32 字符）；其他情况为空。
 	AttemptedTenantCode string `protobuf:"bytes,11,opt,name=attempted_tenant_code,json=attemptedTenantCode,proto3" json:"attempted_tenant_code,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// 外部登录使用的身份源资源名，本地登录为空。
+	IdentityProvider string `protobuf:"bytes,12,opt,name=identity_provider,json=identityProvider,proto3" json:"identity_provider,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *LoginLog) Reset() {
@@ -592,6 +607,13 @@ func (x *LoginLog) GetOccurTime() *timestamppb.Timestamp {
 func (x *LoginLog) GetAttemptedTenantCode() string {
 	if x != nil {
 		return x.AttemptedTenantCode
+	}
+	return ""
+}
+
+func (x *LoginLog) GetIdentityProvider() string {
+	if x != nil {
+		return x.IdentityProvider
 	}
 	return ""
 }
@@ -931,7 +953,8 @@ var File_iot_iam_v1_audit_service_proto protoreflect.FileDescriptor
 const file_iot_iam_v1_audit_service_proto_rawDesc = "" +
 	"\n" +
 	"\x1eiot/iam/v1/audit_service.proto\x12\n" +
-	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x19google/api/resource.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xfe\t\n" +
+	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x19google/api/resource.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xa7\n" +
+	"\n" +
 	"\bAuditLog\x12\x18\n" +
 	"\x04name\x18\x01 \x01(\tB\x04\xe2A\x01\bR\x04name\x12\x1c\n" +
 	"\x06source\x18\x02 \x01(\tB\x04\xe2A\x01\x03R\x06source\x12A\n" +
@@ -966,12 +989,13 @@ const file_iot_iam_v1_audit_service_proto_rawDesc = "" +
 	"\freceive_time\x18\x17 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\vreceiveTime\x12/\n" +
 	"\x06tenant\x18\x18 \x01(\tB\x17\xe2A\x01\x03\xfaA\x10\n" +
 	"\x0eiam.iot/TenantR\x06tenant\x12.\n" +
-	"\x10source_audit_log\x18\x19 \x01(\tB\x04\xe2A\x01\x03R\x0esourceAuditLog\"I\n" +
+	"\x10source_audit_log\x18\x19 \x01(\tB\x04\xe2A\x01\x03R\x0esourceAuditLog\x12'\n" +
+	"\frepeat_count\x18\x1a \x01(\x05B\x04\xe2A\x01\x03R\vrepeatCount\"I\n" +
 	"\x06Result\x12\x16\n" +
 	"\x12RESULT_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10RESULT_SUCCEEDED\x10\x01\x12\x11\n" +
 	"\rRESULT_FAILED\x10\x02:A\xeaA>\n" +
-	"\x10iam.iot/AuditLog\x12\x15auditLogs/{audit_log}*\tauditLogs2\bauditLog\"\x9d\x06\n" +
+	"\x10iam.iot/AuditLog\x12\x15auditLogs/{audit_log}*\tauditLogs2\bauditLog\"\x86\a\n" +
 	"\bLoginLog\x12\x18\n" +
 	"\x04name\x18\x01 \x01(\tB\x04\xe2A\x01\bR\x04name\x12)\n" +
 	"\x04user\x18\x02 \x01(\tB\x15\xe2A\x01\x03\xfaA\x0e\n" +
@@ -988,13 +1012,16 @@ const file_iot_iam_v1_audit_service_proto_rawDesc = "" +
 	"\n" +
 	"occur_time\x18\n" +
 	" \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\toccurTime\x128\n" +
-	"\x15attempted_tenant_code\x18\v \x01(\tB\x04\xe2A\x01\x03R\x13attemptedTenantCode\"\x84\x01\n" +
+	"\x15attempted_tenant_code\x18\v \x01(\tB\x04\xe2A\x01\x03R\x13attemptedTenantCode\x12N\n" +
+	"\x11identity_provider\x18\f \x01(\tB!\xe2A\x01\x03\xfaA\x1a\n" +
+	"\x18iam.iot/IdentityProviderR\x10identityProvider\"\x9d\x01\n" +
 	"\x05Event\x12\x15\n" +
 	"\x11EVENT_UNSPECIFIED\x10\x00\x12\x0f\n" +
 	"\vEVENT_LOGIN\x10\x01\x12\x10\n" +
 	"\fEVENT_LOGOUT\x10\x02\x12!\n" +
 	"\x1dEVENT_CHANGE_EXPIRED_PASSWORD\x10\x03\x12\x1e\n" +
-	"\x1aEVENT_REFRESH_TOKEN_REUSED\x10\x04\"I\n" +
+	"\x1aEVENT_REFRESH_TOKEN_REUSED\x10\x04\x12\x17\n" +
+	"\x13EVENT_MFA_CHALLENGE\x10\x05\"I\n" +
 	"\x06Result\x12\x16\n" +
 	"\x12RESULT_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10RESULT_SUCCEEDED\x10\x01\x12\x11\n" +

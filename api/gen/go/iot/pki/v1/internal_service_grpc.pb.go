@@ -8,6 +8,7 @@ package pkiv1
 
 import (
 	context "context"
+	v1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	grpc "google.golang.org/grpc"
 	codes "google.golang.org/grpc/codes"
 	status "google.golang.org/grpc/status"
@@ -19,6 +20,12 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
+	InternalService_ListTrustedTenantCas_FullMethodName             = "/iot.pki.v1.InternalService/ListTrustedTenantCas"
+	InternalService_AuthorizeCertificateProvisioning_FullMethodName = "/iot.pki.v1.InternalService/AuthorizeCertificateProvisioning"
+	InternalService_BindDeviceCertificate_FullMethodName            = "/iot.pki.v1.InternalService/BindDeviceCertificate"
+	InternalService_ReportCertificateFirstUse_FullMethodName        = "/iot.pki.v1.InternalService/ReportCertificateFirstUse"
+	InternalService_BatchResolveCertificateBindings_FullMethodName  = "/iot.pki.v1.InternalService/BatchResolveCertificateBindings"
+	InternalService_BatchGetTenantUsage_FullMethodName              = "/iot.pki.v1.InternalService/BatchGetTenantUsage"
 	InternalService_ResolveCertificateBinding_FullMethodName        = "/iot.pki.v1.InternalService/ResolveCertificateBinding"
 	InternalService_ResolveCertificateRevocationList_FullMethodName = "/iot.pki.v1.InternalService/ResolveCertificateRevocationList"
 )
@@ -27,15 +34,44 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// InternalService 仅供 connector 以服务身份调用，不注册北向路由。解析指纹前必须先验证证书链、有效期和 CN。
+// InternalService 按方法区分 connector 的证书操作和 data 的用量采样，只接受服务身份，不注册北向路由。
+// connector 解析指纹前必须先验证证书链、有效期和 CN。
 // 调用方还须把返回的 device_id 与认证上下文的设备 ID 比对，并检查设备未禁用。不可用时拒绝新会话。
 type InternalServiceClient interface {
+	// ListTrustedTenantCas 仅供 connector 在 5 秒内跨租户读取或按 ID 刷新信任集合。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+	ListTrustedTenantCas(ctx context.Context, in *ListTrustedTenantCasRequest, opts ...grpc.CallOption) (*ListTrustedTenantCasResponse, error)
+	// AuthorizeCertificateProvisioning 仅供 connector 在 JITP 建设备前核实 CA、产品、证书和已绑定身份，时限 1 秒。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+	AuthorizeCertificateProvisioning(ctx context.Context, in *AuthorizeCertificateProvisioningRequest, opts ...grpc.CallOption) (*AuthorizeCertificateProvisioningResponse, error)
+	// BindDeviceCertificate 仅供 connector 完成 JITP 绑定，时限 1 秒。
+	// 事务内重新核实证书与授权，同一设备的既有绑定幂等返回，指纹或序列号冲突不得改绑。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+	BindDeviceCertificate(ctx context.Context, in *BindDeviceCertificateRequest, opts ...grpc.CallOption) (*BindDeviceCertificateResponse, error)
+	// ReportCertificateFirstUse 仅供 connector 在会话建立或复核后异步调用，时限 1 秒。
+	// 按指纹只记首次使用，旧证书宽限期不得因重报延长。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+	ReportCertificateFirstUse(ctx context.Context, in *ReportCertificateFirstUseRequest, opts ...grpc.CallOption) (*ReportCertificateFirstUseResponse, error)
+	// BatchResolveCertificateBindings 仅供 connector 在 2 秒内复核单租户的会话，吊销优先于过期。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+	BatchResolveCertificateBindings(ctx context.Context, in *BatchResolveCertificateBindingsRequest, opts ...grpc.CallOption) (*BatchResolveCertificateBindingsResponse, error)
+	// BatchGetTenantUsage 仅供 data 采样。返回 tenant_cas_per_tenant。
+	// 无计数记录时略过对应租户，任一租户读取失败时整批报错。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0231::plural-method-name=disabled
+	//     aip.dev/not-precedent: 用量是按租户汇总的内部统计快照，七个提供方使用相同的方法名和消息，不开放 HTTP 映射。 --)
+	BatchGetTenantUsage(ctx context.Context, in *v1.BatchGetTenantUsageRequest, opts ...grpc.CallOption) (*v1.BatchGetTenantUsageResponse, error)
 	// ResolveCertificateBinding 从主库核对当前有效的指纹绑定，租户取自已核实的认证上下文。
 	// 不存在、属于他租户、过期及已吊销均返回 PKI_CERTIFICATE_NOT_FOUND。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 认证内部方法没有北向 HTTP 映射。 --)
 	ResolveCertificateBinding(ctx context.Context, in *ResolveCertificateBindingRequest, opts ...grpc.CallOption) (*ResolveCertificateBindingResponse, error)
-	// ResolveCertificateRevocationList 按中间 CA 获取平台签名的完整 CRL。不包含租户和设备标识。
+	// ResolveCertificateRevocationList 按中间 CA 获取平台签名的 CRL，缺省仍为完整列表。不包含租户和设备标识。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不暴露 HTTP，按签发 CA 标识读取签名的 DER 文件。 --)
 	ResolveCertificateRevocationList(ctx context.Context, in *ResolveCertificateRevocationListRequest, opts ...grpc.CallOption) (*ResolveCertificateRevocationListResponse, error)
@@ -47,6 +83,66 @@ type internalServiceClient struct {
 
 func NewInternalServiceClient(cc grpc.ClientConnInterface) InternalServiceClient {
 	return &internalServiceClient{cc}
+}
+
+func (c *internalServiceClient) ListTrustedTenantCas(ctx context.Context, in *ListTrustedTenantCasRequest, opts ...grpc.CallOption) (*ListTrustedTenantCasResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListTrustedTenantCasResponse)
+	err := c.cc.Invoke(ctx, InternalService_ListTrustedTenantCas_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) AuthorizeCertificateProvisioning(ctx context.Context, in *AuthorizeCertificateProvisioningRequest, opts ...grpc.CallOption) (*AuthorizeCertificateProvisioningResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AuthorizeCertificateProvisioningResponse)
+	err := c.cc.Invoke(ctx, InternalService_AuthorizeCertificateProvisioning_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) BindDeviceCertificate(ctx context.Context, in *BindDeviceCertificateRequest, opts ...grpc.CallOption) (*BindDeviceCertificateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BindDeviceCertificateResponse)
+	err := c.cc.Invoke(ctx, InternalService_BindDeviceCertificate_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) ReportCertificateFirstUse(ctx context.Context, in *ReportCertificateFirstUseRequest, opts ...grpc.CallOption) (*ReportCertificateFirstUseResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReportCertificateFirstUseResponse)
+	err := c.cc.Invoke(ctx, InternalService_ReportCertificateFirstUse_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) BatchResolveCertificateBindings(ctx context.Context, in *BatchResolveCertificateBindingsRequest, opts ...grpc.CallOption) (*BatchResolveCertificateBindingsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BatchResolveCertificateBindingsResponse)
+	err := c.cc.Invoke(ctx, InternalService_BatchResolveCertificateBindings_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalServiceClient) BatchGetTenantUsage(ctx context.Context, in *v1.BatchGetTenantUsageRequest, opts ...grpc.CallOption) (*v1.BatchGetTenantUsageResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(v1.BatchGetTenantUsageResponse)
+	err := c.cc.Invoke(ctx, InternalService_BatchGetTenantUsage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *internalServiceClient) ResolveCertificateBinding(ctx context.Context, in *ResolveCertificateBindingRequest, opts ...grpc.CallOption) (*ResolveCertificateBindingResponse, error) {
@@ -73,15 +169,44 @@ func (c *internalServiceClient) ResolveCertificateRevocationList(ctx context.Con
 // All implementations must embed UnimplementedInternalServiceServer
 // for forward compatibility.
 //
-// InternalService 仅供 connector 以服务身份调用，不注册北向路由。解析指纹前必须先验证证书链、有效期和 CN。
+// InternalService 按方法区分 connector 的证书操作和 data 的用量采样，只接受服务身份，不注册北向路由。
+// connector 解析指纹前必须先验证证书链、有效期和 CN。
 // 调用方还须把返回的 device_id 与认证上下文的设备 ID 比对，并检查设备未禁用。不可用时拒绝新会话。
 type InternalServiceServer interface {
+	// ListTrustedTenantCas 仅供 connector 在 5 秒内跨租户读取或按 ID 刷新信任集合。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+	ListTrustedTenantCas(context.Context, *ListTrustedTenantCasRequest) (*ListTrustedTenantCasResponse, error)
+	// AuthorizeCertificateProvisioning 仅供 connector 在 JITP 建设备前核实 CA、产品、证书和已绑定身份，时限 1 秒。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+	AuthorizeCertificateProvisioning(context.Context, *AuthorizeCertificateProvisioningRequest) (*AuthorizeCertificateProvisioningResponse, error)
+	// BindDeviceCertificate 仅供 connector 完成 JITP 绑定，时限 1 秒。
+	// 事务内重新核实证书与授权，同一设备的既有绑定幂等返回，指纹或序列号冲突不得改绑。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+	BindDeviceCertificate(context.Context, *BindDeviceCertificateRequest) (*BindDeviceCertificateResponse, error)
+	// ReportCertificateFirstUse 仅供 connector 在会话建立或复核后异步调用，时限 1 秒。
+	// 按指纹只记首次使用，旧证书宽限期不得因重报延长。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+	ReportCertificateFirstUse(context.Context, *ReportCertificateFirstUseRequest) (*ReportCertificateFirstUseResponse, error)
+	// BatchResolveCertificateBindings 仅供 connector 在 2 秒内复核单租户的会话，吊销优先于过期。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露。 --)
+	BatchResolveCertificateBindings(context.Context, *BatchResolveCertificateBindingsRequest) (*BatchResolveCertificateBindingsResponse, error)
+	// BatchGetTenantUsage 仅供 data 采样。返回 tenant_cas_per_tenant。
+	// 无计数记录时略过对应租户，任一租户读取失败时整批报错。
+	// (-- api-linter: core::0127::http-annotation=disabled
+	//     api-linter: core::0231::plural-method-name=disabled
+	//     aip.dev/not-precedent: 用量是按租户汇总的内部统计快照，七个提供方使用相同的方法名和消息，不开放 HTTP 映射。 --)
+	BatchGetTenantUsage(context.Context, *v1.BatchGetTenantUsageRequest) (*v1.BatchGetTenantUsageResponse, error)
 	// ResolveCertificateBinding 从主库核对当前有效的指纹绑定，租户取自已核实的认证上下文。
 	// 不存在、属于他租户、过期及已吊销均返回 PKI_CERTIFICATE_NOT_FOUND。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 认证内部方法没有北向 HTTP 映射。 --)
 	ResolveCertificateBinding(context.Context, *ResolveCertificateBindingRequest) (*ResolveCertificateBindingResponse, error)
-	// ResolveCertificateRevocationList 按中间 CA 获取平台签名的完整 CRL。不包含租户和设备标识。
+	// ResolveCertificateRevocationList 按中间 CA 获取平台签名的 CRL，缺省仍为完整列表。不包含租户和设备标识。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不暴露 HTTP，按签发 CA 标识读取签名的 DER 文件。 --)
 	ResolveCertificateRevocationList(context.Context, *ResolveCertificateRevocationListRequest) (*ResolveCertificateRevocationListResponse, error)
@@ -95,6 +220,24 @@ type InternalServiceServer interface {
 // pointer dereference when methods are called.
 type UnimplementedInternalServiceServer struct{}
 
+func (UnimplementedInternalServiceServer) ListTrustedTenantCas(context.Context, *ListTrustedTenantCasRequest) (*ListTrustedTenantCasResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListTrustedTenantCas not implemented")
+}
+func (UnimplementedInternalServiceServer) AuthorizeCertificateProvisioning(context.Context, *AuthorizeCertificateProvisioningRequest) (*AuthorizeCertificateProvisioningResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AuthorizeCertificateProvisioning not implemented")
+}
+func (UnimplementedInternalServiceServer) BindDeviceCertificate(context.Context, *BindDeviceCertificateRequest) (*BindDeviceCertificateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BindDeviceCertificate not implemented")
+}
+func (UnimplementedInternalServiceServer) ReportCertificateFirstUse(context.Context, *ReportCertificateFirstUseRequest) (*ReportCertificateFirstUseResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReportCertificateFirstUse not implemented")
+}
+func (UnimplementedInternalServiceServer) BatchResolveCertificateBindings(context.Context, *BatchResolveCertificateBindingsRequest) (*BatchResolveCertificateBindingsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchResolveCertificateBindings not implemented")
+}
+func (UnimplementedInternalServiceServer) BatchGetTenantUsage(context.Context, *v1.BatchGetTenantUsageRequest) (*v1.BatchGetTenantUsageResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BatchGetTenantUsage not implemented")
+}
 func (UnimplementedInternalServiceServer) ResolveCertificateBinding(context.Context, *ResolveCertificateBindingRequest) (*ResolveCertificateBindingResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveCertificateBinding not implemented")
 }
@@ -120,6 +263,114 @@ func RegisterInternalServiceServer(s grpc.ServiceRegistrar, srv InternalServiceS
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&InternalService_ServiceDesc, srv)
+}
+
+func _InternalService_ListTrustedTenantCas_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListTrustedTenantCasRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ListTrustedTenantCas(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ListTrustedTenantCas_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ListTrustedTenantCas(ctx, req.(*ListTrustedTenantCasRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_AuthorizeCertificateProvisioning_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AuthorizeCertificateProvisioningRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).AuthorizeCertificateProvisioning(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_AuthorizeCertificateProvisioning_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).AuthorizeCertificateProvisioning(ctx, req.(*AuthorizeCertificateProvisioningRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_BindDeviceCertificate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BindDeviceCertificateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).BindDeviceCertificate(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_BindDeviceCertificate_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).BindDeviceCertificate(ctx, req.(*BindDeviceCertificateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_ReportCertificateFirstUse_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReportCertificateFirstUseRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).ReportCertificateFirstUse(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_ReportCertificateFirstUse_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).ReportCertificateFirstUse(ctx, req.(*ReportCertificateFirstUseRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_BatchResolveCertificateBindings_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BatchResolveCertificateBindingsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).BatchResolveCertificateBindings(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_BatchResolveCertificateBindings_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).BatchResolveCertificateBindings(ctx, req.(*BatchResolveCertificateBindingsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalService_BatchGetTenantUsage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(v1.BatchGetTenantUsageRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalServiceServer).BatchGetTenantUsage(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalService_BatchGetTenantUsage_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalServiceServer).BatchGetTenantUsage(ctx, req.(*v1.BatchGetTenantUsageRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _InternalService_ResolveCertificateBinding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -165,6 +416,30 @@ var InternalService_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "iot.pki.v1.InternalService",
 	HandlerType: (*InternalServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "ListTrustedTenantCas",
+			Handler:    _InternalService_ListTrustedTenantCas_Handler,
+		},
+		{
+			MethodName: "AuthorizeCertificateProvisioning",
+			Handler:    _InternalService_AuthorizeCertificateProvisioning_Handler,
+		},
+		{
+			MethodName: "BindDeviceCertificate",
+			Handler:    _InternalService_BindDeviceCertificate_Handler,
+		},
+		{
+			MethodName: "ReportCertificateFirstUse",
+			Handler:    _InternalService_ReportCertificateFirstUse_Handler,
+		},
+		{
+			MethodName: "BatchResolveCertificateBindings",
+			Handler:    _InternalService_BatchResolveCertificateBindings_Handler,
+		},
+		{
+			MethodName: "BatchGetTenantUsage",
+			Handler:    _InternalService_BatchGetTenantUsage_Handler,
+		},
 		{
 			MethodName: "ResolveCertificateBinding",
 			Handler:    _InternalService_ResolveCertificateBinding_Handler,

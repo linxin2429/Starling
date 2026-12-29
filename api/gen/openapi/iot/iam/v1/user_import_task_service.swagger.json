@@ -1,0 +1,542 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Starling IAM API",
+    "version": "v1"
+  },
+  "tags": [
+    {
+      "name": "UserImportTaskService",
+      "description": "UserImportTaskService 管理用户导入任务，终态任务保留 30 天。创建时还须持有 iam:user:create。\n仅创建者或数据范围为 ALL 的用户可读、取消或下载。不可见的任务按 IAM_TASK_NOT_FOUND 处理。\n下载地址不进入任务详情，签发时单独写审计，文件未就绪或已过期时返回 IAM_TASK_FILE_UNAVAILABLE。"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/api/v1/userImportTasks": {
+      "get": {
+        "summary": "ListUserImportTasks 按创建时间倒序列出可见任务，支持按 state 过滤。",
+        "operationId": "UserImportTaskService_ListUserImportTasks",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.ListUserImportTasksResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pageSize",
+            "description": "每页条数，默认 20，超过 500 按 500 处理。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "上页返回的 next_page_token。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "skip",
+            "description": "按偏移翻页时跳过的条数，不超过 10000。",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "filter",
+            "description": "过滤条件（AIP-160），支持的字段见方法注释。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "UserImportTaskService"
+        ]
+      },
+      "post": {
+        "summary": "CreateUserImportTask 创建用户导入任务，立即返回排队状态。\n后台按行处理，每步不超过 500 行，允许部分成功。",
+        "operationId": "UserImportTaskService_CreateUserImportTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UserImportTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "userImportTask",
+            "description": "待创建的任务。",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UserImportTask"
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "UserImportTaskService"
+        ]
+      }
+    },
+    "/api/v1/userImportTasks/{userImportTask}": {
+      "get": {
+        "summary": "GetUserImportTask 查询任务状态及结果文件元数据。",
+        "operationId": "UserImportTaskService_GetUserImportTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UserImportTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "userImportTask",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "UserImportTaskService"
+        ]
+      }
+    },
+    "/api/v1/userImportTasks/{userImportTask}:cancel": {
+      "post": {
+        "summary": "CancelUserImportTask 请求取消任务，重复请求返回当前状态，已完成的任务返回 IAM_TASK_FINISHED。",
+        "operationId": "UserImportTaskService_CancelUserImportTask",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UserImportTask"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "userImportTask",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UserImportTaskService.CancelUserImportTaskBody"
+            }
+          }
+        ],
+        "tags": [
+          "UserImportTaskService"
+        ]
+      }
+    },
+    "/api/v1/userImportTasks/{userImportTask}:generateDownloadUrl": {
+      "post": {
+        "summary": "GenerateUserImportTaskDownloadUrl 签发任务结果文件的短期下载地址，响应不可回放。",
+        "operationId": "UserImportTaskService_GenerateUserImportTaskDownloadUrl",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.GenerateUserImportTaskDownloadUrlResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "userImportTask",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.UserImportTaskService.GenerateUserImportTaskDownloadUrlBody"
+            }
+          }
+        ],
+        "tags": [
+          "UserImportTaskService"
+        ]
+      }
+    },
+    "/api/v1/userImportTasks:generateUploadUrl": {
+      "post": {
+        "summary": "GenerateUserImportUploadUrl 为当前用户签发 UTF-8 CSV 上传地址，最大 5 MiB。上传标识仅供本人创建导入任务。\n文件不含口令列，最多 1 万行，任务首步解析后删除源文件。未使用的上传保留 24 小时。",
+        "operationId": "UserImportTaskService_GenerateUserImportUploadUrl",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.GenerateUserImportUploadUrlResponse"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/iot.iam.v1.GenerateUserImportUploadUrlRequest"
+            }
+          }
+        ],
+        "tags": [
+          "UserImportTaskService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "google.protobuf.Any": {
+      "type": "object",
+      "properties": {
+        "@type": {
+          "type": "string",
+          "description": "Identifies the type of the serialized Protobuf message with a URI reference\nconsisting of a prefix ending in a slash and the fully-qualified type name.\n\nExample: type.googleapis.com/google.protobuf.StringValue\n\nThis string must contain at least one `/` character, and the content after\nthe last `/` must be the fully-qualified name of the type in canonical\nform, without a leading dot. Do not write a scheme on these URI references\nso that clients do not attempt to contact them.\n\nThe prefix is arbitrary and Protobuf implementations are expected to\nsimply strip off everything up to and including the last `/` to identify\nthe type. `type.googleapis.com/` is a common default prefix that some\nlegacy implementations require. This prefix does not indicate the origin of\nthe type, and URIs containing it are not expected to respond to any\nrequests.\n\nAll type URL strings must be legal URI references with the additional\nrestriction (for the text format) that the content of the reference\nmust consist only of alphanumeric characters, percent-encoded escapes, and\ncharacters in the following set (not including the outer backticks):\n`/-.~_!$\u0026()*+,;=`. Despite our allowing percent encodings, implementations\nshould not unescape them to prevent confusion with existing parsers. For\nexample, `type.googleapis.com%2FFoo` should be rejected.\n\nIn the original design of `Any`, the possibility of launching a type\nresolution service at these type URLs was considered but Protobuf never\nimplemented one and considers contacting these URLs to be problematic and\na potential security issue. Do not attempt to contact type URLs."
+        }
+      },
+      "additionalProperties": true,
+      "description": "`Any` contains an arbitrary serialized protocol buffer message along with a\nURL that describes the type of the serialized message.\n\nIn its binary encoding, an `Any` is an ordinary message; but in other wire\nforms like JSON, it has a special encoding. The format of the type URL is\ndescribed on the `type_url` field.\n\nProtobuf APIs provide utilities to interact with `Any` values:\n\n- A 'pack' operation accepts a message and constructs a generic `Any` wrapper\n  around it.\n- An 'unpack' operation reads the content of an `Any` message, either into an\n  existing message or a new one. Unpack operations must check the type of the\n  value they unpack against the declared `type_url`.\n- An 'is' operation decides whether an `Any` contains a message of the given\n  type, i.e. whether it can 'unpack' that type.\n\nThe JSON format representation of an `Any` follows one of these cases:\n\n- For types without special-cased JSON encodings, the JSON format\n  representation of the `Any` is the same as that of the message, with an\n  additional `@type` field which contains the type URL.\n- For types with special-cased JSON encodings (typically called 'well-known'\n  types, listed in https://protobuf.dev/programming-guides/json/#any), the\n  JSON format representation has a key `@type` which contains the type URL\n  and a key `value` which contains the JSON-serialized value.\n\nThe text format representation of an `Any` is like a message with one field\nwhose name is the type URL in brackets. For example, an `Any` containing a\n`foo.Bar` message may be written `[type.googleapis.com/foo.Bar] { a: 2 }`."
+    },
+    "google.rpc.Status": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32",
+          "description": "The status code, which should be an enum value of\n[google.rpc.Code][google.rpc.Code]."
+        },
+        "message": {
+          "type": "string",
+          "description": "A developer-facing error message, which should be in English. Any\nuser-facing error message should be localized and sent in the\n[google.rpc.Status.details][google.rpc.Status.details] field, or localized\nby the client."
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/google.protobuf.Any"
+          },
+          "description": "A list of messages that carry the error details.  There is a common set of\nmessage types for APIs to use."
+        }
+      },
+      "description": "The `Status` type defines a logical error model that is suitable for\ndifferent programming environments, including REST APIs and RPC APIs. It is\nused by [gRPC](https://github.com/grpc). Each `Status` message contains\nthree pieces of data: error code, error message, and error details.\n\nYou can find out more about this error model and how to work with it in the\n[API Design Guide](https://cloud.google.com/apis/design/errors)."
+    },
+    "iot.iam.v1.GenerateUserImportTaskDownloadUrlRequest.File": {
+      "type": "string",
+      "enum": [
+        "FILE_UNSPECIFIED",
+        "FILE_FAILURES",
+        "FILE_RESULT"
+      ],
+      "default": "FILE_UNSPECIFIED",
+      "description": "- FILE_UNSPECIFIED: 未指定。\n - FILE_FAILURES: 失败明细 failures.csv。\n - FILE_RESULT: 成功明细 result.csv。",
+      "title": "File 申请下载的结果文件。"
+    },
+    "iot.iam.v1.GenerateUserImportTaskDownloadUrlResponse": {
+      "type": "object",
+      "properties": {
+        "downloadUrl": {
+          "type": "string",
+          "title": "预签名 GET URL，不得写入审计或日志。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "下载地址的到期时间。",
+          "readOnly": true
+        }
+      },
+      "title": "GenerateUserImportTaskDownloadUrlResponse 下载结果文件的凭据。"
+    },
+    "iot.iam.v1.GenerateUserImportUploadUrlRequest": {
+      "type": "object",
+      "properties": {
+        "contentLengthBytes": {
+          "type": "string",
+          "format": "int64",
+          "title": "文件大小，1 字节至 5 MiB，上传时必须一致。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "GenerateUserImportUploadUrlRequest 申请上传导入文件。",
+      "required": [
+        "contentLengthBytes"
+      ]
+    },
+    "iot.iam.v1.GenerateUserImportUploadUrlResponse": {
+      "type": "object",
+      "properties": {
+        "uploadId": {
+          "type": "string",
+          "title": "创建任务时引用的上传 ID。",
+          "readOnly": true
+        },
+        "uploadUrl": {
+          "type": "string",
+          "title": "预签名 PUT URL。",
+          "readOnly": true
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "上传时必须原样提交的请求头，包括签发者和文件类型。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "上传地址的到期时间。",
+          "readOnly": true
+        }
+      },
+      "title": "GenerateUserImportUploadUrlResponse 上传凭据及关联的请求头。"
+    },
+    "iot.iam.v1.ListUserImportTasksResponse": {
+      "type": "object",
+      "properties": {
+        "userImportTasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/iot.iam.v1.UserImportTask"
+          },
+          "title": "当前页的记录。",
+          "readOnly": true
+        },
+        "nextPageToken": {
+          "type": "string",
+          "title": "下一页令牌，末页为空。",
+          "readOnly": true
+        },
+        "totalSize": {
+          "type": "integer",
+          "format": "int32",
+          "title": "符合查询条件的总条数。",
+          "readOnly": true
+        }
+      },
+      "title": "ListUserImportTasksResponse 用户导入任务列表。"
+    },
+    "iot.iam.v1.TaskResultFile": {
+      "type": "object",
+      "properties": {
+        "sizeBytes": {
+          "type": "string",
+          "format": "int64",
+          "title": "文件大小，单位为字节。",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "文件的到期时间。",
+          "readOnly": true
+        },
+        "expired": {
+          "type": "boolean",
+          "title": "是否已到期。",
+          "readOnly": true
+        }
+      },
+      "title": "TaskResultFile 导入导出的结果文件元数据，保留 7 天。短期下载凭据须单独申请，不放入任务。"
+    },
+    "iot.iam.v1.UserImportResult": {
+      "type": "object",
+      "properties": {
+        "totalRows": {
+          "type": "integer",
+          "format": "int32",
+          "title": "源文件行数，不含表头。",
+          "readOnly": true
+        },
+        "createdCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "成功创建且未设置本地口令的用户数。",
+          "readOnly": true
+        },
+        "failedCount": {
+          "type": "integer",
+          "format": "int32",
+          "title": "失败的行数。",
+          "readOnly": true
+        },
+        "failureFile": {
+          "$ref": "#/definitions/iot.iam.v1.TaskResultFile",
+          "title": "失败明细 failures.csv，仅含行号、用户名和原因。",
+          "readOnly": true
+        },
+        "resultFile": {
+          "$ref": "#/definitions/iot.iam.v1.TaskResultFile",
+          "title": "成功明细 result.csv，含已创建的用户，不含任何口令。",
+          "readOnly": true
+        }
+      },
+      "title": "UserImportResult 按行部分成功的导入结果。"
+    },
+    "iot.iam.v1.UserImportTask": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "任务资源名，格式 userImportTasks/{user_import_task}。"
+        },
+        "state": {
+          "$ref": "#/definitions/iot.iam.v1.UserImportTask.State",
+          "title": "任务状态。",
+          "readOnly": true
+        },
+        "progressPercent": {
+          "type": "integer",
+          "format": "int32",
+          "title": "进度百分比，0～100。",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "创建时间。",
+          "readOnly": true
+        },
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "开始时间，排队时为空。",
+          "readOnly": true
+        },
+        "endTime": {
+          "type": "string",
+          "format": "date-time",
+          "title": "结束时间，非终态为空。",
+          "readOnly": true
+        },
+        "uploadId": {
+          "type": "string",
+          "title": "GenerateUserImportUploadUrl 返回的上传 ID。"
+        },
+        "result": {
+          "$ref": "#/definitions/iot.iam.v1.UserImportResult",
+          "title": "累计计数及生成的结果文件。",
+          "readOnly": true
+        },
+        "error": {
+          "$ref": "#/definitions/google.rpc.Status",
+          "title": "失败时的错误，details 包含 ErrorInfo。",
+          "readOnly": true
+        },
+        "cancelRequested": {
+          "type": "boolean",
+          "title": "是否已请求取消。",
+          "readOnly": true
+        },
+        "creator": {
+          "type": "string",
+          "title": "任务创建者，格式 user:\u003cuuid\u003e。",
+          "readOnly": true
+        }
+      },
+      "title": "UserImportTask 用户导入任务，异步分步处理并推送进度。",
+      "required": [
+        "uploadId"
+      ]
+    },
+    "iot.iam.v1.UserImportTask.State": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "STATE_QUEUED",
+        "STATE_RUNNING",
+        "STATE_SUCCEEDED",
+        "STATE_FAILED",
+        "STATE_CANCELED"
+      ],
+      "default": "STATE_UNSPECIFIED",
+      "description": "- STATE_UNSPECIFIED: 未指定。\n - STATE_QUEUED: 排队中。\n - STATE_RUNNING: 运行中。\n - STATE_SUCCEEDED: 已完成。可能有失败行，见 result.failed_count。\n - STATE_FAILED: 失败，原因见 error。\n - STATE_CANCELED: 已取消。",
+      "title": "State 任务状态（API-72）。"
+    },
+    "iot.iam.v1.UserImportTaskService.CancelUserImportTaskBody": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "CancelUserImportTaskRequest 取消用户导入任务。"
+    },
+    "iot.iam.v1.UserImportTaskService.GenerateUserImportTaskDownloadUrlBody": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "$ref": "#/definitions/iot.iam.v1.GenerateUserImportTaskDownloadUrlRequest.File",
+          "title": "申请下载的文件。"
+        },
+        "requestId": {
+          "type": "string",
+          "title": "幂等请求 ID（AIP-155），客户端生成的 UUIDv4。"
+        }
+      },
+      "title": "GenerateUserImportTaskDownloadUrlRequest 申请用户导入结果文件的下载地址。",
+      "required": [
+        "file"
+      ]
+    }
+  },
+  "securityDefinitions": {
+    "AccessKeyAuth": {
+      "type": "apiKey",
+      "description": "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。",
+      "name": "X-Iot-AccessKey",
+      "in": "header"
+    },
+    "BearerAuth": {
+      "type": "apiKey",
+      "description": "用户访问令牌（JWT）：填写「Bearer \u003c访问令牌\u003e」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。",
+      "name": "Authorization",
+      "in": "header"
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ]
+}

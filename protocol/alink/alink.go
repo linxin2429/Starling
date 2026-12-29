@@ -180,7 +180,7 @@ func ParseDecoded(element []byte) (Decoded, error) {
 // EncodeRequest 编码请求报文，字段次序固定。Version 为空时填 Version 常量，Params 为空时填 {}；没有 Timestamp、
 // Method 时不写对应字段，NoReply 为 false 时不写 sys（默认需要应答）。
 func EncodeRequest(r Request) ([]byte, error) {
-	if !validID(r.ID) {
+	if !ValidID(r.ID) {
 		return nil, fail(CodeBadRequest, "id 须为 1～%d 个字母、数字或 _-", MaxIDBytes)
 	}
 	if r.Version == "" {
@@ -232,7 +232,7 @@ func scan(payload []byte) (fields, *Error) {
 		return f, fail(CodeTooLarge, "报文 %d 字节，超过上限 %d", len(payload), MaxPayloadBytes)
 	}
 	var tooDeep *Error
-	if d := depth(payload); d > MaxDepth {
+	if d := JSONDepth(payload); d > MaxDepth {
 		tooDeep = fail(CodeTooLarge, "嵌套超过上限 %d 层", MaxDepth)
 	}
 	// 解码器拒绝语法错误、重复键与非法 UTF-8；错误文本可能含键名，因此不带入 Message
@@ -361,7 +361,7 @@ func parseID(raw jsontext.Value) (string, *Error) {
 		if len(s) > MaxIDBytes {
 			return "", fail(CodeTooLarge, "id 超过上限 %d 字节", MaxIDBytes)
 		}
-		if validID(s) {
+		if ValidID(s) {
 			return s, nil
 		}
 	} else if s = string(raw); isDigits(s) {
@@ -430,8 +430,8 @@ func parseAck(raw jsontext.Value) (bool, *Error) {
 	return false, nil
 }
 
-// depth 返回 JSON 文本的最大嵌套深度，不检查语法。
-func depth(b []byte) int {
+// JSONDepth 返回 JSON 文本的最大嵌套深度，不检查语法。对象与数组各计一层。
+func JSONDepth(b []byte) int {
 	var cur, maxDepth int
 	for i := 0; i < len(b); i++ {
 		switch b[i] {
@@ -461,7 +461,8 @@ func unquote(raw jsontext.Value) (s string, ok bool) {
 	return string(b), err == nil
 }
 
-func validID(s string) bool {
+// ValidID 判断字符串是否符合报文 ID 的长度与字符集限制（设备协议 §4.1）。
+func ValidID(s string) bool {
 	if s == "" || len(s) > MaxIDBytes {
 		return false
 	}

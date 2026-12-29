@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 服务与阶段 | `services/command` 的 P4 增量，沿用单个部署单元。实施目标，表、proto 与代码尚未变更 |
+| 服务与阶段 | `services/command` 的 P4 增量，沿用单个部署单元。批次 1 已交付 [JB-1](../0275-p4-job-contracts.md) 契约，迁移与任务执行见后续批次 |
 | 负责人及评审 | 指令与批量任务维护团队 / 架构组与 ota、device、data、iam 维护者 |
 | 日期与状态 | 2026-12-28，设计已确定 |
 | 设计依据 | [总体设计](../architecture/platform-design.md) §6「command」、[P4 共享契约](p4-contracts.md) §3、§4.3、§6、§7、§9、§11，[设备协议](../protocol/device-protocol-v1.md) §8.6，[command 设计](command.md) |
@@ -30,6 +30,8 @@ Jobs 引擎用一个任务资源承载这类操作：先确定目标设备，再
 | J6 | 持续型任务及时纳入设备 | 设备加入分组或标签变化后 10 秒内生成执行并可放行（D-N-25） |
 | J7 | 不影响单设备指令 | 任务以平台上限速率运行时，100 条/秒单设备指令的 P99 相对基线增加不超过 10% |
 | J8 | 权限不扩大 | 任务不能操作发起人当前数据范围以外的设备；撤权后 5 秒内停止放行 |
+
+**OTA 上线阻断项**。J5 若包含准备后掉线的设备，就要求归还一份仍可通过 `firmware/get` 使用的名额，与灰度上限冲突。[ADR-0071 提议](../adr/0071-ota-stage-admission.md)将 J5 的免占用条件限定在首次放行前，已可查询或准备结果未知的设备掉线后仍计入名额，也可能超时。下文的 OTA 专项规则描述这一提议。原 J5 与第 16 节退避验收仍有效，仓库所有者与架构组确认两项验收边界前不得按提议开放 OTA。
 
 ### 1.3 非目标
 
@@ -103,7 +105,7 @@ flowchart TB
 1. 引擎放在 command 内，状态全部在 PostgreSQL，不为任务登记 scheduler 定时器。属性与服务类执行要和指令终态在同一事务结算，拆成独立服务后只能做到最终一致。
 2. 目标在开始时一次展开成执行行，不边放行边展开。总数、百分比阶段、进度和「每台一行」都依赖完整集合。实测 100 万行写入 22 秒、468 MB（第 11 节）。
 3. 放行分两步：事务内占用执行并扣减额度，事务外调用属主与发送。速率游标与占用结果同时提交，换主不会多放。
-4. 离线设备只有一行 `waiting` 执行，不创建指令。Job 指令也不进入离线队列，设备中途离线时执行退回等待。
+4. 首次放行前离线的设备只有一行 `waiting` 执行，不创建指令。Job 指令也不进入离线队列。OTA 已可查询后掉线仍算在途。
 5. 每台设备的状态变化只由一个纯函数换算成计数增量，写入 16 个分片。单行计数在 8 个并发写者下只有 321 事务/秒，16 个分片时为 1322 事务/秒（实测）。
 
 ## 3. 任务模型
@@ -223,10 +225,10 @@ stateDiagram-v2
   T --> W: 放行时发现离线
   R --> L: 占用
   T --> L: 占用，优先于首次放行
-  L --> W: 确定未写出，设备离线
-  L --> R: 确定未写出，稍后再试
+  L --> W: 确定未写出且未开放查询，设备离线
+  L --> R: 确定未写出且未开放查询，稍后再试
   L --> T: 同上，但曾经写出过
-  L --> I: 已写出或结果未知
+  L --> I: 已写出、写出结果未知或 OTA 已可查询
   L --> S: 已是目标状态，或直接完成
   I --> S: 成功
   I --> F: 失败且不再重试
@@ -254,8 +256,8 @@ stateDiagram-v2
 | 新建 → `ready` / `waiting` | 展开、设备变化消费者 | `next_at` 取当前时间，等待上线时为空 |
 | `waiting` → `ready` / `retrying` | `command-status`、对账、补查 | `next_at = 上线时间 + resend.delay`（5 秒，等待设备完成订阅），`release_tries`、`deferred_count` 归零 |
 | `ready` / `retrying` → `releasing` | 循环，任务行锁内 | `next_at ≤ now`，额度足够。`message_id` 为空时开始新的尝试：`attempt + 1`、生成新的报文 ID，清空上一次尝试的 `progress`、`status_details_json`、`notified_at`、`device_started_at`、`error_reason`、`conflict_job_id` 与 `delivery_unconfirmed`，`release_tries`、`deferred_count` 归零。首次放行写 `stage_index` |
-| `releasing` → `in_progress` | 循环、送达、应答、设备上报、ota 回报 | 写 `notified_at`、`deadline_at`、`next_at = deadline_at`。仅当 `message_id` 相同。`deadline_at` 从写出或处理时刻起算；`ota_upgrade` 由送达或 ota 回报推动时从租约起点（`next_at − 60 秒`）起算，理由见第 5.4 节 |
-| `releasing` → `waiting` 或可放行 | 循环、指令结算 | 报文确定没有写给设备。`attempt` 与 `message_id` 保留，不算用掉尝试；`notified_at` 与 `last_result` 都为空，即从未写出过、也没有结束过尝试时，清空 `stage_index`，归还阶段名额 |
+| `releasing` → `in_progress` | 循环、送达、应答、设备上报、ota 回报 | 仅当 `message_id` 相同。写出有证据时记录 `notified_at`。写 `deadline_at`、`next_at = deadline_at`。截止从写出或处理时刻起算，OTA 沿用占用时固定的截止，见第 5.4 节 |
+| `releasing` → `waiting` 或可放行 | 循环、指令结算 | 报文确定没有写给设备，OTA 另须满足第 5.4 节的退还条件。`attempt` 与 `message_id` 保留，不算用掉尝试；`notified_at` 与 `last_result` 都为空，即从未写出过、也没有结束过尝试时，清空 `stage_index`，归还阶段名额 |
 | → 结束状态 | 见第 5.6 节 | `next_at = NULL`、`finished_at`、`last_result`、归档记录。从 `waiting`、`ready`、`retrying` 直接结束时不补写 `stage_index` |
 | → `retrying`（重试） | 同一次结算 | 结果为 `failed` 或 `timed_out`、`attempt ≤ max_retries`、任务未取消且未到 `end_at`。`message_id = NULL`，`next_at` 加退避。`stage_index` 为空时转 `ready` |
 | → `canceled` | 循环、清理参与方 | `error_reason` 见第 7.4 节。不改变 `last_result` 与 `evaluation_round` |
@@ -305,7 +307,7 @@ stateDiagram-v2
 7. **提交事务**：
    1. 锁定任务行，`revision` 或 `state` 与第 1 步不同则放弃整批，不消耗任何额度。
    2. 重新读取计数，先做失败率判定（第 5.8 节）。触发时写 `PAUSED(FAILURE_RATE)` 并提交，不放行。
-   3. 用新计数重新计算 `n`，锁定候选中状态未变的行，更新为 `releasing`。`NOTIFY` 与影子类 `next_at = now + 60 s`，作为放行租约；属性与服务类 `next_at = deadline_at`，并插入带 `job_id` 的指令行。
+   3. 用新计数重新计算 `n`，锁定候选中状态未变的行，更新为 `releasing`。`NOTIFY` 与影子类 `next_at = now + 60 s`，作为放行租约；OTA 同时固定 `deadline_at = now + execution_timeout`。属性与服务类 `next_at = deadline_at`，并插入带 `job_id` 的指令行。
    4. 写 `rollout_tat`、`revision + 1`、计数增量。
 
 第 4、5 步淘汰的行在同一事务更新，不消耗额度。
@@ -319,14 +321,21 @@ stateDiagram-v2
 | `property_set`、`service_invoke` | 对已插入的指令执行既有 `dispatch`，触发来源记为 `job`。插入时带 10 秒下发租约，到期仍未开始的不再发送，留给 `SweepCreated` | 由指令结算带动执行（第 5.6 节） |
 | `message` | 组装 `thing/job/notify` 并以 `NOTIFY`、QoS1 发送。`params` 为 `jobId`、`attempt`、`status`（设备未上报过为 `QUEUED`，否则 `IN_PROGRESS`）、`timeoutAt`（即 `deadline_at`）、`jobDocument` | 见下表 |
 | `config_push` | `params` 取自 `BuildConfigPush`，逐台换 `id` 后发送 `thing/config/push`。响应按配置缓存在内存，当前时间到达 `refresh_time` 即失效，再次使用前重新调用 | 见下表 |
-| `ota_upgrade` | 每 100 台调用一次 `PrepareUpgrades`，`message_id` 为执行行的值，`deadline_time = now + execution_timeout + 30 秒`；`READY` 的按执行行的产品标识与设备名拼出 Topic，发送返回的报文 | 结论映射见契约 §4.3，发送结果见下表 |
+| `ota_upgrade` | 每 100 台调用一次 `PrepareUpgrades`，`message_id` 为执行行的值，`deadline_time = deadline_at + 30 秒`；`READY` 的按执行行的产品标识与设备名拼出 Topic，发送返回的报文 | 结论映射见契约 §4.3，优先按下述 OTA 规则处理 |
 | `shadow_update` | 每 200 台调用一次 `WriteJobShadow`，带 `job_id`、`desired` 与授权人当前范围 `scope`，以 `execution_id` 幂等 | 写入成功 → `succeeded`；`DEVICE_NOT_FOUND` → `canceled(JOB_TARGET_UNAVAILABLE)`；其他逐项错误 → `failed(<error_reason>)` |
 
-`deadline_time` 是占用的安全上界：执行真正的截止从发送时刻或租约起点起算，总是早于它。第二步正常在 20 秒内完成，因此两者相差不超过 50 秒，小于最短重试间隔 60 秒，重试时上一次占用已经过期。进程停顿使调用更晚时，重试会得到 `DEFERRED(PREVIOUS_ATTEMPT_ACTIVE)`，推迟后再放行。
+**OTA 阶段名额（[ADR-0071 提议](../adr/0071-ota-stage-admission.md)）**。任务的累计阶段目标限制通过通知或 `firmware/get` 取得参数的不同设备数。模块占用可能先于通知生效，执行先按第 5.3 节扣阶段与在途名额，再发准备请求。每份放行租约只发一次，不自动重试。准备应答、发送结果的合并事务必须匹配 `releasing`、原 `message_id` 和该次放行租约的 `next_at`。接管在锁内把 `next_at` 严格推进，旧结果随后不得改行。
 
-任务暂停期间租约过期的行不会重做，ota 的回报可能在很久之后才把它推进为进行中。此时若从处理时刻起算截止，占用会先过期：设备查询不到升级，其他任务也能接管该模块，而执行仍显示进行中。所以这种情况从租约起点起算。
+| 准备或发送结果 | 执行和名额 |
+|---|---|
+| 原放行者在本次租约内确认准备没有建立占用，也没有遗留的未知请求 | `DEFERRED` 或明确未调用时可退回可放行，清空本次截止。整批明确拒绝时按下文暂停。首次放行即 `ALREADY_APPLIED`、`SKIPPED` 时按契约结算。仅在首次尝试从未开放过查询、没有写出或先前结算时，才清空 `stage_index` 并退还阶段名额 |
+| 请求已发，超时、响应丢失、退出或提交结果未知 | 先核对执行行。仍为 `releasing` 时保留两种名额，到期前按第 5.5 节接管。在原 `deadline_at` 前重做沿用相同尝试、报文 ID 和模块截止。到期仍无结论按超时结算 |
+| 接管后重做 | 不能用本次未建立占用推断原请求未生效。`DEFERRED` 保持 `releasing` 至回报、再次恢复或超时。操作失效时暂停并保留该行。`SKIPPED` 若按取消结算则保留阶段编号，`ALREADY_APPLIED` 按再次放行成功处理 |
+| `READY` | 写出、未订阅、掉线、发送失败或回执未知均进入 `in_progress`，保持截止。未写出不填 `notified_at`。设备可主动查询，重连后按第 5.7 节重新通知。OTA 回报已经推进状态时不覆盖 |
 
-`PrepareUpgrades` 以 `(execution_id, attempt)` 幂等。租约恢复或响应丢失后重复调用时，占用尚未判定的返回 `READY` 与新地址，并把占用延长到新的 `deadline_time`；设备已经给出结果、ota 还没有回报的返回 `DEFERRED(RESULT_PENDING)`，执行退回可放行，由随后的回报结算（第 5.6 节）。升级报文含签名下载地址，不落库、不写日志，每次放行、租约恢复与重新通知都重新调用取得。
+仅在确认没有建立占用而退回后重新放行，或开始下一次尝试时，才重新计算截止。模块占用比执行晚 30 秒到期，小于最短重试间隔 60 秒。重做、暂停或迟到回报均不延长执行。执行超时或取消以后，仍有效的占用或地址可能继续被用到，已放行设备始终保留阶段编号。重试沿用同一设备的名额。每次从 ota 重新取短期地址，报文不落库、不写日志。
+
+下表中的退回与失败重试适用于其他 `NOTIFY`，不覆盖上述 OTA 规则。
 
 | `NOTIFY` 发送结果 | 执行 |
 |---|---|
@@ -338,7 +347,7 @@ stateDiagram-v2
 
 报文的 `expire_time` 取发送后 30 秒与 `deadline_at` 中较早的一个。
 
-首次放行就得出 `ALREADY_APPLIED` 或 `SKIPPED` 时清空 `stage_index`，不占阶段名额，否则灰度阶段可能没有一台设备真正升级。`PrepareUpgrades` 的 `DEFERRED` 退回可放行，首次 60 秒后重新放行，之后每次翻倍，上限 1 小时。大量设备一直不上报版本时，固定 60 秒会让它们反复占用速率。推迟次数记在 `deferred_count`，与上表的 `release_tries` 分开，否则推迟过几次的设备第一次发送失败就会被判为失败。
+`PrepareUpgrades` 的 `DEFERRED` 满足退回条件时，首次 60 秒后重新放行，之后每次翻倍，上限 1 小时。大量设备一直不上报版本时，固定 60 秒会让它们反复占用速率。推迟次数记在 `deferred_count`，与上表的 `release_tries` 分开。
 
 `SKIPPED` 的原因为 `MODULE_OCCUPIED` 时，先在本库查冲突任务，以及该设备在冲突任务中的执行。满足以下任一条件时，占用只是还没有释放，按 `DEFERRED` 处理，其余为 `canceled(MODULE_OCCUPIED)`：
 
@@ -348,7 +357,7 @@ stateDiagram-v2
 
 否则用户强制取消一次升级后立即重建任务，设备会因为几秒的取消与释放延迟被永久跳过。普通取消的任务仍在等待在途设备得出结果，它占用的设备照常跳过。
 
-一批发送并发 16，总时限 20 秒。到时仍未开始发送的，以及依赖整体不可用（`UNAVAILABLE`、超时）的，全部退回可放行，30 秒后再试。该任务的放行在内存中按 5、10、20 直到 60 秒退避，期间不占用新执行，超时扫描与失败率判定照常进行。`FAILED_PRECONDITION`、`NOT_FOUND`、`INVALID_ARGUMENT` 表示操作本身失效（配置已换版或删除、升级包已停用）：整批以原来的 `attempt`、`message_id` 退回可放行，北向仍为 `QUEUED`，不逐台判失败，任务转 `PAUSED(OPERATION_INVALID)`，返回的原因存入 `job.error_reason`。其他错误码按依赖不可用处理，并计入 `iot_command_job_loop_errors_total`。
+一批发送并发 16，总时限 20 秒。到时仍未开始发送的，以及依赖整体不可用（`UNAVAILABLE`、超时）的，退回可放行，30 秒后再试。该任务的放行在内存中按 5、10、20 直到 60 秒退避，期间不占用新执行，超时扫描与失败率判定照常进行。`FAILED_PRECONDITION`、`NOT_FOUND`、`INVALID_ARGUMENT` 表示操作本身失效（配置已换版或删除、升级包已停用）：以原来的 `attempt`、`message_id` 退回可放行，北向仍为 `QUEUED`，不逐台判失败，任务转 `PAUSED(OPERATION_INVALID)`，返回的原因存入 `job.error_reason`。其他错误码按依赖不可用处理，并计入 `iot_command_job_loop_errors_total`。以上退回只适用于允许退回的行。OTA 按每个子批实际发出的准备请求与结论分别处理。
 
 **配置换版**。发布新配置后，旧任务的缓存最迟 60 秒失效，下一次 `BuildConfigPush` 返回 `FAILED_PRECONDITION`，任务按上一段暂停，已写出的执行继续等待送达回执。用户取消旧任务后才能为该产品创建新的推送任务，因为名额在任务进入终态时释放：普通取消要等在途执行得到回执或超时，`force=true` 立即结束它们。把旧版本重新发布后也可以恢复旧任务。
 
@@ -389,8 +398,8 @@ sequenceDiagram
 |---|---|---|
 | 占用事务提交之前 | 无变化 | 下一轮重新选取。提交结果未知时同样按库中状态判断，不在内存中假定 |
 | 占用已提交，指令类尚未发送 | `releasing`，指令 `created` 且带 10 秒下发租约 | 既有 `SweepCreated` 在租约过期后以同一指令 ID 重新下发，最多 10 次 |
-| 占用已提交，其他类型尚未发送 | `releasing`，租约 60 秒 | 循环取非指令类 `releasing` 且 `next_at ≤ now` 的行，把租约延长 60 秒后以同一 `attempt`、`message_id` 重做第二步，不再扣速率与名额 |
-| `PrepareUpgrades` 成功、尚未发送 | 同上，ota 已登记占用 | 重做时返回 `READY` 与新地址。设备已用 `firmware/get` 取得升级并给出结果时返回 `DEFERRED(RESULT_PENDING)`，等待回报 |
+| 占用已提交，其他类型尚未发送 | `releasing`，租约 60 秒 | 循环取非指令类 `releasing` 且 `next_at ≤ now` 的行，把租约延长 60 秒后以同一 `attempt`、`message_id` 重做第二步，不再扣速率与名额。OTA 先检查截止，已到期则不重做，按超时结算 |
+| `PrepareUpgrades` 成功、尚未发送 | 同上，ota 已登记占用 | 重做时返回 `READY` 与新地址。设备已用 `firmware/get` 取得升级并给出结果时返回 `DEFERRED(RESULT_PENDING)`，保留两种名额等待回报或超时 |
 | 已写给设备、尚未记录 | 同上 | 以同一 `id` 重发，设备在 10 分钟内去重（协议 §4.9）。设备上报或送达先到时行已前进，不再重发 |
 | `WriteJobShadow` 成功、尚未记录 | 同上 | 同一 `execution_id` 重做，返回首次结果 |
 | 结算已提交、消息尚未确认 | 结束或重试 | 重投时锁行复核：结果相同直接确认，不重复计数、不重复归档 |
@@ -408,7 +417,7 @@ sequenceDiagram
 | 设备 `thing/job/update` | `command-job` 消费 `req.job` | 见下文 |
 | 送达回执 | `command-delivery` 先查指令，未命中时按 `(tenant_id, device_id, message_id)` 查未结束的执行 | `config_push` → `succeeded`；`message`、`ota_upgrade` 仍为 `releasing` 时 → `in_progress`，已为 `in_progress` 时只清除 `delivery_unconfirmed`；都未命中才计 `iot_command_reply_unmatched_total` |
 | ota 判定 | `ReportJobExecutions` | 见下文 |
-| 超时 | 循环扫描 `deadline_at ≤ now` 的 `in_progress`，指令类另含 `releasing` | 每事务 ≤ 1000 行。指令类改为对指令调用 `Change.Expire`，由结算带动，避免两张表结论不同。指令已是终态而执行没有跟随时（旧版本曾处理过它），直接按指令的终态结算 |
+| 超时 | 循环扫描 `deadline_at ≤ now` 的 `in_progress`，指令类与 OTA 另含 `releasing` | 每事务 ≤ 1000 行。OTA 即使暂停也按原截止结算。指令类改为对指令调用 `Change.Expire`，由结算带动，避免两张表结论不同。指令已是终态而执行没有跟随时（旧版本曾处理过它），直接按指令的终态结算 |
 
 **指令终态的映射**（「从未写出」指 `sent_at`、`delivered_at`、`unconfirmed_at` 都为空）
 
@@ -457,7 +466,7 @@ sequenceDiagram
 | 当前尝试未结束，`releasing` 或 `in_progress` | `IN_PROGRESS` | 更新进度，`releasing` 转 `in_progress`。`APPLIED` |
 | 当前尝试未结束，`ready`、`retrying` 或 `waiting` | `IN_PROGRESS` | 只更新进度，不改变状态，因此不会越过在途上限。`APPLIED` |
 
-最后一行出现在通知被判为未写出、设备却用 `firmware/get` 取到了升级的时候。之后再次放行时 `PrepareUpgrades` 仍返回 `READY`，设备按版本与摘要识别为同一升级。迟到的旧尝试成功不改变当前尝试：重试放行时 `PrepareUpgrades` 会返回 `ALREADY_APPLIED`，执行随即成功。
+正常查询触发的回报只能推进已占名额的行。最后一行是防御性处理，不授予查询资格、不分配新的阶段名额。迟到的旧尝试成功不改变当前尝试。重试放行时若 `PrepareUpgrades` 返回 `ALREADY_APPLIED`，执行随即成功。
 
 两处「接受为成功」发生在该次尝试已经归档之后时，只改变执行与计数，不改写归档（契约 §3.4）。
 
@@ -467,7 +476,7 @@ sequenceDiagram
 - **重新通知**：循环取 `in_progress` 且 `next_at ≤ now < deadline_at` 的行，以同一 `attempt`、`message_id` 重做第二步。不扣速率、不改截止，没有发送成功时执行也保持 `in_progress`，之后 `next_at = deadline_at`。`ota_upgrade` 重新调用 `PrepareUpgrades` 取得新地址，`deadline_time = deadline_at + 30 秒`；返回 `ALREADY_APPLIED` 时直接 `succeeded`，返回 `DEFERRED` 或 `SKIPPED` 时不发送，等待 ota 回报或超时。操作本身失效时任务同样转 `PAUSED(OPERATION_INVALID)`。指令类不重新通知，写出之后没有应答的按超时处理。
 - **补查**：执行转 `waiting` 的事务提交后，再查一次会话。
 - **对账**：循环每 10 分钟对每个 `RUNNING` 任务按 `(next_at, id)` 键集扫描 `waiting` 行，每页 1000，批量查会话，已在线的转为可放行。它修复进入 DLQ 或被错过的上线事件。对账唤醒占全部唤醒的比例超过 1% 时告警，正常应接近 0。
-- 离线行不占任何名额，直到 `end_at` 到期转 `canceled(JOB_ENDED)`，不是 `timed_out`。
+- 首次放行前的离线行不占任何名额，直到 `end_at` 到期转 `canceled(JOB_ENDED)`。已经放行的设备等待重试期间离线仍保留原阶段编号。
 
 上线事件与放行同时发生时由行锁排序：放行先提交则执行已是 `releasing`，上线处理不修改它；若放行因 `NO_SESSION` 退回 `waiting`，提交后的补查会发现新会话。
 
@@ -492,9 +501,13 @@ sequenceDiagram
 - 读到任务为 `PAUSED` 之后，`released_count` 不再增加。因为占用事务与暂停争用同一行锁。
 - `trip_released_count ≤ trip_evaluated_count + 本轮之前已放行数 + 放行后被取消的设备数 + max_in_flight`。被取消的设备保留 `stage_index`，但不计入 `evaluated`。
 - `trip_evaluated_failed_count × 100 ≥ 阈值 × trip_evaluated_count`，且后者不小于 `min_finished`，阶段收尾判定除外。
-- `simulator` 记录的 `/ota/device/upgrade`、`thing/job/notify` 不同 `id` 数，等于实际写出过的尝试数。`max_retries = 0` 时即 `released_count` 中实际写出的设备数。
+- `simulator` 记录的 `/ota/device/upgrade`、`thing/job/notify` 不同 `id` 数，等于实际写出过的尝试数。`max_retries = 0` 时即 `released_count` 中实际写出的设备数。OTA 另按设备 ID 对升级通知和非空查询应答取并集，核对收到参数的设备都保留 `stage_index`，并集大小不超过 `released_count` 和当前累计目标。
 
 **阶段**：`stage_index` 从 0 开始，累计目标为 `T(i)`。当 `released_count ≥ T(i)` 且 `retrying + releasing + in_progress = 0`（已放行的设备全部结束，等待上线的不算）时，记录 `stage_drained_at`；满足 `observe_duration` 且未触发阈值后，`AUTO` 进入下一阶段，`MANUAL` 转 `PAUSED(STAGE_COMPLETED)`，恢复即进入下一阶段。离线设备太多导致阶段名额一直填不满时，用户可以先暂停，再以 `advance_stage = true` 恢复。`stage_index` 的推进规则见第 4.1 节，参数的限制见第 7.1 节。
+
+#### TLA+ 模型
+
+[UpgradeStage](tla/ota/UpgradeStage.tla) 的[名额保留场景](tla/ota/UpgradeStage.charged.cfg)以两台设备、一个名额、一次租约接管、至多两次尝试探索 1704 个不同状态。阶段计数、已取得参数的设备数均不超过一，可查询的占用始终计入阶段。覆盖准备晚到、应答丢失、通知未写出、主动查询和取消，不含跨阶段、计时精度与实际下载。反例见[验证附录](tla/ota/README.md#灰度阶段内可取得升级的设备数)。JB-3、JB-6、JB-8 尚待实施。
 
 ### 5.9 授权快照与复核
 
@@ -928,10 +941,10 @@ command 作为调用方新增 `ota.GetUpgradePackage`、`ota.PrepareUpgrades`、
 |---|---|---|
 | PostgreSQL 不可用 | 不能创建、放行、结算 | 循环本轮失败，下一轮重试，不在内存累积。MaxDeliver 为 5 的消费者 NAK 退避，约 15 秒后进 DLQ：`command-job` 可重放，设备 10 秒未得应答也会重发；`command-delivery` 须重放，否则 `config_push` 的在途执行会按超时计入失败率；上线事件由对账修复。`command-dom-device` 继续退避约 30 分钟。ota 的待回报标记保留 |
 | Valkey 不可用 | 查不到会话 | 展开与放行暂停，任务状态不变。不能把查询失败当作离线 |
-| NATS 不可用 | 不能发送，事件不到达 | 发送得到无响应者或超时。无响应者退回可放行；超时按结果未知处理。outbox 积压后补发 |
+| NATS 不可用 | 不能发送，事件不到达 | 发送得到无响应者或超时。无响应者退回可放行，OTA 已取得 `READY` 的执行仍算在途。超时按结果未知处理。outbox 积压后补发 |
 | connector 节点宕机 | 该节点设备的通知结果未知 | 执行为 `in_progress`，设备重连产生上线事件后重新通知；一直不回来则超时，计入失败率 |
 | device 不可用 | 不能展开、复核目标、取配置报文 | 退避重试，不改变状态。运行中任务的在途执行不受影响 |
-| ota 不可用 | 不能取升级通知，结果延迟 | 已占用的整批退回，任务退避到 60 秒。结果由 ota 恢复后回报；期间到期的执行记为 `timed_out` |
+| ota 不可用 | 不能取升级通知，结果延迟 | 仅退回确定未建立占用的行。其余保留名额，任务退避到 60 秒。结果由 ota 恢复后回报，期间到期的执行记为 `timed_out` |
 | iam 不可用 | 不能复核授权 | 停止放行，最迟在 5 秒租约到期后生效，恢复后自动继续 |
 | 循环进程被杀 | 放行中断 | 租约 15 秒到期后由其他副本接手，按第 5.5 节恢复 |
 | 全部副本重启 | 同上 | 平台令牌桶从空桶开始，不会突发 |
@@ -942,7 +955,7 @@ command 作为调用方新增 `ota.GetUpgradePackage`、`ota.PrepareUpgrades`、
 |---|---|---|---|
 | `ResolveDeviceTargets` | 5 s | 按轮次退避 | 只读 |
 | `BatchCheckGrants` | 1 s | 不重试，下一轮再试 | 只读 |
-| `PrepareUpgrades`、`WriteJobShadow` | 3 s | 单次 1 次，失败整批退回 | `(execution_id, attempt)`、`execution_id` |
+| `PrepareUpgrades`、`WriteJobShadow` | 3 s | 单次 1 次，OTA 见第 5.4 节，影子失败整批退回 | `(execution_id, attempt)`、`execution_id` |
 | `BuildConfigPush`、`GetUpgradePackage` | 3 s | 2 次 | 只读 |
 | 下行发送 | 2 s | 结果未知时立即重发一次 | 同一 mid |
 
@@ -1011,9 +1024,9 @@ command 作为调用方新增 `ota.GetUpgradePackage`、`ota.PrepareUpgrades`、
 2. 契约、共享库、data-writer、data-api、push、iam 权限目录先就绪（契约 §10）。
 3. 部署 command 全部副本，`features.jobs=false`。副本启动时建立 `command-job` 与 `command-dom-device`，用 `nats consumer info` 逐分区核对存在且过滤正确。
 4. device、ota 就绪，processor 打开 `features.device_requests`。
-5. 打开 `features.jobs`，先用验证任务与 100 台以内的任务检查放行、上报、归档，再开放给租户。
+5. 确认全部 command、ota 副本遵守第 5.4 节后打开 `features.jobs`，先用验证任务与 100 台以内的任务检查放行、上报、归档，再开放给租户。新旧副本混用退还规则时不能保证阶段上界。
 
-**回滚**：先关闭 `features.jobs`，等待在途执行结束或强制取消，再回退二进制。旧版本不认识 `job_id`，Job 指令会按普通异步指令处理：应答仍能结束指令，执行行不再更新，恢复新版本后由超时扫描按指令的终态结算（第 5.6 节）。旧版本运行期间不得保留未结束的任务。表与列不删除。
+**回滚**：先关闭 `features.jobs`，等待在途执行结束或强制取消，确认 OTA 模块占用已释放，再回退二进制。旧版本不认识 `job_id`，Job 指令会按普通异步指令处理：应答仍能结束指令，执行行不再更新，恢复新版本后由超时扫描按指令的终态结算（第 5.6 节）。旧版本运行期间不得保留未结束的任务。表与列不删除。
 
 ## 16. 测试
 
@@ -1026,6 +1039,7 @@ command 作为调用方新增 `ota.GetUpgradePackage`、`ota.PrepareUpgrades`、
 - 额度：速率 1、16、1000、10000 台/分钟，循环周期 0.2～30 秒随机抖动，验证 J2 的公式；换主时游标不变、平台桶为空。
 - 失败率：重试成功移出分子；恢复后旧轮次结果被忽略；恰好等于阈值与差一台；阶段收尾时样本不足 `min_finished` 仍判定，样本为 0 时不触发；在已收尾的阶段上恢复后进入下一阶段；`ALREADY_APPLIED` 首次与重试两种情况。
 - 退避：先被推迟 4 次再遇到一次 `NOT_SUBSCRIBED` 时不判失败；上一次尝试以 5 次 `NOT_SUBSCRIBED` 结束后，新尝试的第一次发送失败仍按 30 秒退避。新尝试开始时第 4.2 节所列各列已清空，本次没有写出时归档的 `start_time` 为空，阶段名额不归还。
+- OTA 退避提议（待确认）：原验收对 `DEFERRED` 四次后首次 `NOT_SUBSCRIBED` 要求退回、30 秒后再发。按第 5.4 节，四次明确未建立占用时仍按推迟退避；第五次已 `READY`，首次通知未订阅也保留名额并进入 `in_progress`，不判失败、不伪造写出时间。用主动查询和重连补发两种顺序验证，原截止不变。其他通知仍执行上一项退避验收。
 - 截止：任务暂停、租约过期 50 分钟后由 ota 回报推进为进行中时，`deadline_at` 仍早于占用的 `deadline_time`。
 - 窗口：跨午夜、按周、夏令时开始与结束的当天、开始时刻不存在的一天。
 - CSV 解析的 fuzz 测试：BOM、CRLF、超长行、非法字符、重复行、只有表头。
@@ -1045,6 +1059,8 @@ command 作为调用方新增 `ota.GetUpgradePackage`、`ota.PrepareUpgrades`、
 | `statusDetails` 含 `\u0000`、`1e4000` 与 4096 字节的紧凑数组 | 正常保存并应答 200，消息不进死信 |
 | 并发创建同一产品的两个 `config_push` 任务；发布新配置后继续放行；取消旧任务后重建 | 只有一个创建成功，另一个返回 `JOB_CONFIG_PUSH_CONFLICT`；60 秒内旧任务转 `PAUSED`，执行仍为 `QUEUED`；旧任务进入终态后可以创建新任务 |
 | ota 整次返回 `FAILED_PRECONDITION`、`NOT_FOUND`，分别发生在首次放行与重新通知 | 任务暂停，执行分别保持 `QUEUED` 与 `IN_PROGRESS`，失败数为 0；之后取消得到 `CANCELED` |
+| OTA 首阶段与在途各一台，A 准备已提交，通知得到 `NOT_SUBSCRIBED`，A 分别在通知前后用 `firmware/get` 查询 | A 保持名额并可取参数，未写出时 `notify_time` 为空。放行第二台不会提交，B 查不到升级。另验首次确定未建占用时 B 能放行 |
+| 准备应答丢失、接管后得到 `DEFERRED`、旧的未占用应答最后返回、准备请求晚于下一尝试或强制取消 | 接管和迟到回写不退阶段名额，`deadline_at` 不顺延。超时可以重试，阶段原编号仍在。阶段推进前通知与查询最多涉及一台，任务结束后模块最终释放 |
 | 新任务的设备被 J1 占用，J1 分别处于 `RUNNING`、普通取消中、强制取消中、已结束，以及仍在运行但该设备的执行已超时 | 前两种为 `CANCELED(MODULE_OCCUPIED)`，后三种保持 `QUEUED`，占用释放后放行 |
 | 暂停期间放行租约过期，随后普通取消或到达 `end_at` | `releasing` 的行被取消，任务能进入终态 |
 | 应答合并事务与放行第二步并发更新同一批执行 1000 次 | 没有死锁错误（SQLSTATE 40P01） |

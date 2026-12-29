@@ -32,10 +32,10 @@
 | 项目 | 约定 | 示例 |
 |---|---|---|
 | proto 根目录 | `api/proto`（buf module path），目录与包名一致 | `api/proto/iot/device/v1/` |
-| 包名 | `iot.<domain>.v1`，domain 与服务名或领域名一致 | `iot.device.v1`、`iot.common.v1`、`iot.event.v1` |
+| 包名 | `iot.<domain>.v1`，domain 与服务名或领域名一致。同一服务的独立部署单元可用 `iot.<domain>.<unit>.v1` | `iot.device.v1`、`iot.common.v1`、`iot.event.v1`、`iot.iam.egress.v1` |
 | 服务 | 一个领域可以有多个服务，名称以 `Service` 结尾 | `DeviceService`、`DeviceGroupService` |
 | 文件 | lower_snake_case；服务与其请求响应放 `<service>.proto`，跨服务复用的资源可单独成文件，错误原因放 `errors.proto` | `device_service.proto`、`errors.proto` |
-| Go 生成代码 | buf managed mode，`go_package` 前缀 `github.com/linxin2429/Starling/api/gen/go`，包名 `<domain>v1` | `devicev1` |
+| Go 生成代码 | buf managed mode，`go_package` 前缀 `github.com/linxin2429/Starling/api/gen/go`，包名 `<domain>v1`，独立部署单元为 `<unit>v1` | `devicev1`、`egressv1` |
 | OpenAPI | `api/gen/openapi` | — |
 | 错误 reason 辅助方法 | protoc-gen-go-errors 在同一 Go 包中生成 `*_errors.pb.go`，为 `<Domain>ErrorReason` 枚举生成 `Reason()`、`Code()`（只依赖标准库） | `devicev1.DeviceErrorReason` |
 | 事件契约 | `api/proto/iot/event/v1` | 见 [消息规范](messaging-nats.md) |
@@ -419,7 +419,7 @@ message DisableDeviceRequest {
 ## 9. 长任务
 
 - **API-70 必须**：执行时间可能超过 30 秒、或涉及大量设备与数据的操作（导入、导出、重放、批量下发）不得同步执行，立即返回一个可查询的任务资源。command 的同步服务调用与属性获取按此上限设计：等待设备应答最长 30 秒，apigw 对该后端的截止时间为 33 秒，多出的 3 秒只用于授权、落库与返回结果。
-- **API-71 必须**：面向设备群的批量操作（批量属性设置、服务调用、OTA）返回 command 服务 Jobs 引擎的 Job 资源。
+- **API-71 必须**：面向设备群的属性设置、服务调用、作业通知、配置推送、影子写入和 OTA 共用 [JobService.CreateJob](../../api/proto/iot/command/v1/job_service.proto)，立即返回可查询的 [Job](../../api/proto/iot/command/v1/job.proto) 资源。批量任务可暂停、恢复和取消，状态映射见 [Jobs 第 8.1 节](../design/p4-jobs.md#81-生产)。
 - **API-72 必须**：其他长任务返回所属服务的任务资源，命名 `<动作>Tasks`（如 `deviceImportTasks/{id}`、`exportTasks/{id}`），字段统一为：
 
   | 字段 | 说明 |
@@ -451,7 +451,9 @@ stateDiagram-v2
 
 - **API-80 必须**：Create、有副作用的自定义方法、批量方法都带 `string request_id`（AIP-155），标注 `OPTIONAL` 与 `field_info.format = UUID4`，由客户端生成 UUIDv4。
   - 受控例外：内部天然幂等的批量方法可以不带 `request_id`，须同时满足：① 方法设置 `internal: true`，只接受 `PRINCIPAL_TYPE_SERVICE` 主体，调用方白名单由配置强制校验；② 每一条都按调用方身份加业务键加版本做条件 upsert 或条件取消，重复请求的结果确定（例如返回同一 ID 的 `UNCHANGED`）；③ 在 PG 事务内执行：单租户的批在一个事务内执行，返回 `UNAVAILABLE` 时已回滚；可以跨租户的批按租户分组，每个租户组在一个 PG 事务内执行，整批失败时可能部分租户组已提交，重试结果由版本条件保证确定；④ proto 注释写明属于本例外及幂等依据。新增例外必须写 ADR 并登记到本条。
-  - 例外清单：scheduler 的 `ScheduleTimers` / `CancelTimers`（ADR-0040；一批可以跨租户，API-81 的「租户 + 方法 + request_id」去重不适用，重试幂等由（owner, `tenant_id`, `kind`, `key`）加版本保证；按租户分组执行，整批 `UNAVAILABLE` 时可能部分租户组已提交，已提交的条目重试时返回 `UNCHANGED` 或 `SUPERSEDED`）。
+  - scheduler 的 `ScheduleTimers` / `CancelTimers` 沿用 [ADR-0040](../adr/0040-scheduler-timers-grpc-and-timers-stream.md) 的例外。跨租户按组提交，整批 `UNAVAILABLE` 时部分组可能已提交。旧登记仅在同一身份每版内容固定且仍保留版本水位时可按版本重试。同版改内容后，迟到的旧请求可能再次生成新 ID。无条件取消重试也可能取消后继，调用方应固定版本上限。
+  - scheduler 的 `ScheduleTimerIntents` 为**待审例外**（[ADR-0076](../adr/0076-timer-intent-receipts.md)），调用方切换须另审。该内部方法只接受显式授予 `scheduler:timer:scheduleIntents` 的服务主体，默认均不授权。跨租户批次可重组，各租户事务按调用方和逐条 `intent_id` 核对内容、版本和回执。受理窗口内重试已提交条目不再校验到期上限，按当前状态返回原 ID 的 `UNCHANGED` 或 `SUPERSEDED`。意图超窗、同标识改内容或新意图超过锁内主库判定的到期上限返回 `INVALID_ARGUMENT`，已提交的其他租户组仍然有效。没有取得回执的配额拒绝可重试。
+  - [ADR-0062](../adr/0062-ota-ownership-and-signing.md) 登记的例外为 ota 的 `PrepareUpgrades` 与 command 的 `ReportJobExecutions`。两者只接受对方的服务主体，在单租户事务内核对任务归属，按 `(execution_id, attempt)` 条件更新。重试使用原执行 ID 和尝试次数，同一次尝试不会重复占用、计数或归档。整批返回 `UNAVAILABLE` 时事务已回滚。
 - **API-81 必须**：服务端以「租户 + 方法 + request_id」为键记录处理结果 24 小时：
   - 首次请求：正常处理并记录结果；
   - 重复请求且请求内容一致：直接返回首次结果；
@@ -633,6 +635,7 @@ enum PrincipalType {
   3. **本人自助方法**：只作用于调用者本人（注销自己的会话、查看与修改本人资料和口令等），任何已认证用户——包括没有任何角色的用户——都必须能执行，用权限码表达会要求把它加进每个角色、漏配即无法自助。此时 `permission` 为空、`allow_anonymous` 为 false，**必须**显式声明不含 `PRINCIPAL_TYPE_SERVICE` 的 `principal_types`，biz 只从认证主体取操作对象、不接受请求中的目标标识，proto 注释写明理由并经评审（如 iam 的 `AuthService.Logout`、`AccountService`）。
 
   只供服务间调用的方法另设 `internal: true`。需要限定调用主体类型时设置 `principal_types`；为空时 `internal` 方法只允许 `SERVICE`，其他方法只允许 `USER` 与 `APP`（服务主体调用非 internal 方法必须显式声明 `PRINCIPAL_TYPE_SERVICE`）。
+  IAM 的登录前匿名方法限于 `AuthService` 的登录、验证码、刷新、过期改密、第二步及外部身份登录流程。本人绑定验证器或关联外部身份只接受未代租户的用户会话，不从请求取用户 ID。`iot.iam.egress.v1.InternalService` 仅接受 iam 以专用密钥签发、受众为 `iot-internal-iam-egress` 的 SERVICE 身份，逐方法核对权限且不得经 apigw 暴露（[ADR-0063](../adr/0063-mfa-and-external-identity.md)）。
 - **API-122 必须**：未声明 `auth` 的方法一律拒绝（`PERMISSION_DENIED`，grpcx 的安全默认；健康检查与反射服务已内置为匿名）；缺少或无效凭据返回 `UNAUTHENTICATED`；`internal` 方法拒绝非服务主体调用。每个服务都执行这些检查（零信任），apigw 另外不对外暴露 `internal` 方法。
 - **API-123 必须**：数据范围与对象级权限（BOLA）无法用权限码表达，必须在 service/biz 中校验，见 [安全规范](security.md)。
 - **API-124 必须**：变更类操作设置 `audit: true`；审计事件通过 outbox 发往 `AUDIT` 流，包含变更前后值（敏感字段脱敏），由 iam 统一存储。例外见 [安全规范](security.md) SEC-120。

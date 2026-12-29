@@ -53,10 +53,32 @@ func dispatch(ctx context.Context, d downlink.Dispatcher, raw *eventv1.DownlinkM
 	if !ok {
 		return downlink.Outcome{Receipt: biz.Receipt{Result: biz.DeliveryError, Detail: "request_invalid"}}
 	}
+	source := delivery.Source(ctx)
+	notify := raw.GetKind() == eventv1.DownlinkKind_DOWNLINK_KIND_NOTIFY
+	if lifecycleTopic(m.Packet.Topic) && (!notify || source != "device") {
+		return downlink.Outcome{Receipt: biz.Receipt{Result: biz.DeliveryError, Detail: "topic_not_allowed"}}
+	}
+	// 只有 command 的 QoS1 单播跟踪 PUBACK。仍向通知派发方回送写入结果 DeliveryAck。
+	if m.Packet.QoS == 0 || notify && source != "command" {
+		m.Packet.MID = uuid.Nil
+	}
 	if len(raw.GetProperties()) != len(m.Packet.Properties) {
 		logger.Failure(ctx, "unknown_downlink_property", errors.New("忽略未知下行属性"))
 	}
 	return d.Deliver(ctx, &m)
+}
+
+func lifecycleTopic(name string) bool {
+	info, err := topic.Classify(name)
+	if err != nil {
+		return false
+	}
+	switch info.Kind {
+	case topic.KindDisable, topic.KindEnable, topic.KindCredentialReset, topic.KindDelete:
+		return true
+	default:
+		return false
+	}
 }
 
 func convertMessage(raw *eventv1.DownlinkMessage) (downlink.Message, bool) {

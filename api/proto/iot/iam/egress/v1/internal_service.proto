@@ -1,0 +1,529 @@
+syntax = "proto3";
+
+package iot.iam.egress.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/iam/v1/identity_provider_service.proto";
+
+// InternalService 是独立部署的 iam-egress，仅接收 iam 以专用密钥签发、受众为 iot-internal-iam-egress 的服务身份。
+// tenant_id、provider_id 仅用于限流、日志和私网策略选择。地址只经 pkg/egress 访问，私网许可只读部署配置。
+// 凭据不落盘、不写日志和追踪。失败只传递固定阶段与原因，不暴露响应正文、地址或证书。
+service InternalService {
+  // ExchangeOidcCode 交换单次授权码并校验签名、issuer、aud、exp、nonce 和 required_claim。
+  // 仅返回已验证属性，声明不匹配返回 claim_mismatch，iam 对外统一使用 LOGIN_FAILED。总时限 3 秒，不重试。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc ExchangeOidcCode(ExchangeOidcCodeRequest) returns (ExchangeOidcCodeResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "iam:oidcCode:exchange"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // GetOidcMetadata 获取 OIDC 授权端点。逐字节核对发现文档的 issuer，总时限 3 秒，不重试。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0131::method-signature=disabled
+  //     aip.dev/not-precedent: 内部发现操作仅接收服务配置，没有对外资源名或 HTTP 映射。 --)
+  rpc GetOidcMetadata(GetOidcMetadataRequest) returns (OidcMetadata) {
+    option (iot.common.v1.auth) = {
+      permission: "iam:oidcMetadata:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // VerifyLdapCredential 在 TLS 上绑定服务账号，按转义后的用户名搜索唯一条目并校验用户口令。
+  // 仅连接测试可省略用户凭据，此时禁止返回用户身份。总时限 3 秒，不重试。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc VerifyLdapCredential(VerifyLdapCredentialRequest) returns (VerifyLdapCredentialResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "iam:ldapCredential:verify"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // BatchGetLdapUsers 按不可变目录标识批量核对关联用户，单批不超过 500 项，总时限 5 秒。
+  // 仅在整批查询成功时返回逐项状态，失败不得解释为用户不存在。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
+  rpc BatchGetLdapUsers(BatchGetLdapUsersRequest) returns (BatchGetLdapUsersResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "iam:ldapUser:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+}
+
+// ExchangeOidcCodeRequest 交换 OIDC 授权码，凭据只在调用期间使用。
+message ExchangeOidcCodeRequest {
+  // 身份源所属租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 身份源 ID。
+  string provider_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 可信配置中的 HTTPS 签发方地址。
+  string issuer = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      max_len: 255
+      uri: true
+      pattern: "^https://[^/?#@[:space:]]+(/[^?#[:space:]]*)?$"
+    }
+  ];
+  // 用于校验身份源的额外信任根，最多 16 KiB。
+  string ca_pem = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 16384
+  ];
+  // 登记的客户端标识。
+  string client_id = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 255
+    }
+  ];
+  // 客户端密钥，公开客户端可省略。
+  string client_secret = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 4096
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 授权码。
+  string code = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 4096
+    }
+  ];
+  // PKCE S256 对应的原始高熵验证串。
+  string code_verifier = 8 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9._~-]{43,128}$"
+  ];
+  // 登录发起时保存的随机绑定值，须与 id_token 声明完全一致。
+  string nonce = 9 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 256
+    }
+  ];
+  // 由 iam 从部署配置取得的固定回调地址，不接受浏览器传入。
+  string redirect_uri = 10 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      uri: true
+      max_bytes: 2048
+    }
+  ];
+  // 用户名声明，默认 preferred_username。
+  string username_claim = 11 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 组列表声明，默认 groups。
+  string groups_claim = 12 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 校验 id_token 后必须满足的声明条件。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 主单元与出站单元必须对同一个声明条件执行一致的格式校验。 --)
+  iot.iam.v1.OidcRequiredClaim required_claim = 13 [(google.api.field_behavior) = OPTIONAL];
+  // 仅返回映射清单中实际命中的组。
+  repeated string group_names = 14 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 50
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_len: 255
+        }
+      }
+    }
+  ];
+}
+
+// ExchangeOidcCodeResponse OIDC 验证结果，不回传原始令牌。
+message ExchangeOidcCodeResponse {
+  // 身份源返回的可信结论或固定错误，二选一。
+  oneof result {
+    option (buf.validate.oneof).required = true;
+    // 通过全部验证的身份。
+    ExternalIdentity identity = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+    // 外部调用或校验失败。
+    IdentityFailure failure = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  }
+}
+
+// GetOidcMetadataRequest 从发现文档中读取授权端点，无需客户端密钥。
+// (-- api-linter: core::0131::request-name-required=disabled
+//     api-linter: core::0131::request-required-fields=disabled
+//     api-linter: core::0131::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 内部身份源发现请求按租户选择出站策略，同时传递签发方和信任配置。 --)
+message GetOidcMetadataRequest {
+  // 身份源所属租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 身份源 ID。
+  string provider_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 可信配置中的 HTTPS 签发方地址。
+  string issuer = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      max_len: 255
+      uri: true
+      pattern: "^https://[^/?#@[:space:]]+(/[^?#[:space:]]*)?$"
+    }
+  ];
+  // 用于校验身份源的额外信任根，最多 16 KiB。
+  string ca_pem = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 16384
+  ];
+  // 已配置的组名清单，与换码使用同一份映射。发现阶段不查询用户或回传组。
+  repeated string group_names = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 50
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_len: 255
+        }
+      }
+    }
+  ];
+}
+
+// OidcMetadata 仅提取跳转登录所需信息。
+message OidcMetadata {
+  // 身份源返回的可信结论或固定错误，二选一。
+  oneof result {
+    option (buf.validate.oneof).required = true;
+    // 校验通过的 HTTPS 授权端点。
+    string authorization_endpoint = 1 [
+      (google.api.field_behavior) = OUTPUT_ONLY,
+      (buf.validate.field).string = {
+        uri: true
+        prefix: "https://"
+        max_bytes: 2048
+      }
+    ];
+    // 外部调用或校验失败。
+    IdentityFailure failure = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  }
+}
+
+// VerifyLdapCredentialRequest 校验目录口令或测试连接。
+message VerifyLdapCredentialRequest {
+  option (buf.validate.message).cel = {
+    id: "verify_ldap.ldap"
+    message: "目录连接配置不完整"
+    expression: "has(this.ldap) && this.ldap.url != '' && this.ldap.bind_dn != '' && this.ldap.bind_password != '' && this.ldap.base_dn != '' && this.ldap.user_filter != '' && this.ldap.subject_attribute != 0"
+  };
+  option (buf.validate.message).cel = {
+    id: "verify_ldap.credential"
+    message: "仅测试连接时不得携带用户凭据，其他请求必须提供用户名与非空口令"
+    expression: "this.test_connection_only ? this.username == '' && this.password == '' : this.username != '' && this.password != ''"
+  };
+  // 身份源所属租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 身份源 ID。
+  string provider_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 完整目录配置及解密后的服务账号凭据。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 两个部署单元共用 iam 定义的目录配置与校验。 --)
+  iot.iam.v1.LdapConfig ldap = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 待验证的目录登录名，连接测试可省略。
+  string username = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 目录口令，登录校验必填。
+  string password = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 1024
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 仅返回映射清单中实际命中的组。
+  repeated string group_names = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 50
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_len: 255
+        }
+      }
+    }
+  ];
+  // 仅测试服务账号连接，不做用户认证，成功时只返回连接测试结果。
+  bool test_connection_only = 7 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// VerifyLdapCredentialResponse 登录验证与连接测试的结果严格分离。
+message VerifyLdapCredentialResponse {
+  // 身份源返回的可信结论或固定错误，二选一。
+  oneof result {
+    option (buf.validate.oneof).required = true;
+    // 通过目录口令验证的身份。
+    ExternalIdentity identity = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+    // 仅连接测试成功时设置，不能代表用户认证通过。
+    bool connection_tested = 3 [
+      (google.api.field_behavior) = OUTPUT_ONLY,
+      (buf.validate.field).bool.const = true
+    ];
+    // 外部调用或校验失败。
+    IdentityFailure failure = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  }
+}
+
+// BatchGetLdapUsersRequest 批量查询已关联的目录主体。
+// (-- api-linter: core::0231::request-parent-field=disabled
+//     api-linter: core::0231::request-names-field=disabled
+//     api-linter: core::0231::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 内部目录核对仅按不可变主体标识查询，须同时给出受信任的租户与目录配置。 --)
+message BatchGetLdapUsersRequest {
+  option (buf.validate.message).cel = {
+    id: "batch_ldap.ldap"
+    message: "目录连接配置不完整"
+    expression: "has(this.ldap) && this.ldap.url != '' && this.ldap.bind_dn != '' && this.ldap.bind_password != '' && this.ldap.base_dn != '' && this.ldap.user_filter != '' && this.ldap.subject_attribute != 0"
+  };
+  // 身份源所属租户 ID。
+  string tenant_id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 身份源 ID。
+  string provider_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 完整目录配置及解密后的服务账号凭据。
+  // (-- api-linter: core::0215::foreign-type-reference=disabled
+  //     aip.dev/not-precedent: 两个部署单元共用 iam 定义的目录配置与校验。 --)
+  iot.iam.v1.LdapConfig ldap = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 已关联的 objectGUID 或 entryUUID，1～500 个，不得重复。
+  repeated string subjects = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 500
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+  // 仅返回映射清单中实际命中的组。
+  repeated string group_names = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 50
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_len: 255
+        }
+      }
+    }
+  ];
+}
+
+// BatchGetLdapUsersResponse 整批核对结果，只有成功查询才可据此进行目录同步。
+message BatchGetLdapUsersResponse {
+  option (buf.validate.message).cel = {
+    id: "batch_ldap.result"
+    message: "必须包含整批结果或失败原因之一"
+    expression: "has(this.failure) != (this.users.size() > 0)"
+  };
+  // 与请求中的 subjects 同序且等长，整批失败时为空。
+  repeated LdapUser users = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated.max_items = 500
+  ];
+  // 整批失败，调用方应放弃本轮同步。
+  IdentityFailure failure = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// LdapUser 单个用户的目录状态。
+message LdapUser {
+  // State 查询到的用户状态。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 条目存在且启用。
+    STATE_ACTIVE = 1;
+    // 目录已停用该账号。
+    STATE_DISABLED = 2;
+    // 条目不存在。
+    STATE_NOT_FOUND = 3;
+  }
+
+  // 请求中的目录主体标识。
+  string subject = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string.uuid = true
+  ];
+  // 查询结论，未指定时不得执行停用。
+  State state = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 命中映射清单的组名。
+  repeated string groups = 3 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated = {
+      max_items: 50
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_len: 255
+        }
+      }
+    }
+  ];
+}
+
+// ExternalIdentity 经过验证的外部主体，只允许按身份源和不可变 subject 匹配账号。
+message ExternalIdentity {
+  // OIDC 的 sub、AD 的 objectGUID 或其他目录的 entryUUID。
+  string subject = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 255
+    }
+  ];
+  // 外部用户名。
+  string username = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_PII,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 显示名。
+  string display_name = 3 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_PII,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // 可选邮箱。
+  string email = 4 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_PII,
+    (buf.validate.field).string.max_len = 254
+  ];
+  // 命中清单的组名，禁止返回未映射的组。
+  repeated string groups = 5 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated = {
+      max_items: 50
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_len: 255
+        }
+      }
+    }
+  ];
+  // 已验证的认证方式，仅 OIDC 返回。
+  repeated string amr = 6 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated = {
+      max_items: 32
+      items: {
+        string: {
+          min_len: 1
+          max_len: 64
+        }
+      }
+    }
+  ];
+}
+
+// IdentityFailure 身份源失败的固定分类，避免通过诊断信息泄露外部响应。
+message IdentityFailure {
+  // 失败阶段，依次对应策略、连接、TLS、协议、校验和超时。
+  string stage = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string = {
+      in: [
+        "policy",
+        "connect",
+        "tls",
+        "protocol",
+        "validation",
+        "timeout"
+      ]
+    }
+  ];
+  // 固定原因。无匹配条目和口令错误均使用 bad_credentials。
+  string reason = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string = {
+      in: [
+        "policy_denied",
+        "connect_failed",
+        "tls_failed",
+        "protocol_error",
+        "invalid_token",
+        "claim_mismatch",
+        "bad_credentials",
+        "timeout"
+      ]
+    }
+  ];
+}

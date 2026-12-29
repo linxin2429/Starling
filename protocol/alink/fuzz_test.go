@@ -34,7 +34,7 @@ func FuzzParseRequest(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, payload []byte) {
 		r, err := ParseRequest(payload)
-		if r.ID != "" && !validID(r.ID) {
+		if r.ID != "" && !ValidID(r.ID) {
 			t.Fatalf("取得的 id 不合法：%q", r.ID)
 		}
 		if err != nil {

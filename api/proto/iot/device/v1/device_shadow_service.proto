@@ -1,0 +1,160 @@
+syntax = "proto3";
+
+package iot.device.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Device API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// DeviceShadowService 管理每台设备唯一的影子（设备协议第 6 章）。读写先核对设备数据范围或资源授权，
+// 设备不可见时返回 DEVICE_NOT_FOUND。影子独立于物模型，写入成功只表示保存期望，设备可离线。
+service DeviceShadowService {
+  // GetDeviceShadow 读取当前文档。要求 READ 范围。设备从未写过影子时返回版本 0 的空文档。
+  rpc GetDeviceShadow(GetDeviceShadowRequest) returns (DeviceShadow) {
+    option (google.api.http) = {get: "/api/v1/{name=devices/*/shadow}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceShadow:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // MergeDeviceShadowDesired 按顶层键合并期望值，要求 CONTROL 范围。键可含点号，不能用 FieldMask 表达。
+  // 与已上报值相同的键自动移除，合并后超过 16 KiB 返回 DEVICE_SHADOW_TOO_LARGE。
+  // 只审计键名与前后版本，不记录取值。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 设备影子的自定义方法，路径已包含 shadow。 --)
+  rpc MergeDeviceShadowDesired(MergeDeviceShadowDesiredRequest) returns (DeviceShadow) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=devices/*/shadow}:mergeDesired"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "device:deviceShadow:update"
+      audit: true
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+}
+
+// DeviceShadow 是设备的单例子资源。期望与上报值均为设备自定义的 JSON 对象，
+// 规范化后合计至多 16 KiB，各至多 128 个键，嵌套至多 6 层。敏感取值不写日志和审计。
+message DeviceShadow {
+  option (google.api.resource) = {
+    type: "device.iot/DeviceShadow"
+    pattern: "devices/{device}/shadow"
+    singular: "deviceShadow"
+    plural: "deviceShadows"
+  };
+
+  // 资源名，格式 devices/{device}/shadow。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 尚未达成的期望值。键名与结构见设备协议 §6.1。
+  google.protobuf.Struct desired = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 设备最近上报的值。键名与结构见设备协议 §6.1。
+  google.protobuf.Struct reported = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 期望值各顶层键的最近写入时间。
+  map<string, google.protobuf.Timestamp> desired_update_times = 4 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).map.max_pairs = 128
+  ];
+  // 已上报值各顶层键的最近接收时间。
+  map<string, google.protobuf.Timestamp> reported_update_times = 5 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).map.max_pairs = 128
+  ];
+  // 内容变化时递增，清空文档不重置。
+  int64 version = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近一次写入时间，版本为 0 时可为空。
+  google.protobuf.Timestamp update_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 从影子版本生成的不透明乐观锁标记。
+  string etag = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// GetDeviceShadowRequest 请求读取单台设备的影子。
+message GetDeviceShadowRequest {
+  // 影子资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/DeviceShadow",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/shadow$"
+  ];
+}
+
+// MergeDeviceShadowDesiredRequest 请求合并指定的期望键。
+message MergeDeviceShadowDesiredRequest {
+  // 影子资源名。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "device.iot/DeviceShadow",
+    (buf.validate.field).string.pattern = "^devices/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/shadow$"
+  ];
+  // 设备自定义期望值（设备协议 §6.1），顶层 null 删除该键，对象与数组整体替换。
+  // 键名 1～64 字节，不含控制字符。绝对值超过 2^53−1 的数字须作为字符串提交。
+  google.protobuf.Struct desired = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).required = true,
+    (buf.validate.field).cel = {
+      id: "merge_device_shadow_desired.keys"
+      message: "期望值必须有 1～128 个顶层键，键名为 1～64 字节且不含控制字符"
+      expression: "this.size() >= 1 && this.size() <= 128 && this.all(k, bytes(k).size() >= 1 && bytes(k).size() <= 64 && !k.matches('[\\\\p{Cc}]'))"
+    }
+  ];
+  // 可选的并发控制标记。与当前版本不符时返回 CONFLICT。
+  string etag = 3 [(google.api.field_behavior) = OPTIONAL];
+  // 幂等请求 ID，由客户端生成 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}

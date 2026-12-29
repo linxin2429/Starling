@@ -1,0 +1,745 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling IAM API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// IdentityProviderService 管理企业 OIDC 和 LDAP 身份源，每租户最多五个，平台租户不得配置。
+// 写入要求数据范围为 ALL 且有效权限覆盖 tenant_admin 模板。认证协议须已由套餐或覆盖值开通。
+// 只有 iam-egress 访问外部地址。任何接口都不返回客户端密钥、目录绑定口令或第三方响应正文。
+service IdentityProviderService {
+  // CreateIdentityProvider 创建停用的身份源，显示名在租户内唯一。
+  rpc CreateIdentityProvider(CreateIdentityProviderRequest) returns (IdentityProvider) {
+    option (google.api.http) = {
+      post: "/api/v1/identityProviders"
+      body: "identity_provider"
+    };
+    option (google.api.method_signature) = "identity_provider";
+    option (iot.common.v1.auth) = {
+      permission: "iam:identityProvider:create"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // GetIdentityProvider 读取当前配置，不存在或不可见返回 IDENTITY_PROVIDER_NOT_FOUND。
+  rpc GetIdentityProvider(GetIdentityProviderRequest) returns (IdentityProvider) {
+    option (google.api.http) = {get: "/api/v1/{name=identityProviders/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:identityProvider:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListIdentityProviders 分页列出身份源，支持按 type、state、display_name 过滤。
+  rpc ListIdentityProviders(ListIdentityProvidersRequest) returns (ListIdentityProvidersResponse) {
+    option (google.api.http) = {get: "/api/v1/identityProviders"};
+    option (iot.common.v1.auth) = {
+      permission: "iam:identityProvider:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // UpdateIdentityProvider 按 update_mask 更新配置。已有关联用户时禁止更换 issuer、LDAP 主机、base_dn 和 subject_attribute。
+  // 启用中的连接参数必须测试通过才能提交。密钥未列入掩码时保留原值。
+  rpc UpdateIdentityProvider(UpdateIdentityProviderRequest) returns (IdentityProvider) {
+    option (google.api.http) = {
+      patch: "/api/v1/{identity_provider.name=identityProviders/*}"
+      body: "identity_provider"
+    };
+    option (google.api.method_signature) = "identity_provider,update_mask";
+    option (iot.common.v1.auth) = {
+      permission: "iam:identityProvider:update"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // DeleteIdentityProvider 将已停用的身份源标记为删除中，后台清理关联、来源角色和会话。
+  rpc DeleteIdentityProvider(DeleteIdentityProviderRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/api/v1/{name=identityProviders/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:identityProvider:delete"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // EnableIdentityProvider 只允许启用当前版本连接测试已通过的身份源。
+  rpc EnableIdentityProvider(EnableIdentityProviderRequest) returns (IdentityProvider) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=identityProviders/*}:enable"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:identityProvider:update"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // DisableIdentityProvider 停用身份源，该来源的会话在下次刷新时失效。
+  rpc DisableIdentityProvider(DisableIdentityProviderRequest) returns (IdentityProvider) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=identityProviders/*}:disable"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:identityProvider:update"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // TestIdentityProvider 测试当前配置，LDAP 可额外测试用户绑定。只返回阶段与固定原因。
+  rpc TestIdentityProvider(TestIdentityProviderRequest) returns (TestIdentityProviderResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=identityProviders/*}:test"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:identityProvider:test"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+}
+
+// IdentityProvider 租户的外部身份源，按不可变 subject 关联账号，禁止按登录名或邮箱合并。
+message IdentityProvider {
+  option (google.api.resource) = {
+    type: "iam.iot/IdentityProvider"
+    pattern: "identityProviders/{identity_provider}"
+    singular: "identityProvider"
+    plural: "identityProviders"
+  };
+
+  option (buf.validate.message).cel = {
+    id: "identity_provider.protocol"
+    message: "身份源类型与配置不符"
+    expression: "(this.type == 0 || (!has(this.oidc) || this.type == 1) && (!has(this.ldap) || this.type == 2)) && (!this.trust_idp_mfa || (!has(this.ldap) && this.type != 2))"
+  };
+  option (buf.validate.message).cel = {
+    id: "identity_provider.provision"
+    message: "OIDC 自动开通须设置 required_claim"
+    expression: "!this.auto_provision || !has(this.oidc) || has(this.oidc.required_claim)"
+  };
+
+  // Type 身份认证协议。
+  enum Type {
+    // 未指定。
+    TYPE_UNSPECIFIED = 0;
+    // OpenID Connect 授权码流程。
+    TYPE_OIDC = 1;
+    // LDAP 目录查询与用户绑定。
+    TYPE_LDAP = 2;
+  }
+
+  // State 身份源状态。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 已停用。
+    STATE_DISABLED = 1;
+    // 已启用。
+    STATE_ENABLED = 2;
+    // 正在清理关联、角色和会话。
+    STATE_DELETING = 3;
+  }
+
+  // 资源名，格式 identityProviders/{identity_provider}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 租户内唯一的显示名，1～64 字符。
+  string display_name = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 64
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 认证协议，创建后不可更换。
+  Type type = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 当前状态。
+  State state = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 协议配置，创建时须提供与 type 一致的一种。更新时以掩码合并后检查完整性。
+  oneof configuration {
+    // OIDC 发现、授权和声明映射配置。
+    OidcConfig oidc = 5 [(google.api.field_behavior) = OPTIONAL];
+    // LDAP 目录和连接配置。
+    LdapConfig ldap = 6 [(google.api.field_behavior) = OPTIONAL];
+  }
+  // 允许首次登录时新建账号；OIDC 必须指定 required_claim。
+  bool auto_provision = 7 [(google.api.field_behavior) = OPTIONAL];
+  // 仅 OIDC 可用。默认关闭，开启后只在已验证的 amr 含 mfa 时认可第二步。
+  bool trust_idp_mfa = 8 [(google.api.field_behavior) = OPTIONAL];
+  // 自动开通用户所属部门，省略表示不分配。
+  string default_department = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "iam.iot/Department",
+    (buf.validate.field).string.pattern = "^departments/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 自动开通时绑定的角色，不超过 10 个。
+  repeated string default_roles = 10 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "iam.iot/Role",
+    (buf.validate.field).repeated = {
+      max_items: 10
+      unique: true
+      items: {
+        string: {pattern: "^roles/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
+      }
+    }
+  ];
+  // 外部组到租户角色的映射，最多 50 项。登录或目录核对时只同步本身份源的绑定。
+  repeated GroupRoleMapping group_role_mappings = 11 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated.max_items = 50
+  ];
+  // 外部会话上限，1 小时到 30 天，默认 12 小时。与租户策略取较小值。
+  google.protobuf.Duration max_session_duration = 12 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).duration = {
+      gte: {seconds: 3600}
+      lte: {seconds: 2592000}
+    }
+  ];
+  // 当前配置版本是否已通过连接测试。
+  bool tested = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近一次完成 LDAP 核对的时间。
+  google.protobuf.Timestamp last_sync_time = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 最近更新时间。
+  google.protobuf.Timestamp update_time = 16 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 当前修订的乐观锁标记，不匹配时返回 CONFLICT。
+  string etag = 17 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 256
+  ];
+}
+
+// GroupRoleMapping 外部组与可授予角色的对应关系，不能映射到安全类或审计类角色。
+message GroupRoleMapping {
+  // 外部组名称。
+  string group = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 255
+    }
+  ];
+  // 本租户的角色资源名。
+  string role = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/Role",
+    (buf.validate.field).string.pattern = "^roles/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+}
+
+// OidcRequiredClaim 允许登录及自动开通的声明条件，必须命中至少一个值。
+// (-- api-linter: core::0123::resource-annotation=disabled
+//     aip.dev/not-precedent: name 是令牌中的声明名，不代表平台资源。 --)
+message OidcRequiredClaim {
+  // 经验证的 id_token 中的声明名，例如 hd。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // 允许值列表，1～20 项。
+  repeated string values = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 20
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_len: 255
+        }
+      }
+    }
+  ];
+}
+
+// OidcConfig OIDC 授权码加 PKCE S256 的配置。回调地址只读部署配置。
+message OidcConfig {
+  option (buf.validate.message).cel = {
+    id: "oidc.scopes"
+    message: "作用域必须包含 openid"
+    expression: "this.scopes.size() == 0 || 'openid' in this.scopes"
+  };
+  // HTTPS 签发方地址，必须与发现文档逐字节相同。
+  string issuer = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      max_len: 255
+      uri: true
+      pattern: "^https://[^/?#@[:space:]]+(/[^?#[:space:]]*)?$"
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 此身份源分配的客户端标识。
+  string client_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 255
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 客户端密钥，只写不回显。
+  string client_secret = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = INPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 作用域，最多 10 项，必须包含 openid。
+  repeated string scopes = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 10
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_len: 128
+          pattern: "^[^[:space:]]+$"
+        }
+      }
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 登录名声明，默认 preferred_username。
+  string username_claim = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 组列表声明，默认 groups。
+  string groups_claim = 6 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // 登录时核对的声明条件。自动开通时必填。
+  OidcRequiredClaim required_claim = 7 [(google.api.field_behavior) = OPTIONAL];
+  // 可选的信任根 PEM，最多 16 KiB。
+  string ca_pem = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 16384
+  ];
+}
+
+// LdapConfig LDAP 目录服务配置，凭据只能经 TLS 传输，禁止跟随转介。
+message LdapConfig {
+  option (buf.validate.message).cel = {
+    id: "ldap.transport"
+    message: "ldap:// 必须启用 StartTLS"
+    expression: "this.url == '' || this.url.startsWith('ldaps://') || this.start_tls"
+  };
+  option (buf.validate.message).cel = {
+    id: "ldap.user_filter"
+    message: "过滤器须恰好包含一个 {username} 占位符"
+    expression: "this.user_filter == '' || this.user_filter.split('{username}').size() == 2"
+  };
+  // SubjectAttribute 目录中可作唯一主体标识的不可变属性。
+  enum SubjectAttribute {
+    // 未指定。
+    SUBJECT_ATTRIBUTE_UNSPECIFIED = 0;
+    // Active Directory 的 objectGUID。
+    SUBJECT_ATTRIBUTE_OBJECT_GUID = 1;
+    // 其他目录的 entryUUID。
+    SUBJECT_ATTRIBUTE_ENTRY_UUID = 2;
+  }
+
+  // 目录地址，只允许 ldaps:// 或启用 StartTLS 的 ldap://。
+  string url = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      max_len: 255
+      uri: true
+      pattern: "^ldaps?://[^/?#@[:space:]]+/?$"
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 在 ldap:// 连接上先启动 TLS，再发送任何凭据。
+  bool start_tls = 2 [(google.api.field_behavior) = OPTIONAL];
+  // 用于查找用户的服务账号 DN。
+  string bind_dn = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 1024
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 服务账号绑定口令，只写不回显，创建时不能为空。
+  string bind_password = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = INPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 1024
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 用户搜索的根 DN。
+  string base_dn = 5 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 1024
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 合法 LDAP 过滤器，恰好出现一次 {username}。出站单元先转义用户名再代入。
+  string user_filter = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 2048
+      pattern: "^[(].+[)]$"
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 用户不可变标识的来源，不能使用 DN 或登录名。
+  SubjectAttribute subject_attribute = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 可选的信任根 PEM，最多 16 KiB。
+  string ca_pem = 8 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 16384
+  ];
+  // 登录名属性名。
+  string username_attribute = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      max_len: 128
+      pattern: "^[A-Za-z][A-Za-z0-9-]*$"
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 显示名属性名。
+  string display_name_attribute = 10 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      max_len: 128
+      pattern: "^[A-Za-z][A-Za-z0-9-]*$"
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 邮箱属性名。
+  string email_attribute = 11 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      max_len: 128
+      pattern: "^[A-Za-z][A-Za-z0-9-]*$"
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 组列表属性名。
+  string groups_attribute = 12 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string = {
+      max_len: 128
+      pattern: "^[A-Za-z][A-Za-z0-9-]*$"
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// CreateIdentityProviderRequest 创建身份源。
+message CreateIdentityProviderRequest {
+  option (buf.validate.message).cel = {
+    id: "create_identity_provider.config"
+    message: "须填写显示名、协议类型和相应连接配置"
+    expression: "has(this.identity_provider) && this.identity_provider.display_name != '' && this.identity_provider.type != 0 && (has(this.identity_provider.oidc) || has(this.identity_provider.ldap))"
+  };
+  option (buf.validate.message).cel = {
+    id: "create_identity_provider.oidc"
+    message: "OIDC 必须提供签发方、客户端标识和授权范围"
+    expression: "!has(this.identity_provider.oidc) || (this.identity_provider.oidc.issuer != '' && this.identity_provider.oidc.client_id != '' && this.identity_provider.oidc.scopes.size() > 0)"
+  };
+  option (buf.validate.message).cel = {
+    id: "create_identity_provider.ldap"
+    message: "LDAP 必须提供目录地址、绑定凭据、搜索基点、过滤器和稳定标识属性"
+    expression: "!has(this.identity_provider.ldap) || (this.identity_provider.ldap.url != '' && this.identity_provider.ldap.bind_dn != '' && this.identity_provider.ldap.bind_password != '' && this.identity_provider.ldap.base_dn != '' && this.identity_provider.ldap.user_filter != '' && this.identity_provider.ldap.subject_attribute != 0)"
+  };
+  // 待创建的身份源。
+  IdentityProvider identity_provider = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetIdentityProviderRequest 查询身份源。
+message GetIdentityProviderRequest {
+  // 资源名，格式 identityProviders/{identity_provider}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/IdentityProvider",
+    (buf.validate.field).string.pattern = "^identityProviders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+}
+
+// ListIdentityProvidersRequest 列出身份源。
+message ListIdentityProvidersRequest {
+  // 每页条数，默认 20，超过 500 按 500 处理。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的 next_page_token。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 按偏移翻页时跳过的条数，不超过 10000。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤条件（AIP-160），支持的字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+}
+
+// ListIdentityProvidersResponse 身份源列表。
+message ListIdentityProvidersResponse {
+  // 当前页的记录。
+  repeated IdentityProvider identity_providers = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated.max_items = 500
+  ];
+  // 下一页令牌，末页为空。
+  string next_page_token = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 符合查询条件的总条数。
+  int32 total_size = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// UpdateIdentityProviderRequest 更新身份源。
+message UpdateIdentityProviderRequest {
+  // 待更新的配置，name 标识目标，etag 用于乐观锁。
+  IdentityProvider identity_provider = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 要更新的字段路径，省略时只更新非零字段。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// DeleteIdentityProviderRequest 删除身份源。
+message DeleteIdentityProviderRequest {
+  // 资源名，格式 identityProviders/{identity_provider}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/IdentityProvider",
+    (buf.validate.field).string.pattern = "^identityProviders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 当前修订的乐观锁标记，不匹配时返回 CONFLICT。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 256
+  ];
+}
+
+// EnableIdentityProviderRequest 启用身份源。
+message EnableIdentityProviderRequest {
+  // 资源名，格式 identityProviders/{identity_provider}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/IdentityProvider",
+    (buf.validate.field).string.pattern = "^identityProviders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 当前修订的乐观锁标记，不匹配时返回 CONFLICT。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 256
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// DisableIdentityProviderRequest 停用身份源。
+message DisableIdentityProviderRequest {
+  // 资源名，格式 identityProviders/{identity_provider}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/IdentityProvider",
+    (buf.validate.field).string.pattern = "^identityProviders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 当前修订的乐观锁标记，不匹配时返回 CONFLICT。
+  string etag = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 256
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// TestIdentityProviderRequest 测试当前版本的连接。
+message TestIdentityProviderRequest {
+  option (buf.validate.message).cel = {
+    id: "identity_provider.test_user"
+    message: "测试用户名和口令必须同时提供"
+    expression: "(this.username == '') == (this.password == '')"
+  };
+  // 资源名，格式 identityProviders/{identity_provider}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/IdentityProvider",
+    (buf.validate.field).string.pattern = "^identityProviders/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 可选的 LDAP 测试用户名。
+  string username = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // LDAP 测试用户的口令。
+  string password = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_bytes: 1024
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// TestIdentityProviderResponse 测试结果，不包含第三方响应、地址和证书。
+message TestIdentityProviderResponse {
+  // Stage 单个测试阶段。
+  message Stage {
+    // 阶段名，限策略、连接、TLS、协议、校验、超时。
+    string stage = 1 [
+      (google.api.field_behavior) = OUTPUT_ONLY,
+      (buf.validate.field).string = {
+        in: [
+          "policy",
+          "connect",
+          "tls",
+          "protocol",
+          "validation",
+          "timeout"
+        ]
+      }
+    ];
+    // 是否通过。
+    bool passed = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+    // 未通过的固定原因码，通过时为空。
+    string reason = 3 [
+      (google.api.field_behavior) = OUTPUT_ONLY,
+      (buf.validate.field).string = {
+        max_len: 64
+        pattern: "^[a-z0-9_]*$"
+      }
+    ];
+  }
+
+  // 按执行顺序列出的阶段。
+  repeated Stage stages = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated.max_items = 6
+  ];
+}

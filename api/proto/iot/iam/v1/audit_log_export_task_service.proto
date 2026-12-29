@@ -1,0 +1,290 @@
+syntax = "proto3";
+
+package iot.iam.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/client.proto";
+import "google/api/field_behavior.proto";
+import "google/api/field_info.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+import "google/rpc/status.proto";
+import "iot/common/v1/annotations.proto";
+import "iot/iam/v1/task.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling IAM API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// AuditLogExportTaskService 管理审计日志导出任务，终态任务保留 30 天。创建时还须持有 iam:auditLog:read。
+// 仅创建者或数据范围为 ALL 的用户可读、取消或下载。不可见的任务按 IAM_TASK_NOT_FOUND 处理。
+// 下载地址不进入任务详情，签发时单独写审计，文件未就绪或已过期时返回 IAM_TASK_FILE_UNAVAILABLE。
+service AuditLogExportTaskService {
+  // CreateAuditLogExportTask 创建审计日志导出任务，立即返回排队状态。
+  // 时间范围必填，跨度最多 31 天，结束时间不晚于当前。超过 100 万行时任务以 LOG_EXPORT_TOO_LARGE 失败。
+  rpc CreateAuditLogExportTask(CreateAuditLogExportTaskRequest) returns (AuditLogExportTask) {
+    option (google.api.http) = {
+      post: "/api/v1/auditLogExportTasks"
+      body: "audit_log_export_task"
+    };
+    option (google.api.method_signature) = "audit_log_export_task";
+    option (iot.common.v1.auth) = {
+      permission: "iam:auditLogExportTask:create"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // GetAuditLogExportTask 查询任务状态及结果文件元数据。
+  rpc GetAuditLogExportTask(GetAuditLogExportTaskRequest) returns (AuditLogExportTask) {
+    option (google.api.http) = {get: "/api/v1/{name=auditLogExportTasks/*}"};
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:auditLogExportTask:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // ListAuditLogExportTasks 按创建时间倒序列出可见任务，支持按 state 过滤。
+  rpc ListAuditLogExportTasks(ListAuditLogExportTasksRequest) returns (ListAuditLogExportTasksResponse) {
+    option (google.api.http) = {get: "/api/v1/auditLogExportTasks"};
+    option (iot.common.v1.auth) = {
+      permission: "iam:auditLogExportTask:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+    };
+  }
+
+  // CancelAuditLogExportTask 请求取消任务，重复请求返回当前状态，已完成的任务返回 IAM_TASK_FINISHED。
+  rpc CancelAuditLogExportTask(CancelAuditLogExportTaskRequest) returns (AuditLogExportTask) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=auditLogExportTasks/*}:cancel"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name";
+    option (iot.common.v1.auth) = {
+      permission: "iam:auditLogExportTask:cancel"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+
+  // GenerateAuditLogExportTaskDownloadUrl 签发任务结果文件的短期下载地址，响应不可回放。
+  // (-- api-linter: core::0136::http-uri-suffix=disabled
+  //     aip.dev/not-precedent: 任务资源的动作省略与资源名重复的部分。 --)
+  rpc GenerateAuditLogExportTaskDownloadUrl(GenerateAuditLogExportTaskDownloadUrlRequest) returns (GenerateAuditLogExportTaskDownloadUrlResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/{name=auditLogExportTasks/*}:generateDownloadUrl"
+      body: "*"
+    };
+    option (iot.common.v1.auth) = {
+      permission: "iam:auditLogExportTask:read"
+      principal_types: [PRINCIPAL_TYPE_USER]
+      audit: true
+    };
+  }
+}
+
+// AuditLogExportTask 审计日志导出任务，异步分步处理并推送进度。
+message AuditLogExportTask {
+  option (google.api.resource) = {
+    type: "iam.iot/AuditLogExportTask"
+    pattern: "auditLogExportTasks/{audit_log_export_task}"
+    singular: "auditLogExportTask"
+    plural: "auditLogExportTasks"
+  };
+
+  // State 任务状态（API-72）。
+  enum State {
+    // 未指定。
+    STATE_UNSPECIFIED = 0;
+    // 排队中。
+    STATE_QUEUED = 1;
+    // 运行中。
+    STATE_RUNNING = 2;
+    // 已完成。
+    STATE_SUCCEEDED = 3;
+    // 失败，原因见 error。
+    STATE_FAILED = 4;
+    // 已取消。
+    STATE_CANCELED = 5;
+  }
+
+  // 任务资源名，格式 auditLogExportTasks/{audit_log_export_task}。
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+  // 任务状态。
+  State state = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 进度百分比，0～100。
+  int32 progress_percent = 3 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 100
+    }
+  ];
+  // 创建时间。
+  google.protobuf.Timestamp create_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 开始时间，排队时为空。
+  google.protobuf.Timestamp start_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 结束时间，非终态为空。
+  google.protobuf.Timestamp end_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 同 ListAuditLogs 的过滤条件，必须包含 occur_time 起止边界。
+  string filter = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 1024
+    }
+  ];
+  // 累计计数及生成的结果文件。
+  LogExportResult result = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 失败时的错误，details 包含 ErrorInfo。
+  google.rpc.Status error = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 是否已请求取消。
+  bool cancel_requested = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 任务创建者，格式 user:<uuid>。
+  string creator = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// CreateAuditLogExportTaskRequest 创建审计日志导出任务。
+message CreateAuditLogExportTaskRequest {
+  // 待创建的任务。
+  AuditLogExportTask audit_log_export_task = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GetAuditLogExportTaskRequest 读取审计日志导出任务。
+message GetAuditLogExportTaskRequest {
+  // 资源名，格式 auditLogExportTasks/{audit_log_export_task}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/AuditLogExportTask",
+    (buf.validate.field).string.pattern = "^auditLogExportTasks/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+}
+
+// ListAuditLogExportTasksRequest 查询审计日志导出任务。
+message ListAuditLogExportTasksRequest {
+  // 每页条数，默认 20，超过 500 按 500 处理。
+  int32 page_size = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32.gte = 0
+  ];
+  // 上页返回的 next_page_token。
+  string page_token = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+  // 按偏移翻页时跳过的条数，不超过 10000。
+  int32 skip = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 10000
+    }
+  ];
+  // 过滤条件（AIP-160），支持的字段见方法注释。
+  string filter = 4 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_len = 1024
+  ];
+}
+
+// ListAuditLogExportTasksResponse 审计日志导出任务列表。
+message ListAuditLogExportTasksResponse {
+  // 当前页的记录。
+  repeated AuditLogExportTask audit_log_export_tasks = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated.max_items = 500
+  ];
+  // 下一页令牌，末页为空。
+  string next_page_token = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 符合查询条件的总条数。
+  int32 total_size = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// CancelAuditLogExportTaskRequest 取消审计日志导出任务。
+message CancelAuditLogExportTaskRequest {
+  // 资源名，格式 auditLogExportTasks/{audit_log_export_task}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/AuditLogExportTask",
+    (buf.validate.field).string.pattern = "^auditLogExportTasks/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateAuditLogExportTaskDownloadUrlRequest 申请审计日志导出结果文件的下载地址。
+message GenerateAuditLogExportTaskDownloadUrlRequest {
+  // 资源名，格式 auditLogExportTasks/{audit_log_export_task}。
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "iam.iot/AuditLogExportTask",
+    (buf.validate.field).string.pattern = "^auditLogExportTasks/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  ];
+  // 幂等请求 ID（AIP-155），客户端生成的 UUIDv4。
+  string request_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_info).format = UUID4,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// GenerateAuditLogExportTaskDownloadUrlResponse 下载结果文件的凭据。
+message GenerateAuditLogExportTaskDownloadUrlResponse {
+  // 预签名 GET URL，不得写入审计或日志。
+  string download_url = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (iot.common.v1.sensitivity) = SENSITIVITY_SECRET
+  ];
+  // 下载地址的到期时间。
+  google.protobuf.Timestamp expire_time = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+}

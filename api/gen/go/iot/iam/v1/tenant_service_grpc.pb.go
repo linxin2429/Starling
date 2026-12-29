@@ -19,14 +19,17 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	TenantService_GetTenant_FullMethodName     = "/iot.iam.v1.TenantService/GetTenant"
-	TenantService_ListTenants_FullMethodName   = "/iot.iam.v1.TenantService/ListTenants"
-	TenantService_CreateTenant_FullMethodName  = "/iot.iam.v1.TenantService/CreateTenant"
-	TenantService_UpdateTenant_FullMethodName  = "/iot.iam.v1.TenantService/UpdateTenant"
-	TenantService_DisableTenant_FullMethodName = "/iot.iam.v1.TenantService/DisableTenant"
-	TenantService_EnableTenant_FullMethodName  = "/iot.iam.v1.TenantService/EnableTenant"
-	TenantService_GetPlan_FullMethodName       = "/iot.iam.v1.TenantService/GetPlan"
-	TenantService_ListPlans_FullMethodName     = "/iot.iam.v1.TenantService/ListPlans"
+	TenantService_GetTenant_FullMethodName      = "/iot.iam.v1.TenantService/GetTenant"
+	TenantService_ListTenants_FullMethodName    = "/iot.iam.v1.TenantService/ListTenants"
+	TenantService_CreateTenant_FullMethodName   = "/iot.iam.v1.TenantService/CreateTenant"
+	TenantService_UpdateTenant_FullMethodName   = "/iot.iam.v1.TenantService/UpdateTenant"
+	TenantService_DisableTenant_FullMethodName  = "/iot.iam.v1.TenantService/DisableTenant"
+	TenantService_EnableTenant_FullMethodName   = "/iot.iam.v1.TenantService/EnableTenant"
+	TenantService_DeleteTenant_FullMethodName   = "/iot.iam.v1.TenantService/DeleteTenant"
+	TenantService_UndeleteTenant_FullMethodName = "/iot.iam.v1.TenantService/UndeleteTenant"
+	TenantService_GetTenantPurge_FullMethodName = "/iot.iam.v1.TenantService/GetTenantPurge"
+	TenantService_GetPlan_FullMethodName        = "/iot.iam.v1.TenantService/GetPlan"
+	TenantService_ListPlans_FullMethodName      = "/iot.iam.v1.TenantService/ListPlans"
 )
 
 // TenantServiceClient is the client API for TenantService service.
@@ -37,20 +40,21 @@ const (
 // 租户内自定义角色即使配置了 iam:tenant:* 也无效；代租户主体必须是平台超级管理员；服务主体与应用主体一律拒绝；
 // 不满足时返回 PERMISSION_DENIED）。全部方法（含套餐的读取）都适用。tenant 表为平台级表，不受 RLS 约束（PG-27）。
 // 对某租户的操作，审计同时写入平台租户与被操作租户（被操作租户的审计管理员可见）。
-// 租户删除（注销 saga）属于 P4，本版本不提供。
+// 租户注销前须先停用，冷静期内可撤回，开始清除后不可逆。
 type TenantServiceClient interface {
-	// GetTenant 获取单个租户。
+	// GetTenant 按 ID 获取单个租户，包括已注销的租户。
 	GetTenant(ctx context.Context, in *GetTenantRequest, opts ...grpc.CallOption) (*Tenant, error)
 	// ListTenants 分页列出租户。可过滤字段：state、plan、code（前缀）、display_name（前缀）。可排序字段：create_time、code。
+	// 未按 state 过滤时不返回已注销的租户。
 	ListTenants(ctx context.Context, in *ListTenantsRequest, opts ...grpc.CallOption) (*ListTenantsResponse, error)
 	// CreateTenant 创建租户：在以新租户为上下文的单个事务内写入租户行并初始化安全策略、内置角色与租户管理员（initial_admin），
 	// 并发布 dom.iam.tenant.created（携带套餐与存储档位，供 data 服务建立 TDengine 档位路由）。
 	// 内部套餐（如平台租户引用的 platform）不能分配给普通租户（INVALID_ARGUMENT）；套餐不存在返回 PLAN_NOT_FOUND；
 	// 编码已被占用或为保留编码 platform 返回 TENANT_CODE_DUPLICATED。
 	CreateTenant(ctx context.Context, in *CreateTenantRequest, opts ...grpc.CallOption) (*Tenant, error)
-	// UpdateTenant 按 update_mask 更新租户。可更新字段：display_name、plan、feature_overrides。
-	// storage_tier 在 P1 创建后不可修改（档位迁移需要 data 服务配合，P4 再开放）。feature_overrides 整体替换（不支持子路径）。
-	// 内部套餐不能分配（INVALID_ARGUMENT）；平台租户只能修改显示名，套餐或功能覆盖发生变化时返回 PLATFORM_TENANT_PROTECTED。
+	// UpdateTenant 按 update_mask 更新 display_name、plan、feature_overrides、quota_overrides 或 storage_tier。
+	// 两类覆盖值各自整体替换，不支持子路径。单独修改套餐不改变覆盖值和存储档位，调整档位只影响生效后接收的数据。
+	// 内部套餐不能分配（INVALID_ARGUMENT），平台租户只允许修改显示名，否则返回 PLATFORM_TENANT_PROTECTED。
 	// 更新后与原值相同时幂等返回（不递增版本、不发布事件）。open_api 因本次更新不再生效时，另发布租户级 dom.iam.app.changed。
 	UpdateTenant(ctx context.Context, in *UpdateTenantRequest, opts ...grpc.CallOption) (*Tenant, error)
 	// DisableTenant 停用租户：拒绝登录与刷新（停用前建立的会话即使重新启用后也不能再刷新），并发布 dom.iam.tenant.disabled
@@ -59,7 +63,19 @@ type TenantServiceClient interface {
 	DisableTenant(ctx context.Context, in *DisableTenantRequest, opts ...grpc.CallOption) (*Tenant, error)
 	// EnableTenant 重新启用已停用的租户，并发布 dom.iam.tenant.enabled。已启用时幂等返回。
 	EnableTenant(ctx context.Context, in *EnableTenantRequest, opts ...grpc.CallOption) (*Tenant, error)
-	// GetPlan 获取套餐。套餐目录随平台版本发布（P1 只读，编辑能力在 P4 提供）。
+	// DeleteTenant 为已停用的租户申请注销，返回进入冷静期的租户。申请理由不得包含个人信息。
+	// 冷静期内重复调用不延长时限。未停用返回 TENANT_NOT_DISABLED，已开始清除或已注销返回 TENANT_PURGE_STARTED。
+	// 禁止注销平台租户（PLATFORM_TENANT_PROTECTED），功能未开启时返回 TENANT_PURGE_DISABLED。
+	// (-- api-linter: core::0135::method-signature=disabled
+	//     aip.dev/not-precedent: 除资源名与 etag 外，客户端还必须提交注销理由。 --)
+	DeleteTenant(ctx context.Context, in *DeleteTenantRequest, opts ...grpc.CallOption) (*Tenant, error)
+	// UndeleteTenant 撤回冷静期内的注销申请，租户仍为停用状态，须单独启用。
+	// 没有申请返回 TENANT_NOT_DELETING，清除已开始或已完成返回 TENANT_PURGE_STARTED。
+	UndeleteTenant(ctx context.Context, in *UndeleteTenantRequest, opts ...grpc.CallOption) (*Tenant, error)
+	// GetTenantPurge 获取租户最近一次注销申请的进度与清除证明，包括撤回的申请。
+	// 没有注销记录返回 TENANT_PURGE_NOT_FOUND。证明只涵盖在线系统的逻辑清除。
+	GetTenantPurge(ctx context.Context, in *GetTenantPurgeRequest, opts ...grpc.CallOption) (*TenantPurge, error)
+	// GetPlan 获取套餐。套餐目录只读，随平台版本发布。
 	// 可读取内部套餐（平台租户引用的 platform），以便解析任意租户的 plan 引用。
 	GetPlan(ctx context.Context, in *GetPlanRequest, opts ...grpc.CallOption) (*Plan, error)
 	// ListPlans 按目录顺序列出可分配的套餐，不含内部套餐（总数小于 50，page_size 达到上限时一次返回全部）。
@@ -134,6 +150,36 @@ func (c *tenantServiceClient) EnableTenant(ctx context.Context, in *EnableTenant
 	return out, nil
 }
 
+func (c *tenantServiceClient) DeleteTenant(ctx context.Context, in *DeleteTenantRequest, opts ...grpc.CallOption) (*Tenant, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Tenant)
+	err := c.cc.Invoke(ctx, TenantService_DeleteTenant_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *tenantServiceClient) UndeleteTenant(ctx context.Context, in *UndeleteTenantRequest, opts ...grpc.CallOption) (*Tenant, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Tenant)
+	err := c.cc.Invoke(ctx, TenantService_UndeleteTenant_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *tenantServiceClient) GetTenantPurge(ctx context.Context, in *GetTenantPurgeRequest, opts ...grpc.CallOption) (*TenantPurge, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantPurge)
+	err := c.cc.Invoke(ctx, TenantService_GetTenantPurge_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *tenantServiceClient) GetPlan(ctx context.Context, in *GetPlanRequest, opts ...grpc.CallOption) (*Plan, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(Plan)
@@ -162,20 +208,21 @@ func (c *tenantServiceClient) ListPlans(ctx context.Context, in *ListPlansReques
 // 租户内自定义角色即使配置了 iam:tenant:* 也无效；代租户主体必须是平台超级管理员；服务主体与应用主体一律拒绝；
 // 不满足时返回 PERMISSION_DENIED）。全部方法（含套餐的读取）都适用。tenant 表为平台级表，不受 RLS 约束（PG-27）。
 // 对某租户的操作，审计同时写入平台租户与被操作租户（被操作租户的审计管理员可见）。
-// 租户删除（注销 saga）属于 P4，本版本不提供。
+// 租户注销前须先停用，冷静期内可撤回，开始清除后不可逆。
 type TenantServiceServer interface {
-	// GetTenant 获取单个租户。
+	// GetTenant 按 ID 获取单个租户，包括已注销的租户。
 	GetTenant(context.Context, *GetTenantRequest) (*Tenant, error)
 	// ListTenants 分页列出租户。可过滤字段：state、plan、code（前缀）、display_name（前缀）。可排序字段：create_time、code。
+	// 未按 state 过滤时不返回已注销的租户。
 	ListTenants(context.Context, *ListTenantsRequest) (*ListTenantsResponse, error)
 	// CreateTenant 创建租户：在以新租户为上下文的单个事务内写入租户行并初始化安全策略、内置角色与租户管理员（initial_admin），
 	// 并发布 dom.iam.tenant.created（携带套餐与存储档位，供 data 服务建立 TDengine 档位路由）。
 	// 内部套餐（如平台租户引用的 platform）不能分配给普通租户（INVALID_ARGUMENT）；套餐不存在返回 PLAN_NOT_FOUND；
 	// 编码已被占用或为保留编码 platform 返回 TENANT_CODE_DUPLICATED。
 	CreateTenant(context.Context, *CreateTenantRequest) (*Tenant, error)
-	// UpdateTenant 按 update_mask 更新租户。可更新字段：display_name、plan、feature_overrides。
-	// storage_tier 在 P1 创建后不可修改（档位迁移需要 data 服务配合，P4 再开放）。feature_overrides 整体替换（不支持子路径）。
-	// 内部套餐不能分配（INVALID_ARGUMENT）；平台租户只能修改显示名，套餐或功能覆盖发生变化时返回 PLATFORM_TENANT_PROTECTED。
+	// UpdateTenant 按 update_mask 更新 display_name、plan、feature_overrides、quota_overrides 或 storage_tier。
+	// 两类覆盖值各自整体替换，不支持子路径。单独修改套餐不改变覆盖值和存储档位，调整档位只影响生效后接收的数据。
+	// 内部套餐不能分配（INVALID_ARGUMENT），平台租户只允许修改显示名，否则返回 PLATFORM_TENANT_PROTECTED。
 	// 更新后与原值相同时幂等返回（不递增版本、不发布事件）。open_api 因本次更新不再生效时，另发布租户级 dom.iam.app.changed。
 	UpdateTenant(context.Context, *UpdateTenantRequest) (*Tenant, error)
 	// DisableTenant 停用租户：拒绝登录与刷新（停用前建立的会话即使重新启用后也不能再刷新），并发布 dom.iam.tenant.disabled
@@ -184,7 +231,19 @@ type TenantServiceServer interface {
 	DisableTenant(context.Context, *DisableTenantRequest) (*Tenant, error)
 	// EnableTenant 重新启用已停用的租户，并发布 dom.iam.tenant.enabled。已启用时幂等返回。
 	EnableTenant(context.Context, *EnableTenantRequest) (*Tenant, error)
-	// GetPlan 获取套餐。套餐目录随平台版本发布（P1 只读，编辑能力在 P4 提供）。
+	// DeleteTenant 为已停用的租户申请注销，返回进入冷静期的租户。申请理由不得包含个人信息。
+	// 冷静期内重复调用不延长时限。未停用返回 TENANT_NOT_DISABLED，已开始清除或已注销返回 TENANT_PURGE_STARTED。
+	// 禁止注销平台租户（PLATFORM_TENANT_PROTECTED），功能未开启时返回 TENANT_PURGE_DISABLED。
+	// (-- api-linter: core::0135::method-signature=disabled
+	//     aip.dev/not-precedent: 除资源名与 etag 外，客户端还必须提交注销理由。 --)
+	DeleteTenant(context.Context, *DeleteTenantRequest) (*Tenant, error)
+	// UndeleteTenant 撤回冷静期内的注销申请，租户仍为停用状态，须单独启用。
+	// 没有申请返回 TENANT_NOT_DELETING，清除已开始或已完成返回 TENANT_PURGE_STARTED。
+	UndeleteTenant(context.Context, *UndeleteTenantRequest) (*Tenant, error)
+	// GetTenantPurge 获取租户最近一次注销申请的进度与清除证明，包括撤回的申请。
+	// 没有注销记录返回 TENANT_PURGE_NOT_FOUND。证明只涵盖在线系统的逻辑清除。
+	GetTenantPurge(context.Context, *GetTenantPurgeRequest) (*TenantPurge, error)
+	// GetPlan 获取套餐。套餐目录只读，随平台版本发布。
 	// 可读取内部套餐（平台租户引用的 platform），以便解析任意租户的 plan 引用。
 	GetPlan(context.Context, *GetPlanRequest) (*Plan, error)
 	// ListPlans 按目录顺序列出可分配的套餐，不含内部套餐（总数小于 50，page_size 达到上限时一次返回全部）。
@@ -216,6 +275,15 @@ func (UnimplementedTenantServiceServer) DisableTenant(context.Context, *DisableT
 }
 func (UnimplementedTenantServiceServer) EnableTenant(context.Context, *EnableTenantRequest) (*Tenant, error) {
 	return nil, status.Error(codes.Unimplemented, "method EnableTenant not implemented")
+}
+func (UnimplementedTenantServiceServer) DeleteTenant(context.Context, *DeleteTenantRequest) (*Tenant, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteTenant not implemented")
+}
+func (UnimplementedTenantServiceServer) UndeleteTenant(context.Context, *UndeleteTenantRequest) (*Tenant, error) {
+	return nil, status.Error(codes.Unimplemented, "method UndeleteTenant not implemented")
+}
+func (UnimplementedTenantServiceServer) GetTenantPurge(context.Context, *GetTenantPurgeRequest) (*TenantPurge, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetTenantPurge not implemented")
 }
 func (UnimplementedTenantServiceServer) GetPlan(context.Context, *GetPlanRequest) (*Plan, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetPlan not implemented")
@@ -352,6 +420,60 @@ func _TenantService_EnableTenant_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _TenantService_DeleteTenant_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteTenantRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TenantServiceServer).DeleteTenant(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TenantService_DeleteTenant_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TenantServiceServer).DeleteTenant(ctx, req.(*DeleteTenantRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _TenantService_UndeleteTenant_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UndeleteTenantRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TenantServiceServer).UndeleteTenant(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TenantService_UndeleteTenant_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TenantServiceServer).UndeleteTenant(ctx, req.(*UndeleteTenantRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _TenantService_GetTenantPurge_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetTenantPurgeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TenantServiceServer).GetTenantPurge(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TenantService_GetTenantPurge_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TenantServiceServer).GetTenantPurge(ctx, req.(*GetTenantPurgeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _TenantService_GetPlan_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetPlanRequest)
 	if err := dec(in); err != nil {
@@ -418,6 +540,18 @@ var TenantService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "EnableTenant",
 			Handler:    _TenantService_EnableTenant_Handler,
+		},
+		{
+			MethodName: "DeleteTenant",
+			Handler:    _TenantService_DeleteTenant_Handler,
+		},
+		{
+			MethodName: "UndeleteTenant",
+			Handler:    _TenantService_UndeleteTenant_Handler,
+		},
+		{
+			MethodName: "GetTenantPurge",
+			Handler:    _TenantService_GetTenantPurge_Handler,
 		},
 		{
 			MethodName: "GetPlan",

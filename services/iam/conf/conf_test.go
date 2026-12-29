@@ -57,6 +57,7 @@ func TestDefaultsAndValid(t *testing.T) {
 	assert.Equal(t, authn.AudienceInternalIAM, d.PrincipalToken.Audience)
 	assert.Equal(t, int32(4), d.DBDEK.MaxConns)
 	assert.True(t, d.DBPlatform.AllowPlatform)
+	assert.False(t, d.Features.TenantPurge)
 	assert.Equal(t, map[string][]string{
 		"apigw":     {PermResolveAccessKey, PermListTenantStates},
 		"product":   {PermResolveRolePermissions},
@@ -228,6 +229,15 @@ func composeEnviron(t *testing.T) map[string]string {
 		environ[EnvPrefix+key+"_FILE"] = path
 	}
 	return environ
+}
+
+func TestTenantPurgeFeatureConfig(t *testing.T) {
+	t.Parallel()
+	vars := composeEnviron(t)
+	vars[EnvPrefix+"FEATURES__TENANT_PURGE"] = "true"
+	cfg, err := LoadConfig(iamYAMLPath, conf2Environ(vars))
+	require.NoError(t, err)
+	assert.True(t, cfg.Features.TenantPurge)
 }
 
 func TestComposeConfigAndDevSecretsRejectedInProd(t *testing.T) {

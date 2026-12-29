@@ -1,0 +1,260 @@
+syntax = "proto3";
+
+package iot.data.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/timestamp.proto";
+import "iot/common/v1/annotations.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// OpenAPI 文档的标题、版本与安全方案（API-151），apigw 聚合时合并；各对外 proto 文件保持一致。
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Starling Data API"
+    version: "v1"
+  }
+  security_definitions: {
+    security: {
+      key: "BearerAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "Authorization"
+        description: "用户访问令牌（JWT）：填写「Bearer <访问令牌>」，令牌由 AuthService.Login 或 AuthService.RefreshToken 获取。"
+      }
+    }
+    security: {
+      key: "AccessKeyAuth"
+      value: {
+        type: TYPE_API_KEY
+        in: IN_HEADER
+        name: "X-Iot-AccessKey"
+        description: "应用 AK/SK 签名：请求须同时携带 X-Iot-AccessKey、X-Iot-Timestamp、X-Iot-Nonce、X-Iot-Signature、X-Iot-Signature-Version，签名需要 SK，不能在 Swagger UI 中在线调用。"
+      }
+    }
+  }
+  security: {
+    security_requirement: {
+      key: "BearerAuth"
+      value: {}
+    }
+  }
+};
+
+// StatisticsService 返回设备和租户统计结果。设备计数服从数据范围及资源授权。
+// (-- api-linter: core::0140::abbreviations=disabled
+//     aip.dev/not-precedent: 统计接口与 data:statistics 权限资源沿用契约中的完整名称。 --)
+service StatisticsService {
+  // GetOverview 查询调用者可见的设备数量。租户级用量仅在数据范围为全部时返回。
+  // (-- api-linter: core::0131::http-uri-name=disabled
+  //     api-linter: core::0131::method-signature=disabled
+  //     aip.dev/not-precedent: 概览是由当前主体的数据范围决定的即时汇总，没有独立资源名。 --)
+  rpc GetOverview(GetOverviewRequest) returns (Overview) {
+    option (google.api.http) = {get: "/api/v1/statistics:overview"};
+    option (iot.common.v1.auth) = {
+      permission: "data:statistics:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListProductStatistics 按可见设备总数降序分页，最多 1000 个产品。
+  rpc ListProductStatistics(ListProductStatisticsRequest) returns (ListProductStatisticsResponse) {
+    option (google.api.http) = {get: "/api/v1/productStatistics"};
+    option (iot.common.v1.auth) = {
+      permission: "data:statistics:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+
+  // ListTopDevices 查询属性行数或异常报文最多的设备。仅限数据范围为全部的调用者。
+  // 最多返回排名前 100 台，不翻页。补传数据和报文日志缺失会影响结果，不可用于用量核对。
+  rpc ListTopDevices(ListTopDevicesRequest) returns (ListTopDevicesResponse) {
+    option (google.api.http) = {get: "/api/v1/deviceStatistics:top"};
+    option (iot.common.v1.auth) = {
+      permission: "data:statistics:read"
+      principal_types: [
+        PRINCIPAL_TYPE_USER,
+        PRINCIPAL_TYPE_APP
+      ]
+    };
+  }
+}
+
+// GetOverviewRequest 从认证主体取得租户和可见范围。
+// (-- api-linter: core::0131::request-name-required=disabled
+//     aip.dev/not-precedent: 概览没有客户端可指定的资源名。 --)
+message GetOverviewRequest {}
+
+// Overview 为首页概览。设备数按访问范围计算，其余指标取自最近用量采样，缺少权限或采样时省略。
+message Overview {
+  // 可见设备总数。
+  int64 total = 1;
+  // 已激活设备数。
+  int64 activated = 2;
+  // 已禁用设备数。
+  int64 disabled = 3;
+  // 在线设备数。
+  int64 online = 4;
+  // 当前产品数。
+  optional int64 product_count = 5;
+  // 当前非受管规则数。
+  optional int64 rule_count = 6;
+  // 当前连接数。
+  optional int64 connection_count = 7;
+  // 当前 UTC 日累计上行消息数。
+  optional int64 message_count = 8;
+  // 当前 UTC 日累计上行字节数。
+  optional int64 message_bytes = 9;
+  // 当前 UTC 日累计数据点数。
+  optional int64 point_count = 10;
+  // 租户级用量采样时间。
+  // (-- api-linter: core::0140::prepositions=disabled
+  //     api-linter: core::0142::time-field-names=disabled
+  //     aip.dev/not-precedent: 三种用量快照统一用 as_of 表示数据截至时刻，区别于请求时刻。 --)
+  google.protobuf.Timestamp as_of = 11;
+}
+
+// ListProductStatisticsRequest 指定产品过滤条件和分页游标。
+// (-- api-linter: core::0140::abbreviations=disabled
+//     api-linter: core::0132::request-unknown-fields=disabled
+//     aip.dev/not-precedent: 沿用产品统计方法的全名，允许截断后按产品 ID 限定范围。 --)
+message ListProductStatisticsRequest {
+  // 可选产品 UUID 列表，最多 100 个。
+  repeated string product_ids = 1 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).repeated = {
+      max_items: 100
+      unique: true
+      items: {
+        string: {uuid: true}
+      }
+    }
+  ];
+  // 每页默认 20 项，最多 100 项。
+  int32 page_size = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 0
+      lte: 100
+    }
+  ];
+  // 上一页返回的翻页令牌。
+  string page_token = 3 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.max_bytes = 4096
+  ];
+}
+
+// ListProductStatisticsResponse 返回可见设备按产品分组后的当前页。
+// (-- api-linter: core::0140::abbreviations=disabled
+//     api-linter: core::0132::response-unknown-fields=disabled
+//     aip.dev/not-precedent: 沿用产品统计方法的全名，截断标记告知调用方还有未列出的产品。 --)
+message ListProductStatisticsResponse {
+  // 当前页各产品的设备数。
+  repeated ProductStatistics product_statistics = 1 [(buf.validate.field).repeated.max_items = 100];
+  // 下一页令牌，最后一页为空。
+  string next_page_token = 2;
+  // 分组超过 1000 个时为真，请显式指定 product_ids 缩小范围。
+  bool truncated = 3;
+}
+
+// ProductStatistics 仅统计当前访问范围内的设备。
+// (-- api-linter: core::0140::abbreviations=disabled
+//     aip.dev/not-precedent: 沿用产品统计契约的完整名称。 --)
+message ProductStatistics {
+  // 产品 UUID。
+  string product_id = 1;
+  // 设备总数。
+  int64 total = 2;
+  // 已激活设备数。
+  int64 activated = 3;
+  // 已禁用设备数。
+  int64 disabled = 4;
+  // 在线设备数。
+  int64 online = 5;
+}
+
+// ListTopDevicesRequest 默认统计最近一小时，可提交完整的自定义半开区间。
+// (-- api-linter: core::0132::request-unknown-fields=disabled
+//     api-linter: core::0132::request-required-fields=disabled
+//     api-linter: core::0158::request-page-size-field=disabled
+//     api-linter: core::0158::request-page-token-field=disabled
+//     aip.dev/not-precedent: 短时排行只返回指定指标的前 1～100 台设备，由 top_n 控制结果数，无下一页。 --)
+message ListTopDevicesRequest {
+  // Metric 指定排行指标。
+  enum Metric {
+    // 未指定，不接受。
+    METRIC_UNSPECIFIED = 0;
+    // 按采样时间统计属性存储行数，须指定产品。
+    METRIC_PROPERTY_ROWS = 1;
+    // 按接收时间统计处理失败、有附加原因、部分丢弃或重复的报文，不含模拟或调试成功报文。
+    METRIC_ABNORMAL_MESSAGES = 2;
+  }
+
+  option (buf.validate.message).cel = {
+    id: "list_top_devices.product"
+    message: "按属性行数排行时必须指定产品"
+    expression: "this.metric != 1 || this.product_id != ''"
+  };
+  option (buf.validate.message).cel = {
+    id: "list_top_devices.time_range"
+    message: "起止时间须同时提供且区间为正，不超过 24 小时"
+    expression: "(!has(this.start_time) && !has(this.end_time)) || (has(this.start_time) && has(this.end_time) && this.start_time < this.end_time && this.end_time - this.start_time <= duration('24h'))"
+  };
+
+  // 选择属性行数或异常报文数。
+  Metric metric = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // 产品 UUID，按属性行数排行时必填。
+  string product_id = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 区间起点，含。
+  google.protobuf.Timestamp start_time = 3 [(google.api.field_behavior) = OPTIONAL];
+  // 区间终点，不含。
+  google.protobuf.Timestamp end_time = 4 [(google.api.field_behavior) = OPTIONAL];
+  // 返回前 1～100 名，省略时取 20。
+  optional int32 top_n = 5 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 100
+    }
+  ];
+}
+
+// ListTopDevicesResponse 返回指定时间范围内的设备排名。
+// (-- api-linter: core::0132::response-unknown-fields=disabled
+//     api-linter: core::0158::response-next-page-token-field=disabled
+//     aip.dev/not-precedent: 单次返回排名前 100 以内的结果，必须标明数据存在误差。 --)
+message ListTopDevicesResponse {
+  // 按指标值降序排列，最多 100 台。
+  repeated TopDevice top_devices = 1 [(buf.validate.field).repeated.max_items = 100];
+  // 固定为真，补传和日志丢失可能导致结果与实际消息量不同。
+  bool best_effort = 2 [(buf.validate.field).bool.const = true];
+}
+
+// TopDevice 表示一个设备在本次排行中的数值。
+message TopDevice {
+  // 设备 UUID。
+  string device_id = 1;
+  // 所属产品 UUID。
+  string product_id = 2;
+  // 属性行数或异常报文数。
+  int64 count = 3;
+}

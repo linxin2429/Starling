@@ -14,6 +14,11 @@ import "buf/validate/validate.proto";
 // KICK_CERTIFICATE 丢失由各节点周期复核本地 X.509 会话与绑定缓存兜底（ADR-0039）。
 message NodeControl {
   option (buf.validate.message).cel = {
+    id: "node_control.gateway_reason"
+    message: "gateway_offline 只用于 KICK_SESSION，topo_removed 只用于 KICK_DEVICE"
+    expression: "(this.reason != 'gateway_offline' || this.action == 1) && (this.reason != 'topo_removed' || this.action == 2)"
+  };
+  option (buf.validate.message).cel = {
     id: "node_control.kick_session"
     message: "KICK_SESSION 必须填写 client_id 与大于 0 的 epoch"
     expression: "this.action != 1 || (this.client_id != '' && this.epoch > 0)"
@@ -70,15 +75,18 @@ message NodeControl {
   // 会话。其他动作为 0。
   int64 revision = 7 [(buf.validate.field).int64.gte = 0];
   // 断开原因，写入被断开会话的 DISCONNECT 信封与 ConnectivityChange.reason；MQTT 5 原因码由 connector 按协议 §11.7 映射。
-  // KICK_SESSION 为 session_taken_over；KICK_DEVICE 为 kicked、disabled、credential_reset 或 deleted；KICK_TENANT 为
+  // KICK_SESSION 为 session_taken_over，子设备在同一网关重新登录时为 gateway_offline；
+  // KICK_DEVICE 为 kicked、disabled、credential_reset、deleted 或 topo_removed；KICK_TENANT 为
   // tenant_suspended；KICK_CERTIFICATE 为 certificate_revoked；DRAIN 为 node_drain。
   string reason = 8 [(buf.validate.field).string = {
     in: [
       "session_taken_over",
+      "gateway_offline",
       "kicked",
       "disabled",
       "credential_reset",
       "deleted",
+      "topo_removed",
       "tenant_suspended",
       "certificate_revoked",
       "node_drain"
@@ -120,7 +128,7 @@ enum NodeControlAction {
   NODE_CONTROL_ACTION_UNSPECIFIED = 0;
   // 会话接管：新会话写入注册表后，通知旧会话所在节点按 epoch 断开旧会话（原因码 0x8E）。
   NODE_CONTROL_ACTION_KICK_SESSION = 1;
-  // 按设备断开：设备吊销（禁用、重置密钥、删除）与管理员踢线，按 device_id 与 revision 比较（原因码 0x98）。
+  // 按设备断开：设备吊销（禁用、重置密钥、删除、解除或改挂）与管理员踢线，按 device_id 与 revision 比较（原因码 0x98）。
   NODE_CONTROL_ACTION_KICK_DEVICE = 2;
   // 租户停用：断开该租户在本节点的全部会话（原因码 0x98）。
   NODE_CONTROL_ACTION_KICK_TENANT = 3;

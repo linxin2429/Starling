@@ -25,6 +25,15 @@ var (
 	ErrIngestPending           = errorx.Unavailable("DATA_INGEST_PENDING", "数据尚未处理完毕，请在原读取轮次稍后重试")
 	ErrRollupPolicyNotFound    = errorx.NotFound("DATA_ROLLUP_POLICY_NOT_FOUND", "汇总策略不存在或不可见")
 	ErrRollupPolicyExists      = errorx.AlreadyExists("DATA_ROLLUP_POLICY_EXISTS", "该产品已有汇总策略")
+
+	// 报文重算错误与 DLQ 重放错误由不同的权限、任务类型和处理路径使用。
+	ErrMessageReplayTaskNotFound = errorx.NotFound("DATA_MESSAGE_REPLAY_TASK_NOT_FOUND", "重算任务不存在或不可见")
+	ErrMessageReplayTaskFinished = errorx.FailedPrecondition("DATA_MESSAGE_REPLAY_TASK_FINISHED",
+		"重算任务已结束，不能取消")
+	ErrMessageReplaySourceEmpty = errorx.FailedPrecondition("DATA_MESSAGE_REPLAY_SOURCE_EMPTY",
+		"所选范围内没有保存的报文原文，请先开启产品调试")
+	ErrMessageReplayLimitExceeded = errorx.ResourceExhausted("DATA_MESSAGE_REPLAY_LIMIT_EXCEEDED",
+		"候选报文数超过重算上限，请缩小范围")
 )
 
 // 公共原因由 errorx 统一定义。

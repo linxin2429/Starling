@@ -180,6 +180,11 @@ message ConnectionTrace {
     gte: {}
     lte: {seconds: 65535}
   }];
+  // 子设备上下线、代理发布或订阅被拒绝时，填写网关设备 ID。直连时为空。
+  string gateway_id = 18 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
 }
 
 // ConnectionTraceKind 是 ConnectionTrace 记录的连接事件种类。

@@ -23,15 +23,18 @@ const (
 	DeviceLogService_ListStatusLogs_FullMethodName     = "/iot.data.v1.DeviceLogService/ListStatusLogs"
 	DeviceLogService_ListMessageLogs_FullMethodName    = "/iot.data.v1.DeviceLogService/ListMessageLogs"
 	DeviceLogService_ListConnectionLogs_FullMethodName = "/iot.data.v1.DeviceLogService/ListConnectionLogs"
+	DeviceLogService_ListDeviceLogs_FullMethodName     = "/iot.data.v1.DeviceLogService/ListDeviceLogs"
+	DeviceLogService_ListJobLogs_FullMethodName        = "/iot.data.v1.DeviceLogService/ListJobLogs"
+	DeviceLogService_ListOtaLogs_FullMethodName        = "/iot.data.v1.DeviceLogService/ListOtaLogs"
 )
 
 // DeviceLogServiceClient is the client API for DeviceLogService service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// DeviceLogService 按设备查询 TDengine 中的流水：事件、上下线、报文与连接日志（设计文档第 6.6 节）。
+// DeviceLogService 按设备查询 TDengine 中的流水：事件、上下线、报文、连接、设备日志、批量任务与升级记录。
 // 全部方法只查一台设备，按（时间, mid）游标分页（TD-43），按时间倒序或正序；对象级授权与公共错误同 PropertyService。
-// 事件与上下线按租户档位保留；报文与连接日志保留 15 天（iot_trace），属尽力记录：TDengine 不可用期间可能缺失（数据面契约 §5.14）。
+// 事件、上下线、设备日志、任务与升级记录按租户档位保留；报文与连接日志保留 15 天（iot_trace），属尽力记录：TDengine 不可用期间可能缺失（数据面契约 §5.14）。
 // 指令流水由 command 服务提供查询，本服务只在全链路查询中引用（MessageTraceService）。
 type DeviceLogServiceClient interface {
 	// ListEventLogs 列出一台设备在 [start_time, end_time) 内上报的事件，时间为事件时间。
@@ -52,6 +55,18 @@ type DeviceLogServiceClient interface {
 	// (-- api-linter: core::0132::method-signature=disabled
 	//     aip.dev/not-precedent: 同 ListEventLogs。 --)
 	ListConnectionLogs(ctx context.Context, in *ListConnectionLogsRequest, opts ...grpc.CallOption) (*ListConnectionLogsResponse, error)
+	// ListDeviceLogs 按记录时间查询一台设备上报的日志，内容由设备填写，可能包含敏感信息。
+	// (-- api-linter: core::0132::method-signature=disabled
+	//     aip.dev/not-precedent: 同 ListEventLogs。 --)
+	ListDeviceLogs(ctx context.Context, in *ListDeviceLogsRequest, opts ...grpc.CallOption) (*ListDeviceLogsResponse, error)
+	// ListJobLogs 按尝试结束时间查询一台设备的任务执行记录，每次已结束的尝试单独一条。
+	// (-- api-linter: core::0132::method-signature=disabled
+	//     aip.dev/not-precedent: 同 ListEventLogs。 --)
+	ListJobLogs(ctx context.Context, in *ListJobLogsRequest, opts ...grpc.CallOption) (*ListJobLogsResponse, error)
+	// ListOtaLogs 按变化时间查询一台设备的模块版本变更和升级占用结束记录。
+	// (-- api-linter: core::0132::method-signature=disabled
+	//     aip.dev/not-precedent: 同 ListEventLogs。 --)
+	ListOtaLogs(ctx context.Context, in *ListOtaLogsRequest, opts ...grpc.CallOption) (*ListOtaLogsResponse, error)
 }
 
 type deviceLogServiceClient struct {
@@ -102,13 +117,43 @@ func (c *deviceLogServiceClient) ListConnectionLogs(ctx context.Context, in *Lis
 	return out, nil
 }
 
+func (c *deviceLogServiceClient) ListDeviceLogs(ctx context.Context, in *ListDeviceLogsRequest, opts ...grpc.CallOption) (*ListDeviceLogsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListDeviceLogsResponse)
+	err := c.cc.Invoke(ctx, DeviceLogService_ListDeviceLogs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *deviceLogServiceClient) ListJobLogs(ctx context.Context, in *ListJobLogsRequest, opts ...grpc.CallOption) (*ListJobLogsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListJobLogsResponse)
+	err := c.cc.Invoke(ctx, DeviceLogService_ListJobLogs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *deviceLogServiceClient) ListOtaLogs(ctx context.Context, in *ListOtaLogsRequest, opts ...grpc.CallOption) (*ListOtaLogsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListOtaLogsResponse)
+	err := c.cc.Invoke(ctx, DeviceLogService_ListOtaLogs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // DeviceLogServiceServer is the server API for DeviceLogService service.
 // All implementations must embed UnimplementedDeviceLogServiceServer
 // for forward compatibility.
 //
-// DeviceLogService 按设备查询 TDengine 中的流水：事件、上下线、报文与连接日志（设计文档第 6.6 节）。
+// DeviceLogService 按设备查询 TDengine 中的流水：事件、上下线、报文、连接、设备日志、批量任务与升级记录。
 // 全部方法只查一台设备，按（时间, mid）游标分页（TD-43），按时间倒序或正序；对象级授权与公共错误同 PropertyService。
-// 事件与上下线按租户档位保留；报文与连接日志保留 15 天（iot_trace），属尽力记录：TDengine 不可用期间可能缺失（数据面契约 §5.14）。
+// 事件、上下线、设备日志、任务与升级记录按租户档位保留；报文与连接日志保留 15 天（iot_trace），属尽力记录：TDengine 不可用期间可能缺失（数据面契约 §5.14）。
 // 指令流水由 command 服务提供查询，本服务只在全链路查询中引用（MessageTraceService）。
 type DeviceLogServiceServer interface {
 	// ListEventLogs 列出一台设备在 [start_time, end_time) 内上报的事件，时间为事件时间。
@@ -129,6 +174,18 @@ type DeviceLogServiceServer interface {
 	// (-- api-linter: core::0132::method-signature=disabled
 	//     aip.dev/not-precedent: 同 ListEventLogs。 --)
 	ListConnectionLogs(context.Context, *ListConnectionLogsRequest) (*ListConnectionLogsResponse, error)
+	// ListDeviceLogs 按记录时间查询一台设备上报的日志，内容由设备填写，可能包含敏感信息。
+	// (-- api-linter: core::0132::method-signature=disabled
+	//     aip.dev/not-precedent: 同 ListEventLogs。 --)
+	ListDeviceLogs(context.Context, *ListDeviceLogsRequest) (*ListDeviceLogsResponse, error)
+	// ListJobLogs 按尝试结束时间查询一台设备的任务执行记录，每次已结束的尝试单独一条。
+	// (-- api-linter: core::0132::method-signature=disabled
+	//     aip.dev/not-precedent: 同 ListEventLogs。 --)
+	ListJobLogs(context.Context, *ListJobLogsRequest) (*ListJobLogsResponse, error)
+	// ListOtaLogs 按变化时间查询一台设备的模块版本变更和升级占用结束记录。
+	// (-- api-linter: core::0132::method-signature=disabled
+	//     aip.dev/not-precedent: 同 ListEventLogs。 --)
+	ListOtaLogs(context.Context, *ListOtaLogsRequest) (*ListOtaLogsResponse, error)
 	mustEmbedUnimplementedDeviceLogServiceServer()
 }
 
@@ -150,6 +207,15 @@ func (UnimplementedDeviceLogServiceServer) ListMessageLogs(context.Context, *Lis
 }
 func (UnimplementedDeviceLogServiceServer) ListConnectionLogs(context.Context, *ListConnectionLogsRequest) (*ListConnectionLogsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListConnectionLogs not implemented")
+}
+func (UnimplementedDeviceLogServiceServer) ListDeviceLogs(context.Context, *ListDeviceLogsRequest) (*ListDeviceLogsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListDeviceLogs not implemented")
+}
+func (UnimplementedDeviceLogServiceServer) ListJobLogs(context.Context, *ListJobLogsRequest) (*ListJobLogsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListJobLogs not implemented")
+}
+func (UnimplementedDeviceLogServiceServer) ListOtaLogs(context.Context, *ListOtaLogsRequest) (*ListOtaLogsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListOtaLogs not implemented")
 }
 func (UnimplementedDeviceLogServiceServer) mustEmbedUnimplementedDeviceLogServiceServer() {}
 func (UnimplementedDeviceLogServiceServer) testEmbeddedByValue()                          {}
@@ -244,6 +310,60 @@ func _DeviceLogService_ListConnectionLogs_Handler(srv interface{}, ctx context.C
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DeviceLogService_ListDeviceLogs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListDeviceLogsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeviceLogServiceServer).ListDeviceLogs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeviceLogService_ListDeviceLogs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeviceLogServiceServer).ListDeviceLogs(ctx, req.(*ListDeviceLogsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DeviceLogService_ListJobLogs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListJobLogsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeviceLogServiceServer).ListJobLogs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeviceLogService_ListJobLogs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeviceLogServiceServer).ListJobLogs(ctx, req.(*ListJobLogsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DeviceLogService_ListOtaLogs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListOtaLogsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeviceLogServiceServer).ListOtaLogs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeviceLogService_ListOtaLogs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeviceLogServiceServer).ListOtaLogs(ctx, req.(*ListOtaLogsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // DeviceLogService_ServiceDesc is the grpc.ServiceDesc for DeviceLogService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -266,6 +386,18 @@ var DeviceLogService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListConnectionLogs",
 			Handler:    _DeviceLogService_ListConnectionLogs_Handler,
+		},
+		{
+			MethodName: "ListDeviceLogs",
+			Handler:    _DeviceLogService_ListDeviceLogs_Handler,
+		},
+		{
+			MethodName: "ListJobLogs",
+			Handler:    _DeviceLogService_ListJobLogs_Handler,
+		},
+		{
+			MethodName: "ListOtaLogs",
+			Handler:    _DeviceLogService_ListOtaLogs_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

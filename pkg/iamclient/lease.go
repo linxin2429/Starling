@@ -166,10 +166,16 @@ func (g *GrantLeases) Handlers() []Handler {
 func (h grantInvalidator) Subject() string { return h.subject }
 
 func (h grantInvalidator) Handle(_ context.Context, m *mq.Message) error {
-	ev, err := decodeDomainEvent(m, h.eventType, h.payload())
+	payload := h.payload()
+	ev, err := decodeDomainEvent(m, h.eventType, payload)
 	if err != nil {
 		h.Reset()
 		return err
+	}
+	// 资源授权只扩展设备可见性，不参与长期任务的授权快照。仍须先核对事件类型、租户和载荷。
+	if p, ok := payload.(*iamv1.PermissionChangedPayload); ok &&
+		p.GetReason() == iamv1.PermissionChangedPayload_REASON_RESOURCE_GRANT_CHANGED {
+		return errIgnored
 	}
 	h.leases.mu.Lock()
 	defer h.leases.mu.Unlock()

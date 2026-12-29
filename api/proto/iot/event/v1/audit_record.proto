@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package iot.event.v1;
 
+import "buf/validate/validate.proto";
 import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
 import "iot/event/v1/domain_event.proto";
@@ -9,8 +10,8 @@ import "iot/event/v1/domain_event.proto";
 // AuditRecord 是业务审计记录，全平台共用一种消息类型（ADR-0028）。
 // 各服务在业务事务内经 outbox 发布到 AUDIT 流，主题为 audit.{svc}.{entity}.{action}，
 // ce-type 固定为 iot.audit.record.created.v1；iam 的 iam-audit 消费者落库，保留不少于 180 天。
-// 同步发布的例外有两项（logging.md LOG-01）：apigw 对代租户读操作的审计（ADR-0032）；没有 PostgreSQL 的服务对登记过的写操作，
-// 执行前后各写一条（ADR-0043）。
+// 同步发布的例外包括（logging.md LOG-01）：apigw 对代租户读操作的审计（ADR-0032）；没有 PostgreSQL 的服务对登记过的写操作，
+// 执行前后各写一条（ADR-0043），以及经拦截器合并的失败审计（ADR-0065）。
 // 记录中不得出现机密字段的明文：old_value / new_value 在生产方按字段敏感级别脱敏后再写入。
 // 发布授权：audit.{svc}.> 只允许服务 {svc} 的 NATS 用户发布，唯一例外是 data-api 的 DLQ 重放（原主题、原 ce-id 与消息体，
 // messaging-nats.md 第 13 节）。iam 落库前校验：id 等于 ce-id；source 等于主题第 2 段；tenant_id 非空且等于 ce-tenant；
@@ -24,7 +25,7 @@ message AuditRecord {
     RESULT_UNSPECIFIED = 0;
     // 操作成功并已提交；action 以 _requested 结尾时只表示请求已受理，不表示已执行（ADR-0043）。
     RESULT_SUCCEEDED = 1;
-    // 操作失败（拒绝或出错）。经 outbox 的审计在 P1 只记录成功操作，失败审计随拦截器能力补齐；同步发布的两项例外记录失败。
+    // 操作失败（拒绝或出错），相同原因的重复失败可按 ADR-0065 合并。
     RESULT_FAILED = 2;
   }
 
@@ -76,4 +77,12 @@ message AuditRecord {
   string client_ip = 20;
   // 事件发生时间（业务事务内取自 pkg/clock，与 id 同一次时钟读数），同时作为 ce-time 与落库分区键。
   google.protobuf.Timestamp occur_time = 21;
+  // 同一窗口合并的操作次数，上限 100 万。未填写时按 1 处理，兼容旧生产者。
+  int32 repeat_count = 22 [
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1000000
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
 }

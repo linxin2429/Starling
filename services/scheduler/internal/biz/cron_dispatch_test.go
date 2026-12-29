@@ -20,6 +20,7 @@ type cronProbe struct {
 	*calendarMock
 	bus                           *dispatchProbe
 	expired                       []EndedRef
+	inspectionTenant              uuid.UUID
 	inspection                    InspectionProgress
 	report                        InspectionReport
 	published                     map[FiredResult]int
@@ -38,7 +39,9 @@ func newCronWorkerTest(t *testing.T) (*CronWorker, *cronProbe) {
 	require.NoError(t, err)
 	f := &cronProbe{
 		calendarMock: m, bus: &dispatchProbe{c: m.clk},
-		published: make(map[FiredResult]int), decisions: make(map[string]int),
+		// 巡检与调度并行，不能从 SaveCron 正在替换的计划读取租户。
+		inspectionTenant: req.TenantID,
+		published:        make(map[FiredResult]int), decisions: make(map[string]int),
 	}
 	c.cron.Repo, c.cron.Audit, c.cron.Metrics = f, f, f
 	w := NewCronWorker(c, CronWorkerOptions{
@@ -149,11 +152,11 @@ func (f *cronProbe) Enumerate(_ context.Context, p InspectionPage) ([]Inspection
 	if p.Table == CheckOccurrences {
 		out := make([]InspectionKey, p.Limit)
 		for i := range out {
-			out[i] = InspectionKey{ID: idgen.New(), TenantID: f.plan.TenantID}
+			out[i] = InspectionKey{ID: idgen.New(), TenantID: f.inspectionTenant}
 		}
 		return out, f.fail("enumerate")
 	}
-	return []InspectionKey{{ID: idgen.New(), TenantID: f.plan.TenantID}}, nil
+	return []InspectionKey{{ID: idgen.New(), TenantID: f.inspectionTenant}}, nil
 }
 
 func (f *cronProbe) Invalid(_ context.Context, _ uuid.UUID, p InspectionPage, _ []InspectionKey) (int64, error) {
@@ -367,6 +370,25 @@ func TestCronClockJumpBeforeAck(t *testing.T) {
 	require.Nil(t, f.plan.Pending)
 	require.EqualValues(t, 1, f.plan.SettledSeq)
 	require.Equal(t, []uuid.UUID{id, id}, f.bus.sent)
+}
+
+func TestCronInspectionDuringSave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, f := newCronWorkerTest(t)
+		next := *f.plan
+		var saveErr error
+		go func() {
+			saveErr = f.SaveCron(t.Context(), []*CronWrite{{Plan: &next}}, 1)
+		}()
+		for _, table := range []InspectionTable{CheckSchedules, CheckOccurrences} {
+			rows, err := f.Enumerate(t.Context(), InspectionPage{Table: table, Limit: 1})
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.Equal(t, next.TenantID, rows[0].TenantID)
+		}
+		synctest.Wait()
+		require.NoError(t, saveErr)
+	})
 }
 
 func TestCronInspectionFencing(t *testing.T) {

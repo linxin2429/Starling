@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,7 +32,8 @@ func (e *stack) connect(t *testing.T, epoch int64) {
 	t.Helper()
 	s := session.Session{
 		TenantID: e.tenant, ProductID: e.product, DeviceID: e.device, Epoch: epoch,
-		Node: node, ConnectionID: "lamp#1", Revision: 2, ConnectTime: clock.Real().Now(), MQTTVersion: "5",
+		Node: node, ConnectionID: testProductKey + ".lamp#" + strconv.FormatInt(epoch, 10),
+		Revision: 2, ConnectTime: clock.Real().Now(), MQTTVersion: "5",
 	}
 	require.NoError(t, e.vk.HSet(t.Context(), session.Key(testProductKey, "lamp"), session.Encode(s)).Err())
 	t.Cleanup(func() {

@@ -51,6 +51,7 @@ type server struct {
 	reg          *prometheus.Registry
 	subscribeErr error
 	resolveGate  chan struct{}
+	requestDone  func()
 	mu           sync.Mutex
 	send         func(*biz.Update)
 }
@@ -140,8 +141,16 @@ func newServer(t *testing.T, options ...func(*server, *conf.Config)) *server {
 	<-s.hub.Started()
 	mw, err := httpx.Metrics(s.reg, "realtime")
 	require.NoError(t, err)
-	s.ts = httptest.NewServer(httpx.Chain(e.Handler(), httpx.RequestID(), mw, httpx.AccessLog(log, slog.LevelInfo),
-		httpx.Recover(log, e.Errors), httpx.SecurityHeaders(), httpx.ClientIP(nil)))
+	handler := httpx.Chain(e.Handler(), httpx.RequestID(), mw, httpx.AccessLog(log, slog.LevelInfo),
+		httpx.Recover(log, e.Errors), httpx.SecurityHeaders(), httpx.ClientIP(nil))
+	if s.requestDone != nil {
+		inner := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			inner.ServeHTTP(w, r)
+			s.requestDone()
+		})
+	}
+	s.ts = httptest.NewServer(handler)
 	t.Cleanup(func() { cancel(); s.ts.Close(); require.NoError(t, group.Wait()) })
 	return s
 }
@@ -231,7 +240,11 @@ func (s *server) counter(t *testing.T, name string, want map[string]string) floa
 }
 
 func TestWebSocketAndRevocation(t *testing.T) {
-	s := newServer(t, func(s *server, _ *conf.Config) { s.clock = clock.NewFake(time.Unix(1800000000, 0)) })
+	done := make(chan struct{})
+	s := newServer(t, func(s *server, _ *conf.Config) {
+		s.clock = clock.NewFake(time.Unix(1800000000, 0))
+		s.requestDone = sync.OnceFunc(func() { close(done) })
+	})
 	c := s.dial(t)
 	write(t, c, strings.Replace(authFrame, `"ok"`, `"delayed"`, 1))
 	require.Equal(t, pushv1.SessionStatus_STATE_ACTIVE, read(t, c).GetSession().GetState())
@@ -251,6 +264,12 @@ func TestWebSocketAndRevocation(t *testing.T) {
 	require.NotEmpty(t, v.GetConnectionId())
 	require.Contains(t, v.GetMessage(), "revoked")
 	readClose(t, c, 4401, "SESSION_REVOKED")
+	// WebSocket 读写已移交给集线器，关闭帧可能先于 HTTP 中间件记录指标。
+	select {
+	case <-done:
+	case <-time.After(4 * time.Second):
+		t.Fatal("HTTP 升级请求未结束")
+	}
 	require.Equal(t, 1.0, s.counter(t, "iot_push_handshakes_total", map[string]string{"transport": "websocket", "result": "ok"}))
 	require.Equal(t, 1.0, s.counter(t, "iot_http_requests_total", map[string]string{"server": "realtime", "route": service.WebSocketPath, "code": "101"}))
 }

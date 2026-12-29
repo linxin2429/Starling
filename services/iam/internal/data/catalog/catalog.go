@@ -72,9 +72,8 @@ type plan struct {
 }
 
 type feature struct {
-	Code     string `yaml:"code"`
-	Name     text   `yaml:"name"`
-	Reserved bool   `yaml:"reserved"`
+	Code string `yaml:"code"`
+	Name text   `yaml:"name"`
 }
 
 type plansFile struct {
@@ -114,7 +113,7 @@ func Load() (*biz.Catalog, error) {
 	}
 	features := make([]biz.Feature, 0, len(pf.Features))
 	for _, f := range pf.Features {
-		features = append(features, biz.Feature{Code: f.Code, Name: f.Name.biz(), Reserved: f.Reserved})
+		features = append(features, biz.Feature{Code: f.Code, Name: f.Name.biz()})
 	}
 	return biz.NewCatalog(tf.CatalogVersion, menus, templates, plans, features)
 }
@@ -184,8 +183,12 @@ func convertPlans(in []plan) ([]biz.Plan, error) {
 // TemplatesDigest 返回角色模板内容（不含 catalog_version）的 SHA-256：模板变化而版本未递增时，
 // catalog_test.go 的版本登记表校验失败。
 func TemplatesDigest() (string, error) {
+	return templatesDigest(templatesYAML)
+}
+
+func templatesDigest(raw []byte) (string, error) {
 	var tf templatesFile
-	if err := decode(templatesYAML, &tf); err != nil {
+	if err := decode(raw, &tf); err != nil {
 		return "", err
 	}
 	canonical, err := yaml.Marshal(tf.Templates)

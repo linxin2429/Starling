@@ -53,7 +53,7 @@ func (r *Reader) Lookup(ctx context.Context, productKey, deviceName string) (Ses
 	if len(fields) == 0 {
 		return Session{}, ErrNotFound
 	}
-	return Decode(fields)
+	return (DeviceKey{ProductKey: productKey, DeviceName: deviceName}).Decode(fields)
 }
 
 // LookupMany 以非事务 pipeline 批量读取，结果与请求同序。缺失的会话返回 Found=false。
@@ -85,7 +85,7 @@ func (r *Reader) LookupMany(ctx context.Context, keys []DeviceKey) ([]Lookup, er
 		case len(fields) == 0:
 			continue
 		default:
-			results[i].Session, err = Decode(fields)
+			results[i].Session, err = keys[i].Decode(fields)
 		}
 		results[i].Found, results[i].Err = err == nil, err
 		if err != nil && first == nil {

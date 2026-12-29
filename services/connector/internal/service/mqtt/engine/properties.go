@@ -28,6 +28,9 @@ func message(name string, qos byte, payload []byte, props *packets.Properties) *
 }
 
 func uplinkProperties(p *packets.Properties) (map[string]string, bool) {
+	if len(p.User) == 0 && p.ContentType == "" && p.ResponseTopic == "" && len(p.CorrelationData) == 0 {
+		return nil, true
+	}
 	if len(p.User) > 16 {
 		return nil, false
 	}

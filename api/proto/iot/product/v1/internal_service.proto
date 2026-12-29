@@ -6,12 +6,14 @@ import "buf/validate/validate.proto";
 import "google/api/field_behavior.proto";
 import "google/protobuf/timestamp.proto";
 import "iot/common/v1/annotations.proto";
+import "iot/common/v1/purge.proto";
+import "iot/common/v1/usage.proto";
 import "iot/product/v1/product_service.proto";
 import "iot/product/v1/storage.proto";
 import "iot/product/v1/topic_class_service.proto";
 import "iot/product/v1/types.proto";
 
-// InternalService 是只供平台内部服务读取已发布产品配置与物模型的接口（internal: true，仅 PRINCIPAL_TYPE_SERVICE），
+// InternalService 供平台内部服务读取产品配置、物模型、租户用量及参与产品清理（internal: true，仅 PRINCIPAL_TYPE_SERVICE），
 // 不声明 HTTP 映射，apigw 不得注册或转发。它是下游的权威来源（ADR-0033）：调用方必须经 pkg/productclient 在进程内缓存
 // ResolveProductConfig 与 ResolveThingModel 的结果，收到 dom.product.product.changed（core 订阅广播）时按 revision 失效，
 // NATS 重连与 slow consumer 时把条目标记为待复核并限速回源，并设置 TTL 兜底（默认 5 分钟；已发布物模型按版本缓存，
@@ -21,14 +23,28 @@ import "iot/product/v1/types.proto";
 // 调用方的 kid 须登记在 product 的 principal_token.keys 中（ADR-0027）。P2 调用方 connector、processor、command、data
 // 已在白名单；新增 script 调用 ResolveProductScript；principal_token.keys 登记 connector、processor、command、script。
 // 按 productKey 查找时先经平台级路由表 product_key_route 定位租户，再在该租户的事务内读取（ADR-0034）。
-// 内部方法只读主库（不经只读副本）：调用方以 revision 判断新旧，副本延迟会返回比已广播的值更旧的 revision。
+// 内部查询只读主库（不经只读副本）：调用方以 revision 判断新旧，副本延迟会返回比已广播的值更旧的 revision。
 service InternalService {
+  // BatchGetTenantUsage 仅供 data 采样。返回 products_per_tenant、tsl_bytes_per_tenant。
+  // 无计数记录时略过对应租户，任一租户读取失败时整批报错。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     api-linter: core::0231::plural-method-name=disabled
+  //     aip.dev/not-precedent: 用量是按租户汇总的内部统计快照，七个提供方使用相同的方法名和消息，不开放 HTTP 映射。 --)
+  rpc BatchGetTenantUsage(iot.common.v1.BatchGetTenantUsageRequest) returns (iot.common.v1.BatchGetTenantUsageResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "product:tenantUsage:read"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
   // ResolveProductConfig 按 productKey 或（租户, 产品 ID）返回产品的运行时配置。产品不存在或已删除返回 PRODUCT_NOT_FOUND
   //（调用方可对 productKey 做短时负缓存，并在收到 CHANGE_CREATED 时清除）。产品行与 Topic 类在同一个 REPEATABLE READ
   // 只读事务中读取，返回的 revision 与 Topic 类属于同一快照。产品行的 productKey 与路由不一致，或存储的配置无法解码时，返回
   // INTERNAL（metadata cause=data_corrupted）。
   // 调用方白名单：connector、processor、device、command、data、rule、alarm（P2 的 connector、processor、command、data 均已在白名单；
   // processor 读取 script_version 选择透传解码的脚本版本，script 不调用本方法，只调用 ResolveProductScript）。
+  // P4 凭据与升级包业务接入时再登记 pki、ota，分别核对租户 CA 与升级包的产品归属并读取 product_key。
   // (-- api-linter: core::0127::http-annotation=disabled
   //     api-linter: core::0136::response-message-name=disabled
   //     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射；直接返回下游缓存的配置快照。 --)
@@ -106,6 +122,31 @@ service InternalService {
     option (iot.common.v1.auth) = {
       permission: "product:productScript:resolve"
       internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ResolvePurge 供产品清理参与方（device、data、command、pki、ota）回源核实范围、阶段与轮次。
+  // 只按服务身份核实调用方。清理不存在或与租户不符均返回 PURGE_NOT_FOUND。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 仅供清理参与方调用，不经 apigw 暴露。 --)
+  rpc ResolvePurge(iot.common.v1.ResolvePurgeRequest) returns (iot.common.v1.ResolvePurgeResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "product:purge:resolve"
+      internal: true
+      principal_types: [PRINCIPAL_TYPE_SERVICE]
+    };
+  }
+
+  // ReportPurge 供相同的产品清理参与方上报进度与回执。按清理编号、轮次和调用方幂等。
+  // 租户不符或记录不存在返回 PURGE_NOT_FOUND，轮次不符返回 PURGE_ROUND_MISMATCH。
+  // (-- api-linter: core::0127::http-annotation=disabled
+  //     aip.dev/not-precedent: 仅供清理参与方调用，不经 apigw 暴露。 --)
+  rpc ReportPurge(iot.common.v1.ReportPurgeRequest) returns (iot.common.v1.ReportPurgeResponse) {
+    option (iot.common.v1.auth) = {
+      permission: "product:purge:report"
+      internal: true
+      audit: true
       principal_types: [PRINCIPAL_TYPE_SERVICE]
     };
   }

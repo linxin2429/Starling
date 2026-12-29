@@ -379,9 +379,13 @@ type Rule struct {
 	// 最近更新时间。
 	UpdateTime *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty"`
 	// 并发控制标记，写入时与当前版本匹配。
-	Etag          string `protobuf:"bytes,13,opt,name=etag,proto3" json:"etag,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Etag string `protobuf:"bytes,13,opt,name=etag,proto3" json:"etag,omitempty"`
+	// 第二版草稿，与 definition 互斥。升级和更新须携带匹配的 etag 与整图。
+	AdvancedDefinition *AdvancedRuleDefinition `protobuf:"bytes,14,opt,name=advanced_definition,json=advancedDefinition,proto3" json:"advanced_definition,omitempty"`
+	// 第二版图的能力摘要，预览和发布时由理解全部能力的客户端回传。
+	CapabilityDigest string `protobuf:"bytes,15,opt,name=capability_digest,json=capabilityDigest,proto3" json:"capability_digest,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Rule) Reset() {
@@ -501,6 +505,20 @@ func (x *Rule) GetUpdateTime() *timestamppb.Timestamp {
 func (x *Rule) GetEtag() string {
 	if x != nil {
 		return x.Etag
+	}
+	return ""
+}
+
+func (x *Rule) GetAdvancedDefinition() *AdvancedRuleDefinition {
+	if x != nil {
+		return x.AdvancedDefinition
+	}
+	return nil
+}
+
+func (x *Rule) GetCapabilityDigest() string {
+	if x != nil {
+		return x.CapabilityDigest
 	}
 	return ""
 }
@@ -810,9 +828,13 @@ type RuleVersion struct {
 	// 固定依赖。
 	Dependencies []*RuleDependency `protobuf:"bytes,5,rep,name=dependencies,proto3" json:"dependencies,omitempty"`
 	// 创建时间。
-	CreateTime    *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	CreateTime *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
+	// 第二版不可变定义，对应的 definition 为空。
+	AdvancedDefinition *AdvancedRuleDefinition `protobuf:"bytes,7,opt,name=advanced_definition,json=advancedDefinition,proto3" json:"advanced_definition,omitempty"`
+	// 第二版图的能力摘要。
+	CapabilityDigest string `protobuf:"bytes,8,opt,name=capability_digest,json=capabilityDigest,proto3" json:"capability_digest,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *RuleVersion) Reset() {
@@ -885,6 +907,20 @@ func (x *RuleVersion) GetCreateTime() *timestamppb.Timestamp {
 		return x.CreateTime
 	}
 	return nil
+}
+
+func (x *RuleVersion) GetAdvancedDefinition() *AdvancedRuleDefinition {
+	if x != nil {
+		return x.AdvancedDefinition
+	}
+	return nil
+}
+
+func (x *RuleVersion) GetCapabilityDigest() string {
+	if x != nil {
+		return x.CapabilityDigest
+	}
+	return ""
 }
 
 // RuleRelease 一次原子切换的核对依据。
@@ -2526,7 +2562,7 @@ const file_iot_rule_v1_types_proto_rawDesc = "" +
 	"\x10RuleScriptSource\x12:\n" +
 	"\anode_id\x18\x01 \x01(\tB!\xe2A\x01\x02\xbaH\x1ar\x182\x16^[a-z][a-z0-9_]{0,31}$R\x06nodeId\x12,\n" +
 	"\x06source\x18\x02 \x01(\tB\x14\xe2A\x02\x01\x04\xbaH\br\x06 \x01(\x80\x80\b\xd8\xf3\x18\x01R\x06source\x12)\n" +
-	"\rsource_sha256\x18\x03 \x01(\tB\x04\xe2A\x01\x03R\fsourceSha256\"\xd7\x06\n" +
+	"\rsource_sha256\x18\x03 \x01(\tB\x04\xe2A\x01\x03R\fsourceSha256\"\xe3\b\n" +
 	"\x04Rule\x12\x18\n" +
 	"\x04name\x18\x01 \x01(\tB\x04\xe2A\x01\bR\x04name\x12/\n" +
 	"\fdisplay_name\x18\x02 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\x18\x80\x01R\vdisplayName\x12.\n" +
@@ -2546,15 +2582,18 @@ const file_iot_rule_v1_types_proto_rawDesc = "" +
 	"createTime\x12A\n" +
 	"\vupdate_time\x18\f \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
 	"updateTime\x12 \n" +
-	"\x04etag\x18\r \x01(\tB\f\xe2A\x01\x01\xbaH\x05r\x03(\x80\x01R\x04etag\"d\n" +
+	"\x04etag\x18\r \x01(\tB\f\xe2A\x01\x01\xbaH\x05r\x03(\x80\x01R\x04etag\x12Z\n" +
+	"\x13advanced_definition\x18\x0e \x01(\v2#.iot.rule.v1.AdvancedRuleDefinitionB\x04\xe2A\x01\x01R\x12advancedDefinition\x121\n" +
+	"\x11capability_digest\x18\x0f \x01(\tB\x04\xe2A\x01\x03R\x10capabilityDigest\"d\n" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\x0e\n" +
 	"\n" +
 	"KIND_SCENE\x10\x01\x12\x10\n" +
 	"\fKIND_FORWARD\x10\x02\x12\x12\n" +
 	"\x0eKIND_AGGREGATE\x10\x03\x12\x10\n" +
-	"\fKIND_MANAGED\x10\x04:-\xeaA*\n" +
-	"\rrule.iot/Rule\x12\frules/{rule}*\x05rules2\x04rule\"\xb1\x01\n" +
+	"\fKIND_MANAGED\x10\x04:\xa9\x01\xeaA*\n" +
+	"\rrule.iot/Rule\x12\frules/{rule}*\x05rules2\x04rule\xbaHy\x1aw\n" +
+	"\x16rule.definition_format\x12$草稿最多包含一种规则定义\x1a7!has(this.definition) || !has(this.advanced_definition)\"\xb1\x01\n" +
 	"\fRuleOverride\x12P\n" +
 	"\x06device\x18\x01 \x01(\tB8\xe2A\x01\x02\xfaA\x13\n" +
 	"\x11device.iot/Device\xbaH\x1br\x192\x17^devices/[a-f0-9-]{36}$R\x06device\x12O\n" +
@@ -2591,7 +2630,7 @@ const file_iot_rule_v1_types_proto_rawDesc = "" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x1f\n" +
 	"\vresource_id\x18\x02 \x01(\tR\n" +
 	"resourceId\x12\x1a\n" +
-	"\brevision\x18\x03 \x01(\x03R\brevision\"\x96\x03\n" +
+	"\brevision\x18\x03 \x01(\x03R\brevision\"\xa5\x04\n" +
 	"\vRuleVersion\x12\x18\n" +
 	"\x04name\x18\x01 \x01(\tB\x04\xe2A\x01\bR\x04name\x12+\n" +
 	"\x0eversion_number\x18\x02 \x01(\x03B\x04\xe2A\x01\x03R\rversionNumber\x12A\n" +
@@ -2601,7 +2640,9 @@ const file_iot_rule_v1_types_proto_rawDesc = "" +
 	"\x06digest\x18\x04 \x01(\tB\x04\xe2A\x01\x03R\x06digest\x12E\n" +
 	"\fdependencies\x18\x05 \x03(\v2\x1b.iot.rule.v1.RuleDependencyB\x04\xe2A\x01\x03R\fdependencies\x12A\n" +
 	"\vcreate_time\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
-	"createTime:U\xeaAR\n" +
+	"createTime\x12Z\n" +
+	"\x13advanced_definition\x18\a \x01(\v2#.iot.rule.v1.AdvancedRuleDefinitionB\x04\xe2A\x01\x03R\x12advancedDefinition\x121\n" +
+	"\x11capability_digest\x18\b \x01(\tB\x04\xe2A\x01\x03R\x10capabilityDigest:U\xeaAR\n" +
 	"\x14rule.iot/RuleVersion\x12\x1frules/{rule}/versions/{version}*\fruleVersions2\vruleVersion\"\xa4\x06\n" +
 	"\vRuleRelease\x12\x18\n" +
 	"\x04name\x18\x01 \x01(\tB\x04\xe2A\x01\bR\x04name\x127\n" +
@@ -2877,11 +2918,12 @@ var file_iot_rule_v1_types_proto_goTypes = []any{
 	(*RuleDefinition)(nil),          // 21: iot.rule.v1.RuleDefinition
 	(*RuleNodeDiagnostic)(nil),      // 22: iot.rule.v1.RuleNodeDiagnostic
 	(*timestamppb.Timestamp)(nil),   // 23: google.protobuf.Timestamp
-	(*RuleParameterValue)(nil),      // 24: iot.rule.v1.RuleParameterValue
-	(*status.Status)(nil),           // 25: google.rpc.Status
-	(*RuleValue)(nil),               // 26: iot.rule.v1.RuleValue
-	(*durationpb.Duration)(nil),     // 27: google.protobuf.Duration
-	(*RuleTrace)(nil),               // 28: iot.rule.v1.RuleTrace
+	(*AdvancedRuleDefinition)(nil),  // 24: iot.rule.v1.AdvancedRuleDefinition
+	(*RuleParameterValue)(nil),      // 25: iot.rule.v1.RuleParameterValue
+	(*status.Status)(nil),           // 26: google.rpc.Status
+	(*RuleValue)(nil),               // 27: iot.rule.v1.RuleValue
+	(*durationpb.Duration)(nil),     // 28: google.protobuf.Duration
+	(*RuleTrace)(nil),               // 29: iot.rule.v1.RuleTrace
 }
 var file_iot_rule_v1_types_proto_depIdxs = []int32{
 	0,  // 0: iot.rule.v1.Rule.kind:type_name -> iot.rule.v1.Rule.Kind
@@ -2890,55 +2932,57 @@ var file_iot_rule_v1_types_proto_depIdxs = []int32{
 	22, // 3: iot.rule.v1.Rule.diagnostics:type_name -> iot.rule.v1.RuleNodeDiagnostic
 	23, // 4: iot.rule.v1.Rule.create_time:type_name -> google.protobuf.Timestamp
 	23, // 5: iot.rule.v1.Rule.update_time:type_name -> google.protobuf.Timestamp
-	24, // 6: iot.rule.v1.RuleOverride.parameters:type_name -> iot.rule.v1.RuleParameterValue
-	24, // 7: iot.rule.v1.RuleBinding.parameters:type_name -> iot.rule.v1.RuleParameterValue
-	6,  // 8: iot.rule.v1.RuleBinding.overrides:type_name -> iot.rule.v1.RuleOverride
-	23, // 9: iot.rule.v1.RuleBinding.create_time:type_name -> google.protobuf.Timestamp
-	23, // 10: iot.rule.v1.RuleBinding.update_time:type_name -> google.protobuf.Timestamp
-	21, // 11: iot.rule.v1.RuleVersion.definition:type_name -> iot.rule.v1.RuleDefinition
-	8,  // 12: iot.rule.v1.RuleVersion.dependencies:type_name -> iot.rule.v1.RuleDependency
-	23, // 13: iot.rule.v1.RuleVersion.create_time:type_name -> google.protobuf.Timestamp
-	1,  // 14: iot.rule.v1.RuleRelease.state:type_name -> iot.rule.v1.RuleRelease.State
-	23, // 15: iot.rule.v1.RuleRelease.effective_time:type_name -> google.protobuf.Timestamp
-	23, // 16: iot.rule.v1.RuleRelease.create_time:type_name -> google.protobuf.Timestamp
-	23, // 17: iot.rule.v1.RuleRelease.update_time:type_name -> google.protobuf.Timestamp
-	2,  // 18: iot.rule.v1.RulePublishTask.state:type_name -> iot.rule.v1.RulePublishTask.State
-	23, // 19: iot.rule.v1.RulePublishTask.create_time:type_name -> google.protobuf.Timestamp
-	23, // 20: iot.rule.v1.RulePublishTask.start_time:type_name -> google.protobuf.Timestamp
-	23, // 21: iot.rule.v1.RulePublishTask.end_time:type_name -> google.protobuf.Timestamp
-	25, // 22: iot.rule.v1.RulePublishTask.error:type_name -> google.rpc.Status
-	23, // 23: iot.rule.v1.RulePublishTask.effective_time:type_name -> google.protobuf.Timestamp
-	3,  // 24: iot.rule.v1.RuleRecomputeTask.state:type_name -> iot.rule.v1.RuleRecomputeTask.State
-	23, // 25: iot.rule.v1.RuleRecomputeTask.create_time:type_name -> google.protobuf.Timestamp
-	23, // 26: iot.rule.v1.RuleRecomputeTask.start_time:type_name -> google.protobuf.Timestamp
-	23, // 27: iot.rule.v1.RuleRecomputeTask.end_time:type_name -> google.protobuf.Timestamp
-	25, // 28: iot.rule.v1.RuleRecomputeTask.error:type_name -> google.rpc.Status
-	26, // 29: iot.rule.v1.RuleRecomputeDifference.previous:type_name -> iot.rule.v1.RuleValue
-	26, // 30: iot.rule.v1.RuleRecomputeDifference.current:type_name -> iot.rule.v1.RuleValue
-	27, // 31: iot.rule.v1.RuleDiagnostic.duration:type_name -> google.protobuf.Duration
-	23, // 32: iot.rule.v1.RuleDiagnostic.create_time:type_name -> google.protobuf.Timestamp
-	23, // 33: iot.rule.v1.RuleDiagnostic.expire_time:type_name -> google.protobuf.Timestamp
-	28, // 34: iot.rule.v1.RuleDiagnostic.traces:type_name -> iot.rule.v1.RuleTrace
-	23, // 35: iot.rule.v1.RuleExecution.create_time:type_name -> google.protobuf.Timestamp
-	23, // 36: iot.rule.v1.RuleExecution.update_time:type_name -> google.protobuf.Timestamp
-	23, // 37: iot.rule.v1.RuleExecution.deadline_time:type_name -> google.protobuf.Timestamp
-	23, // 38: iot.rule.v1.RuleExecution.complete_time:type_name -> google.protobuf.Timestamp
-	28, // 39: iot.rule.v1.RuleExecution.traces:type_name -> iot.rule.v1.RuleTrace
-	23, // 40: iot.rule.v1.RuleAction.create_time:type_name -> google.protobuf.Timestamp
-	23, // 41: iot.rule.v1.RuleAction.update_time:type_name -> google.protobuf.Timestamp
-	23, // 42: iot.rule.v1.RuleAction.deadline_time:type_name -> google.protobuf.Timestamp
-	23, // 43: iot.rule.v1.RuleAction.complete_time:type_name -> google.protobuf.Timestamp
-	23, // 44: iot.rule.v1.RuleAction.accept_time:type_name -> google.protobuf.Timestamp
-	23, // 45: iot.rule.v1.RuleAction.gate_time:type_name -> google.protobuf.Timestamp
-	23, // 46: iot.rule.v1.RuleWait.fire_time:type_name -> google.protobuf.Timestamp
-	23, // 47: iot.rule.v1.RuleWait.create_time:type_name -> google.protobuf.Timestamp
-	23, // 48: iot.rule.v1.RuleWait.update_time:type_name -> google.protobuf.Timestamp
-	23, // 49: iot.rule.v1.RuleExecutionRecord.record_time:type_name -> google.protobuf.Timestamp
-	50, // [50:50] is the sub-list for method output_type
-	50, // [50:50] is the sub-list for method input_type
-	50, // [50:50] is the sub-list for extension type_name
-	50, // [50:50] is the sub-list for extension extendee
-	0,  // [0:50] is the sub-list for field type_name
+	24, // 6: iot.rule.v1.Rule.advanced_definition:type_name -> iot.rule.v1.AdvancedRuleDefinition
+	25, // 7: iot.rule.v1.RuleOverride.parameters:type_name -> iot.rule.v1.RuleParameterValue
+	25, // 8: iot.rule.v1.RuleBinding.parameters:type_name -> iot.rule.v1.RuleParameterValue
+	6,  // 9: iot.rule.v1.RuleBinding.overrides:type_name -> iot.rule.v1.RuleOverride
+	23, // 10: iot.rule.v1.RuleBinding.create_time:type_name -> google.protobuf.Timestamp
+	23, // 11: iot.rule.v1.RuleBinding.update_time:type_name -> google.protobuf.Timestamp
+	21, // 12: iot.rule.v1.RuleVersion.definition:type_name -> iot.rule.v1.RuleDefinition
+	8,  // 13: iot.rule.v1.RuleVersion.dependencies:type_name -> iot.rule.v1.RuleDependency
+	23, // 14: iot.rule.v1.RuleVersion.create_time:type_name -> google.protobuf.Timestamp
+	24, // 15: iot.rule.v1.RuleVersion.advanced_definition:type_name -> iot.rule.v1.AdvancedRuleDefinition
+	1,  // 16: iot.rule.v1.RuleRelease.state:type_name -> iot.rule.v1.RuleRelease.State
+	23, // 17: iot.rule.v1.RuleRelease.effective_time:type_name -> google.protobuf.Timestamp
+	23, // 18: iot.rule.v1.RuleRelease.create_time:type_name -> google.protobuf.Timestamp
+	23, // 19: iot.rule.v1.RuleRelease.update_time:type_name -> google.protobuf.Timestamp
+	2,  // 20: iot.rule.v1.RulePublishTask.state:type_name -> iot.rule.v1.RulePublishTask.State
+	23, // 21: iot.rule.v1.RulePublishTask.create_time:type_name -> google.protobuf.Timestamp
+	23, // 22: iot.rule.v1.RulePublishTask.start_time:type_name -> google.protobuf.Timestamp
+	23, // 23: iot.rule.v1.RulePublishTask.end_time:type_name -> google.protobuf.Timestamp
+	26, // 24: iot.rule.v1.RulePublishTask.error:type_name -> google.rpc.Status
+	23, // 25: iot.rule.v1.RulePublishTask.effective_time:type_name -> google.protobuf.Timestamp
+	3,  // 26: iot.rule.v1.RuleRecomputeTask.state:type_name -> iot.rule.v1.RuleRecomputeTask.State
+	23, // 27: iot.rule.v1.RuleRecomputeTask.create_time:type_name -> google.protobuf.Timestamp
+	23, // 28: iot.rule.v1.RuleRecomputeTask.start_time:type_name -> google.protobuf.Timestamp
+	23, // 29: iot.rule.v1.RuleRecomputeTask.end_time:type_name -> google.protobuf.Timestamp
+	26, // 30: iot.rule.v1.RuleRecomputeTask.error:type_name -> google.rpc.Status
+	27, // 31: iot.rule.v1.RuleRecomputeDifference.previous:type_name -> iot.rule.v1.RuleValue
+	27, // 32: iot.rule.v1.RuleRecomputeDifference.current:type_name -> iot.rule.v1.RuleValue
+	28, // 33: iot.rule.v1.RuleDiagnostic.duration:type_name -> google.protobuf.Duration
+	23, // 34: iot.rule.v1.RuleDiagnostic.create_time:type_name -> google.protobuf.Timestamp
+	23, // 35: iot.rule.v1.RuleDiagnostic.expire_time:type_name -> google.protobuf.Timestamp
+	29, // 36: iot.rule.v1.RuleDiagnostic.traces:type_name -> iot.rule.v1.RuleTrace
+	23, // 37: iot.rule.v1.RuleExecution.create_time:type_name -> google.protobuf.Timestamp
+	23, // 38: iot.rule.v1.RuleExecution.update_time:type_name -> google.protobuf.Timestamp
+	23, // 39: iot.rule.v1.RuleExecution.deadline_time:type_name -> google.protobuf.Timestamp
+	23, // 40: iot.rule.v1.RuleExecution.complete_time:type_name -> google.protobuf.Timestamp
+	29, // 41: iot.rule.v1.RuleExecution.traces:type_name -> iot.rule.v1.RuleTrace
+	23, // 42: iot.rule.v1.RuleAction.create_time:type_name -> google.protobuf.Timestamp
+	23, // 43: iot.rule.v1.RuleAction.update_time:type_name -> google.protobuf.Timestamp
+	23, // 44: iot.rule.v1.RuleAction.deadline_time:type_name -> google.protobuf.Timestamp
+	23, // 45: iot.rule.v1.RuleAction.complete_time:type_name -> google.protobuf.Timestamp
+	23, // 46: iot.rule.v1.RuleAction.accept_time:type_name -> google.protobuf.Timestamp
+	23, // 47: iot.rule.v1.RuleAction.gate_time:type_name -> google.protobuf.Timestamp
+	23, // 48: iot.rule.v1.RuleWait.fire_time:type_name -> google.protobuf.Timestamp
+	23, // 49: iot.rule.v1.RuleWait.create_time:type_name -> google.protobuf.Timestamp
+	23, // 50: iot.rule.v1.RuleWait.update_time:type_name -> google.protobuf.Timestamp
+	23, // 51: iot.rule.v1.RuleExecutionRecord.record_time:type_name -> google.protobuf.Timestamp
+	52, // [52:52] is the sub-list for method output_type
+	52, // [52:52] is the sub-list for method input_type
+	52, // [52:52] is the sub-list for extension type_name
+	52, // [52:52] is the sub-list for extension extendee
+	0,  // [0:52] is the sub-list for field type_name
 }
 
 func init() { file_iot_rule_v1_types_proto_init() }

@@ -8,7 +8,7 @@ package pkiv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
-	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
+	v1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -24,6 +24,67 @@ const (
 	// Verify that runtime/protoimpl is sufficiently up-to-date.
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
+
+// State 按吊销优先于过期的顺序判定。
+type BatchResolveCertificateBindingsResponse_Result_State int32
+
+const (
+	// 未指定，不能据此放行。
+	BatchResolveCertificateBindingsResponse_Result_STATE_UNSPECIFIED BatchResolveCertificateBindingsResponse_Result_State = 0
+	// 有效绑定。
+	BatchResolveCertificateBindingsResponse_Result_STATE_ACTIVE BatchResolveCertificateBindingsResponse_Result_State = 1
+	// 已吊销、签发 CA 已删除或该产品的授权已移除。
+	BatchResolveCertificateBindingsResponse_Result_STATE_REVOKED BatchResolveCertificateBindingsResponse_Result_State = 2
+	// 自然到期，保留已建会话。
+	BatchResolveCertificateBindingsResponse_Result_STATE_EXPIRED BatchResolveCertificateBindingsResponse_Result_State = 3
+	// 该租户中不存在该绑定。
+	BatchResolveCertificateBindingsResponse_Result_STATE_NOT_FOUND BatchResolveCertificateBindingsResponse_Result_State = 4
+)
+
+// Enum value maps for BatchResolveCertificateBindingsResponse_Result_State.
+var (
+	BatchResolveCertificateBindingsResponse_Result_State_name = map[int32]string{
+		0: "STATE_UNSPECIFIED",
+		1: "STATE_ACTIVE",
+		2: "STATE_REVOKED",
+		3: "STATE_EXPIRED",
+		4: "STATE_NOT_FOUND",
+	}
+	BatchResolveCertificateBindingsResponse_Result_State_value = map[string]int32{
+		"STATE_UNSPECIFIED": 0,
+		"STATE_ACTIVE":      1,
+		"STATE_REVOKED":     2,
+		"STATE_EXPIRED":     3,
+		"STATE_NOT_FOUND":   4,
+	}
+)
+
+func (x BatchResolveCertificateBindingsResponse_Result_State) Enum() *BatchResolveCertificateBindingsResponse_Result_State {
+	p := new(BatchResolveCertificateBindingsResponse_Result_State)
+	*p = x
+	return p
+}
+
+func (x BatchResolveCertificateBindingsResponse_Result_State) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (BatchResolveCertificateBindingsResponse_Result_State) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_pki_v1_internal_service_proto_enumTypes[0].Descriptor()
+}
+
+func (BatchResolveCertificateBindingsResponse_Result_State) Type() protoreflect.EnumType {
+	return &file_iot_pki_v1_internal_service_proto_enumTypes[0]
+}
+
+func (x BatchResolveCertificateBindingsResponse_Result_State) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use BatchResolveCertificateBindingsResponse_Result_State.Descriptor instead.
+func (BatchResolveCertificateBindingsResponse_Result_State) EnumDescriptor() ([]byte, []int) {
+	return file_iot_pki_v1_internal_service_proto_rawDescGZIP(), []int{14, 0, 0}
+}
 
 // ResolveCertificateBindingRequest 以叶证书 DER 的指纹查询，不接受由客户端声明的绑定设备 ID。
 type ResolveCertificateBindingRequest struct {
@@ -87,12 +148,14 @@ type ResolveCertificateBindingResponse struct {
 	DeviceId string `protobuf:"bytes,1,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
 	// 证书 ID，供关联吊销事件。
 	CertificateId string `protobuf:"bytes,2,opt,name=certificate_id,json=certificateId,proto3" json:"certificate_id,omitempty"`
-	// 中间 CA 的 ID。
+	// 平台中间 CA 或租户 CA 的 ID。
 	IssuerId string `protobuf:"bytes,3,opt,name=issuer_id,json=issuerId,proto3" json:"issuer_id,omitempty"`
 	// 叶证书的到期时间。
-	ExpireTime    *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ExpireTime *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
+	// 仅轮换签发且尚未记录首次使用时为真。此时不缓存，连接成功后上报首次使用。
+	FirstUsePending bool `protobuf:"varint,5,opt,name=first_use_pending,json=firstUsePending,proto3" json:"first_use_pending,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ResolveCertificateBindingResponse) Reset() {
@@ -153,11 +216,20 @@ func (x *ResolveCertificateBindingResponse) GetExpireTime() *timestamppb.Timesta
 	return nil
 }
 
-// ResolveCertificateRevocationListRequest 按签发中间 CA 的 ID 取完整吊销列表。
+func (x *ResolveCertificateBindingResponse) GetFirstUsePending() bool {
+	if x != nil {
+		return x.FirstUsePending
+	}
+	return false
+}
+
+// ResolveCertificateRevocationListRequest 按签发中间 CA 的 ID 和兼容范围获取吊销列表。
 type ResolveCertificateRevocationListRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 中间 CA 的 UUID，来自已认证的签发信息。
-	IssuerId      string `protobuf:"bytes,1,opt,name=issuer_id,json=issuerId,proto3" json:"issuer_id,omitempty"`
+	IssuerId string `protobuf:"bytes,1,opt,name=issuer_id,json=issuerId,proto3" json:"issuer_id,omitempty"`
+	// 只取平台人工吊销且未过期或过期不超过 1 小时的证书。旧 connector 省略时仍取完整列表。
+	ActiveOnly    bool `protobuf:"varint,2,opt,name=active_only,json=activeOnly,proto3" json:"active_only,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -199,7 +271,14 @@ func (x *ResolveCertificateRevocationListRequest) GetIssuerId() string {
 	return ""
 }
 
-// ResolveCertificateRevocationListResponse 为签名后的完整吊销列表，使用方须独立验签并核对签发者和更新时间。
+func (x *ResolveCertificateRevocationListRequest) GetActiveOnly() bool {
+	if x != nil {
+		return x.ActiveOnly
+	}
+	return false
+}
+
+// ResolveCertificateRevocationListResponse 为签名后的吊销列表，使用方须独立验签并核对签发者和更新时间。
 type ResolveCertificateRevocationListResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 签发 CA 标识。
@@ -281,30 +360,953 @@ func (x *ResolveCertificateRevocationListResponse) GetNextUpdateTime() *timestam
 	return nil
 }
 
+// ListTrustedTenantCasRequest 按页全量扫描，或只刷新指定 CA。
+// (-- api-linter: core::0132::request-parent-required=disabled
+//
+//	api-linter: core::0132::request-unknown-fields=disabled
+//	aip.dev/not-precedent: connector 跨租户同步公开信任集合，按广播中的 CA ID 增量刷新。 --)
+type ListTrustedTenantCasRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 全量扫描时每页最多 200 张 CA。
+	PageSize int32 `protobuf:"varint,1,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	// 全量扫描时上一页返回的令牌。
+	PageToken string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// 只查指定的 CA，空时全量扫描。
+	TenantCaIds   []string `protobuf:"bytes,3,rep,name=tenant_ca_ids,json=tenantCaIds,proto3" json:"tenant_ca_ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListTrustedTenantCasRequest) Reset() {
+	*x = ListTrustedTenantCasRequest{}
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListTrustedTenantCasRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListTrustedTenantCasRequest) ProtoMessage() {}
+
+func (x *ListTrustedTenantCasRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListTrustedTenantCasRequest.ProtoReflect.Descriptor instead.
+func (*ListTrustedTenantCasRequest) Descriptor() ([]byte, []int) {
+	return file_iot_pki_v1_internal_service_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *ListTrustedTenantCasRequest) GetPageSize() int32 {
+	if x != nil {
+		return x.PageSize
+	}
+	return 0
+}
+
+func (x *ListTrustedTenantCasRequest) GetPageToken() string {
+	if x != nil {
+		return x.PageToken
+	}
+	return ""
+}
+
+func (x *ListTrustedTenantCasRequest) GetTenantCaIds() []string {
+	if x != nil {
+		return x.TenantCaIds
+	}
+	return nil
+}
+
+// TrustedTenantCa 是节点核对设备证书所需的公开信任信息。
+type TrustedTenantCa struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 租户 ID。
+	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	// 受信任的租户 CA ID。
+	TenantCaId string `protobuf:"bytes,2,opt,name=tenant_ca_id,json=tenantCaId,proto3" json:"tenant_ca_id,omitempty"`
+	// 仅返回已验证且未被删除的 ENABLED 或 DISABLED，停用的 CA 不允许新绑定。
+	State TenantCa_State `protobuf:"varint,3,opt,name=state,proto3,enum=iot.pki.v1.TenantCa_State" json:"state,omitempty"`
+	// CA 证书 DER。
+	CertificateDer []byte `protobuf:"bytes,4,opt,name=certificate_der,json=certificateDer,proto3" json:"certificate_der,omitempty"`
+	// 允许接入的产品。产品被清除后可能为空。
+	Products []*TrustedTenantCa_Product `protobuf:"bytes,5,rep,name=products,proto3" json:"products,omitempty"`
+	// 信任配置版本，仅用更大的版本更新节点快照。
+	Revision      int64 `protobuf:"varint,6,opt,name=revision,proto3" json:"revision,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TrustedTenantCa) Reset() {
+	*x = TrustedTenantCa{}
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TrustedTenantCa) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TrustedTenantCa) ProtoMessage() {}
+
+func (x *TrustedTenantCa) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TrustedTenantCa.ProtoReflect.Descriptor instead.
+func (*TrustedTenantCa) Descriptor() ([]byte, []int) {
+	return file_iot_pki_v1_internal_service_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *TrustedTenantCa) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *TrustedTenantCa) GetTenantCaId() string {
+	if x != nil {
+		return x.TenantCaId
+	}
+	return ""
+}
+
+func (x *TrustedTenantCa) GetState() TenantCa_State {
+	if x != nil {
+		return x.State
+	}
+	return TenantCa_STATE_UNSPECIFIED
+}
+
+func (x *TrustedTenantCa) GetCertificateDer() []byte {
+	if x != nil {
+		return x.CertificateDer
+	}
+	return nil
+}
+
+func (x *TrustedTenantCa) GetProducts() []*TrustedTenantCa_Product {
+	if x != nil {
+		return x.Products
+	}
+	return nil
+}
+
+func (x *TrustedTenantCa) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+// ListTrustedTenantCasResponse 只返回公开证书与产品范围，不包含验证码或任何私钥。
+type ListTrustedTenantCasResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 当前页的信任集合。按 ID 查询时未出现的项须从节点快照移除。
+	TrustedTenantCas []*TrustedTenantCa `protobuf:"bytes,1,rep,name=trusted_tenant_cas,json=trustedTenantCas,proto3" json:"trusted_tenant_cas,omitempty"`
+	// 下一页令牌，仅全量扫描时使用。
+	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListTrustedTenantCasResponse) Reset() {
+	*x = ListTrustedTenantCasResponse{}
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListTrustedTenantCasResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListTrustedTenantCasResponse) ProtoMessage() {}
+
+func (x *ListTrustedTenantCasResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListTrustedTenantCasResponse.ProtoReflect.Descriptor instead.
+func (*ListTrustedTenantCasResponse) Descriptor() ([]byte, []int) {
+	return file_iot_pki_v1_internal_service_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *ListTrustedTenantCasResponse) GetTrustedTenantCas() []*TrustedTenantCa {
+	if x != nil {
+		return x.TrustedTenantCas
+	}
+	return nil
+}
+
+func (x *ListTrustedTenantCasResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
+	}
+	return ""
+}
+
+// AuthorizeCertificateProvisioningRequest 要求以主库核实叶证书、CA 和产品范围。
+type AuthorizeCertificateProvisioningRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 租户 ID。
+	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	// 签发设备证书的租户 CA ID。
+	TenantCaId string `protobuf:"bytes,2,opt,name=tenant_ca_id,json=tenantCaId,proto3" json:"tenant_ca_id,omitempty"`
+	// 设备提交的叶证书 DER，最多 4096 字节。
+	CertificateDer []byte `protobuf:"bytes,3,opt,name=certificate_der,json=certificateDer,proto3" json:"certificate_der,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *AuthorizeCertificateProvisioningRequest) Reset() {
+	*x = AuthorizeCertificateProvisioningRequest{}
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuthorizeCertificateProvisioningRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuthorizeCertificateProvisioningRequest) ProtoMessage() {}
+
+func (x *AuthorizeCertificateProvisioningRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuthorizeCertificateProvisioningRequest.ProtoReflect.Descriptor instead.
+func (*AuthorizeCertificateProvisioningRequest) Descriptor() ([]byte, []int) {
+	return file_iot_pki_v1_internal_service_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *AuthorizeCertificateProvisioningRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *AuthorizeCertificateProvisioningRequest) GetTenantCaId() string {
+	if x != nil {
+		return x.TenantCaId
+	}
+	return ""
+}
+
+func (x *AuthorizeCertificateProvisioningRequest) GetCertificateDer() []byte {
+	if x != nil {
+		return x.CertificateDer
+	}
+	return nil
+}
+
+// AuthorizeCertificateProvisioningResponse 返回证书授权确定的身份。
+type AuthorizeCertificateProvisioningResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 产品 ID。
+	ProductId string `protobuf:"bytes,1,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"`
+	// 证书 CN 中的产品标识。
+	ProductKey string `protobuf:"bytes,2,opt,name=product_key,json=productKey,proto3" json:"product_key,omitempty"`
+	// 证书 CN 中的设备名。
+	DeviceName string `protobuf:"bytes,3,opt,name=device_name,json=deviceName,proto3" json:"device_name,omitempty"`
+	// 指纹已有绑定时返回该设备 ID，不得改绑到同名新设备。
+	BoundDeviceId string `protobuf:"bytes,4,opt,name=bound_device_id,json=boundDeviceId,proto3" json:"bound_device_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AuthorizeCertificateProvisioningResponse) Reset() {
+	*x = AuthorizeCertificateProvisioningResponse{}
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuthorizeCertificateProvisioningResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuthorizeCertificateProvisioningResponse) ProtoMessage() {}
+
+func (x *AuthorizeCertificateProvisioningResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuthorizeCertificateProvisioningResponse.ProtoReflect.Descriptor instead.
+func (*AuthorizeCertificateProvisioningResponse) Descriptor() ([]byte, []int) {
+	return file_iot_pki_v1_internal_service_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *AuthorizeCertificateProvisioningResponse) GetProductId() string {
+	if x != nil {
+		return x.ProductId
+	}
+	return ""
+}
+
+func (x *AuthorizeCertificateProvisioningResponse) GetProductKey() string {
+	if x != nil {
+		return x.ProductKey
+	}
+	return ""
+}
+
+func (x *AuthorizeCertificateProvisioningResponse) GetDeviceName() string {
+	if x != nil {
+		return x.DeviceName
+	}
+	return ""
+}
+
+func (x *AuthorizeCertificateProvisioningResponse) GetBoundDeviceId() string {
+	if x != nil {
+		return x.BoundDeviceId
+	}
+	return ""
+}
+
+// BindDeviceCertificateRequest 请求将证书指纹绑定到设备 ID。
+type BindDeviceCertificateRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 租户 ID。
+	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	// 签发设备证书的租户 CA ID。
+	TenantCaId string `protobuf:"bytes,2,opt,name=tenant_ca_id,json=tenantCaId,proto3" json:"tenant_ca_id,omitempty"`
+	// 设备提交的叶证书 DER，最多 4096 字节。
+	CertificateDer []byte `protobuf:"bytes,3,opt,name=certificate_der,json=certificateDer,proto3" json:"certificate_der,omitempty"`
+	// 设备 ID。
+	DeviceId string `protobuf:"bytes,4,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	// connector 核实的来源 IP。
+	SourceIp string `protobuf:"bytes,5,opt,name=source_ip,json=sourceIp,proto3" json:"source_ip,omitempty"`
+	// 本次即时注册是否新建设备，供记录已有设备的绑定审计。
+	DeviceCreated bool `protobuf:"varint,6,opt,name=device_created,json=deviceCreated,proto3" json:"device_created,omitempty"`
+	// 调用方生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,7,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BindDeviceCertificateRequest) Reset() {
+	*x = BindDeviceCertificateRequest{}
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BindDeviceCertificateRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BindDeviceCertificateRequest) ProtoMessage() {}
+
+func (x *BindDeviceCertificateRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BindDeviceCertificateRequest.ProtoReflect.Descriptor instead.
+func (*BindDeviceCertificateRequest) Descriptor() ([]byte, []int) {
+	return file_iot_pki_v1_internal_service_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *BindDeviceCertificateRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *BindDeviceCertificateRequest) GetTenantCaId() string {
+	if x != nil {
+		return x.TenantCaId
+	}
+	return ""
+}
+
+func (x *BindDeviceCertificateRequest) GetCertificateDer() []byte {
+	if x != nil {
+		return x.CertificateDer
+	}
+	return nil
+}
+
+func (x *BindDeviceCertificateRequest) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
+func (x *BindDeviceCertificateRequest) GetSourceIp() string {
+	if x != nil {
+		return x.SourceIp
+	}
+	return ""
+}
+
+func (x *BindDeviceCertificateRequest) GetDeviceCreated() bool {
+	if x != nil {
+		return x.DeviceCreated
+	}
+	return false
+}
+
+func (x *BindDeviceCertificateRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// BindDeviceCertificateResponse 返回不可变的绑定。
+type BindDeviceCertificateResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 证书 ID。
+	CertificateId string `protobuf:"bytes,1,opt,name=certificate_id,json=certificateId,proto3" json:"certificate_id,omitempty"`
+	// 是否新建绑定，已有同设备的有效绑定返回 false。
+	Created       bool `protobuf:"varint,2,opt,name=created,proto3" json:"created,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BindDeviceCertificateResponse) Reset() {
+	*x = BindDeviceCertificateResponse{}
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BindDeviceCertificateResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BindDeviceCertificateResponse) ProtoMessage() {}
+
+func (x *BindDeviceCertificateResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BindDeviceCertificateResponse.ProtoReflect.Descriptor instead.
+func (*BindDeviceCertificateResponse) Descriptor() ([]byte, []int) {
+	return file_iot_pki_v1_internal_service_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *BindDeviceCertificateResponse) GetCertificateId() string {
+	if x != nil {
+		return x.CertificateId
+	}
+	return ""
+}
+
+func (x *BindDeviceCertificateResponse) GetCreated() bool {
+	if x != nil {
+		return x.Created
+	}
+	return false
+}
+
+// ReportCertificateFirstUseRequest 上报轮换证书的首次使用。
+type ReportCertificateFirstUseRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 租户 ID。
+	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	// 叶证书 DER 的 SHA-256，64 位小写十六进制。
+	FingerprintSha256 string `protobuf:"bytes,2,opt,name=fingerprint_sha256,json=fingerprintSha256,proto3" json:"fingerprint_sha256,omitempty"`
+	// 调用方生成的 UUIDv4。
+	RequestId     string `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReportCertificateFirstUseRequest) Reset() {
+	*x = ReportCertificateFirstUseRequest{}
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportCertificateFirstUseRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportCertificateFirstUseRequest) ProtoMessage() {}
+
+func (x *ReportCertificateFirstUseRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportCertificateFirstUseRequest.ProtoReflect.Descriptor instead.
+func (*ReportCertificateFirstUseRequest) Descriptor() ([]byte, []int) {
+	return file_iot_pki_v1_internal_service_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *ReportCertificateFirstUseRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *ReportCertificateFirstUseRequest) GetFingerprintSha256() string {
+	if x != nil {
+		return x.FingerprintSha256
+	}
+	return ""
+}
+
+func (x *ReportCertificateFirstUseRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// ReportCertificateFirstUseResponse 确认已记录首次使用或已幂等处理。
+type ReportCertificateFirstUseResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReportCertificateFirstUseResponse) Reset() {
+	*x = ReportCertificateFirstUseResponse{}
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportCertificateFirstUseResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportCertificateFirstUseResponse) ProtoMessage() {}
+
+func (x *ReportCertificateFirstUseResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportCertificateFirstUseResponse.ProtoReflect.Descriptor instead.
+func (*ReportCertificateFirstUseResponse) Descriptor() ([]byte, []int) {
+	return file_iot_pki_v1_internal_service_proto_rawDescGZIP(), []int{12}
+}
+
+// BatchResolveCertificateBindingsRequest 按租户复核设备会话绑定。
+type BatchResolveCertificateBindingsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 租户 ID。
+	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	// 同一租户的 1～500 个叶证书指纹，小写十六进制。
+	Fingerprints  []string `protobuf:"bytes,2,rep,name=fingerprints,proto3" json:"fingerprints,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BatchResolveCertificateBindingsRequest) Reset() {
+	*x = BatchResolveCertificateBindingsRequest{}
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchResolveCertificateBindingsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchResolveCertificateBindingsRequest) ProtoMessage() {}
+
+func (x *BatchResolveCertificateBindingsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchResolveCertificateBindingsRequest.ProtoReflect.Descriptor instead.
+func (*BatchResolveCertificateBindingsRequest) Descriptor() ([]byte, []int) {
+	return file_iot_pki_v1_internal_service_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *BatchResolveCertificateBindingsRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *BatchResolveCertificateBindingsRequest) GetFingerprints() []string {
+	if x != nil {
+		return x.Fingerprints
+	}
+	return nil
+}
+
+// BatchResolveCertificateBindingsResponse 中的结果与输入指纹逐项同序。
+type BatchResolveCertificateBindingsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 每个指纹对应一项，缺失绑定不能省略。
+	Results       []*BatchResolveCertificateBindingsResponse_Result `protobuf:"bytes,1,rep,name=results,proto3" json:"results,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BatchResolveCertificateBindingsResponse) Reset() {
+	*x = BatchResolveCertificateBindingsResponse{}
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchResolveCertificateBindingsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchResolveCertificateBindingsResponse) ProtoMessage() {}
+
+func (x *BatchResolveCertificateBindingsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchResolveCertificateBindingsResponse.ProtoReflect.Descriptor instead.
+func (*BatchResolveCertificateBindingsResponse) Descriptor() ([]byte, []int) {
+	return file_iot_pki_v1_internal_service_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *BatchResolveCertificateBindingsResponse) GetResults() []*BatchResolveCertificateBindingsResponse_Result {
+	if x != nil {
+		return x.Results
+	}
+	return nil
+}
+
+// Product 是 CA 允许接入的产品，供节点按 product_key 查询。
+type TrustedTenantCa_Product struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 产品 ID。
+	ProductId string `protobuf:"bytes,1,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"`
+	// 产品标识。
+	ProductKey    string `protobuf:"bytes,2,opt,name=product_key,json=productKey,proto3" json:"product_key,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TrustedTenantCa_Product) Reset() {
+	*x = TrustedTenantCa_Product{}
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TrustedTenantCa_Product) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TrustedTenantCa_Product) ProtoMessage() {}
+
+func (x *TrustedTenantCa_Product) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TrustedTenantCa_Product.ProtoReflect.Descriptor instead.
+func (*TrustedTenantCa_Product) Descriptor() ([]byte, []int) {
+	return file_iot_pki_v1_internal_service_proto_rawDescGZIP(), []int{5, 0}
+}
+
+func (x *TrustedTenantCa_Product) GetProductId() string {
+	if x != nil {
+		return x.ProductId
+	}
+	return ""
+}
+
+func (x *TrustedTenantCa_Product) GetProductKey() string {
+	if x != nil {
+		return x.ProductKey
+	}
+	return ""
+}
+
+// Result 记录一次主库读取的判定，返回的设备 ID 必须与会话核对。
+type BatchResolveCertificateBindingsResponse_Result struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 绑定状态。
+	State BatchResolveCertificateBindingsResponse_Result_State `protobuf:"varint,1,opt,name=state,proto3,enum=iot.pki.v1.BatchResolveCertificateBindingsResponse_Result_State" json:"state,omitempty"`
+	// 已绑定的设备 ID，未找到时为空。
+	DeviceId string `protobuf:"bytes,2,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	// 证书 ID，未找到时为空。
+	CertificateId string `protobuf:"bytes,3,opt,name=certificate_id,json=certificateId,proto3" json:"certificate_id,omitempty"`
+	// 当前为有效的轮换证书且首次使用尚未登记，connector 须补报。
+	FirstUsePending bool `protobuf:"varint,4,opt,name=first_use_pending,json=firstUsePending,proto3" json:"first_use_pending,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *BatchResolveCertificateBindingsResponse_Result) Reset() {
+	*x = BatchResolveCertificateBindingsResponse_Result{}
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchResolveCertificateBindingsResponse_Result) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchResolveCertificateBindingsResponse_Result) ProtoMessage() {}
+
+func (x *BatchResolveCertificateBindingsResponse_Result) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_pki_v1_internal_service_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchResolveCertificateBindingsResponse_Result.ProtoReflect.Descriptor instead.
+func (*BatchResolveCertificateBindingsResponse_Result) Descriptor() ([]byte, []int) {
+	return file_iot_pki_v1_internal_service_proto_rawDescGZIP(), []int{14, 0}
+}
+
+func (x *BatchResolveCertificateBindingsResponse_Result) GetState() BatchResolveCertificateBindingsResponse_Result_State {
+	if x != nil {
+		return x.State
+	}
+	return BatchResolveCertificateBindingsResponse_Result_STATE_UNSPECIFIED
+}
+
+func (x *BatchResolveCertificateBindingsResponse_Result) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
+func (x *BatchResolveCertificateBindingsResponse_Result) GetCertificateId() string {
+	if x != nil {
+		return x.CertificateId
+	}
+	return ""
+}
+
+func (x *BatchResolveCertificateBindingsResponse_Result) GetFirstUsePending() bool {
+	if x != nil {
+		return x.FirstUsePending
+	}
+	return false
+}
+
 var File_iot_pki_v1_internal_service_proto protoreflect.FileDescriptor
 
 const file_iot_pki_v1_internal_service_proto_rawDesc = "" +
 	"\n" +
 	"!iot/pki/v1/internal_service.proto\x12\n" +
-	"iot.pki.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\"\x97\x01\n" +
+	"iot.pki.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x19iot/common/v1/usage.proto\x1a\"iot/pki/v1/tenant_ca_service.proto\"\x97\x01\n" +
 	" ResolveCertificateBindingRequest\x12)\n" +
 	"\ttenant_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12H\n" +
-	"\x12fingerprint_sha256\x18\x02 \x01(\tB\x19\xe2A\x01\x02\xbaH\x12r\x102\x0e^[0-9a-f]{64}$R\x11fingerprintSha256\"\xc1\x01\n" +
+	"\x12fingerprint_sha256\x18\x02 \x01(\tB\x19\xe2A\x01\x02\xbaH\x12r\x102\x0e^[0-9a-f]{64}$R\x11fingerprintSha256\"\xed\x01\n" +
 	"!ResolveCertificateBindingResponse\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12%\n" +
 	"\x0ecertificate_id\x18\x02 \x01(\tR\rcertificateId\x12\x1b\n" +
 	"\tissuer_id\x18\x03 \x01(\tR\bissuerId\x12;\n" +
 	"\vexpire_time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"expireTime\"T\n" +
+	"expireTime\x12*\n" +
+	"\x11first_use_pending\x18\x05 \x01(\bR\x0ffirstUsePending\"{\n" +
 	"'ResolveCertificateRevocationListRequest\x12)\n" +
-	"\tissuer_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\bissuerId\"\x84\x02\n" +
+	"\tissuer_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\bissuerId\x12%\n" +
+	"\vactive_only\x18\x02 \x01(\bB\x04\xe2A\x01\x01R\n" +
+	"activeOnly\"\x84\x02\n" +
 	"(ResolveCertificateRevocationListResponse\x12\x1b\n" +
 	"\tissuer_id\x18\x01 \x01(\tR\bissuerId\x12\x17\n" +
 	"\acrl_der\x18\x02 \x01(\fR\x06crlDer\x12\x16\n" +
 	"\x06number\x18\x03 \x01(\x03R\x06number\x12D\n" +
 	"\x10this_update_time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x0ethisUpdateTime\x12D\n" +
-	"\x10next_update_time\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x0enextUpdateTime2\xf6\x02\n" +
-	"\x0fInternalService\x12\xa3\x01\n" +
+	"\x10next_update_time\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x0enextUpdateTime\"\xd4\x02\n" +
+	"\x1bListTrustedTenantCasRequest\x12+\n" +
+	"\tpage_size\x18\x01 \x01(\x05B\x0e\xe2A\x01\x01\xbaH\a\x1a\x05\x18\xc8\x01(\x00R\bpageSize\x12+\n" +
+	"\n" +
+	"page_token\x18\x02 \x01(\tB\f\xe2A\x01\x01\xbaH\x05r\x03(\x80\x10R\tpageToken\x12:\n" +
+	"\rtenant_ca_ids\x18\x03 \x03(\tB\x16\xe2A\x01\x01\xbaH\x0f\x92\x01\f\x10\xc8\x01\x18\x01\"\x05r\x03\xb0\x01\x01R\vtenantCaIds:\x9e\x01\xbaH\x9a\x01\x1a\x97\x01\n" +
+	"\x17trusted_tenant_cas.mode\x12+按 ID 刷新不能同时使用分页参数\x1aOsize(this.tenant_ca_ids) == 0 || (this.page_size == 0 && this.page_token == '')\"\xbc\x03\n" +
+	"\x0fTrustedTenantCa\x12%\n" +
+	"\ttenant_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12*\n" +
+	"\ftenant_ca_id\x18\x02 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\n" +
+	"tenantCaId\x12@\n" +
+	"\x05state\x18\x03 \x01(\x0e2\x1a.iot.pki.v1.TenantCa.StateB\x0e\xe2A\x01\x03\xbaH\a\x82\x01\x04\x18\x02\x18\x03R\x05state\x123\n" +
+	"\x0fcertificate_der\x18\x04 \x01(\fB\n" +
+	"\xbaH\az\x05\x10\x01\x18\x80@R\x0ecertificateDer\x12I\n" +
+	"\bproducts\x18\x05 \x03(\v2#.iot.pki.v1.TrustedTenantCa.ProductB\b\xbaH\x05\x92\x01\x02\x10dR\bproducts\x12#\n" +
+	"\brevision\x18\x06 \x01(\x03B\a\xbaH\x04\"\x02 \x00R\brevision\x1ao\n" +
+	"\aProduct\x12'\n" +
+	"\n" +
+	"product_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\tproductId\x12;\n" +
+	"\vproduct_key\x18\x02 \x01(\tB\x1a\xbaH\x17r\x152\x13^[A-Za-z0-9]{8,32}$R\n" +
+	"productKey\"\xa6\x01\n" +
+	"\x1cListTrustedTenantCasResponse\x12T\n" +
+	"\x12trusted_tenant_cas\x18\x01 \x03(\v2\x1b.iot.pki.v1.TrustedTenantCaB\t\xbaH\x06\x92\x01\x03\x10\xc8\x01R\x10trustedTenantCas\x120\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tB\b\xbaH\x05r\x03(\x80\x10R\rnextPageToken\"\xbd\x01\n" +
+	"'AuthorizeCertificateProvisioningRequest\x12)\n" +
+	"\ttenant_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12.\n" +
+	"\ftenant_ca_id\x18\x02 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\n" +
+	"tenantCaId\x127\n" +
+	"\x0fcertificate_der\x18\x03 \x01(\fB\x0e\xe2A\x01\x02\xbaH\az\x05\x10\x01\x18\x80 R\x0ecertificateDer\"\xb3\x01\n" +
+	"(AuthorizeCertificateProvisioningResponse\x12\x1d\n" +
+	"\n" +
+	"product_id\x18\x01 \x01(\tR\tproductId\x12\x1f\n" +
+	"\vproduct_key\x18\x02 \x01(\tR\n" +
+	"productKey\x12\x1f\n" +
+	"\vdevice_name\x18\x03 \x01(\tR\n" +
+	"deviceName\x12&\n" +
+	"\x0fbound_device_id\x18\x04 \x01(\tR\rboundDeviceId\"\xc2\x03\n" +
+	"\x1cBindDeviceCertificateRequest\x12)\n" +
+	"\ttenant_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12.\n" +
+	"\ftenant_ca_id\x18\x02 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\n" +
+	"tenantCaId\x127\n" +
+	"\x0fcertificate_der\x18\x03 \x01(\fB\x0e\xe2A\x01\x02\xbaH\az\x05\x10\x01\x18\x80 R\x0ecertificateDer\x12)\n" +
+	"\tdevice_id\x18\x04 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\bdeviceId\x12(\n" +
+	"\tsource_ip\x18\x05 \x01(\tB\v\xe2A\x01\x02\xbaH\x04r\x02p\x01R\bsourceIp\x12+\n" +
+	"\x0edevice_created\x18\x06 \x01(\bB\x04\xe2A\x01\x01R\rdeviceCreated\x12\x8b\x01\n" +
+	"\n" +
+	"request_id\x18\a \x01(\tBl\xe2A\x01\x01\xbaH]\xd8\x01\x01rX2V^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"`\n" +
+	"\x1dBindDeviceCertificateResponse\x12%\n" +
+	"\x0ecertificate_id\x18\x01 \x01(\tR\rcertificateId\x12\x18\n" +
+	"\acreated\x18\x02 \x01(\bR\acreated\"\xa5\x02\n" +
+	" ReportCertificateFirstUseRequest\x12)\n" +
+	"\ttenant_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12H\n" +
+	"\x12fingerprint_sha256\x18\x02 \x01(\tB\x19\xe2A\x01\x02\xbaH\x12r\x102\x0e^[0-9a-f]{64}$R\x11fingerprintSha256\x12\x8b\x01\n" +
+	"\n" +
+	"request_id\x18\x03 \x01(\tBl\xe2A\x01\x01\xbaH]\xd8\x01\x01rX2V^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"#\n" +
+	"!ReportCertificateFirstUseResponse\"\x9c\x01\n" +
+	"&BatchResolveCertificateBindingsRequest\x12)\n" +
+	"\ttenant_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12G\n" +
+	"\ffingerprints\x18\x02 \x03(\tB#\xe2A\x01\x02\xbaH\x1c\x92\x01\x19\b\x01\x10\xf4\x03\"\x12r\x102\x0e^[0-9a-f]{64}$R\ffingerprints\"\xc5\x03\n" +
+	"'BatchResolveCertificateBindingsResponse\x12T\n" +
+	"\aresults\x18\x01 \x03(\v2:.iot.pki.v1.BatchResolveCertificateBindingsResponse.ResultR\aresults\x1a\xc3\x02\n" +
+	"\x06Result\x12\\\n" +
+	"\x05state\x18\x01 \x01(\x0e2@.iot.pki.v1.BatchResolveCertificateBindingsResponse.Result.StateB\x04\xe2A\x01\x03R\x05state\x12\x1b\n" +
+	"\tdevice_id\x18\x02 \x01(\tR\bdeviceId\x12%\n" +
+	"\x0ecertificate_id\x18\x03 \x01(\tR\rcertificateId\x12*\n" +
+	"\x11first_use_pending\x18\x04 \x01(\bR\x0ffirstUsePending\"k\n" +
+	"\x05State\x12\x15\n" +
+	"\x11STATE_UNSPECIFIED\x10\x00\x12\x10\n" +
+	"\fSTATE_ACTIVE\x10\x01\x12\x11\n" +
+	"\rSTATE_REVOKED\x10\x02\x12\x11\n" +
+	"\rSTATE_EXPIRED\x10\x03\x12\x13\n" +
+	"\x0fSTATE_NOT_FOUND\x10\x042\xad\n" +
+	"\n" +
+	"\x0fInternalService\x12\x88\x01\n" +
+	"\x14ListTrustedTenantCas\x12'.iot.pki.v1.ListTrustedTenantCasRequest\x1a(.iot.pki.v1.ListTrustedTenantCasResponse\"\x1d\xc2\xf3\x18\x19\n" +
+	"\x12pki:trustedCa:read\"\x01\x03(\x01\x12\xb3\x01\n" +
+	" AuthorizeCertificateProvisioning\x123.iot.pki.v1.AuthorizeCertificateProvisioningRequest\x1a4.iot.pki.v1.AuthorizeCertificateProvisioningResponse\"$\xc2\xf3\x18 \n" +
+	"\x19pki:certificate:provision\"\x01\x03(\x01\x12\x8f\x01\n" +
+	"\x15BindDeviceCertificate\x12(.iot.pki.v1.BindDeviceCertificateRequest\x1a).iot.pki.v1.BindDeviceCertificateResponse\"!\xc2\xf3\x18\x1d\n" +
+	"\x14pki:certificate:bind\x18\x01\"\x01\x03(\x01\x12\xa0\x01\n" +
+	"\x19ReportCertificateFirstUse\x12,.iot.pki.v1.ReportCertificateFirstUseRequest\x1a-.iot.pki.v1.ReportCertificateFirstUseResponse\"&\xc2\xf3\x18\"\n" +
+	"\x19pki:certificate:reportUse\x18\x01\"\x01\x03(\x01\x12\xae\x01\n" +
+	"\x1fBatchResolveCertificateBindings\x122.iot.pki.v1.BatchResolveCertificateBindingsRequest\x1a3.iot.pki.v1.BatchResolveCertificateBindingsResponse\"\"\xc2\xf3\x18\x1e\n" +
+	"\x17pki:certificate:resolve\"\x01\x03(\x01\x12\x8d\x01\n" +
+	"\x13BatchGetTenantUsage\x12).iot.common.v1.BatchGetTenantUsageRequest\x1a*.iot.common.v1.BatchGetTenantUsageResponse\"\x1f\xc2\xf3\x18\x1b\n" +
+	"\x14pki:tenantUsage:read\"\x01\x03(\x01\x12\xa3\x01\n" +
 	"\x19ResolveCertificateBinding\x12,.iot.pki.v1.ResolveCertificateBindingRequest\x1a-.iot.pki.v1.ResolveCertificateBindingResponse\")\xc2\xf3\x18%\n" +
 	"\x1epki:certificateBinding:resolve\"\x01\x03(\x01\x12\xbc\x01\n" +
 	" ResolveCertificateRevocationList\x123.iot.pki.v1.ResolveCertificateRevocationListRequest\x1a4.iot.pki.v1.ResolveCertificateRevocationListResponse\"-\xc2\xf3\x18)\n" +
@@ -325,27 +1327,62 @@ func file_iot_pki_v1_internal_service_proto_rawDescGZIP() []byte {
 	return file_iot_pki_v1_internal_service_proto_rawDescData
 }
 
-var file_iot_pki_v1_internal_service_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_iot_pki_v1_internal_service_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_iot_pki_v1_internal_service_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_iot_pki_v1_internal_service_proto_goTypes = []any{
-	(*ResolveCertificateBindingRequest)(nil),         // 0: iot.pki.v1.ResolveCertificateBindingRequest
-	(*ResolveCertificateBindingResponse)(nil),        // 1: iot.pki.v1.ResolveCertificateBindingResponse
-	(*ResolveCertificateRevocationListRequest)(nil),  // 2: iot.pki.v1.ResolveCertificateRevocationListRequest
-	(*ResolveCertificateRevocationListResponse)(nil), // 3: iot.pki.v1.ResolveCertificateRevocationListResponse
-	(*timestamppb.Timestamp)(nil),                    // 4: google.protobuf.Timestamp
+	(BatchResolveCertificateBindingsResponse_Result_State)(0), // 0: iot.pki.v1.BatchResolveCertificateBindingsResponse.Result.State
+	(*ResolveCertificateBindingRequest)(nil),                  // 1: iot.pki.v1.ResolveCertificateBindingRequest
+	(*ResolveCertificateBindingResponse)(nil),                 // 2: iot.pki.v1.ResolveCertificateBindingResponse
+	(*ResolveCertificateRevocationListRequest)(nil),           // 3: iot.pki.v1.ResolveCertificateRevocationListRequest
+	(*ResolveCertificateRevocationListResponse)(nil),          // 4: iot.pki.v1.ResolveCertificateRevocationListResponse
+	(*ListTrustedTenantCasRequest)(nil),                       // 5: iot.pki.v1.ListTrustedTenantCasRequest
+	(*TrustedTenantCa)(nil),                                   // 6: iot.pki.v1.TrustedTenantCa
+	(*ListTrustedTenantCasResponse)(nil),                      // 7: iot.pki.v1.ListTrustedTenantCasResponse
+	(*AuthorizeCertificateProvisioningRequest)(nil),           // 8: iot.pki.v1.AuthorizeCertificateProvisioningRequest
+	(*AuthorizeCertificateProvisioningResponse)(nil),          // 9: iot.pki.v1.AuthorizeCertificateProvisioningResponse
+	(*BindDeviceCertificateRequest)(nil),                      // 10: iot.pki.v1.BindDeviceCertificateRequest
+	(*BindDeviceCertificateResponse)(nil),                     // 11: iot.pki.v1.BindDeviceCertificateResponse
+	(*ReportCertificateFirstUseRequest)(nil),                  // 12: iot.pki.v1.ReportCertificateFirstUseRequest
+	(*ReportCertificateFirstUseResponse)(nil),                 // 13: iot.pki.v1.ReportCertificateFirstUseResponse
+	(*BatchResolveCertificateBindingsRequest)(nil),            // 14: iot.pki.v1.BatchResolveCertificateBindingsRequest
+	(*BatchResolveCertificateBindingsResponse)(nil),           // 15: iot.pki.v1.BatchResolveCertificateBindingsResponse
+	(*TrustedTenantCa_Product)(nil),                           // 16: iot.pki.v1.TrustedTenantCa.Product
+	(*BatchResolveCertificateBindingsResponse_Result)(nil),    // 17: iot.pki.v1.BatchResolveCertificateBindingsResponse.Result
+	(*timestamppb.Timestamp)(nil),                             // 18: google.protobuf.Timestamp
+	(TenantCa_State)(0),                                       // 19: iot.pki.v1.TenantCa.State
+	(*v1.BatchGetTenantUsageRequest)(nil),                     // 20: iot.common.v1.BatchGetTenantUsageRequest
+	(*v1.BatchGetTenantUsageResponse)(nil),                    // 21: iot.common.v1.BatchGetTenantUsageResponse
 }
 var file_iot_pki_v1_internal_service_proto_depIdxs = []int32{
-	4, // 0: iot.pki.v1.ResolveCertificateBindingResponse.expire_time:type_name -> google.protobuf.Timestamp
-	4, // 1: iot.pki.v1.ResolveCertificateRevocationListResponse.this_update_time:type_name -> google.protobuf.Timestamp
-	4, // 2: iot.pki.v1.ResolveCertificateRevocationListResponse.next_update_time:type_name -> google.protobuf.Timestamp
-	0, // 3: iot.pki.v1.InternalService.ResolveCertificateBinding:input_type -> iot.pki.v1.ResolveCertificateBindingRequest
-	2, // 4: iot.pki.v1.InternalService.ResolveCertificateRevocationList:input_type -> iot.pki.v1.ResolveCertificateRevocationListRequest
-	1, // 5: iot.pki.v1.InternalService.ResolveCertificateBinding:output_type -> iot.pki.v1.ResolveCertificateBindingResponse
-	3, // 6: iot.pki.v1.InternalService.ResolveCertificateRevocationList:output_type -> iot.pki.v1.ResolveCertificateRevocationListResponse
-	5, // [5:7] is the sub-list for method output_type
-	3, // [3:5] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	18, // 0: iot.pki.v1.ResolveCertificateBindingResponse.expire_time:type_name -> google.protobuf.Timestamp
+	18, // 1: iot.pki.v1.ResolveCertificateRevocationListResponse.this_update_time:type_name -> google.protobuf.Timestamp
+	18, // 2: iot.pki.v1.ResolveCertificateRevocationListResponse.next_update_time:type_name -> google.protobuf.Timestamp
+	19, // 3: iot.pki.v1.TrustedTenantCa.state:type_name -> iot.pki.v1.TenantCa.State
+	16, // 4: iot.pki.v1.TrustedTenantCa.products:type_name -> iot.pki.v1.TrustedTenantCa.Product
+	6,  // 5: iot.pki.v1.ListTrustedTenantCasResponse.trusted_tenant_cas:type_name -> iot.pki.v1.TrustedTenantCa
+	17, // 6: iot.pki.v1.BatchResolveCertificateBindingsResponse.results:type_name -> iot.pki.v1.BatchResolveCertificateBindingsResponse.Result
+	0,  // 7: iot.pki.v1.BatchResolveCertificateBindingsResponse.Result.state:type_name -> iot.pki.v1.BatchResolveCertificateBindingsResponse.Result.State
+	5,  // 8: iot.pki.v1.InternalService.ListTrustedTenantCas:input_type -> iot.pki.v1.ListTrustedTenantCasRequest
+	8,  // 9: iot.pki.v1.InternalService.AuthorizeCertificateProvisioning:input_type -> iot.pki.v1.AuthorizeCertificateProvisioningRequest
+	10, // 10: iot.pki.v1.InternalService.BindDeviceCertificate:input_type -> iot.pki.v1.BindDeviceCertificateRequest
+	12, // 11: iot.pki.v1.InternalService.ReportCertificateFirstUse:input_type -> iot.pki.v1.ReportCertificateFirstUseRequest
+	14, // 12: iot.pki.v1.InternalService.BatchResolveCertificateBindings:input_type -> iot.pki.v1.BatchResolveCertificateBindingsRequest
+	20, // 13: iot.pki.v1.InternalService.BatchGetTenantUsage:input_type -> iot.common.v1.BatchGetTenantUsageRequest
+	1,  // 14: iot.pki.v1.InternalService.ResolveCertificateBinding:input_type -> iot.pki.v1.ResolveCertificateBindingRequest
+	3,  // 15: iot.pki.v1.InternalService.ResolveCertificateRevocationList:input_type -> iot.pki.v1.ResolveCertificateRevocationListRequest
+	7,  // 16: iot.pki.v1.InternalService.ListTrustedTenantCas:output_type -> iot.pki.v1.ListTrustedTenantCasResponse
+	9,  // 17: iot.pki.v1.InternalService.AuthorizeCertificateProvisioning:output_type -> iot.pki.v1.AuthorizeCertificateProvisioningResponse
+	11, // 18: iot.pki.v1.InternalService.BindDeviceCertificate:output_type -> iot.pki.v1.BindDeviceCertificateResponse
+	13, // 19: iot.pki.v1.InternalService.ReportCertificateFirstUse:output_type -> iot.pki.v1.ReportCertificateFirstUseResponse
+	15, // 20: iot.pki.v1.InternalService.BatchResolveCertificateBindings:output_type -> iot.pki.v1.BatchResolveCertificateBindingsResponse
+	21, // 21: iot.pki.v1.InternalService.BatchGetTenantUsage:output_type -> iot.common.v1.BatchGetTenantUsageResponse
+	2,  // 22: iot.pki.v1.InternalService.ResolveCertificateBinding:output_type -> iot.pki.v1.ResolveCertificateBindingResponse
+	4,  // 23: iot.pki.v1.InternalService.ResolveCertificateRevocationList:output_type -> iot.pki.v1.ResolveCertificateRevocationListResponse
+	16, // [16:24] is the sub-list for method output_type
+	8,  // [8:16] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_iot_pki_v1_internal_service_proto_init() }
@@ -353,18 +1390,20 @@ func file_iot_pki_v1_internal_service_proto_init() {
 	if File_iot_pki_v1_internal_service_proto != nil {
 		return
 	}
+	file_iot_pki_v1_tenant_ca_service_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_pki_v1_internal_service_proto_rawDesc), len(file_iot_pki_v1_internal_service_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   4,
+			NumEnums:      1,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_iot_pki_v1_internal_service_proto_goTypes,
 		DependencyIndexes: file_iot_pki_v1_internal_service_proto_depIdxs,
+		EnumInfos:         file_iot_pki_v1_internal_service_proto_enumTypes,
 		MessageInfos:      file_iot_pki_v1_internal_service_proto_msgTypes,
 	}.Build()
 	File_iot_pki_v1_internal_service_proto = out.File

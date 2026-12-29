@@ -1,7 +1,10 @@
 package alink
 
 import (
-	"reflect"
+	"maps"
+	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -96,16 +99,9 @@ func TestEncodeReply(t *testing.T) {
 func TestCodeForReason(t *testing.T) {
 	t.Parallel()
 	const unknown = 2
-	reasons := map[string]Code{
-		"INVALID_ARGUMENT": 460, "UNAUTHENTICATED": 401, "PERMISSION_DENIED": 403, "TENANT_MISMATCH": 403,
-		"NOT_FOUND": 404, "DEVICE_NOT_FOUND": 404, "ALREADY_EXISTS": 409, "CONFLICT": 409, "PRECONDITION_FAILED": 412,
-		"RATE_LIMITED": 429, "QUOTA_EXCEEDED": 6900, "DEVICE_DISABLED": 6901, "PRODUCT_TSL_NOT_PUBLISHED": 6100,
-		"PRODUCT_DYNAMIC_REGISTRATION_DISABLED": 6600, "SCRIPT_NOT_FOUND": 6800, "SCRIPT_COMPILE_FAILED": 6801,
-		"SCRIPT_CIRCUIT_OPEN": 6801, "SCRIPT_TENANT_BUSY": 6801, "UNIMPLEMENTED": 501, "INTERNAL": 500,
-		"UNAVAILABLE": 503, "TIMEOUT": 504,
-	}
-	if !reflect.DeepEqual(reasons, reasonCodes) {
-		t.Fatalf("专用映射与协议不一致：%v", reasonCodes)
+	reasons := protocolReasons(t)
+	if !maps.Equal(reasons, reasonCodes) {
+		t.Fatalf("专用映射与协议不一致：代码 %v，协议 %v", reasonCodes, reasons)
 	}
 	for reason, want := range reasons { // 专用映射优先于状态码
 		if got := CodeForReason(reason, unknown); got != want {
@@ -120,4 +116,40 @@ func TestCodeForReason(t *testing.T) {
 			t.Errorf("状态码 %d → %d，期望 %d", grpcCode, got, want)
 		}
 	}
+}
+
+// protocolReasons 读取协议 §4.5 的专用映射。分号后的场景值由各调用方换算，不计入通用映射。
+func protocolReasons(t *testing.T) map[string]Code {
+	t.Helper()
+	doc, err := os.ReadFile("../../docs/protocol/device-protocol-v1.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(doc), "### 4.5 ")
+	if !ok {
+		t.Fatal("协议缺少 §4.5")
+	}
+	_, rows, ok := strings.Cut(section, "| reason | code |\n|---|---|\n")
+	if !ok {
+		t.Fatal("协议 §4.5 缺少专用映射表")
+	}
+	rows, _, _ = strings.Cut(rows, "\n\n")
+	codes := make(map[string]Code)
+	pattern := regexp.MustCompile("`([A-Z][A-Z_0-9]*)`")
+	for row := range strings.SplitSeq(rows, "\n") {
+		left, right, ok := strings.Cut(strings.Trim(row, "| "), "|")
+		names := pattern.FindAllStringSubmatch(left, -1)
+		number, _, _ := strings.Cut(right, "；")
+		n, err := strconv.ParseInt(strings.TrimSpace(number), 10, 32)
+		if !ok || len(names) == 0 || err != nil {
+			t.Fatalf("协议 §4.5 映射格式错误：%s", row)
+		}
+		for _, match := range names {
+			if _, duplicate := codes[match[1]]; duplicate {
+				t.Fatalf("协议 §4.5 重复的 reason：%s", match[1])
+			}
+			codes[match[1]] = Code(n)
+		}
+	}
+	return codes
 }

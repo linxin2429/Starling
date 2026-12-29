@@ -204,6 +204,24 @@ groups:
           description: "DLQ 近 5 分钟新增约 {{ $value }} 条，已达 10 条升级阈值，请确认受影响的消费者"
           runbook_url: "docs/ops/runbooks/mq/iot-mq-dlq-messages.md"
 
+      # 末次投递与通告补转可能对应同一条消息。首抓前可能已有失败，新进程前 5 分钟取正计数。
+      - alert: IotMqDlqUnconfirmed
+        expr: |
+          sum by (svc) (
+            (iot_mq_dlq_unconfirmed_total > 0
+              and on (job, instance) (
+                time() - process_start_time_seconds >= 0 and time() - process_start_time_seconds < 300
+              ))
+            or increase(iot_mq_dlq_unconfirmed_total[5m])
+          ) > 0
+        labels:
+          severity: critical
+          service: mq
+        annotations:
+          summary: "JetStream 投递耗尽且死信转存未获确认"
+          description: "{{ $labels.svc }} 近 5 分钟约 {{ $value | humanize }} 次末次转存或补转未确认，请从日志取得原流、消费者和序号，核对业务接管与死信"
+          runbook_url: "docs/ops/runbooks/mq/iot-mq-dlq-unconfirmed.md"
+
       # pkg/mq 仅在成功收到 PubAck 时观察耗时。失败数加成功数才是尝试总数。
       - record: service_stream:iot_mq_publish_errors:increase5m
         expr: sum by (service, stream) (increase(iot_mq_publish_errors_total{stream!="core"}[5m]))

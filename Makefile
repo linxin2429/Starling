@@ -13,7 +13,17 @@ GO          ?= go
 MODULE_ROOT := github.com/linxin2429/Starling
 CACHE_DIR   := $(ROOT)/.cache
 TOOLS_BIN   := $(CACHE_DIR)/tools/bin
+# 单元测试裁剪源码路径，让 Go 在工作树之间复用编译结果。只有增量入口复用成功测试。
+override UNIT_BUILD := -race -trimpath
+ifeq ($(origin CI_RUN)/$(CI_RUN),command line/ci-incremental)
+COVER_DIR   := $(CACHE_DIR)/cover-incremental
+override UNIT_FLAGS :=
+override FORK_FLAGS :=
+else
 COVER_DIR   := $(CACHE_DIR)/cover
+override UNIT_FLAGS := -shuffle=on -count=1
+override FORK_FLAGS := -count=1
+endif
 # 集成测试的覆盖率（make test-integration 生成），只参与变更行覆盖率，不参与 covercheck
 COVER_IT_DIR := $(CACHE_DIR)/cover-integration
 BIN_DIR     := $(ROOT)/bin
@@ -21,8 +31,14 @@ export PATH := $(TOOLS_BIN):$(PATH)
 
 # 工作区内全部模块的目录（绝对路径），以及匹配各模块全部包的模式。lint 与单元测试一次传入全部模式，
 # 由工具在所有包之间调度并只加载一次共同依赖
-MODULE_DIRS = $(shell $(GO) list -m -f '{{.Dir}}' 2>/dev/null)
+# go list 可能先输出部分模块再报错。命令成功后才能把清单交给调用方。
+MODULE_DIRS = $(or $(shell dirs=$$($(GO) list -m -f '{{.Dir}}') && printf '%s' "$$dirs"),$(error 无法取得 Go 工作区模块清单))
 MODULE_PKGS = $(addsuffix /...,$(MODULE_DIRS))
+# Go 按首次匹配顺序去重。先调度计算量大的规则差分和命令分页，再调度需要等待子进程与计时器的模块。
+EARLY_TEST_PKGS := $(ROOT)/services/script/% $(ROOT)/test/%
+unit_pkgs = $(if $(filter $(ROOT)/pkg/...,$(1)),$(ROOT)/pkg/ruleengine) \
+	$(if $(filter $(ROOT)/services/command/...,$(1)),$(ROOT)/services/command/internal/service) \
+	$(filter $(EARLY_TEST_PKGS),$(1)) $(filter-out $(EARLY_TEST_PKGS) $(ROOT)/sdk/%,$(1))
 
 VERSION    ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT     ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
@@ -148,13 +164,10 @@ help: ## 显示全部目标
 
 ##@ 工具
 
-$(TOOLS_BIN)/.stamp: tools/go.mod tools/go.sum $(shell find tools/cmd tools/internal -name '*.go' 2>/dev/null) \
+$(TOOLS_BIN)/.stamp: scripts/install-go-tools.sh scripts/install-cache.sh tools/go.mod tools/go.sum $(shell find tools/cmd tools/internal -name '*.go' 2>/dev/null) \
 		$(foreach d,$(ISOLATED_TOOL_DIRS),tools/$(d)/go.mod tools/$(d)/go.sum)
-	@mkdir -p $(TOOLS_BIN)
-	@echo ">> 编译开发工具 -> $(TOOLS_BIN)"
-	@cd tools && GOWORK=off $(GO) build -trimpath -o $(TOOLS_BIN)/ $(TOOL_PKGS)
-	@if [ -d tools/cmd ]; then cd tools && GOWORK=off $(GO) build -trimpath -o $(TOOLS_BIN)/ $(OWN_TOOL_PKGS); fi
-	@for d in $(ISOLATED_TOOL_DIRS); do (cd tools/$$d && GOWORK=off $(GO) build -trimpath -o $(TOOLS_BIN)/ tool); done
+	@echo ">> 安装开发工具 -> $(TOOLS_BIN)"
+	@GO="$(GO)" ISOLATED_TOOL_DIRS="$(ISOLATED_TOOL_DIRS)" ./scripts/install-go-tools.sh "$(TOOLS_BIN)" $(TOOL_PKGS) $(OWN_TOOL_PKGS)
 	@touch $@
 
 # 只需要单个工具的目标（lint-commits、cover-diff）单独编译该工具，CI 中无需编译全部工具
@@ -175,8 +188,12 @@ $(TOOLS_BIN)/git-cliff: scripts/install-git-cliff.sh
 tools-squawk tools-hadolint:
 	@./scripts/install-deploy-lint.sh $(@:tools-%=%) "$(TOOLS_BIN)"
 
+.PHONY: tools-tla
+tools-tla:
+	@./scripts/install-tla.sh "$(TOOLS_BIN)"
+
 .PHONY: tools
-tools: $(TOOLS_BIN)/.stamp $(TOOLS_BIN)/git-cliff tools-squawk tools-hadolint ## 编译 / 安装全部开发工具到 .cache/tools/bin
+tools: $(TOOLS_BIN)/.stamp $(TOOLS_BIN)/git-cliff tools-squawk tools-hadolint tools-tla ## 编译 / 安装全部开发工具到 .cache/tools/bin
 
 .PHONY: hooks
 hooks: tools ## 安装 git 提交钩子（lefthook）
@@ -211,6 +228,11 @@ gogen: tools ## 各模块执行 go generate（mock 等）
 
 ##@ 质量门禁
 
+.PHONY: agent-checks
+agent-checks: export BASE := $(BASE)
+agent-checks: ## 按 Git 差异列出本次检查与审查提示（只读，可指定 BASE）
+	@node scripts/agent-checks.mjs
+
 .PHONY: fmt
 fmt: tools ## 格式化（gofumpt + goimports）
 	@for d in $(MODULE_DIRS); do (cd $$d && golangci-lint fmt ./...); done
@@ -231,17 +253,22 @@ lint-docker: tools-hadolint ## Hadolint 校验仓库 Dockerfile，包含尚未�
 
 .PHONY: lint-tidy
 lint-tidy: ## 检查各模块（含 tools）的 go.mod / go.sum 已整理（GOWORK=off go mod tidy -diff）
-	@for d in $(MODULE_DIRS) $(ROOT)/tools; do echo ">> tidy -diff $${d#$(ROOT)/}"; \
-		(cd $$d && GOWORK=off $(GO) mod tidy -diff) || { echo "✗ $${d#$(ROOT)/} 的依赖未整理，请执行 make tidy"; exit 1; }; done
+	@$(MAKE) $(addprefix tidy-diff/,$(MODULE_DIRS) $(ROOT)/tools)
+
+# 递归 make 与外层共享并行上限。每个模块有独立的 go.mod，不写回依赖。
+.PHONY: force-tidy
+tidy-diff/%: force-tidy
+	@echo ">> tidy -diff $(patsubst $(ROOT)/%,%,$*)"
+	@cd "$*" && GOWORK=off $(GO) mod tidy -diff || { echo "✗ $* 的依赖未整理，请执行 make tidy"; exit 1; }
 
 .PHONY: lint-go
-lint-go: tools ## golangci-lint（全部模块，含 tools 模块中的自研工具）
+lint-go: $(TOOLS_BIN)/.stamp ## golangci-lint（全部模块，含 tools 模块中的自研工具）
 	@# 默认的全局文件锁会让其他 worktree 中同时执行的 lint 直接失败；缓存按内容寻址，可以并发使用
 	@echo ">> golangci-lint 工作区全部模块"; golangci-lint run --allow-parallel-runners $(MODULE_PKGS)
 	@echo ">> golangci-lint tools"; cd tools && GOWORK=off golangci-lint run --allow-parallel-runners ./cmd/... ./internal/...
 
 .PHONY: lint-proto
-lint-proto: tools ## buf lint / format / api-linter（Google AIP）/ reason 全局唯一与错误码文档一致性检查
+lint-proto: $(TOOLS_BIN)/.stamp ## buf lint / format / api-linter（Google AIP）/ reason 全局唯一与错误码文档一致性检查
 	@if compgen -G "api/proto/iot/*" >/dev/null; then \
 		cd api && buf lint && buf format -d --exit-code && buf build -o $(CACHE_DIR)/api.binpb && \
 		{ api-linter --config api-linter.yaml --descriptor-set-in $(CACHE_DIR)/api.binpb --proto-path proto \
@@ -262,7 +289,7 @@ lint-breaking: tools ## buf breaking（对比本地分支 BREAKING_BRANCH，默�
 		cd api && buf breaking --against '../.git#branch=$(BREAKING_BRANCH),subdir=api'; else echo ">> 无基线，跳过"; fi
 
 .PHONY: lint-ci
-lint-ci: tools ## GitHub Actions 工作流检查（actionlint；安装了 shellcheck 时同时检查 run 脚本）
+lint-ci: $(TOOLS_BIN)/.stamp ## GitHub Actions 工作流检查（actionlint；安装了 shellcheck 时同时检查 run 脚本）
 	@actionlint
 	@echo "✓ actionlint 通过"
 
@@ -280,17 +307,32 @@ lint-commits: $(TOOLS_BIN)/commitlint ## 校验 BASE..HEAD 区间内每个提交
 	@./scripts/check-commits.sh '$(BASE)..HEAD'
 
 .PHONY: lint-arch
-lint-arch: tools ## 模块依赖与分层规则检查
+lint-arch: $(TOOLS_BIN)/.stamp ## 模块依赖与分层规则检查
 	@archcheck -root $(ROOT)
 
 .PHONY: docs-lint
-docs-lint: ## 文档检查（markdownlint + Mermaid 渲染校验 + 改动记录命名）
+docs-lint: ## 文档检查（TLA+ 设计与审查依据、markdownlint、Mermaid、改动记录命名、代理规则引用）
+	@node scripts/check-tla-docs.mjs "$(BASE)"
+ifeq ($(origin CI_RUN)/$(CI_RUN),command line/ci-incremental)
+	@npx --yes -p markdownlint-cli2@0.24.0 -c 'node scripts/docs-cache.mjs markdown "$$(command -v markdownlint-cli2)"'
+	@./scripts/check-mermaid.sh --incremental
+else
 	@npx --yes markdownlint-cli2@0.24.0
 	@./scripts/check-mermaid.sh
+endif
 	@./scripts/check-change-record.sh --names
+	@./scripts/agent-rules.sh --check
+
+.PHONY: tla-staged
+tla-staged: ## 提交钩子核对暂存的 TLA+ 设计依据和模型版本
+	@node scripts/check-tla-docs.mjs "$(BASE)" --staged
+
+.PHONY: tla
+tla: tools-tla ## 用 TLC 检查 docs/design/tla 下的设计模型（需要 Java；SPEC=<主题> 只检查一个，ADR-0068）
+	@./scripts/check-tla.sh "$(TOOLS_BIN)/tla2tools.jar" "$(SPEC)"
 
 .PHONY: secrets
-secrets: tools ## 密钥泄露扫描（gitleaks）
+secrets: $(TOOLS_BIN)/.stamp ## 密钥泄露扫描（gitleaks）
 	@gitleaks dir . --no-banner --redact
 
 .PHONY: vuln
@@ -315,23 +357,39 @@ security: vuln secrets license-check ## 安全检查合集（CI security job 使
 # 测试类目标的临时文件（t.TempDir、testcontainers 等）写到仓库 ./tmp/gotest，不写系统 /tmp（AGENTS.md §2.5）。
 # private：不传给前置目标（例如 e2e → env → iotctl 构建时该目录尚未创建）
 TEST_TMPDIR := $(ROOT)/tmp/gotest
-TEST_TARGETS := test test-third-party test-integration e2e spike-tdengine spike-lwm2m spike-gb28181 spike-mqtt
+TEST_TARGETS := test-workspace test-sdk-tools test-third-party test-integration e2e spike-tdengine spike-lwm2m spike-gb28181 spike-mqtt
 $(TEST_TARGETS): private export TMPDIR := $(TEST_TMPDIR)
 $(TEST_TARGETS): | $(TEST_TMPDIR)
 $(TEST_TMPDIR):
 	@mkdir -p $@
 
-.PHONY: test
-test: ## 单元测试（-race -shuffle，全部模块，输出覆盖率）
+# 两组测试必须共用同一份模块清单和覆盖率目录，不能单独清空并只生成一部分结果。
+ifneq ($(filter test-cover-init test-workspace test-sdk-tools,$(MAKECMDGOALS)),)
+$(error 请使用 make test 运行完整单元测试)
+endif
+ifneq ($(filter test,$(MAKECMDGOALS)),)
+MODULE_DIRS := $(MODULE_DIRS)
+cover-check cover-diff: test
+endif
+
+.PHONY: test test-cover-init test-workspace test-sdk-tools
+test: test-workspace test-sdk-tools ## 单元测试（-race -shuffle，全部模块，输出覆盖率）
+
+# 两组测试写不同的文件。并行执行时也只在开始前清空一次覆盖率目录。
+test-cover-init:
 	@rm -rf $(COVER_DIR) && mkdir -p $(COVER_DIR)
-	@echo ">> test 工作区全部模块"; $(GO) test -race -shuffle=on -count=1 -covermode=atomic \
-		-coverprofile=$(COVER_DIR)/workspace.out $(filter-out $(ROOT)/sdk/%,$(MODULE_PKGS))
+
+test-workspace: test-cover-init
+	@echo ">> test 工作区全部模块"; $(GO) test $(UNIT_BUILD) $(UNIT_FLAGS) -covermode=atomic \
+		-coverprofile=$(COVER_DIR)/workspace.out $(call unit_pkgs,$(MODULE_PKGS))
+
+test-sdk-tools: test-cover-init
 	@# SDK 的覆盖率按整个模块统计，-coverpkg=./... 只能限定到单个模块，因此单独执行
 	@for d in $(filter $(ROOT)/sdk/%,$(MODULE_DIRS)); do \
 		name=$$(echo $${d#$(ROOT)/} | tr '/' '_'); echo ">> test $${d#$(ROOT)/}"; \
-		(cd $$d && $(GO) test -race -shuffle=on -count=1 -covermode=atomic -coverpkg=./... \
+		(cd $$d && $(GO) test $(UNIT_BUILD) $(UNIT_FLAGS) -covermode=atomic -coverpkg=./... \
 			-coverprofile=$(COVER_DIR)/$$name.out ./...); done
-	@echo ">> test tools"; cd tools && GOWORK=off $(GO) test -race -shuffle=on -count=1 -covermode=atomic \
+	@echo ">> test tools"; cd tools && GOWORK=off $(GO) test $(UNIT_BUILD) $(UNIT_FLAGS) -covermode=atomic \
 		-coverprofile=$(COVER_DIR)/tools.out ./cmd/... ./internal/...
 
 # 保留上游 go.mod 的语言版本，仅固定执行测试的工具链。含 fuzz 种子，不把 fork 加入 go.work 或覆盖率统计。
@@ -339,14 +397,23 @@ test: ## 单元测试（-race -shuffle，全部模块，输出覆盖率）
 test-third-party: ## 独立测试本地 mochi fork（-race，ADR-0020）
 	@echo ">> test third_party/mochi-mqtt"
 	@toolchain=$$($(GO) env GOVERSION); cd third_party/mochi-mqtt && \
-		GOWORK=off GOTOOLCHAIN="$$toolchain" $(GO) test -race -count=1 ./...
+		GOWORK=off GOTOOLCHAIN="$$toolchain" $(GO) test $(UNIT_BUILD) $(FORK_FLAGS) ./...
 
-.PHONY: test-scripts
-test-scripts: tools ## 脚本自测（scripts/*-test.sh）
-	@for f in scripts/*-test.sh; do "./$$f"; done
+# 只有模型检查器的自测需要 Java。新增脚本默认随本地 ci 执行。
+SCRIPT_CHECKS := $(addprefix check-,$(filter-out scripts/check-tla-test.sh,$(wildcard scripts/*-test.sh)))
+.PHONY: test-scripts test-scripts-local test-tla $(SCRIPT_CHECKS)
+test-scripts-local: $(SCRIPT_CHECKS) ## 无需 TLC 的脚本自测
+
+$(SCRIPT_CHECKS): check-%: % | $(TOOLS_BIN)/.stamp tools-squawk tools-hadolint
+	@./$<
+
+test-tla: tools-tla ## 模型检查器自测（含真实 TLC，需要 Java）
+	@./scripts/check-tla-test.sh
+
+test-scripts: test-scripts-local test-tla ## 完整脚本自测（含真实 TLC，需要 Java）
 
 .PHONY: cover-check
-cover-check: tools ## 覆盖率门禁（pkg / protocol / sdk ≥ COVER_PKG_MIN；每个服务 / 应用的 biz 分别 ≥ COVER_BIZ_MIN）
+cover-check: $(TOOLS_BIN)/.stamp ## 覆盖率门禁（pkg / protocol / sdk ≥ COVER_PKG_MIN；每个服务 / 应用的 biz 分别 ≥ COVER_BIZ_MIN）
 	@covercheck -dir $(COVER_DIR) -module-root $(MODULE_ROOT) \
 		-rule 'pkg/=$(COVER_PKG_MIN)' -rule 'protocol/=$(COVER_PKG_MIN)' -rule 'sdk/=$(COVER_PKG_MIN)' \
 		-rule 'services/*/internal/biz/=$(COVER_BIZ_MIN)' -rule 'apps/*/internal/biz/=$(COVER_BIZ_MIN)'
@@ -380,12 +447,28 @@ spike-tdengine: ## 技术验证④：TDengine STMT2 吞吐与语义（-tags spik
 	@cd test && IOT_SPIKE_CLUSTER=$${IOT_SPIKE_CLUSTER:-1} IOT_SPIKE_REPORT=$${IOT_SPIKE_REPORT:-$(ROOT)/tmp/spike-tdengine.txt} \
 		$(GO) test -count=1 -tags spike -timeout 60m -v ./spike/tdengine/... | grep -E '^(=== RUN|--- |ok|FAIL|PASS)|RESULT'
 
+# 保留一个作业位置给单元测试，避免初始化覆盖率目录后长时间等待 lint 的多个子目标。
+# 子 make 沿用外层 jobserver，工作区和 SDK 仍共用一次模块枚举。
+ifneq ($(filter ci-unit,$(MAKECMDGOALS)),)
+ifeq ($(filter ci ci-incremental,$(CI_RUN)),)
+$(error 请使用 make test、make ci 或 make ci-incremental)
+endif
+ifneq ($(filter test cover-check cover-diff,$(MAKECMDGOALS)),)
+$(error 请使用 make test cover-check cover-diff，不能与 ci-unit 混用)
+endif
+endif
+.PHONY: ci-unit
+ci-unit:
+	@$(MAKE) test
+
 # 互不依赖的检查并行执行，每个目标的输出在其结束时整体打印；覆盖率门禁读取 test 的结果，最后执行。
-# 耗时最长的 test 排在最前，最先开始
-.PHONY: ci
-ci: ## 本地等价 CI 门禁（提交前必跑）
-	@$(MAKE) -j4 --output-sync=target test docs-lint lint test-third-party test-scripts secrets
-	@$(MAKE) cover-check cover-diff
+.PHONY: ci ci-incremental
+ci: ## 本地提交检查（模型检查单独运行 make tla）
+ci-incremental: ## 本地增量检查（允许 Go 测试缓存，不洗牌，提交前仍须 make ci）
+ci ci-incremental:
+	@if [[ $@ == ci-incremental ]]; then echo ">> 增量检查允许 Go 测试缓存，不洗牌。提交前仍须 make ci"; fi
+	@$(MAKE) -j4 --output-sync=target CI_RUN=$@ ci-unit docs-lint lint test-third-party secrets test-scripts-local
+	@$(MAKE) CI_RUN=$@ cover-check cover-diff
 
 .PHONY: ci-e2e ci-e2e-clean
 ci-e2e: ## GitHub 托管运行器上的 P1～P3 全栈验收（本地复现见 docs/ops/p1-e2e.md）
@@ -636,7 +719,7 @@ load-clean: $(COMPOSE_ENV) ## 清理压测卷、tmp/load/ 和演示租户的 smo
 ##@ 改动记录
 
 .PHONY: next-change-id
-next-change-id: ## 输出下一个改动记录编号
+next-change-id: ## 输出下一个改动记录编号（统计全部 worktree 与本地分支）
 	@./scripts/next-change-id.sh
 
 .PHONY: changes

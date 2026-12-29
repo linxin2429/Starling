@@ -212,6 +212,50 @@ func TestLeaseDeadlines(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+func TestResourceGrantBroadcastPreservesLeases(t *testing.T) {
+	t.Parallel()
+	req, resp, clk := newGrantBatch()
+	rpc := &checkRPC{grant: resp}
+	leases := NewGrantLeases(&Client{clk: clk, rpc: rpc}, clk)
+	var handler Handler
+	for _, h := range leases.Handlers() {
+		if h.Subject() == SubjectPermissionChanged {
+			handler = h
+		}
+	}
+	require.NotNil(t, handler)
+	message := func(reason iamv1.PermissionChangedPayload_Reason) *mq.Message {
+		payload, err := anypb.New(&iamv1.PermissionChangedPayload{Reason: reason, ResourceGrantVersion: 7})
+		require.NoError(t, err)
+		data, err := proto.Marshal(&eventv1.DomainEvent{TenantId: tenantA, Payload: payload})
+		require.NoError(t, err)
+		return &mq.Message{
+			Subject: SubjectPermissionChanged, Data: data,
+			Header: nats.Header{mq.HeaderType: {TypePermissionChanged}, mq.HeaderTenant: {tenantA}},
+		}
+	}
+	ctx := t.Context()
+	_, active, err := leases.Check(ctx, req)
+	require.NoError(t, err)
+	changed := message(iamv1.PermissionChangedPayload_REASON_RESOURCE_GRANT_CHANGED)
+	rpc.hook = func() { require.ErrorIs(t, handler.Handle(ctx, changed), errIgnored) }
+	_, renewed, err := leases.Check(ctx, req)
+	require.NoError(t, err)
+	assert.True(t, active.Valid())
+	assert.True(t, renewed.CanDispatch())
+
+	// 同样带有资源授权版本的角色撤销仍须中断租约。
+	require.NoError(t, handler.Handle(ctx, message(iamv1.PermissionChangedPayload_REASON_ROLE_DELETED)))
+	assert.False(t, active.Valid())
+	assert.False(t, renewed.Valid())
+	rpc.hook = nil
+	_, next, err := leases.Check(ctx, req)
+	require.NoError(t, err)
+	changed.Header.Set(mq.HeaderTenant, deptA)
+	require.Error(t, handler.Handle(ctx, changed))
+	assert.False(t, next.Valid(), "事件租户不一致仍须清空租约")
+}
+
 func TestGrantLeaseBroadcasts(t *testing.T) {
 	t.Parallel()
 	req, resp, clk := newGrantBatch()

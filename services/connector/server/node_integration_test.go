@@ -217,7 +217,7 @@ func (p *platform) down(t *testing.T, c *mqtt.Client, node string) {
 		Filters: []packets.Subscription{{Filter: testDown, Qos: 1}, {Filter: "/sys/+/+/thing/property/set", Qos: 1}},
 	}))
 	require.Equal(t, []byte{1, 0x87}, readPacket(t, c, packets.Suback).ReasonCodes)
-	delivery := downlink.NewClient(p.bus, downlink.ClientOptions{})
+	delivery := downlink.NewClient(p.bus, downlink.ClientOptions{Service: "command"})
 	request := &eventv1.DownlinkMessage{
 		Mid: idgen.NewString(), TenantId: p.id.tenantID, DeviceId: p.id.deviceID,
 		Kind: eventv1.DownlinkKind_DOWNLINK_KIND_PROPERTY_SET, ProductKey: nodeProduct, DeviceName: nodeDevice,

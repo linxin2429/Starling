@@ -117,7 +117,7 @@ const (
 	UplinkKind_UPLINK_KIND_SUB_LOGIN UplinkKind = 4
 	// 子设备经网关下线（P4）。
 	UplinkKind_UPLINK_KIND_SUB_LOGOUT UplinkKind = 5
-	// 设备对平台 QoS1 指令类下行回 PUBACK 的「已送达」回执（ADR-0020 约定 5）。downlink_mid 为被确认下行的 mid；topic 为
+	// 设备对 command 的 QoS1 单播下行回 PUBACK 的「已送达」回执（ADR-0020 约定 5）。downlink_mid 为被确认下行的 mid；topic 为
 	// 该下行的 Topic，payload 为空，qos 为 1；同一下行的重复确认与被取代的连接不产生；广播（device_id 为空的 CUSTOM）不产生。
 	// processor 一对一转为 DeviceEvent（DELIVERY）。
 	UplinkKind_UPLINK_KIND_DELIVERED UplinkKind = 6
@@ -352,9 +352,9 @@ type UplinkEnvelope struct {
 	// 接入节点 ID（connector 节点实例 ID，下行回复与踢线按节点路由）；节点宕机回收产生的 DISCONNECT 为被回收节点；在线调试
 	// 注入为空。
 	Node string `protobuf:"bytes,10,opt,name=node,proto3" json:"node,omitempty"`
-	// 连接 ID，节点内唯一；MQTT 为 mochi 客户端 ID {clientId}#{epoch}。在线调试注入为空。
+	// 连接 ID，节点内唯一；MQTT 为 mochi 客户端 ID {clientId}#{epoch}。子设备填网关连接 ID，在线调试注入为空。
 	ConnectionId string `protobuf:"bytes,11,opt,name=connection_id,json=connectionId,proto3" json:"connection_id,omitempty"`
-	// 会话 epoch：每次建连单调递增，用于上下线乱序判定。CONNECT 为新会话 epoch，DISCONNECT 为断开会话的 epoch；在线调试
+	// 会话 epoch：子设备使用自身的会话代次，每次建连单调递增，用于上下线乱序判定。CONNECT 为新会话 epoch，DISCONNECT 为断开会话的 epoch；在线调试
 	// 注入为 0。
 	Epoch int64 `protobuf:"varint,12,opt,name=epoch,proto3" json:"epoch,omitempty"`
 	// 消息 Topic（MQTT Topic 或其他协议映射后的等价 Topic）。PUBLISH 为原 Topic；DELIVERED 为被确认下行的 Topic；CONNECT、
@@ -373,8 +373,9 @@ type UplinkEnvelope struct {
 	// 协议附加属性。键名只用小写字母、数字、.、_，不超过 64 字节。MQTT 使用 mqtt.version（3.1.1 / 5）、mqtt.will（遗嘱
 	// 转换的上行为 1）、mqtt.dup（DUP 为 1 时出现）、mqtt.content_type、mqtt.response_topic、mqtt.correlation_data（Base64）、
 	// mqtt.keepalive（CONNECT）、mqtt.user.{key}（协议 §14.1：设备用户属性名转小写，[a-z0-9._] 以外的字符替换为 _，超过
-	// 54 字节时截断到 54 字节使键不超过 64 字节，截断后重名保留先出现的，属性名为空时键为 mqtt.user.）；CONNECT 另带
-	// auth.method，取 secret / x509 / jitp / psk / token / sub。P6 的 http.*、coap.*、lwm2m.* 见协议 §14.1。
+	// 54 字节时截断到 54 字节使键不超过 64 字节，截断后重名保留先出现的，属性名为空时键为 mqtt.user.）。
+	// CONNECT 另带 auth.method，取 secret / x509 / jitp / psk / token。子设备上下线取 sub。只有 cert/renew 上行的 PUBLISH
+	// 可带 auth.certificate，取自已认证叶证书的 SHA-256（64 位小写十六进制）。P6 的 http.*、coap.*、lwm2m.* 见协议 §14.1。
 	Properties map[string]string `protobuf:"bytes,18,rep,name=properties,proto3" json:"properties,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// 为 true 表示在线调试注入的模拟消息（只用于 PUBLISH，只出现在 iot.up.{p}.sim 上），设备上行恒为 false。
 	Simulated bool `protobuf:"varint,19,opt,name=simulated,proto3" json:"simulated,omitempty"`
@@ -568,8 +569,8 @@ func (x *UplinkEnvelope) GetDownlinkMid() string {
 // DownlinkMessage 是发往接入节点的下行消息（协议 §14.3，data-plane.md §7.3）。
 // subject 为 core 的 iot.down.{node}（mq.DownSubject），ce-type 为 iot.connector.downlink.requested.v1，ce-id 为 mid，ce-time
 // 为下行创建时间；core 消息没有 Nats-Msg-Id 去重，设备按报文 id 在 10 分钟内去重（协议 §4.9）。
-// 指令类（PROPERTY_SET / PROPERTY_GET / SERVICE_INVOKE / RAW / CUSTOM（不含广播）/ NOTIFY）由 command 以请求-应答发送并
-// 取得 DeliveryAck，QoS1 时设备的 PUBACK 产生 UPLINK_KIND_DELIVERED；SYSTEM_REPLY 由 processor 等平台服务只发布、不设
+// 指令类由 command、NOTIFY 由 command 或 device 以请求-应答发送并取得 DeliveryAck。只有 command 的 QoS1 单播在收到设备
+// PUBACK 后产生 UPLINK_KIND_DELIVERED。SYSTEM_REPLY 由 processor、device、command、ota 或 pki 只发布、不设
 // reply subject，接入节点不回执。广播（CUSTOM，device_id 为空，Topic 为 /broadcast/{pk}/…）由 command 以同一 mid 逐节点
 // 请求-应答，即使为 QoS1 也不产生 UPLINK_KIND_DELIVERED，只按 DeliveryAck.recipient_count 统计。
 type DownlinkMessage struct {
@@ -736,7 +737,7 @@ func (x *DownlinkMessage) GetProperties() map[string]string {
 }
 
 // DeliveryAck 是接入节点对指令类下行消息的投递回执（协议 §14.4），发布到请求的 reply subject。
-// ce-type 为 iot.connector.downlink.acknowledged.v1，ce-id 为新 UUIDv7，ce-time 为处理时间；消费者为 command，无副作用。
+// ce-type 为 iot.connector.downlink.acknowledged.v1，ce-id 为新 UUIDv7，ce-time 为处理时间；消费者为 command 或 device，无副作用。
 // RATE_LIMITED 与 ERROR 保证下行未写入设备连接；WRITTEN 之后没有「已送达」（UPLINK_KIND_DELIVERED）的下行可能已被设备
 // 收到，不得当作未投递而重试。广播不产生「已送达」，这一规则不适用于广播。请求超时时结果未知；no responders 表示没有节点
 // 收到请求，确定未写出。两种情况下 command 都重新查会话后用同一 mid 重试一次。
@@ -827,8 +828,7 @@ var File_iot_event_v1_envelope_proto protoreflect.FileDescriptor
 
 const file_iot_event_v1_envelope_proto_rawDesc = "" +
 	"\n" +
-	"\x1biot/event/v1/envelope.proto\x12\fiot.event.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x80\n" +
-	"\n" +
+	"\x1biot/event/v1/envelope.proto\x12\fiot.event.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xcc\f\n" +
 	"\x0eUplinkEnvelope\x12\x1a\n" +
 	"\x03mid\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x03mid\x128\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x18.iot.event.v1.UplinkKindB\n" +
@@ -863,7 +863,8 @@ const file_iot_event_v1_envelope_proto_rawDesc = "" +
 	"\fdownlink_mid\x18\x15 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\vdownlinkMid\x1a=\n" +
 	"\x0fPropertiesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01:\xac\x01\xbaH\xa8\x01\x1a\xa5\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01:\xf8\x03\xbaH\xf4\x03\x1a\xc9\x02\n" +
+	"\x1buplink_envelope.certificate\x12O只有证书续期请求可带认证指纹，格式为 64 位小写十六进制\x1a\xd8\x01!('auth.certificate' in this.properties) || (this.kind == 1 && this.topic == '/sys/' + this.product_key + '/' + this.device_name + '/thing/cert/renew' && this.properties['auth.certificate'].matches('^[0-9a-f]{64}$'))\x1a\xa5\x01\n" +
 	"\x1cuplink_envelope.downlink_mid\x12Vkind 为 UPLINK_KIND_DELIVERED 时必须填写 downlink_mid，其他类别必须为空\x1a-(this.kind == 6) == (this.downlink_mid != '')\"\xb2\a\n" +
 	"\x0fDownlinkMessage\x12\x1a\n" +
 	"\x03mid\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x03mid\x12:\n" +

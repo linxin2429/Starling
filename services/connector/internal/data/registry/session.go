@@ -34,10 +34,24 @@ const (
 	watermarkTTL = int64((7*24*time.Hour + 10*time.Minute) / time.Second)
 )
 
-type claimCmd struct{ *redis.Cmd }
+type nodeWrite struct{ *redis.Cmd }
 
-// NoRetry 禁止应答未知时再次执行登记。MOVED 和 ASK 仍按集群协议重定向。
-func (claimCmd) NoRetry() bool { return true }
+// NoRetry 禁止应答未知时重发节点写入。重发成功也不能排除首次尝试仍在途。
+// MOVED 和 ASK 仍按集群协议重定向。
+func (nodeWrite) NoRetry() bool { return true }
+
+func (r *Registry) writeOnce(ctx context.Context, args ...any) *redis.Cmd {
+	cmd := redis.NewCmd(ctx, args...)
+	if cmd.Name() == "eval" {
+		cmd.SetFirstKeyPos(3)
+	} else {
+		cmd.SetFirstKeyPos(1)
+	}
+	if err := r.client.Process(ctx, nodeWrite{cmd}); err != nil {
+		cmd.SetErr(err)
+	}
+	return cmd
+}
 
 // Claim 原子检查代号与吊销水位，按 Valkey 的微秒时间下限分配 epoch 并覆盖旧会话。
 // 返回错误时不得自动重试。调用方必须将该 ClientId 放入核对表。
@@ -47,12 +61,11 @@ func (r *Registry) Claim(ctx context.Context, s biz.Session, g biz.Generation) (
 	replacement := idgen.Compact(idgen.New())
 	op, cancel := context.WithTimeout(ctx, r.cfg.OpTimeout)
 	defer cancel()
-	cmd := claimCmd{redis.NewCmd(op, "eval", claimScript, 4, k, session.EpochKey(s.ProductKey, s.DeviceName),
+	cmd := r.writeOnce(op, "eval", claimScript, 4, k, session.EpochKey(s.ProductKey, s.DeviceName),
 		watermarkKey(s.Device), generationKey(slot), g.Token, replacement, s.Revision, epochTTL, s.ClientID(),
 		s.Node, idgen.Compact(s.TenantID), idgen.Compact(s.ProductID), idgen.Compact(s.DeviceID),
-		s.ConnectTime.UnixMilli(), s.MQTTVersion)}
-	cmd.SetFirstKeyPos(3)
-	if err := r.client.Process(op, cmd); err != nil {
+		s.ConnectTime.UnixMilli(), s.MQTTVersion)
+	if err := cmd.Err(); err != nil {
 		return biz.Claim{}, fmt.Errorf("registry: 会话登记: %w", err)
 	}
 	fields, err := cmd.StringSlice()
@@ -118,13 +131,14 @@ func (r *Registry) Index(ctx context.Context, node string, keys []biz.Key) error
 	if len(keys) == 0 {
 		return nil
 	}
-	ids := make([]string, len(keys))
-	for i, k := range keys {
-		ids[i] = k.ClientID()
+	args := make([]any, 0, len(keys)+2)
+	args = append(args, "sadd", session.NodeSessionsKey(node))
+	for _, k := range keys {
+		args = append(args, k.ClientID())
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.cfg.OpTimeout)
 	defer cancel()
-	if err := r.client.SAdd(ctx, session.NodeSessionsKey(node), ids).Err(); err != nil {
+	if err := r.writeOnce(ctx, args...).Err(); err != nil {
 		return fmt.Errorf("registry: 写节点会话索引: %w", err)
 	}
 	return nil
@@ -135,7 +149,7 @@ func (r *Registry) Index(ctx context.Context, node string, keys []biz.Key) error
 func (r *Registry) Release(ctx context.Context, s biz.Session) error {
 	op, cancel := context.WithTimeout(ctx, r.cfg.OpTimeout)
 	defer cancel()
-	node, err := r.client.Eval(op, releaseScript, []string{key(s.Key)}, s.Epoch, s.Node).Text()
+	node, err := r.writeOnce(op, "eval", releaseScript, 1, key(s.Key), s.Epoch, s.Node).Text()
 	if err != nil {
 		return fmt.Errorf("registry: 删除会话: %w", err)
 	}
@@ -149,7 +163,7 @@ func (r *Registry) Release(ctx context.Context, s biz.Session) error {
 func (r *Registry) Unindex(ctx context.Context, node, clientID string) error {
 	ctx, cancel := context.WithTimeout(ctx, r.cfg.OpTimeout)
 	defer cancel()
-	if err := r.client.SRem(ctx, session.NodeSessionsKey(node), clientID).Err(); err != nil {
+	if err := r.writeOnce(ctx, "srem", session.NodeSessionsKey(node), clientID).Err(); err != nil {
 		return fmt.Errorf("registry: 移除会话索引成员: %w", err)
 	}
 	return nil
@@ -164,13 +178,14 @@ func (r *Registry) Reconcile(ctx context.Context, s biz.Session) (biz.Status, er
 		Node: s.Node, ConnectionID: s.ConnectionID(), Revision: s.Revision,
 		ConnectTime: s.ConnectTime, MQTTVersion: s.MQTTVersion,
 	})
-	keys := []string{key(s.Key), session.EpochKey(s.ProductKey, s.DeviceName), watermarkKey(s.Device)}
-	args := make([]any, 0, 4+2*len(encoded))
-	args = append(args, s.Epoch, s.Node, epochTTL, s.Revision)
+	args := make([]any, 0, 10+2*len(encoded))
+	args = append(args, "eval", reconcileScript, 3, key(s.Key),
+		session.EpochKey(s.ProductKey, s.DeviceName), watermarkKey(s.Device),
+		s.Epoch, s.Node, epochTTL, s.Revision)
 	for field, value := range encoded {
 		args = append(args, field, value)
 	}
-	state, err := r.client.Eval(ctx, reconcileScript, keys, args...).Text()
+	state, err := r.writeOnce(ctx, args...).Text()
 	if err != nil {
 		return "", fmt.Errorf("registry: 复核会话: %w", err)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/quota"
 )
 
 // RegisterOptions 是登记和取消共用的事务依赖及每次调用的并行上限。
@@ -34,13 +35,13 @@ type RegisterOptions struct {
 // Registrar 在每个租户的事务内合并同一身份的操作。
 type Registrar struct {
 	opts  RegisterOptions
-	quota quota
+	quota timerQuota
 }
 
 // NewRegistrar 创建进程内共享的登记用例和配额计数器。
 func NewRegistrar(o RegisterOptions) *Registrar {
-	return &Registrar{opts: o, quota: quota{
-		limit: o.Quota, clock: o.Clock, repo: o.Repo, logger: o.Logger, states: make(map[account]*estimate),
+	return &Registrar{opts: o, quota: timerQuota{
+		clock: o.Clock, repo: o.Repo, logger: o.Logger, states: new(quota.Counter[account]),
 	}}
 }
 
@@ -78,13 +79,15 @@ type operation struct {
 	spec   *Spec
 	ref    *Ref
 	result *Result
+	claim  *IntentClaim
 }
 
 type tenantBatch struct {
 	account
-	ops  []operation
-	keys []Key
-	near []NearEntry
+	ops    []operation
+	keys   []Key
+	near   []NearEntry
+	claims []IntentClaim
 }
 
 func (r *Registrar) run(ctx context.Context, owner string, ops []operation) ([]Result, error) {
@@ -101,6 +104,9 @@ func (r *Registrar) run(ctx context.Context, owner string, ops []operation) ([]R
 		b := groups[op.tenant]
 		b.ops = append(b.ops, op)
 		b.keys = append(b.keys, op.key)
+		if op.claim != nil && op.claim.index == i {
+			b.claims = append(b.claims, *op.claim)
+		}
 	}
 	g, txctx := errgroup.WithContext(ctx)
 	g.SetLimit(r.opts.Parallelism)
@@ -120,7 +126,7 @@ func (r *Registrar) run(ctx context.Context, owner string, ops []operation) ([]R
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, ErrUnavailable.WithCause(err)
+		return nil, registrationError(err)
 	}
 	var near []NearEntry
 	for _, batch := range groups {
@@ -134,20 +140,27 @@ func (r *Registrar) run(ctx context.Context, owner string, ops []operation) ([]R
 	return results, nil
 }
 
+func registrationError(err error) error {
+	if errors.Is(err, errInvalidIntent) {
+		return err
+	}
+	return ErrUnavailable.WithCause(err)
+}
+
 func (r *Registrar) write(ctx context.Context, b *tenantBatch) error {
 	slices.SortFunc(b.keys, func(a, b Key) int {
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name))
 	})
 	b.keys = slices.Compact(b.keys)
-	pending := reservation{account: b.account}
+	pending := r.quota.begin(b.account)
 	for retries := 0; ; retries++ {
 		err := r.opts.Tx.InTx(ctx, b.tenant, func(ctx context.Context) error {
 			// 死锁与序列化失败时，事务管理器也可能自行从头再执行回调。
-			r.quota.finish(ctx, &pending, false)
+			r.quota.finish(ctx, pending, false)
 			b.near = nil
-			return r.fold(ctx, b, &pending)
+			return r.fold(ctx, b, pending)
 		})
-		r.quota.finish(ctx, &pending, err == nil)
+		r.quota.finish(ctx, pending, err == nil)
 		if err == nil {
 			break
 		}
@@ -167,10 +180,22 @@ func (r *Registrar) write(ctx context.Context, b *tenantBatch) error {
 
 // fold 只替换指针，保证补投递使用被覆盖前的版本。锁定后每个身份最终只写一行。
 func (r *Registrar) fold(ctx context.Context, b *tenantBatch, p *reservation) error {
+	book, err := r.claim(ctx, b)
+	if err != nil {
+		return err
+	}
 	locked, err := r.opts.Repo.Lock(ctx, b.tenant, b.owner, b.keys)
 	if err != nil {
 		return err
 	}
+	at, err := r.opts.Repo.DecisionTime(ctx, b.tenant)
+	if err != nil {
+		return err
+	}
+	if err := book.validate(b.ops, at); err != nil {
+		return err
+	}
+	now := r.opts.Clock.Now().UTC().Truncate(time.Microsecond)
 	original := make(map[Key]*Timer, len(locked))
 	rows := make(map[Key]*Timer, len(b.keys))
 	for _, t := range locked {
@@ -180,8 +205,10 @@ func (r *Registrar) fold(ctx context.Context, b *tenantBatch, p *reservation) er
 	var supplement []*Timer
 	for _, op := range b.ops {
 		old := rows[op.key]
-		now := r.opts.Clock.Now().UTC().Truncate(time.Microsecond)
-		decision, err := r.decide(ctx, op, old, now, p)
+		if book.replay(op, old) {
+			continue
+		}
+		decision, err := r.decide(ctx, op, old, at, p)
 		if err != nil {
 			return err
 		}
@@ -195,8 +222,12 @@ func (r *Registrar) fold(ctx context.Context, b *tenantBatch, p *reservation) er
 		if op.spec != nil && (decision.Write || decision.Outcome == Unchanged) {
 			op.result.FireID = rows[op.key].FireID
 		}
+		book.record(op)
 	}
-	return r.save(ctx, b, original, rows, supplement)
+	if err := r.save(ctx, b, original, rows, supplement); err != nil {
+		return err
+	}
+	return book.finish(ctx, r.opts.Repo, b.account, now, at)
 }
 
 func (r *Registrar) save(ctx context.Context, b *tenantBatch, original, rows map[Key]*Timer,
@@ -227,11 +258,11 @@ func (r *Registrar) decide(ctx context.Context, op operation, old *Timer, now ti
 	if op.ref != nil {
 		return DecideCancel(old, *op.ref, now), nil
 	}
-	d := Decide(old, *op.spec, now)
+	d := decideSchedule(old, *op.spec, now, op.claim != nil)
 	if !d.NeedsQuota {
 		return d, nil
 	}
-	ok, err := r.quota.take(ctx, p)
+	ok, err := p.Take(ctx, r.opts.Quota)
 	if err != nil {
 		return Decision{}, err
 	}

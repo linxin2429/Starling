@@ -9,7 +9,7 @@ package iamv1
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
 	_ "github.com/grpc-ecosystem/grpc-gateway/v2/protoc-gen-openapiv2/options"
-	_ "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
+	v1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -27,7 +27,7 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// State 租户状态。注销中、已注销状态随 P4 注销 saga 增加。
+// State 租户状态。申请注销后，登录与设备接入均按停用处理。
 type Tenant_State int32
 
 const (
@@ -37,6 +37,12 @@ const (
 	Tenant_STATE_ACTIVE Tenant_State = 1
 	// 已停用。
 	Tenant_STATE_DISABLED Tenant_State = 2
+	// 注销冷静期内，只能撤回申请。
+	Tenant_STATE_DELETING Tenant_State = 3
+	// 正在清除数据，不可撤回。
+	Tenant_STATE_PURGING Tenant_State = 4
+	// 已注销，租户编码永久保留。
+	Tenant_STATE_DELETED Tenant_State = 5
 )
 
 // Enum value maps for Tenant_State.
@@ -45,11 +51,17 @@ var (
 		0: "STATE_UNSPECIFIED",
 		1: "STATE_ACTIVE",
 		2: "STATE_DISABLED",
+		3: "STATE_DELETING",
+		4: "STATE_PURGING",
+		5: "STATE_DELETED",
 	}
 	Tenant_State_value = map[string]int32{
 		"STATE_UNSPECIFIED": 0,
 		"STATE_ACTIVE":      1,
 		"STATE_DISABLED":    2,
+		"STATE_DELETING":    3,
+		"STATE_PURGING":     4,
+		"STATE_DELETED":     5,
 	}
 )
 
@@ -80,6 +92,132 @@ func (Tenant_State) EnumDescriptor() ([]byte, []int) {
 	return file_iot_iam_v1_tenant_service_proto_rawDescGZIP(), []int{0, 0}
 }
 
+// State 表示注销申请的状态，与租户是否启用相互独立。
+type TenantPurge_State int32
+
+const (
+	// 未指定。
+	TenantPurge_STATE_UNSPECIFIED TenantPurge_State = 0
+	// 冷静期内，允许撤回。
+	TenantPurge_STATE_COOLING TenantPurge_State = 1
+	// 清除中。
+	TenantPurge_STATE_PURGING TenantPurge_State = 2
+	// 已完成。
+	TenantPurge_STATE_COMPLETED TenantPurge_State = 3
+	// 已撤回。
+	TenantPurge_STATE_WITHDRAWN TenantPurge_State = 4
+)
+
+// Enum value maps for TenantPurge_State.
+var (
+	TenantPurge_State_name = map[int32]string{
+		0: "STATE_UNSPECIFIED",
+		1: "STATE_COOLING",
+		2: "STATE_PURGING",
+		3: "STATE_COMPLETED",
+		4: "STATE_WITHDRAWN",
+	}
+	TenantPurge_State_value = map[string]int32{
+		"STATE_UNSPECIFIED": 0,
+		"STATE_COOLING":     1,
+		"STATE_PURGING":     2,
+		"STATE_COMPLETED":   3,
+		"STATE_WITHDRAWN":   4,
+	}
+)
+
+func (x TenantPurge_State) Enum() *TenantPurge_State {
+	p := new(TenantPurge_State)
+	*p = x
+	return p
+}
+
+func (x TenantPurge_State) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (TenantPurge_State) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_iam_v1_tenant_service_proto_enumTypes[1].Descriptor()
+}
+
+func (TenantPurge_State) Type() protoreflect.EnumType {
+	return &file_iot_iam_v1_tenant_service_proto_enumTypes[1]
+}
+
+func (x TenantPurge_State) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use TenantPurge_State.Descriptor instead.
+func (TenantPurge_State) EnumDescriptor() ([]byte, []int) {
+	return file_iot_iam_v1_tenant_service_proto_rawDescGZIP(), []int{15, 0}
+}
+
+// State 表示本轮的回执状态。
+type TenantPurge_Participant_State int32
+
+const (
+	// 未指定。
+	TenantPurge_Participant_STATE_UNSPECIFIED TenantPurge_Participant_State = 0
+	// 尚未上报。
+	TenantPurge_Participant_STATE_PENDING TenantPurge_Participant_State = 1
+	// 执行中。
+	TenantPurge_Participant_STATE_RUNNING TenantPurge_Participant_State = 2
+	// 等待复查或引用结束。
+	TenantPurge_Participant_STATE_VERIFYING TenantPurge_Participant_State = 3
+	// 受阻，等待重试。
+	TenantPurge_Participant_STATE_BLOCKED TenantPurge_Participant_State = 4
+	// 本轮已完成。
+	TenantPurge_Participant_STATE_COMPLETED TenantPurge_Participant_State = 5
+)
+
+// Enum value maps for TenantPurge_Participant_State.
+var (
+	TenantPurge_Participant_State_name = map[int32]string{
+		0: "STATE_UNSPECIFIED",
+		1: "STATE_PENDING",
+		2: "STATE_RUNNING",
+		3: "STATE_VERIFYING",
+		4: "STATE_BLOCKED",
+		5: "STATE_COMPLETED",
+	}
+	TenantPurge_Participant_State_value = map[string]int32{
+		"STATE_UNSPECIFIED": 0,
+		"STATE_PENDING":     1,
+		"STATE_RUNNING":     2,
+		"STATE_VERIFYING":   3,
+		"STATE_BLOCKED":     4,
+		"STATE_COMPLETED":   5,
+	}
+)
+
+func (x TenantPurge_Participant_State) Enum() *TenantPurge_Participant_State {
+	p := new(TenantPurge_Participant_State)
+	*p = x
+	return p
+}
+
+func (x TenantPurge_Participant_State) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (TenantPurge_Participant_State) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_iam_v1_tenant_service_proto_enumTypes[2].Descriptor()
+}
+
+func (TenantPurge_Participant_State) Type() protoreflect.EnumType {
+	return &file_iot_iam_v1_tenant_service_proto_enumTypes[2]
+}
+
+func (x TenantPurge_Participant_State) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use TenantPurge_Participant_State.Descriptor instead.
+func (TenantPurge_Participant_State) EnumDescriptor() ([]byte, []int) {
+	return file_iot_iam_v1_tenant_service_proto_rawDescGZIP(), []int{15, 0, 0}
+}
+
 // Tenant 是租户。
 type Tenant struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -94,7 +232,7 @@ type Tenant struct {
 	State Tenant_State `protobuf:"varint,4,opt,name=state,proto3,enum=iot.iam.v1.Tenant_State" json:"state,omitempty"`
 	// 套餐资源名 plans/{plan}。零值不做格式校验（部分更新时可省略），CreateTenant 时必填由服务端判定。
 	Plan string `protobuf:"bytes,5,opt,name=plan,proto3" json:"plan,omitempty"`
-	// 设备数据保留档位；未指定时取套餐默认档位，创建后不可修改。
+	// 设备数据保留档位。创建时未指定则取套餐默认值，更新时须在 update_mask 中指定 storage_tier。
 	StorageTier StorageTier `protobuf:"varint,6,opt,name=storage_tier,json=storageTier,proto3,enum=iot.iam.v1.StorageTier" json:"storage_tier,omitempty"`
 	// 功能开关覆盖：键为功能编码（如 open_api），值为是否开通；未出现的功能沿用套餐默认值。
 	FeatureOverrides map[string]bool `protobuf:"bytes,7,rep,name=feature_overrides,json=featureOverrides,proto3" json:"feature_overrides,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
@@ -111,9 +249,21 @@ type Tenant struct {
 	// 最后更新时间。
 	UpdateTime *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty"`
 	// 乐观锁标记（AIP-154）。
-	Etag          string `protobuf:"bytes,14,opt,name=etag,proto3" json:"etag,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Etag string `protobuf:"bytes,14,opt,name=etag,proto3" json:"etag,omitempty"`
+	// 覆盖套餐默认值的配额。未出现的键沿用套餐值，清空映射可恢复全部默认值。
+	QuotaOverrides map[string]int64 `protobuf:"bytes,15,rep,name=quota_overrides,json=quotaOverrides,proto3" json:"quota_overrides,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	// 套餐与覆盖值合成后的全部有效限额。
+	Quotas map[string]int64 `protobuf:"bytes,16,rep,name=quotas,proto3" json:"quotas,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	// 申请注销时间，仅冷静期、清除中和已注销的租户有值。
+	DeleteTime *timestamppb.Timestamp `protobuf:"bytes,17,opt,name=delete_time,json=deleteTime,proto3" json:"delete_time,omitempty"`
+	// 冷静期截止时间，届时最早可以开始清除。仅冷静期、清除中和已注销的租户有值。
+	PurgeTime *timestamppb.Timestamp `protobuf:"bytes,18,opt,name=purge_time,json=purgeTime,proto3" json:"purge_time,omitempty"`
+	// 可选的初始安全管理员，只在开通租户时提供。
+	InitialSecurityAdmin *Tenant_InitialAdmin `protobuf:"bytes,19,opt,name=initial_security_admin,json=initialSecurityAdmin,proto3" json:"initial_security_admin,omitempty"`
+	// 可选的初始审计员，只在开通租户时提供。
+	InitialAuditor *Tenant_InitialAdmin `protobuf:"bytes,20,opt,name=initial_auditor,json=initialAuditor,proto3" json:"initial_auditor,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Tenant) Reset() {
@@ -244,7 +394,49 @@ func (x *Tenant) GetEtag() string {
 	return ""
 }
 
-// Plan 是套餐：默认存储档位与默认开通的功能集合。
+func (x *Tenant) GetQuotaOverrides() map[string]int64 {
+	if x != nil {
+		return x.QuotaOverrides
+	}
+	return nil
+}
+
+func (x *Tenant) GetQuotas() map[string]int64 {
+	if x != nil {
+		return x.Quotas
+	}
+	return nil
+}
+
+func (x *Tenant) GetDeleteTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.DeleteTime
+	}
+	return nil
+}
+
+func (x *Tenant) GetPurgeTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.PurgeTime
+	}
+	return nil
+}
+
+func (x *Tenant) GetInitialSecurityAdmin() *Tenant_InitialAdmin {
+	if x != nil {
+		return x.InitialSecurityAdmin
+	}
+	return nil
+}
+
+func (x *Tenant) GetInitialAuditor() *Tenant_InitialAdmin {
+	if x != nil {
+		return x.InitialAuditor
+	}
+	return nil
+}
+
+// Plan 是套餐，含默认存储档位、功能集合和配额。
 type Plan struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 资源名，格式 plans/{plan}，{plan} 为套餐编码（平台目录定义，如 basic、standard、enterprise）。
@@ -256,7 +448,9 @@ type Plan struct {
 	// 默认存储档位。
 	DefaultStorageTier StorageTier `protobuf:"varint,4,opt,name=default_storage_tier,json=defaultStorageTier,proto3,enum=iot.iam.v1.StorageTier" json:"default_storage_tier,omitempty"`
 	// 默认开通的功能编码。
-	Features      []string `protobuf:"bytes,5,rep,name=features,proto3" json:"features,omitempty"`
+	Features []string `protobuf:"bytes,5,rep,name=features,proto3" json:"features,omitempty"`
+	// 套餐的全部默认限额，各键取值为 1～10^15，单网关子设备上限另受 1500 台约束。
+	Quotas        map[string]int64 `protobuf:"bytes,6,rep,name=quotas,proto3" json:"quotas,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -326,6 +520,13 @@ func (x *Plan) GetFeatures() []string {
 	return nil
 }
 
+func (x *Plan) GetQuotas() map[string]int64 {
+	if x != nil {
+		return x.Quotas
+	}
+	return nil
+}
+
 // GetTenantRequest 获取租户的请求。
 type GetTenantRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -373,6 +574,9 @@ func (x *GetTenantRequest) GetName() string {
 }
 
 // ListTenantsRequest 列出租户的请求。
+// (-- api-linter: core::0132::request-show-deleted-required=disabled
+//
+//	aip.dev/not-precedent: 沿用 state 过滤条件查询已注销租户，不增加第二个互相冲突的筛选开关。 --)
 type ListTenantsRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 每页条数，默认 20；超过 500 时按 500 处理，负数报错。
@@ -912,7 +1116,377 @@ func (x *ListPlansResponse) GetNextPageToken() string {
 	return ""
 }
 
-// InitialAdmin 创建租户时一并创建的租户管理员。
+// DeleteTenantRequest 为已停用租户申请注销，除 name 外均为查询参数。
+// (-- api-linter: core::0135::force-field=disabled
+//
+//	aip.dev/not-precedent: 注销必须经过停用与冷静期，不允许强制绕过。 --)
+type DeleteTenantRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 租户资源名 tenants/{tenant}。
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// 当前租户的乐观锁标记，不匹配时返回 ABORTED / CONFLICT。
+	Etag string `protobuf:"bytes,2,opt,name=etag,proto3" json:"etag,omitempty"`
+	// 注销理由，1～256 个字符，永久保留，请勿填写个人信息。
+	// (-- api-linter: core::0135::request-required-fields=disabled
+	//     api-linter: core::0135::request-unknown-fields=disabled
+	//     aip.dev/not-precedent: 租户注销的审计记录必须包含操作理由。 --)
+	Reason string `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	// 幂等请求 ID，重试沿用同一 UUIDv4。
+	RequestId     string `protobuf:"bytes,4,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteTenantRequest) Reset() {
+	*x = DeleteTenantRequest{}
+	mi := &file_iot_iam_v1_tenant_service_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteTenantRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteTenantRequest) ProtoMessage() {}
+
+func (x *DeleteTenantRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_tenant_service_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteTenantRequest.ProtoReflect.Descriptor instead.
+func (*DeleteTenantRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_tenant_service_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *DeleteTenantRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *DeleteTenantRequest) GetEtag() string {
+	if x != nil {
+		return x.Etag
+	}
+	return ""
+}
+
+func (x *DeleteTenantRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *DeleteTenantRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// UndeleteTenantRequest 撤回当前租户的注销申请。
+type UndeleteTenantRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 租户资源名 tenants/{tenant}。
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// 当前租户的乐观锁标记，不匹配时返回 ABORTED / CONFLICT。
+	Etag string `protobuf:"bytes,2,opt,name=etag,proto3" json:"etag,omitempty"`
+	// 幂等请求 ID，重试沿用同一 UUIDv4。
+	RequestId     string `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UndeleteTenantRequest) Reset() {
+	*x = UndeleteTenantRequest{}
+	mi := &file_iot_iam_v1_tenant_service_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UndeleteTenantRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UndeleteTenantRequest) ProtoMessage() {}
+
+func (x *UndeleteTenantRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_tenant_service_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UndeleteTenantRequest.ProtoReflect.Descriptor instead.
+func (*UndeleteTenantRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_tenant_service_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *UndeleteTenantRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *UndeleteTenantRequest) GetEtag() string {
+	if x != nil {
+		return x.Etag
+	}
+	return ""
+}
+
+func (x *UndeleteTenantRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// GetTenantPurgeRequest 查询最近一次注销申请。
+type GetTenantPurgeRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 注销记录资源名 tenants/{tenant}/purge。
+	Name          string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetTenantPurgeRequest) Reset() {
+	*x = GetTenantPurgeRequest{}
+	mi := &file_iot_iam_v1_tenant_service_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetTenantPurgeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetTenantPurgeRequest) ProtoMessage() {}
+
+func (x *GetTenantPurgeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_tenant_service_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetTenantPurgeRequest.ProtoReflect.Descriptor instead.
+func (*GetTenantPurgeRequest) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_tenant_service_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *GetTenantPurgeRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+// TenantPurge 是租户最近一次注销申请。完成后从归档的清除证明读取逐项结果。
+type TenantPurge struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 资源名 tenants/{tenant}/purge。
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// 本次清理编号。
+	PurgeId string `protobuf:"bytes,2,opt,name=purge_id,json=purgeId,proto3" json:"purge_id,omitempty"`
+	// 注销申请状态。
+	State TenantPurge_State `protobuf:"varint,3,opt,name=state,proto3,enum=iot.iam.v1.TenantPurge_State" json:"state,omitempty"`
+	// 申请时填写的注销理由。
+	Reason string `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	// 申请人主体标识。
+	Requester string `protobuf:"bytes,5,opt,name=requester,proto3" json:"requester,omitempty"`
+	// 申请时间。
+	RequestTime *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=request_time,json=requestTime,proto3" json:"request_time,omitempty"`
+	// 冷静期截止时间。
+	PurgeTime *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=purge_time,json=purgeTime,proto3" json:"purge_time,omitempty"`
+	// 实际开始清除的时间。
+	StartTime *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=start_time,json=startTime,proto3" json:"start_time,omitempty"`
+	// 清除完成并已保存证明的时间。
+	CompleteTime *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=complete_time,json=completeTime,proto3" json:"complete_time,omitempty"`
+	// 撤回人主体标识，仅已撤回时返回。
+	Withdrawer string `protobuf:"bytes,10,opt,name=withdrawer,proto3" json:"withdrawer,omitempty"`
+	// 撤回时间，仅已撤回时返回。
+	WithdrawTime *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=withdraw_time,json=withdrawTime,proto3" json:"withdraw_time,omitempty"`
+	// 当前轮次，尚未开始清除时为 0。
+	Round int32 `protobuf:"varint,12,opt,name=round,proto3" json:"round,omitempty"`
+	// 各参与方按轮次记录的执行结果。
+	Participants []*TenantPurge_Participant `protobuf:"bytes,13,rep,name=participants,proto3" json:"participants,omitempty"`
+	// 因保留要求而未清除的数据。
+	Retained []*TenantPurge_Retained `protobuf:"bytes,14,rep,name=retained,proto3" json:"retained,omitempty"`
+	// 清除证明对象的 SHA-256 摘要，64 位小写十六进制，未完成时为空。
+	ProofSha256 string `protobuf:"bytes,15,opt,name=proof_sha256,json=proofSha256,proto3" json:"proof_sha256,omitempty"`
+	// 时序文件与备份的最迟到期时间，取两者较晚值。
+	ResidualExpireTime *timestamppb.Timestamp `protobuf:"bytes,16,opt,name=residual_expire_time,json=residualExpireTime,proto3" json:"residual_expire_time,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *TenantPurge) Reset() {
+	*x = TenantPurge{}
+	mi := &file_iot_iam_v1_tenant_service_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TenantPurge) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TenantPurge) ProtoMessage() {}
+
+func (x *TenantPurge) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_tenant_service_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TenantPurge.ProtoReflect.Descriptor instead.
+func (*TenantPurge) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_tenant_service_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *TenantPurge) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *TenantPurge) GetPurgeId() string {
+	if x != nil {
+		return x.PurgeId
+	}
+	return ""
+}
+
+func (x *TenantPurge) GetState() TenantPurge_State {
+	if x != nil {
+		return x.State
+	}
+	return TenantPurge_STATE_UNSPECIFIED
+}
+
+func (x *TenantPurge) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *TenantPurge) GetRequester() string {
+	if x != nil {
+		return x.Requester
+	}
+	return ""
+}
+
+func (x *TenantPurge) GetRequestTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.RequestTime
+	}
+	return nil
+}
+
+func (x *TenantPurge) GetPurgeTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.PurgeTime
+	}
+	return nil
+}
+
+func (x *TenantPurge) GetStartTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.StartTime
+	}
+	return nil
+}
+
+func (x *TenantPurge) GetCompleteTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CompleteTime
+	}
+	return nil
+}
+
+func (x *TenantPurge) GetWithdrawer() string {
+	if x != nil {
+		return x.Withdrawer
+	}
+	return ""
+}
+
+func (x *TenantPurge) GetWithdrawTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.WithdrawTime
+	}
+	return nil
+}
+
+func (x *TenantPurge) GetRound() int32 {
+	if x != nil {
+		return x.Round
+	}
+	return 0
+}
+
+func (x *TenantPurge) GetParticipants() []*TenantPurge_Participant {
+	if x != nil {
+		return x.Participants
+	}
+	return nil
+}
+
+func (x *TenantPurge) GetRetained() []*TenantPurge_Retained {
+	if x != nil {
+		return x.Retained
+	}
+	return nil
+}
+
+func (x *TenantPurge) GetProofSha256() string {
+	if x != nil {
+		return x.ProofSha256
+	}
+	return ""
+}
+
+func (x *TenantPurge) GetResidualExpireTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ResidualExpireTime
+	}
+	return nil
+}
+
+// InitialAdmin 创建租户时一并创建的租户管理员或三员之一。
 type Tenant_InitialAdmin struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 登录名。
@@ -929,7 +1503,7 @@ type Tenant_InitialAdmin struct {
 
 func (x *Tenant_InitialAdmin) Reset() {
 	*x = Tenant_InitialAdmin{}
-	mi := &file_iot_iam_v1_tenant_service_proto_msgTypes[13]
+	mi := &file_iot_iam_v1_tenant_service_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -941,7 +1515,7 @@ func (x *Tenant_InitialAdmin) String() string {
 func (*Tenant_InitialAdmin) ProtoMessage() {}
 
 func (x *Tenant_InitialAdmin) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_iam_v1_tenant_service_proto_msgTypes[13]
+	mi := &file_iot_iam_v1_tenant_service_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -954,7 +1528,7 @@ func (x *Tenant_InitialAdmin) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Tenant_InitialAdmin.ProtoReflect.Descriptor instead.
 func (*Tenant_InitialAdmin) Descriptor() ([]byte, []int) {
-	return file_iot_iam_v1_tenant_service_proto_rawDescGZIP(), []int{0, 1}
+	return file_iot_iam_v1_tenant_service_proto_rawDescGZIP(), []int{0, 3}
 }
 
 func (x *Tenant_InitialAdmin) GetUsername() string {
@@ -985,20 +1559,186 @@ func (x *Tenant_InitialAdmin) GetEmail() string {
 	return ""
 }
 
+// Participant 是某一轮中一个服务的清理回执。
+type TenantPurge_Participant struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 参与方的服务名。
+	Participant string `protobuf:"bytes,1,opt,name=participant,proto3" json:"participant,omitempty"`
+	// 参与阶段，同一阶段的服务并行执行。
+	Stage int32 `protobuf:"varint,2,opt,name=stage,proto3" json:"stage,omitempty"`
+	// 回执所属轮次。
+	Round int32 `protobuf:"varint,3,opt,name=round,proto3" json:"round,omitempty"`
+	// 当前进度。
+	State TenantPurge_Participant_State `protobuf:"varint,4,opt,name=state,proto3,enum=iot.iam.v1.TenantPurge_Participant_State" json:"state,omitempty"`
+	// 受阻原因。
+	ErrorReason string `protobuf:"bytes,5,opt,name=error_reason,json=errorReason,proto3" json:"error_reason,omitempty"`
+	// 最近一次上报时间，尚未上报时为空。
+	ReportTime *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=report_time,json=reportTime,proto3" json:"report_time,omitempty"`
+	// 本轮各类数据的清理结果。
+	// (-- api-linter: core::0215::foreign-type-reference=disabled
+	//     aip.dev/not-precedent: 清除证明逐项保留原始回执，各参与方共用同一份处置类型定义。 --)
+	Items         []*v1.PurgeItem `protobuf:"bytes,7,rep,name=items,proto3" json:"items,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TenantPurge_Participant) Reset() {
+	*x = TenantPurge_Participant{}
+	mi := &file_iot_iam_v1_tenant_service_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TenantPurge_Participant) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TenantPurge_Participant) ProtoMessage() {}
+
+func (x *TenantPurge_Participant) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_tenant_service_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TenantPurge_Participant.ProtoReflect.Descriptor instead.
+func (*TenantPurge_Participant) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_tenant_service_proto_rawDescGZIP(), []int{15, 0}
+}
+
+func (x *TenantPurge_Participant) GetParticipant() string {
+	if x != nil {
+		return x.Participant
+	}
+	return ""
+}
+
+func (x *TenantPurge_Participant) GetStage() int32 {
+	if x != nil {
+		return x.Stage
+	}
+	return 0
+}
+
+func (x *TenantPurge_Participant) GetRound() int32 {
+	if x != nil {
+		return x.Round
+	}
+	return 0
+}
+
+func (x *TenantPurge_Participant) GetState() TenantPurge_Participant_State {
+	if x != nil {
+		return x.State
+	}
+	return TenantPurge_Participant_STATE_UNSPECIFIED
+}
+
+func (x *TenantPurge_Participant) GetErrorReason() string {
+	if x != nil {
+		return x.ErrorReason
+	}
+	return ""
+}
+
+func (x *TenantPurge_Participant) GetReportTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ReportTime
+	}
+	return nil
+}
+
+func (x *TenantPurge_Participant) GetItems() []*v1.PurgeItem {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+// Retained 说明仍在保留期内的数据。
+type TenantPurge_Retained struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 数据类别，如 audit_log。
+	Category string `protobuf:"bytes,1,opt,name=category,proto3" json:"category,omitempty"`
+	// 保留原因及范围。
+	Description string `protobuf:"bytes,2,opt,name=description,proto3" json:"description,omitempty"`
+	// 最迟到期时间。
+	ExpireTime    *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TenantPurge_Retained) Reset() {
+	*x = TenantPurge_Retained{}
+	mi := &file_iot_iam_v1_tenant_service_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TenantPurge_Retained) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TenantPurge_Retained) ProtoMessage() {}
+
+func (x *TenantPurge_Retained) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_iam_v1_tenant_service_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TenantPurge_Retained.ProtoReflect.Descriptor instead.
+func (*TenantPurge_Retained) Descriptor() ([]byte, []int) {
+	return file_iot_iam_v1_tenant_service_proto_rawDescGZIP(), []int{15, 1}
+}
+
+func (x *TenantPurge_Retained) GetCategory() string {
+	if x != nil {
+		return x.Category
+	}
+	return ""
+}
+
+func (x *TenantPurge_Retained) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *TenantPurge_Retained) GetExpireTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpireTime
+	}
+	return nil
+}
+
 var File_iot_iam_v1_tenant_service_proto protoreflect.FileDescriptor
 
 const file_iot_iam_v1_tenant_service_proto_rawDesc = "" +
 	"\n" +
 	"\x1fiot/iam/v1/tenant_service.proto\x12\n" +
-	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x16iot/iam/v1/types.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xfc\t\n" +
+	"iot.iam.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x17google/api/client.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/api/field_info.proto\x1a\x19google/api/resource.proto\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1fiot/common/v1/annotations.proto\x1a\x19iot/common/v1/purge.proto\x1a\x16iot/iam/v1/types.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xf5\x13\n" +
 	"\x06Tenant\x12\x18\n" +
 	"\x04name\x18\x01 \x01(\tB\x04\xe2A\x01\bR\x04name\x129\n" +
 	"\x04code\x18\x02 \x01(\tB%\xe2A\x02\x02\x05\xbaH\x1d\xd8\x01\x01r\x182\x16^[a-z][a-z0-9-]{1,31}$R\x04code\x12.\n" +
 	"\fdisplay_name\x18\x03 \x01(\tB\v\xe2A\x01\x02\xbaH\x04r\x02\x18@R\vdisplayName\x124\n" +
 	"\x05state\x18\x04 \x01(\x0e2\x18.iot.iam.v1.Tenant.StateB\x04\xe2A\x01\x03R\x05state\x12O\n" +
 	"\x04plan\x18\x05 \x01(\tB;\xe2A\x01\x02\xfaA\x0e\n" +
-	"\fiam.iot/Plan\xbaH#\xd8\x01\x01r\x1e2\x1c^plans/[a-z][a-z0-9_]{1,31}$R\x04plan\x12I\n" +
-	"\fstorage_tier\x18\x06 \x01(\x0e2\x17.iot.iam.v1.StorageTierB\r\xe2A\x02\x01\x05\xbaH\x05\x82\x01\x02\x10\x01R\vstorageTier\x12\x7f\n" +
+	"\fiam.iot/Plan\xbaH#\xd8\x01\x01r\x1e2\x1c^plans/[a-z][a-z0-9_]{1,31}$R\x04plan\x12H\n" +
+	"\fstorage_tier\x18\x06 \x01(\x0e2\x17.iot.iam.v1.StorageTierB\f\xe2A\x01\x01\xbaH\x05\x82\x01\x02\x10\x01R\vstorageTier\x12\x7f\n" +
 	"\x11feature_overrides\x18\a \x03(\v2(.iot.iam.v1.Tenant.FeatureOverridesEntryB(\xe2A\x01\x01\xbaH!\x9a\x01\x1e\x102\"\x1ar\x182\x16^[a-z][a-z0-9_]{1,31}$R\x10featureOverrides\x12 \n" +
 	"\bfeatures\x18\b \x03(\tB\x04\xe2A\x01\x03R\bfeatures\x12 \n" +
 	"\bplatform\x18\t \x01(\bB\x04\xe2A\x01\x03R\bplatform\x12K\n" +
@@ -1009,27 +1749,49 @@ const file_iot_iam_v1_tenant_service_proto_rawDesc = "" +
 	"createTime\x12A\n" +
 	"\vupdate_time\x18\r \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
 	"updateTime\x12\x18\n" +
-	"\x04etag\x18\x0e \x01(\tB\x04\xe2A\x01\x01R\x04etag\x1aC\n" +
+	"\x04etag\x18\x0e \x01(\tB\x04\xe2A\x01\x01R\x04etag\x12\xc6\x05\n" +
+	"\x0fquota_overrides\x18\x0f \x03(\v2&.iot.iam.v1.Tenant.QuotaOverridesEntryB\xf4\x04\xe2A\x01\x01\xbaH\xec\x04\xba\x01\xa0\x01\n" +
+	"\x1etenant.sub_devices_per_gateway\x12-单网关子设备上限不能超过 1500 台\x1aO!('sub_devices_per_gateway' in this) || this['sub_devices_per_gateway'] <= 1500\x9a\x01\xc4\x03\x10\x11\"\xb0\x03r\xad\x03R\x12devices_per_tenantR#auto_registered_devices_per_productR\x17sub_devices_per_gatewayR\x13products_per_tenantR\x14tsl_bytes_per_tenantR\x10rules_per_tenantR\x18subscriptions_per_tenantR\x1dfile_storage_bytes_per_tenantR!firmware_storage_bytes_per_tenantR\x1aqueued_commands_per_tenantR\x1donline_connections_per_tenantR\x17uplink_messages_per_dayR\x16active_jobs_per_tenantR\x1acontinuous_jobs_per_tenantR\x15tenant_cas_per_tenantR\x10users_per_tenantR\x0fapps_per_tenant*\r\"\v\x18\x80\x80\x9a\xa6\xea\xaf\xe3\x01 \x00R\x0equotaOverrides\x12D\n" +
+	"\x06quotas\x18\x10 \x03(\v2\x1e.iot.iam.v1.Tenant.QuotasEntryB\f\xe2A\x01\x03\xbaH\x05\x9a\x01\x02\x10\x11R\x06quotas\x12A\n" +
+	"\vdelete_time\x18\x11 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
+	"deleteTime\x12?\n" +
+	"\n" +
+	"purge_time\x18\x12 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\tpurgeTime\x12\\\n" +
+	"\x16initial_security_admin\x18\x13 \x01(\v2\x1f.iot.iam.v1.Tenant.InitialAdminB\x05\xe2A\x02\x04\x01R\x14initialSecurityAdmin\x12O\n" +
+	"\x0finitial_auditor\x18\x14 \x01(\v2\x1f.iot.iam.v1.Tenant.InitialAdminB\x05\xe2A\x02\x04\x01R\x0einitialAuditor\x1aC\n" +
 	"\x15FeatureOverridesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01\x1a\xe0\x01\n" +
+	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01\x1aA\n" +
+	"\x13QuotaOverridesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\x1a9\n" +
+	"\vQuotasEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\x1a\xe0\x01\n" +
 	"\fInitialAdmin\x12C\n" +
 	"\busername\x18\x01 \x01(\tB'\xe2A\x01\x02\xbaH r\x1e2\x1c^[a-z0-9][a-z0-9_.@-]{1,63}$R\busername\x12.\n" +
 	"\fdisplay_name\x18\x02 \x01(\tB\v\xe2A\x01\x01\xbaH\x04r\x02\x18@R\vdisplayName\x12.\n" +
 	"\bpassword\x18\x03 \x01(\tB\x12\xe2A\x01\x02\xbaH\ar\x05\x10\b\x18\x80\x01\xd8\xf3\x18\x01R\bpassword\x12+\n" +
 	"\x05email\x18\x04 \x01(\tB\x15\xe2A\x01\x01\xbaH\n" +
-	"\xd8\x01\x01r\x05\x18\xfe\x01`\x01\xd8\xf3\x18\x02R\x05email\"D\n" +
+	"\xd8\x01\x01r\x05\x18\xfe\x01`\x01\xd8\xf3\x18\x02R\x05email\"~\n" +
 	"\x05State\x12\x15\n" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\x10\n" +
 	"\fSTATE_ACTIVE\x10\x01\x12\x12\n" +
-	"\x0eSTATE_DISABLED\x10\x02:6\xeaA3\n" +
-	"\x0eiam.iot/Tenant\x12\x10tenants/{tenant}*\atenants2\x06tenant\"\x92\x02\n" +
+	"\x0eSTATE_DISABLED\x10\x02\x12\x12\n" +
+	"\x0eSTATE_DELETING\x10\x03\x12\x11\n" +
+	"\rSTATE_PURGING\x10\x04\x12\x11\n" +
+	"\rSTATE_DELETED\x10\x05:6\xeaA3\n" +
+	"\x0eiam.iot/Tenant\x12\x10tenants/{tenant}*\atenants2\x06tenant\"\x91\x03\n" +
 	"\x04Plan\x12\x18\n" +
 	"\x04name\x18\x01 \x01(\tB\x04\xe2A\x01\bR\x04name\x12'\n" +
 	"\fdisplay_name\x18\x02 \x01(\tB\x04\xe2A\x01\x03R\vdisplayName\x12&\n" +
 	"\vdescription\x18\x03 \x01(\tB\x04\xe2A\x01\x03R\vdescription\x12O\n" +
 	"\x14default_storage_tier\x18\x04 \x01(\x0e2\x17.iot.iam.v1.StorageTierB\x04\xe2A\x01\x03R\x12defaultStorageTier\x12 \n" +
-	"\bfeatures\x18\x05 \x03(\tB\x04\xe2A\x01\x03R\bfeatures:,\xeaA)\n" +
+	"\bfeatures\x18\x05 \x03(\tB\x04\xe2A\x01\x03R\bfeatures\x12B\n" +
+	"\x06quotas\x18\x06 \x03(\v2\x1c.iot.iam.v1.Plan.QuotasEntryB\f\xe2A\x01\x03\xbaH\x05\x9a\x01\x02\x10\x11R\x06quotas\x1a9\n" +
+	"\vQuotasEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01:,\xeaA)\n" +
 	"\fiam.iot/Plan\x12\fplans/{plan}*\x05plans2\x04plan\"]\n" +
 	"\x10GetTenantRequest\x12I\n" +
 	"\x04name\x18\x01 \x01(\tB5\xe2A\x01\x02\xfaA\x10\n" +
@@ -1077,7 +1839,73 @@ const file_iot_iam_v1_tenant_service_proto_rawDesc = "" +
 	"page_token\x18\x02 \x01(\tB\x04\xe2A\x01\x01R\tpageToken\"c\n" +
 	"\x11ListPlansResponse\x12&\n" +
 	"\x05plans\x18\x01 \x03(\v2\x10.iot.iam.v1.PlanR\x05plans\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\xdf\b\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\x90\x02\n" +
+	"\x13DeleteTenantRequest\x12x\n" +
+	"\x04name\x18\x01 \x01(\tBd\xe2A\x01\x02\xfaA\x10\n" +
+	"\x0eiam.iot/Tenant\xbaHJrH2F^tenants/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\x04name\x12\x1f\n" +
+	"\x04etag\x18\x02 \x01(\tB\v\xe2A\x01\x02\xbaH\x04r\x02\x10\x01R\x04etag\x12&\n" +
+	"\x06reason\x18\x03 \x01(\tB\x0e\xe2A\x01\x02\xbaH\ar\x05\x10\x01\x18\x80\x02R\x06reason\x126\n" +
+	"\n" +
+	"request_id\x18\x04 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\xea\x01\n" +
+	"\x15UndeleteTenantRequest\x12x\n" +
+	"\x04name\x18\x01 \x01(\tBd\xe2A\x01\x02\xfaA\x10\n" +
+	"\x0eiam.iot/Tenant\xbaHJrH2F^tenants/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$R\x04name\x12\x1f\n" +
+	"\x04etag\x18\x02 \x01(\tB\v\xe2A\x01\x02\xbaH\x04r\x02\x10\x01R\x04etag\x126\n" +
+	"\n" +
+	"request_id\x18\x03 \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"\x9d\x01\n" +
+	"\x15GetTenantPurgeRequest\x12\x83\x01\n" +
+	"\x04name\x18\x01 \x01(\tBo\xe2A\x01\x02\xfaA\x15\n" +
+	"\x13iam.iot/TenantPurge\xbaHPrN2L^tenants/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/purge$R\x04name\"\xa9\r\n" +
+	"\vTenantPurge\x12\x18\n" +
+	"\x04name\x18\x01 \x01(\tB\x04\xe2A\x01\bR\x04name\x12\x1f\n" +
+	"\bpurge_id\x18\x02 \x01(\tB\x04\xe2A\x01\x03R\apurgeId\x129\n" +
+	"\x05state\x18\x03 \x01(\x0e2\x1d.iot.iam.v1.TenantPurge.StateB\x04\xe2A\x01\x03R\x05state\x12\x1c\n" +
+	"\x06reason\x18\x04 \x01(\tB\x04\xe2A\x01\x03R\x06reason\x12\"\n" +
+	"\trequester\x18\x05 \x01(\tB\x04\xe2A\x01\x03R\trequester\x12C\n" +
+	"\frequest_time\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\vrequestTime\x12?\n" +
+	"\n" +
+	"purge_time\x18\a \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\tpurgeTime\x12?\n" +
+	"\n" +
+	"start_time\x18\b \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\tstartTime\x12E\n" +
+	"\rcomplete_time\x18\t \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\fcompleteTime\x12$\n" +
+	"\n" +
+	"withdrawer\x18\n" +
+	" \x01(\tB\x04\xe2A\x01\x03R\n" +
+	"withdrawer\x12E\n" +
+	"\rwithdraw_time\x18\v \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\fwithdrawTime\x12\x1a\n" +
+	"\x05round\x18\f \x01(\x05B\x04\xe2A\x01\x03R\x05round\x12M\n" +
+	"\fparticipants\x18\r \x03(\v2#.iot.iam.v1.TenantPurge.ParticipantB\x04\xe2A\x01\x03R\fparticipants\x12B\n" +
+	"\bretained\x18\x0e \x03(\v2 .iot.iam.v1.TenantPurge.RetainedB\x04\xe2A\x01\x03R\bretained\x12'\n" +
+	"\fproof_sha256\x18\x0f \x01(\tB\x04\xe2A\x01\x03R\vproofSha256\x12R\n" +
+	"\x14residual_expire_time\x18\x10 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\x12residualExpireTime\x1a\xe3\x03\n" +
+	"\vParticipant\x12&\n" +
+	"\vparticipant\x18\x01 \x01(\tB\x04\xe2A\x01\x03R\vparticipant\x12\x1a\n" +
+	"\x05stage\x18\x02 \x01(\x05B\x04\xe2A\x01\x03R\x05stage\x12\x1a\n" +
+	"\x05round\x18\x03 \x01(\x05B\x04\xe2A\x01\x03R\x05round\x12E\n" +
+	"\x05state\x18\x04 \x01(\x0e2).iot.iam.v1.TenantPurge.Participant.StateB\x04\xe2A\x01\x03R\x05state\x12'\n" +
+	"\ferror_reason\x18\x05 \x01(\tB\x04\xe2A\x01\x03R\verrorReason\x12A\n" +
+	"\vreport_time\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
+	"reportTime\x12=\n" +
+	"\x05items\x18\a \x03(\v2\x18.iot.common.v1.PurgeItemB\r\xe2A\x01\x03\xbaH\x06\x92\x01\x03\x10\xc8\x01R\x05items\"\x81\x01\n" +
+	"\x05State\x12\x15\n" +
+	"\x11STATE_UNSPECIFIED\x10\x00\x12\x11\n" +
+	"\rSTATE_PENDING\x10\x01\x12\x11\n" +
+	"\rSTATE_RUNNING\x10\x02\x12\x13\n" +
+	"\x0fSTATE_VERIFYING\x10\x03\x12\x11\n" +
+	"\rSTATE_BLOCKED\x10\x04\x12\x13\n" +
+	"\x0fSTATE_COMPLETED\x10\x05\x1a\x97\x01\n" +
+	"\bRetained\x12 \n" +
+	"\bcategory\x18\x01 \x01(\tB\x04\xe2A\x01\x03R\bcategory\x12&\n" +
+	"\vdescription\x18\x02 \x01(\tB\x04\xe2A\x01\x03R\vdescription\x12A\n" +
+	"\vexpire_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampB\x04\xe2A\x01\x03R\n" +
+	"expireTime\"n\n" +
+	"\x05State\x12\x15\n" +
+	"\x11STATE_UNSPECIFIED\x10\x00\x12\x11\n" +
+	"\rSTATE_COOLING\x10\x01\x12\x11\n" +
+	"\rSTATE_PURGING\x10\x02\x12\x13\n" +
+	"\x0fSTATE_COMPLETED\x10\x03\x12\x13\n" +
+	"\x0fSTATE_WITHDRAWN\x10\x04:K\xeaAH\n" +
+	"\x13iam.iot/TenantPurge\x12\x16tenants/{tenant}/purge*\ftenantPurges2\vtenantPurge2\xb5\f\n" +
 	"\rTenantService\x12~\n" +
 	"\tGetTenant\x12\x1c.iot.iam.v1.GetTenantRequest\x1a\x12.iot.iam.v1.Tenant\"?\xdaA\x04name\xc2\xf3\x18\x14\n" +
 	"\x0fiam:tenant:read\"\x01\x01\x82\xd3\xe4\x93\x02\x1a\x12\x18/api/v1/{name=tenants/*}\x12\x7f\n" +
@@ -1090,7 +1918,13 @@ const file_iot_iam_v1_tenant_service_proto_rawDesc = "" +
 	"\rDisableTenant\x12 .iot.iam.v1.DisableTenantRequest\x1a\x12.iot.iam.v1.Tenant\"O\xdaA\x04name\xc2\xf3\x18\x19\n" +
 	"\x12iam:tenant:disable\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02%:\x01*\" /api/v1/{name=tenants/*}:disable\x12\x92\x01\n" +
 	"\fEnableTenant\x12\x1f.iot.iam.v1.EnableTenantRequest\x1a\x12.iot.iam.v1.Tenant\"M\xdaA\x04name\xc2\xf3\x18\x18\n" +
-	"\x11iam:tenant:enable\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02$:\x01*\"\x1f/api/v1/{name=tenants/*}:enable\x12t\n" +
+	"\x11iam:tenant:enable\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02$:\x01*\"\x1f/api/v1/{name=tenants/*}:enable\x12\x94\x01\n" +
+	"\fDeleteTenant\x12\x1f.iot.iam.v1.DeleteTenantRequest\x1a\x12.iot.iam.v1.Tenant\"O\xdaA\x10name,etag,reason\xc2\xf3\x18\x18\n" +
+	"\x11iam:tenant:delete\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02\x1a*\x18/api/v1/{name=tenants/*}\x12\x9f\x01\n" +
+	"\x0eUndeleteTenant\x12!.iot.iam.v1.UndeleteTenantRequest\x1a\x12.iot.iam.v1.Tenant\"V\xdaA\tname,etag\xc2\xf3\x18\x1a\n" +
+	"\x13iam:tenant:undelete\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02&:\x01*\"!/api/v1/{name=tenants/*}:undelete\x12\x9a\x01\n" +
+	"\x0eGetTenantPurge\x12!.iot.iam.v1.GetTenantPurgeRequest\x1a\x17.iot.iam.v1.TenantPurge\"L\xdaA\x04name\xc2\xf3\x18\x1b\n" +
+	"\x14iam:tenantPurge:read\x18\x01\"\x01\x01\x82\xd3\xe4\x93\x02 \x12\x1e/api/v1/{name=tenants/*/purge}\x12t\n" +
 	"\aGetPlan\x12\x1a.iot.iam.v1.GetPlanRequest\x1a\x10.iot.iam.v1.Plan\";\xdaA\x04name\xc2\xf3\x18\x12\n" +
 	"\riam:plan:read\"\x01\x01\x82\xd3\xe4\x93\x02\x18\x12\x16/api/v1/{name=plans/*}\x12u\n" +
 	"\tListPlans\x12\x1c.iot.iam.v1.ListPlansRequest\x1a\x1d.iot.iam.v1.ListPlansResponse\"+\xc2\xf3\x18\x12\n" +
@@ -1120,63 +1954,101 @@ func file_iot_iam_v1_tenant_service_proto_rawDescGZIP() []byte {
 	return file_iot_iam_v1_tenant_service_proto_rawDescData
 }
 
-var file_iot_iam_v1_tenant_service_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_iot_iam_v1_tenant_service_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_iot_iam_v1_tenant_service_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_iot_iam_v1_tenant_service_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_iot_iam_v1_tenant_service_proto_goTypes = []any{
-	(Tenant_State)(0),             // 0: iot.iam.v1.Tenant.State
-	(*Tenant)(nil),                // 1: iot.iam.v1.Tenant
-	(*Plan)(nil),                  // 2: iot.iam.v1.Plan
-	(*GetTenantRequest)(nil),      // 3: iot.iam.v1.GetTenantRequest
-	(*ListTenantsRequest)(nil),    // 4: iot.iam.v1.ListTenantsRequest
-	(*ListTenantsResponse)(nil),   // 5: iot.iam.v1.ListTenantsResponse
-	(*CreateTenantRequest)(nil),   // 6: iot.iam.v1.CreateTenantRequest
-	(*UpdateTenantRequest)(nil),   // 7: iot.iam.v1.UpdateTenantRequest
-	(*DisableTenantRequest)(nil),  // 8: iot.iam.v1.DisableTenantRequest
-	(*EnableTenantRequest)(nil),   // 9: iot.iam.v1.EnableTenantRequest
-	(*GetPlanRequest)(nil),        // 10: iot.iam.v1.GetPlanRequest
-	(*ListPlansRequest)(nil),      // 11: iot.iam.v1.ListPlansRequest
-	(*ListPlansResponse)(nil),     // 12: iot.iam.v1.ListPlansResponse
-	nil,                           // 13: iot.iam.v1.Tenant.FeatureOverridesEntry
-	(*Tenant_InitialAdmin)(nil),   // 14: iot.iam.v1.Tenant.InitialAdmin
-	(StorageTier)(0),              // 15: iot.iam.v1.StorageTier
-	(*timestamppb.Timestamp)(nil), // 16: google.protobuf.Timestamp
-	(*fieldmaskpb.FieldMask)(nil), // 17: google.protobuf.FieldMask
+	(Tenant_State)(0),                  // 0: iot.iam.v1.Tenant.State
+	(TenantPurge_State)(0),             // 1: iot.iam.v1.TenantPurge.State
+	(TenantPurge_Participant_State)(0), // 2: iot.iam.v1.TenantPurge.Participant.State
+	(*Tenant)(nil),                     // 3: iot.iam.v1.Tenant
+	(*Plan)(nil),                       // 4: iot.iam.v1.Plan
+	(*GetTenantRequest)(nil),           // 5: iot.iam.v1.GetTenantRequest
+	(*ListTenantsRequest)(nil),         // 6: iot.iam.v1.ListTenantsRequest
+	(*ListTenantsResponse)(nil),        // 7: iot.iam.v1.ListTenantsResponse
+	(*CreateTenantRequest)(nil),        // 8: iot.iam.v1.CreateTenantRequest
+	(*UpdateTenantRequest)(nil),        // 9: iot.iam.v1.UpdateTenantRequest
+	(*DisableTenantRequest)(nil),       // 10: iot.iam.v1.DisableTenantRequest
+	(*EnableTenantRequest)(nil),        // 11: iot.iam.v1.EnableTenantRequest
+	(*GetPlanRequest)(nil),             // 12: iot.iam.v1.GetPlanRequest
+	(*ListPlansRequest)(nil),           // 13: iot.iam.v1.ListPlansRequest
+	(*ListPlansResponse)(nil),          // 14: iot.iam.v1.ListPlansResponse
+	(*DeleteTenantRequest)(nil),        // 15: iot.iam.v1.DeleteTenantRequest
+	(*UndeleteTenantRequest)(nil),      // 16: iot.iam.v1.UndeleteTenantRequest
+	(*GetTenantPurgeRequest)(nil),      // 17: iot.iam.v1.GetTenantPurgeRequest
+	(*TenantPurge)(nil),                // 18: iot.iam.v1.TenantPurge
+	nil,                                // 19: iot.iam.v1.Tenant.FeatureOverridesEntry
+	nil,                                // 20: iot.iam.v1.Tenant.QuotaOverridesEntry
+	nil,                                // 21: iot.iam.v1.Tenant.QuotasEntry
+	(*Tenant_InitialAdmin)(nil),        // 22: iot.iam.v1.Tenant.InitialAdmin
+	nil,                                // 23: iot.iam.v1.Plan.QuotasEntry
+	(*TenantPurge_Participant)(nil),    // 24: iot.iam.v1.TenantPurge.Participant
+	(*TenantPurge_Retained)(nil),       // 25: iot.iam.v1.TenantPurge.Retained
+	(StorageTier)(0),                   // 26: iot.iam.v1.StorageTier
+	(*timestamppb.Timestamp)(nil),      // 27: google.protobuf.Timestamp
+	(*fieldmaskpb.FieldMask)(nil),      // 28: google.protobuf.FieldMask
+	(*v1.PurgeItem)(nil),               // 29: iot.common.v1.PurgeItem
 }
 var file_iot_iam_v1_tenant_service_proto_depIdxs = []int32{
 	0,  // 0: iot.iam.v1.Tenant.state:type_name -> iot.iam.v1.Tenant.State
-	15, // 1: iot.iam.v1.Tenant.storage_tier:type_name -> iot.iam.v1.StorageTier
-	13, // 2: iot.iam.v1.Tenant.feature_overrides:type_name -> iot.iam.v1.Tenant.FeatureOverridesEntry
-	14, // 3: iot.iam.v1.Tenant.initial_admin:type_name -> iot.iam.v1.Tenant.InitialAdmin
-	16, // 4: iot.iam.v1.Tenant.disable_time:type_name -> google.protobuf.Timestamp
-	16, // 5: iot.iam.v1.Tenant.create_time:type_name -> google.protobuf.Timestamp
-	16, // 6: iot.iam.v1.Tenant.update_time:type_name -> google.protobuf.Timestamp
-	15, // 7: iot.iam.v1.Plan.default_storage_tier:type_name -> iot.iam.v1.StorageTier
-	1,  // 8: iot.iam.v1.ListTenantsResponse.tenants:type_name -> iot.iam.v1.Tenant
-	1,  // 9: iot.iam.v1.CreateTenantRequest.tenant:type_name -> iot.iam.v1.Tenant
-	1,  // 10: iot.iam.v1.UpdateTenantRequest.tenant:type_name -> iot.iam.v1.Tenant
-	17, // 11: iot.iam.v1.UpdateTenantRequest.update_mask:type_name -> google.protobuf.FieldMask
-	2,  // 12: iot.iam.v1.ListPlansResponse.plans:type_name -> iot.iam.v1.Plan
-	3,  // 13: iot.iam.v1.TenantService.GetTenant:input_type -> iot.iam.v1.GetTenantRequest
-	4,  // 14: iot.iam.v1.TenantService.ListTenants:input_type -> iot.iam.v1.ListTenantsRequest
-	6,  // 15: iot.iam.v1.TenantService.CreateTenant:input_type -> iot.iam.v1.CreateTenantRequest
-	7,  // 16: iot.iam.v1.TenantService.UpdateTenant:input_type -> iot.iam.v1.UpdateTenantRequest
-	8,  // 17: iot.iam.v1.TenantService.DisableTenant:input_type -> iot.iam.v1.DisableTenantRequest
-	9,  // 18: iot.iam.v1.TenantService.EnableTenant:input_type -> iot.iam.v1.EnableTenantRequest
-	10, // 19: iot.iam.v1.TenantService.GetPlan:input_type -> iot.iam.v1.GetPlanRequest
-	11, // 20: iot.iam.v1.TenantService.ListPlans:input_type -> iot.iam.v1.ListPlansRequest
-	1,  // 21: iot.iam.v1.TenantService.GetTenant:output_type -> iot.iam.v1.Tenant
-	5,  // 22: iot.iam.v1.TenantService.ListTenants:output_type -> iot.iam.v1.ListTenantsResponse
-	1,  // 23: iot.iam.v1.TenantService.CreateTenant:output_type -> iot.iam.v1.Tenant
-	1,  // 24: iot.iam.v1.TenantService.UpdateTenant:output_type -> iot.iam.v1.Tenant
-	1,  // 25: iot.iam.v1.TenantService.DisableTenant:output_type -> iot.iam.v1.Tenant
-	1,  // 26: iot.iam.v1.TenantService.EnableTenant:output_type -> iot.iam.v1.Tenant
-	2,  // 27: iot.iam.v1.TenantService.GetPlan:output_type -> iot.iam.v1.Plan
-	12, // 28: iot.iam.v1.TenantService.ListPlans:output_type -> iot.iam.v1.ListPlansResponse
-	21, // [21:29] is the sub-list for method output_type
-	13, // [13:21] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	26, // 1: iot.iam.v1.Tenant.storage_tier:type_name -> iot.iam.v1.StorageTier
+	19, // 2: iot.iam.v1.Tenant.feature_overrides:type_name -> iot.iam.v1.Tenant.FeatureOverridesEntry
+	22, // 3: iot.iam.v1.Tenant.initial_admin:type_name -> iot.iam.v1.Tenant.InitialAdmin
+	27, // 4: iot.iam.v1.Tenant.disable_time:type_name -> google.protobuf.Timestamp
+	27, // 5: iot.iam.v1.Tenant.create_time:type_name -> google.protobuf.Timestamp
+	27, // 6: iot.iam.v1.Tenant.update_time:type_name -> google.protobuf.Timestamp
+	20, // 7: iot.iam.v1.Tenant.quota_overrides:type_name -> iot.iam.v1.Tenant.QuotaOverridesEntry
+	21, // 8: iot.iam.v1.Tenant.quotas:type_name -> iot.iam.v1.Tenant.QuotasEntry
+	27, // 9: iot.iam.v1.Tenant.delete_time:type_name -> google.protobuf.Timestamp
+	27, // 10: iot.iam.v1.Tenant.purge_time:type_name -> google.protobuf.Timestamp
+	22, // 11: iot.iam.v1.Tenant.initial_security_admin:type_name -> iot.iam.v1.Tenant.InitialAdmin
+	22, // 12: iot.iam.v1.Tenant.initial_auditor:type_name -> iot.iam.v1.Tenant.InitialAdmin
+	26, // 13: iot.iam.v1.Plan.default_storage_tier:type_name -> iot.iam.v1.StorageTier
+	23, // 14: iot.iam.v1.Plan.quotas:type_name -> iot.iam.v1.Plan.QuotasEntry
+	3,  // 15: iot.iam.v1.ListTenantsResponse.tenants:type_name -> iot.iam.v1.Tenant
+	3,  // 16: iot.iam.v1.CreateTenantRequest.tenant:type_name -> iot.iam.v1.Tenant
+	3,  // 17: iot.iam.v1.UpdateTenantRequest.tenant:type_name -> iot.iam.v1.Tenant
+	28, // 18: iot.iam.v1.UpdateTenantRequest.update_mask:type_name -> google.protobuf.FieldMask
+	4,  // 19: iot.iam.v1.ListPlansResponse.plans:type_name -> iot.iam.v1.Plan
+	1,  // 20: iot.iam.v1.TenantPurge.state:type_name -> iot.iam.v1.TenantPurge.State
+	27, // 21: iot.iam.v1.TenantPurge.request_time:type_name -> google.protobuf.Timestamp
+	27, // 22: iot.iam.v1.TenantPurge.purge_time:type_name -> google.protobuf.Timestamp
+	27, // 23: iot.iam.v1.TenantPurge.start_time:type_name -> google.protobuf.Timestamp
+	27, // 24: iot.iam.v1.TenantPurge.complete_time:type_name -> google.protobuf.Timestamp
+	27, // 25: iot.iam.v1.TenantPurge.withdraw_time:type_name -> google.protobuf.Timestamp
+	24, // 26: iot.iam.v1.TenantPurge.participants:type_name -> iot.iam.v1.TenantPurge.Participant
+	25, // 27: iot.iam.v1.TenantPurge.retained:type_name -> iot.iam.v1.TenantPurge.Retained
+	27, // 28: iot.iam.v1.TenantPurge.residual_expire_time:type_name -> google.protobuf.Timestamp
+	2,  // 29: iot.iam.v1.TenantPurge.Participant.state:type_name -> iot.iam.v1.TenantPurge.Participant.State
+	27, // 30: iot.iam.v1.TenantPurge.Participant.report_time:type_name -> google.protobuf.Timestamp
+	29, // 31: iot.iam.v1.TenantPurge.Participant.items:type_name -> iot.common.v1.PurgeItem
+	27, // 32: iot.iam.v1.TenantPurge.Retained.expire_time:type_name -> google.protobuf.Timestamp
+	5,  // 33: iot.iam.v1.TenantService.GetTenant:input_type -> iot.iam.v1.GetTenantRequest
+	6,  // 34: iot.iam.v1.TenantService.ListTenants:input_type -> iot.iam.v1.ListTenantsRequest
+	8,  // 35: iot.iam.v1.TenantService.CreateTenant:input_type -> iot.iam.v1.CreateTenantRequest
+	9,  // 36: iot.iam.v1.TenantService.UpdateTenant:input_type -> iot.iam.v1.UpdateTenantRequest
+	10, // 37: iot.iam.v1.TenantService.DisableTenant:input_type -> iot.iam.v1.DisableTenantRequest
+	11, // 38: iot.iam.v1.TenantService.EnableTenant:input_type -> iot.iam.v1.EnableTenantRequest
+	15, // 39: iot.iam.v1.TenantService.DeleteTenant:input_type -> iot.iam.v1.DeleteTenantRequest
+	16, // 40: iot.iam.v1.TenantService.UndeleteTenant:input_type -> iot.iam.v1.UndeleteTenantRequest
+	17, // 41: iot.iam.v1.TenantService.GetTenantPurge:input_type -> iot.iam.v1.GetTenantPurgeRequest
+	12, // 42: iot.iam.v1.TenantService.GetPlan:input_type -> iot.iam.v1.GetPlanRequest
+	13, // 43: iot.iam.v1.TenantService.ListPlans:input_type -> iot.iam.v1.ListPlansRequest
+	3,  // 44: iot.iam.v1.TenantService.GetTenant:output_type -> iot.iam.v1.Tenant
+	7,  // 45: iot.iam.v1.TenantService.ListTenants:output_type -> iot.iam.v1.ListTenantsResponse
+	3,  // 46: iot.iam.v1.TenantService.CreateTenant:output_type -> iot.iam.v1.Tenant
+	3,  // 47: iot.iam.v1.TenantService.UpdateTenant:output_type -> iot.iam.v1.Tenant
+	3,  // 48: iot.iam.v1.TenantService.DisableTenant:output_type -> iot.iam.v1.Tenant
+	3,  // 49: iot.iam.v1.TenantService.EnableTenant:output_type -> iot.iam.v1.Tenant
+	3,  // 50: iot.iam.v1.TenantService.DeleteTenant:output_type -> iot.iam.v1.Tenant
+	3,  // 51: iot.iam.v1.TenantService.UndeleteTenant:output_type -> iot.iam.v1.Tenant
+	18, // 52: iot.iam.v1.TenantService.GetTenantPurge:output_type -> iot.iam.v1.TenantPurge
+	4,  // 53: iot.iam.v1.TenantService.GetPlan:output_type -> iot.iam.v1.Plan
+	14, // 54: iot.iam.v1.TenantService.ListPlans:output_type -> iot.iam.v1.ListPlansResponse
+	44, // [44:55] is the sub-list for method output_type
+	33, // [33:44] is the sub-list for method input_type
+	33, // [33:33] is the sub-list for extension type_name
+	33, // [33:33] is the sub-list for extension extendee
+	0,  // [0:33] is the sub-list for field type_name
 }
 
 func init() { file_iot_iam_v1_tenant_service_proto_init() }
@@ -1190,8 +2062,8 @@ func file_iot_iam_v1_tenant_service_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_iam_v1_tenant_service_proto_rawDesc), len(file_iot_iam_v1_tenant_service_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   14,
+			NumEnums:      3,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

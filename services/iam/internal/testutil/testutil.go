@@ -7,6 +7,7 @@ package testutil
 import (
 	"context"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/db"
 	pkgtestutil "github.com/linxin2429/Starling/pkg/testutil"
 	"github.com/linxin2429/Starling/services/iam/internal/data"
+	"github.com/linxin2429/Starling/services/iam/internal/data/catalog"
 	"github.com/linxin2429/Starling/services/iam/internal/data/migrations"
 )
 
@@ -89,17 +91,24 @@ func NewDB(t *testing.T, pg *pkgtestutil.Postgres, clk clock.Clock) *DB {
 	return out
 }
 
+// loadCatalog 只解析一次内嵌目录，供建租户时取当前版本。
+var loadCatalog = sync.OnceValues(catalog.Load)
+
 // TenantSpec 是测试租户。
 type TenantSpec struct {
-	ID             uuid.UUID
-	Code           string
-	Plan           string
-	Platform       bool
-	CatalogVersion int
-	State          string
+	ID       uuid.UUID
+	Code     string
+	Plan     string
+	Platform bool
+	State    string
+	// CatalogBehind 使租户的目录版本停在 0，由目录同步写入内置角色。只用于验证同步本身的用例。
+	CatalogBehind bool
 }
 
 // CreateTenant 直接写入租户行与租户设置（绕过业务用例，用于数据层测试的准备）。
+//
+// 目录版本默认为当前版本，与开通完成的租户相同，但不写内置角色，由用例按需写入。服务当选 leader 后立即同步一次目录，
+// 可能晚于 /readyz 就绪。目录版本落后的租户会被这次同步补上内置角色并递增权限版本，与用例写入的角色冲突（0317）。
 func (d *DB) CreateTenant(t *testing.T, s TenantSpec) uuid.UUID {
 	t.Helper()
 	ctx := context.Background()
@@ -115,7 +124,15 @@ func (d *DB) CreateTenant(t *testing.T, s TenantSpec) uuid.UUID {
 	if s.State == "" {
 		s.State = "active"
 	}
-	err := d.App.Conn(ctx).Exec(`INSERT INTO tenant (id, code, display_name, state, plan_code, storage_tier,
+	cat, err := loadCatalog()
+	if err != nil {
+		t.Fatalf("加载平台目录: %v", err)
+	}
+	version := cat.Version()
+	if s.CatalogBehind {
+		version = 0
+	}
+	err = d.App.Conn(ctx).Exec(`INSERT INTO tenant (id, code, display_name, state, plan_code, storage_tier,
 is_platform, created_by, updated_by) VALUES (?, ?, ?, ?, ?, 'd30', ?, 'system:test', 'system:test')`,
 		s.ID, s.Code, s.Code, s.State, s.Plan, s.Platform).Error
 	if err != nil {
@@ -123,7 +140,7 @@ is_platform, created_by, updated_by) VALUES (?, ?, ?, ?, ?, 'd30', ?, 'system:te
 	}
 	err = d.App.InTx(db.WithTenant(ctx, s.ID.String()), func(ctx context.Context) error {
 		return d.App.Conn(ctx).Exec(`INSERT INTO tenant_setting (id, tenant_id, catalog_version, created_by, updated_by)
-VALUES (?, ?, ?, 'system:test', 'system:test')`, uuid.Must(uuid.NewV7()), s.ID, s.CatalogVersion).Error
+VALUES (?, ?, ?, 'system:test', 'system:test')`, uuid.Must(uuid.NewV7()), s.ID, version).Error
 	})
 	if err != nil {
 		t.Fatalf("写入租户设置: %v", err)

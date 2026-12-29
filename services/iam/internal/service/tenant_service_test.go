@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -24,6 +25,9 @@ import (
 	"github.com/linxin2429/Starling/services/iam/internal/data/catalog"
 )
 
+// 同一测试进程只解析一次只读目录，不共享用例的仓储和时钟。
+var loadEmbeddedCatalog = sync.OnceValues(catalog.Load)
+
 // tenantSvcEnv 是 TenantService 的测试环境：真实 biz 用例 + mock 仓储，调用方为平台租户的用户。
 type tenantSvcEnv struct {
 	reader  *mock.MockTenantReader
@@ -40,7 +44,7 @@ type tenantSvcEnv struct {
 func newTenantSvcEnv(t *testing.T) *tenantSvcEnv {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	cat, err := catalog.Load()
+	cat, err := loadEmbeddedCatalog()
 	require.NoError(t, err)
 	e := &tenantSvcEnv{
 		reader: mock.NewMockTenantReader(ctrl), repo: mock.NewMockTenantRepo(ctrl),
@@ -59,7 +63,7 @@ func newTenantSvcEnv(t *testing.T) *tenantSvcEnv {
 		DoAndReturn(epochAdvanced).AnyTimes()
 	e.uc = biz.NewTenantUsecase(biz.TenantDeps{
 		Versions: biz.NewVersions(versionRepo, nil, nil, nil, nil),
-		Tx:       snapshotTx{}, Tenants: e.reader, Repo: e.repo, Catalog: cat, Features: biz.NewFeatureGate(cat, e.reader, nil),
+		Tx:       snapshotTx{}, Tenants: e.reader, Repo: e.repo, Catalog: cat, Features: biz.NewFeatureGate(cat, e.reader),
 		Templates: biz.NewCatalogSyncer(snapshotTx{}, cat, e.reader, e.builtin, nil, auditor, idgen.V7{}, nil),
 		Roles:     e.roles, Users: e.users, Passwords: biz.NewPasswords(hasher, weak), Sealer: mock.NewMockPIISealer(ctrl),
 		Bounds: biz.DefaultPolicyBounds(), Events: events, Auditor: auditor, Clock: clock.NewFake(tenantTestNow),

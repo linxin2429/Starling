@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
@@ -20,6 +21,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"gorm.io/gorm"
 
+	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/leader"
 	"github.com/linxin2429/Starling/pkg/mq"
@@ -254,6 +256,10 @@ func TestIntegrationOutbox(t *testing.T) {
 		}
 	})
 
+	t.Run("批前核验后换主", func(t *testing.T) {
+		checkRelayTakeover(t, newITEnv(t, dsn, natsURL))
+	})
+
 	t.Run("清理与 inbox", func(t *testing.T) {
 		env := newITEnv(t, dsn, natsURL)
 		w := NewWriter(WriterOptions{Service: "device"})
@@ -384,4 +390,109 @@ func TestIntegrationOutbox(t *testing.T) {
 		assert.Zero(t, st.dead)
 		assert.Equal(t, int64(5), st.pending)
 	})
+}
+
+// 只在旧主核验成功和取行锁之间暂停。数据库认领、发出、确认、标记都走真实路径。
+type takeoverStore struct {
+	store
+	onClaim func()
+}
+
+func (s takeoverStore) claim(ctx context.Context, limit int, now func() time.Time,
+	publish func([]record) []outcome,
+) (int, error) {
+	s.onClaim()
+	return s.store.claim(ctx, limit, now, publish)
+}
+
+func holdTerm(t *testing.T, e Elector) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	entered := make(chan context.Context, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		err := e.Run(ctx, func(term context.Context) error {
+			select {
+			case entered <- term:
+			case <-term.Done():
+			}
+			<-term.Done()
+			return nil
+		})
+		assert.NoError(t, err)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	select {
+	case term := <-entered:
+		return term
+	case <-done:
+		t.Fatal("未取得租约就退出")
+	case <-time.After(15 * time.Second):
+		t.Fatal("等待取得租约超时")
+	}
+	return nil
+}
+
+// checkRelayTakeover 复现 MQ-39 已知边界。新主只接任不取锁，区分旧主实际发送、PG 标记和本地接管。
+func checkRelayTakeover(t *testing.T, env *itEnv) {
+	t.Helper()
+	ctx := t.Context()
+	id, err := env.addDevice(ctx, NewWriter(WriterOptions{Service: "device"}), "takeover", true)
+	require.NoError(t, err)
+	cfg := leader.Config{Bucket: "outbox_it", TTL: time.Second}
+	// 停住旧主的续约协程时钟，服务端 TTL 与新主照常推进。
+	a, err := leader.New(ctx, env.conn.JetStream(), cfg, "outbox.device", "old",
+		leader.WithClock(clock.NewFake(now)), leader.WithLogger(quiet()))
+	require.NoError(t, err)
+	old, err := NewRelay(env.gdb, mq.NewPublisher(env.conn, mq.PublisherOptions{Service: "device"}),
+		a, "device", RelayConfig{}, WithLogger(quiet()))
+	require.NoError(t, err)
+	next, _ := env.newRelay(t, "new", env.reg)
+	var nextTerm context.Context
+	old.store = takeoverStore{store: old.store, onClaim: func() {
+		nextTerm = holdTerm(t, next.elector)
+		_, err := a.FencingToken(ctx)
+		require.ErrorIs(t, err, leader.ErrNotLeader)
+		domain, err := env.conn.JetStream().Stream(ctx, mq.StreamDomain)
+		require.NoError(t, err)
+		require.Zero(t, domain.CachedInfo().State.Msgs)
+	}}
+	oldTerm := holdTerm(t, a)
+	require.Equal(t, stepPartial, old.step(oldTerm))
+	require.NotNil(t, nextTerm)
+	require.Equal(t, uint64(1), domainCount(t, env), "旧主检查时仍持有租约，发送时已被接管")
+	require.Equal(t, uint64(1), streamSeqOf(t, env, id))
+	require.Zero(t, unpublished(t, env))
+	assert.Equal(t, stepFailed, old.step(oldTerm), "下一批的核验应拒绝旧主")
+	assert.Equal(t, stepIdle, next.step(nextTerm))
+	checkTakeoverInbox(t, env, id)
+}
+
+func checkTakeoverInbox(t *testing.T, env *itEnv, id uuid.UUID) {
+	t.Helper()
+	ctx := t.Context()
+	const durable = "data-dom-device"
+	sub, err := env.conn.JetStream().CreateConsumer(ctx, mq.StreamDomain, jetstream.ConsumerConfig{
+		Durable: durable, AckPolicy: jetstream.AckExplicitPolicy,
+	})
+	require.NoError(t, err)
+	for i := range 2 {
+		msg, err := sub.Next(jetstream.FetchMaxWait(5 * time.Second))
+		require.NoError(t, err)
+		require.Equal(t, id.String(), msg.Headers().Get(mq.HeaderID))
+		var accepted bool
+		err = env.gdb.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var err error
+			accepted, err = inbox.MarkTx(ctx, tx, durable, id)
+			return err
+		})
+		require.NoError(t, err)
+		assert.Equal(t, i == 0, accepted, "同一 MID 重投后，本地接管也只有一次")
+		if i == 0 {
+			require.NoError(t, msg.Nak())
+		} else {
+			require.NoError(t, msg.DoubleAck(ctx))
+		}
+	}
 }

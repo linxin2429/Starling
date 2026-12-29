@@ -158,7 +158,7 @@ flowchart LR
 | scheduler | PG 定时器表；Valkey `iot:sch:*`；TIMERS 流消息 | 一次性定时器的登记、版本化覆盖、取消与到期投递 | 不理解业务载荷，不回调其他服务 |
 | script-runner | 无持久数据（编译缓存在进程内） | 在受限的执行子进程中运行租户脚本，按租户分池、超时中断、熔断 | 不存储脚本（脚本由 product 存储），不访问 NATS、Valkey、数据库 |
 | push | 无持久数据 | 鉴权 WebSocket / SSE 连接，按租户订阅 `rt`，对象级过滤与慢消费者保护 | 不消费 JetStream，不保证送达 |
-| SDK、simulator | 设备侧 | 签名；ACL 内的订阅（每次 CONNACK 后重新订阅，5 秒内完成，协议 §3.4）；QoS1；上行应用层重发与退避（重发沿用同一 `id` 与内容）；下行请求按 `id` 做 10 分钟去重，对重复 `id` 返回上次的应答而不重复执行（协议 §4.9）；`id` 为空的应答不与任何待确认请求配对，只当作最近一次相关上行的错误通知（协议 §4.2） | 不依赖平台内部契约（只依赖设备协议） |
+| SDK、simulator | 设备侧 | 签名；ACL 内的订阅（每次 CONNACK 后重新订阅，5 秒内完成，协议 §3.4）；QoS1；上行应用层重发与退避（重发沿用同一 `id` 与内容）；下行请求按 `id` 做 10 分钟去重，记录存续条件见第 12.2 节；`id` 为空的应答不与任何待确认请求配对，只当作最近一次相关上行的错误通知（协议 §4.2） | 不依赖平台内部契约（只依赖设备协议） |
 
 P1 服务在 P2 的角色：device 消费 `status` 事件落库（`device-status`），提供认证上下文与设备集合解析，并发布在线调试注入的上行信封；product 提供产品配置、物模型、存储 schema 与解析脚本；pki 提供证书绑定与吊销列表；iam 提供租户状态与权限。
 
@@ -350,15 +350,16 @@ sequenceDiagram
 - 目标节点的租约键连续 15 s 可读且仍不存在时才开始回收，避免 Valkey 整体或单个分片中断恢复的瞬间，把租约刚过期的健康节点回收；回收一个节点之前先把它的租约键写为墓碑。每个 connector 节点都持续读取全部节点的租约键，领导者切换后不重新等待。节点宕机时它的租约键一直可读，这一条件在租约到期前已经满足，不增加回收时间；只有所在分片刚中断过的节点，回收最多推迟 15 s。
 - 回收者发出的 `DISCONNECT` 信封 `receive_time` 取节点索引 `iot:node:index` 中记录的该节点租约到期时间，因此防抖从租约到期时刻起算，重复回收得到同一个到期时间。
 - 回收速率：下界为单个节点 5 万会话在 30 s 内回收完（约 1700 条/秒）；上界为第 13.1 节重连尖峰的容量核算（约 1700 条/秒，对应 TIMERS 与 scheduler 的登记能力），提高速率必须同步修订第 13.2、13.3 节的 TIMERS 与 scheduler 容量。回收者按批异步发布、批量等 PubAck，不逐条同步等待；具体批大小与速率由 connector 设计结合压测确定，以 `iot_connector_reaped_sessions_total` 与「回收者积压」告警（第 14 节）为证据。
-- 节点会话索引与会话条目的 hash tag 不同（第 9.1 节），不能在同一段 Lua 中原子更新，由以下顺序保证「条目指向本节点就一定在本节点的索引中」：
+- 节点会话索引与会话条目的 hash tag 不同（第 9.1 节），不能在同一段 Lua 中原子更新。要求指向本节点的条目始终可由本节点索引定位。现有写入顺序如下，回收与在途登记交错的限制见本节末：
   1. 节点启动、接受连接之前，先写节点租约 `iot:node:<node>` 并登记到 `iot:node:index`。
   2. 设备上线时，先对 `iot:node:{<node>}:sess` 执行 `SADD` 并确认成功，再执行注册表 Lua（epoch、吊销水位、CAS 写条目）；`SADD` 失败按注册表不可用处理，回 CONNACK 0x88（3.1.1 为 0x03）。
   3. 正常断开与回收都分两步：先按 epoch CAS 删除条目，再在条目不存在或不属于本节点（回收时为被回收的节点）、且本节点没有同名会话时 `SREM` 索引成员；登记失败而拒绝上线的连接按同一条件撤销 `SADD`。两步之间崩溃只会留下多余的索引成员。
   4. 回收者遇到索引中有、但条目不存在或不属于本节点及该 epoch 的成员时，只删除索引成员，不发信封。
   5. 两类键在 Cluster 下位于不同分片，Valkey 故障切换可能只丢失其中一类写入（ADR-0017、ADR-0020），对账补写条目时也不经过第 2 步。因此 connector 每轮周期对账（ADR-0020 约定 4，默认 30 s）先用 pipeline 把本节点全部本地会话的 `pk.dn` 批量 `SADD` 到 `iot:node:{<node>}:sess`（幂等，包括条目正常的会话），确认成功后再执行约定 4 的比对与覆盖 Lua；`SADD` 失败按「对账读取出错」处理，跳过本轮。节点续约每 5 s 用不带 `XX` 的 `ZADD` 把本节点与新的租约到期毫秒写入 `iot:node:index`，节点索引成员丢失后在下一次续约时补回。
 - 回收者重启或切换后从节点索引继续；同一会话可能收到两条 `DISCONNECT(node_down)`（mid 不同、epoch 相同），计划到期时刻未过时，后一次登记得到 `REPLACED`，processor 直接 ack；已过时按第 5.2 节直接判定，可能多产出一条 epoch 相同、mid 不同的 OFFLINE，device 以（epoch, 状态）吸收，只使 `status_log` 多一行。
-- 节点在租约过期后恢复（长时间 GC 停顿、网络分区）：续约时读到墓碑，说明已被回收，断开本节点全部连接后退出，由编排系统以新的节点实例 ID 重启；租约键只是缺失（Valkey 数据丢失）时重写租约继续服务。距上次续约成功超过 15 s 的节点不登记新会话，也不对账，续约成功后才恢复，因此已被回收的节点不会写回会话条目与索引成员。
-- 剩余风险：只有在 Valkey 丢失写入之后、下一轮对账完成之前（不超过对账周期 30 s）节点宕机，回收者才会漏掉会话；这些设备如果不再重连，状态会停留在 ONLINE。是否增加在线状态巡检列为开放问题（第 17.2 节）。
+- 节点在租约过期后恢复（长时间 GC 停顿、网络分区）时，续约读到墓碑就断开全部连接并退出，由编排系统以新 ID 重启。现有实现遇到缺键可重建租约，无法区分数据丢失与墓碑已满 24 h。超过 15 s 未续约只禁止新发起的登记与对账。在途写入可晚于回收生效，留下没有索引的条目。
+- [connector 第 6.10 节修订](connector.md#回收后禁止回写设计修订待实现)要求按目标分片执行时刻判定写入截止，旧续约不得跨过墓碑寿命。同节点同一设备发生结果未知的写入时，要等旧截止过去并完成核对，才能放行重连和后续写入，否则旧 `SREM` 可能移除新会话的索引。该方案待实现，直连、子设备及对账补写均须遵守。分片时差越界、租约或墓碑提前丢失、旧写者尚在运行时，仍可能发生回写。
+- 另一个风险是 Valkey 丢失写入后、下一轮对账完成前（不超过对账周期 30 s）节点宕机，回收者可能漏掉会话。设备如果不再重连，状态会停留在 ONLINE。是否增加在线状态巡检列为开放问题（第 17.2 节）。
 
 ### 5.4 属性与事件上报
 
@@ -491,8 +492,8 @@ sequenceDiagram
   end
 ```
 
-- 回执语义（协议 §14.4、ADR-0020 约定 5）：`WRITTEN` 之后没有「已送达」的下行不得当作未投递重试；`RATE_LIMITED`、`ERROR` 保证未写入；`ERROR` 按 `detail` 区分暂时性与永久性。请求超时（2 s）视为结果未知；no responders 表示没有节点收到请求，确定未写出。两种情况都重新查会话后用同一 mid 重试一次，设备按协议对 10 分钟内重复的下行 `id` 返回上次结果；重试后仍是 no responders 而会话还在时，按暂时性 `ERROR` 处理（异步登记 retry，同步返回 `UNAVAILABLE`），因为节点与 NATS 的连接可能正在重建，会话不变，不会有新的 ONLINE。两次请求中只要有一次超时、且都没有得到 `WRITTEN`，整次下发就是结果未知，不论另一次的回执是什么；只有每次请求都确定未写出时，才按最后一次的回执处理。
-- 结果未知的异步指令：command 在写出之前把首次下发时间记入 PG（`unconfirmed_at`，只在查到会话时写入，确定未写出时清空）；结果未知时进入 QUEUED 并在同一事务写 retry 登记意图（key = 指令 mid，version = `attempts`），设备一直在线时也会按退避重试。补发前（retry 到期或上线补发）检查该时间：距今超过协议 §4.9 的 10 分钟设备去重窗口时，所有类型都不再用同一 `id` 补发，用条件更新置 FAILED（`error_reason = COMMAND_DELIVERY_UNKNOWN`）并出队，避免设备重复执行；窗口内的补发以 `expire_time` 限定最晚写出时刻不超出该窗口（第 7.3 节）。结果未知期间收到 DELIVERY 或应答时按第 5.7 节转移并出队，不再补发。自定义下行没有报文 `id`，设备无法去重，因此为至少一次：在 10 分钟内按同一规则重发，设备可能收到多次，需要去重的业务在报文中自带标识。透传产品以脚本把 `id` 编入帧为去重前提。
+- 回执语义（协议 §14.4、ADR-0020 约定 5）：`WRITTEN` 之后没有「已送达」的下行不得当作未投递重试；`RATE_LIMITED`、`ERROR` 保证未写入；`ERROR` 按 `detail` 区分暂时性与永久性。请求超时（2 s）视为结果未知；no responders 表示没有节点收到请求，确定未写出。两种情况都重新查会话后用同一 mid 重试一次，设备命中完成记录后返回上次结果（第 12.2 节）；重试后仍是 no responders 而会话还在时，按暂时性 `ERROR` 处理（异步登记 retry，同步返回 `UNAVAILABLE`），因为节点与 NATS 的连接可能正在重建，会话不变，不会有新的 ONLINE。两次请求中只要有一次超时、且都没有得到 `WRITTEN`，整次下发就是结果未知，不论另一次的回执是什么；只有每次请求都确定未写出时，才按最后一次的回执处理。
+- 结果未知的异步指令：command 在写出之前把首次下发时间记入 PG（`unconfirmed_at`，只在查到会话时写入，确定未写出时清空）；结果未知时进入 QUEUED 并在同一事务写 retry 登记意图（key = 指令 mid，version = `attempts`），设备一直在线时也会按退避重试。补发前（retry 到期或上线补发）检查该时间：距今超过协议 §4.9 的 10 分钟设备去重窗口时，所有类型都不再用同一 `id` 补发，用条件更新置 FAILED（`error_reason = COMMAND_DELIVERY_UNKNOWN`）并出队。窗口内的补发带上 `expire_time`（第 7.3 节）。connector 在处理入口检查该截止时间，从通过检查到写出、再到设备处理仍可能跨窗（第 12.2 节）。结果未知期间收到 DELIVERY 或应答时按第 5.7 节转移并出队，不再补发。自定义下行没有报文 `id`，设备无法去重，因此为至少一次：在 10 分钟内按同一规则重发，设备可能收到多次，需要去重的业务在报文中自带标识。透传产品以脚本把 `id` 编入帧为去重前提。
 - 同一设备的属性设置后写者生效：retry 按指令 mid 独立到期，与队列顺序无关，较早创建、结果未知的设置在较晚的设置成功之后补发，会把属性改回旧值。因此 command 在每次写出前复核（创建后紧接着的第一次写出除外）：同一设备存在更晚创建、含有相同属性、且已写出或可能已写出（含已应答、已送达）的属性设置时，用条件更新把较早的一条置 FAILED（`error_reason = COMMAND_SUPERSEDED`）并出队，不再写出。规则适用于 `method` 为 `thing.property.set` 的全部指令，含透传产品的 `RAW`。属性不相交的设置照常补发（command 设计第 5.5 节）。
 - 入队后复核会话：异步指令入队（或补发时留在队列）而不登记 retry 的三种情形（无会话、回执 `NO_SESSION`、回执 `ERROR`（`node_draining`），含补发时这两种回执使本轮停止）都依靠 ONLINE 触发的 resend 补发，而 `command-status` 只在队列非空时登记 resend。设备刚迁移到新节点时，新会话的 ONLINE 可能先于这次入队被 `command-status` 处理（当时队列为空而跳过），指令就会在设备在线期间一直停在 QUEUED。因此：
   - 入队写入 Valkey 之后（不是之前），command 经 `pkg/session` 再读一次会话。「无会话」与 `NO_SESSION` 情形下读到任意会话时，按该会话的 epoch 登记 resend，包括下发时的同一会话：connector 写入注册表之后、完成上线之前也回执 `NO_SESSION`。`node_draining` 情形下原会话正在断开，只在读到更大的 epoch 时登记。
@@ -507,7 +508,7 @@ sequenceDiagram
   - `rrpc`：创建同步调用时与指令记录同一事务写登记意图；请求副本另在提交后直接登记以缩短时延（第 5.6 节）。rrpc 在 30 s 内到期，终态时不写取消意图，由 `command-reply` 直接取消（失败只计数）。同步调用的 TIMEOUT 通常由等待副本在超时时直接写入（第 5.6 节），rrpc 定时器只在等待副本崩溃或未完成超时写入时兜底，到期处理仍是条件更新，通常为空操作。
   - `retry`：进入 QUEUED，以及 retry 到期后再次失败时，状态转移、`attempts` 与 retry 登记意图（key = mid，version = `attempts`）同一事务写入；请求路径可在提交后直接登记一次以缩短时延，与登记者重复时得到 `UNCHANGED`。retry 最长 60 s 内到期，不写取消意图。
   - `resend`：`command-status`、入队后复核会话与补发的续批都先直接调用 `ScheduleTimers`；遇到 `UNAVAILABLE`、`DEADLINE_EXCEEDED`、`QUOTA_EXCEEDED` 或 scheduler 熔断打开时不 NAK，按唯一键（定时器键, epoch）写一行 resend 登记意图（`INSERT … ON CONFLICT DO NOTHING`）后 ack，由登记者在 scheduler 恢复后补登记；到期处理照旧复核会话 epoch。因此 `command-status` 不会因 scheduler 不可用进入 DLQ。`command-status` 直接登记的结果中，`CREATED`、`REPLACED`（新 epoch 登记 resend 的正常情况）与 `UNCHANGED`（重复）表示登记生效；`SUPERSEDED`（较旧的 ONLINE 迟到，或该 epoch 的 resend 已到期）直接 ack。这几种情况都不写 resend 意图，也不 NAK。
-- 定时器登记者读取未完成的意图，批量调用 `ScheduleTimers` / `CancelTimers`，按条目结果标记完成：登记得到 `CREATED`、`REPLACED`、`UNCHANGED` 或 `SUPERSEDED`（该版本已到期或已取消）的意图标为完成；失败时按退避重试，计指标并告警；收到整批 `INVALID_ARGUMENT` 时按 `field.timers[i]` 定位出错的意图，把它隔离（标记并告警，不再参与批量登记），其余意图重新组批登记，不整批反复退避；条目结果为 `QUOTA_EXCEEDED` 时只把该租户的意图隔离出批量登记，按租户退避重试并告警（`iot_command_timer_quota_exceeded_total`），同批其他租户照常完成，期间该租户的指令由终结扫描兜底。登记者跨租户组批，一个租户超限或出错不阻塞其他租户。登记方的业务上限必须严格小于 scheduler 的 `fire_time` 上限（现在加 7 天再加 1 小时，第 8.2 节）：`expire` 定时器的 `fire_time` 等于 `expire_time`，异步指令有效期最多 7 天（协议 §5.5），落在上限之内，余下的 1 小时吸收 command 与 scheduler 之间的时钟偏差与登记延迟。定时器按（身份, 版本）幂等，重复登记得到 `UNCHANGED`。登记者与终结扫描使用同一个选主键 `finalize.command`。scheduler 不可用时异步指令照常提交与入队，全部定时器（含 retry、resend）在 scheduler 恢复后由登记者补登记，期间由终结扫描兜底。`retry` 意图每租户每秒至多登记 200 条，超出的按先后等待，不影响其他租户与其他种类（command 设计第 6.5 节）。
+- 定时器登记者读取未完成的意图，批量调用 `ScheduleTimers` / `CancelTimers`，按条目结果标记完成：登记得到 `CREATED`、`REPLACED`、`UNCHANGED` 或 `SUPERSEDED`（该版本已到期或已取消）的意图标为完成；失败时按退避重试，计指标并告警；收到整批 `INVALID_ARGUMENT` 时按 `field.timers[i]` 定位出错的意图，把它隔离（标记并告警，不再参与批量登记），其余意图重新组批登记，不整批反复退避；条目结果为 `QUOTA_EXCEEDED` 时只把该租户的意图隔离出批量登记，按租户退避重试并告警（`iot_command_timer_quota_exceeded_total`），同批其他租户照常完成，期间该租户的指令由终结扫描兜底。登记者跨租户组批，一个租户超限或出错不阻塞其他租户。登记方的业务上限必须严格小于 scheduler 的 `fire_time` 上限（现在加 7 天再加 1 小时，第 8.2 节）：`expire` 定时器的 `fire_time` 等于 `expire_time`，异步指令有效期最多 7 天（协议 §5.5），落在上限之内，余下的 1 小时吸收 command 与 scheduler 之间的时钟偏差与登记延迟。只有当前待投行与重试的版本、到期时间和载荷均相同，才返回 `UNCHANGED`。同版改内容的重试缺口见第 8.2 节。登记者与终结扫描使用同一个选主键 `finalize.command`。scheduler 不可用时异步指令照常提交与入队，全部定时器（含 retry、resend）在 scheduler 恢复后由登记者补登记，期间由终结扫描兜底。`retry` 意图每租户每秒至多登记 200 条，超出的按先后等待，不影响其他租户与其他种类（command 设计第 6.5 节）。
 - 终结扫描：command 经 `pkg/leader` 选出的副本每 30 s 按 (state, deadline) 索引扫描未终结、且已超过截止时间加宽限 30 s 的记录，用条件更新置 TIMEOUT（同步，截止时间 = 创建时间 + 超时）或 EXPIRED（异步，截止时间 = `expire_time`，同时出队）；超过 5 s 仍为 CREATED 的异步记录，由同一扫描按回执语义重新投递或入队，`attempts` 达到上限后置 FAILED。即使定时器全部丢失，记录停留在未终结状态的时长也有上界。每批条数、重新投递的速率与次数上限见 command 设计第 6.5 节。
 
 ### 5.6 同步服务调用与属性获取
@@ -1219,8 +1220,9 @@ data 的 writer 与 api 是同一服务（`data`）的两个部署单元，使�
 
 | 方法 | 权限码 | 调用方白名单 | 请求 → 响应 | 语义 |
 |---|---|---|---|---|
-| `ScheduleTimers` | `scheduler:timer:schedule` | processor、command（P3 起登记 rule、data） | `{timers: TimerSpec[1..500]}` → `{results: ScheduleResult[]}`（与请求同序） | 逐条按定时器身份 upsert，见下 |
-| `CancelTimers` | `scheduler:timer:cancel` | 同上 | `{timers: TimerRef[1..500]}` → `{results: CancelResult[]}` | 逐条按版本条件取消 |
+| `ScheduleTimers` | `scheduler:timer:schedule` | processor、command、rule、alarm | `{timers: TimerSpec[1..500]}` → `{results: ScheduleResult[]}`（与请求同序） | 逐条按定时器身份 upsert，见下 |
+| `ScheduleTimerIntents` | `scheduler:timer:scheduleIntents` | 仅限 processor、command、rule、alarm，默认均未授权 | `{intents: TimerIntent[1..500]}` → `{results: ScheduleResult[]}`（与请求同序） | 按逐条意图判重，调用方切换另审 |
+| `CancelTimers` | `scheduler:timer:cancel` | processor、command、rule、alarm | `{timers: TimerRef[1..500]}` → `{results: CancelResult[]}` | 逐条按版本条件取消 |
 
 - 定时器身份为（owner, `tenant_id`, `kind`, `key`），owner 取调用方服务身份（主体令牌的 `IssuedBy`），不接受请求指定，因此一个服务不能登记或取消其他服务的定时器，到期消息只发往 `timer.{owner}.{kind}`。
 - `TimerSpec`：`tenant_id`（UUID，必填）、`kind`（`^[a-z][a-z0-9_]{0,31}$`）、`key`（`^[A-Za-z0-9_.:-]{1,128}$`）、`version`（≥ 0）、`fire_time`（必填，不晚于现在加 7 天再加 1 小时；早于现在则立即到期。登记方的业务上限必须严格小于这一上限，例如异步指令有效期最多 7 天，余下的 1 小时吸收调用方与 scheduler 之间的时钟偏差与登记延迟）、`payload`（≤ 4096 字节）。
@@ -1231,13 +1233,14 @@ data 的 writer 与 api 是同一服务（`data`）的两个部署单元，使�
   - `version > high_version`：替换为 `REPLACED`。
   - 配额逐条判定：该（owner, 租户）未结束定时器达到上限（默认 1,000,000）后，需要新增定时器的条目结果为 `QUOTA_EXCEEDED`，不生效；同批其他条目照常处理。上限按有时限的计数近似判定（[ADR-0044](../adr/0044-scheduler-timer-quota-approximation.md)），接近默认上限时计数的有效期约 3.2 秒：超出上限的条数不大于该（owner, 租户）在这段时间内的登记量，第 13 节负载下不超过上限的 0.6%；释放额度后，最多约 3.2 秒内仍可能得到 `QUOTA_EXCEEDED`，调用方按既有的降级与退避处理。
 - `TimerRef`：`tenant_id`、`kind`、`key`、可选 `max_version`。未给 `max_version` 时无条件取消；给出时只取消版本 ≤ `max_version` 的定时器，并把 `high_version` 提升到 `max_version`。结果 `CANCELED`、`NOT_FOUND`、`KEPT_NEWER`。
-- 已过计划到期时刻、尚未投递的定时器被取消（结果 `CANCELED`）或被更高版本取代（结果 `REPLACED`）时，原版本的 `TimerFired` 仍以原 `fire_id` 投递一次。因此投递延迟（副本故障、NATS 中断、流写满）不会使到期丢失，登记方按 `fire_time` 复核业务状态。同版本不同内容的替换只由新的 `fire_id` 投递。
+- **到期裁决**。每组在锁齐后读取 PG 主库时刻。取消或升版取代已到期的待投行，原 `fire_id` 的消息同事务进入 outbox。新登记入口对同版本不同内容的替换也做这一处理，见 [ADR-0070 提议](../adr/0070-matured-timer-replacement.md)。旧入口同版替换仍可能遗漏已到期的原 ID。扫描先完成锁内复核时原 ID 仍可发布。登记方须按业务状态复核，处理两个 ID 的乱序及同 ID 的重投。无条件取消的迟到重试仍可能取消后继。
+- **逐条意图**。新入口的 `TimerIntent` 包含完整的 `timer` 和调用前持久化的小写 UUIDv7 `intent_id`。以标识时间 T 为基准，主库裁决时刻必须落在 `[T−1h,T+25h)`。相同租户、owner、意图的规范化内容须一致。回执、定时器与补投同事务，重试时原 ID 仍待投返回 `UNCHANGED`，否则返回 `SUPERSEDED`。配额拒绝无回执，未知结果重试前须核实仍需登记。禁止回退旧方法或将超窗未决操作换号重发。详见 [ADR-0076 提议](../adr/0076-timer-intent-receipts.md)。
 - 投递：到期后发布 `TimerFired` 到 `timer.{owner}.{kind}`（`Nats-Msg-Id` = `fire_id`），收到 PubAck 后结束；发布与结束之间崩溃会以同一 `fire_id` 重发。到期时延目标 P99 < 1 s。
 - 持久化：`ScheduleTimers` 返回前定时器已写入 PG（事实来源，ADR-0017 约定 6）；Valkey `iot:sch:*` 只作近端到期索引，丢失后从 PG 重建。
 - 错误：整批请求非法返回 `INVALID_ARGUMENT`（`field.timers[i].…`，含 `fire_time` 超过上限；它只用来拦截调用方的编程错误，调用方按 `field.timers[i]` 定位并隔离出错的条目，第 5.5 节）；存储不可用返回 `UNAVAILABLE`。配额不作为整批错误，以逐条结果 `QUOTA_EXCEEDED` 返回，一个租户超限不影响同批的其他租户；调用方的处理见第 5.5 节（command 定时器登记者）与第 6.4 节（processor 降级为立即 OFFLINE）。
-- 审计：两个方法不设 `audit`，属 SEC-120 的数据面内部变更例外：只接受 SERVICE 主体、`internal: true`，各有单独的权限码，调用方白名单由 `internal.callers` 配置校验强制，owner 只取调用方服务身份，按调用方、方法与结果计数（`iot_scheduler_internal_calls_total{caller,method,result}`，命名同 device 的内部调用计数），对拒绝的调用与调用量突增告警。不审计的理由：调用不由用户发起，只承载离线防抖、指令超时与补发等平台内部状态，重连尖峰时约 1700 次/秒；用户发起的业务变更（如下发指令）由 command 在北向方法上审计。
-- 幂等：两个方法不带 `request_id`，属 API-80 的内部天然幂等批量方法例外（ADR-0040）：只接受 SERVICE 主体、`internal: true`，调用方白名单由配置强制；每一条都按调用方身份加业务键（owner, `tenant_id`, `kind`, `key`）加版本做条件 upsert 或条件取消，重复请求的结果确定（例如返回同一 `fire_id` 的 `UNCHANGED`）。一批可以跨租户，API-81 以「租户 + 方法 + request_id」为键的去重也无法直接套用。
-- 租户作用域：`pkg/db` 一个事务只能设置一个 `app.tenant_id`（PG-24），因此 scheduler 按 `tenant_id` 把一批分组，每组在一个 `db.WithTenant` 事务内执行；任何一组失败时整批返回 `UNAVAILABLE`，此时其他租户组可能已经提交，调用方整批重试，已提交的条目返回 `UNCHANGED` 或 `SUPERSEDED`，结果仍然确定（API-80 例外条件③）。`tenant_id` 由调用方服务按上游消息的 ce-tenant 或已认证主体填写，scheduler 只用它做 RLS 作用域与配额，不用它授权其他服务的定时器（PG-24、SEC-120）。
+- **审计**。表中三个方法不设 `audit`，按 SEC-120 只接受 SERVICE 主体、`internal: true`，分别授权并校验 `internal.callers`。仅承载高频内部定时状态，上游审计用户操作。按调用方、方法与结果计数（`iot_scheduler_internal_calls_total{caller,method,result}`），对拒绝和突增告警。
+- **提交与错误**。按 PG-24 每个租户单独执行 `db.WithTenant`。租户来自上游 ce-tenant 或已认证主体，用于 RLS 与配额。任一组存储失败返回 `UNAVAILABLE`。旧入口在分组前按本地时间检查到期上限。新入口对新意图按锁内主库时刻检查 UTC 微秒上限，超出时定位 `field.intents[i].timer.fire_time`。与超窗、回执冲突一样，返回 `INVALID_ARGUMENT` 时其他租户也可能已提交。
+- **旧入口幂等缺口**。原登记和取消按 ADR-0040 登记 API-80 例外，不带 `request_id`。同一身份同一版本的内容 A 被 B 替换后，迟到的 A 或重试整批 `[A, B]` 仍可再次 `REPLACED`。新入口以逐条意图代替批级请求标识，API-80、API-83 例外待审。见[反例与采纳条件](tla/command/README.md#定时器同版本替换的两条承诺冲突)。
 - 到期扫描与 Valkey 索引重建按分片跨租户访问定时器表，登记为 PG-28 的平台任务：使用 `scheduler_platform` 账号与 `pkg/db` 的平台模式，按分片租约周期汇总审计（ADR-0040 约定 4，PG-28 受控例外）。
 
 ```mermaid
@@ -1533,7 +1536,7 @@ erDiagram
 | processor | EVENTS 全部 PubAck，需要防抖的 `DISCONNECT` 的定时器登记成功（结果为 `CREATED`、`REPLACED`、`UNCHANGED` 或 `SUPERSEDED`，`SUPERSEDED` 不产出 OFFLINE、不 NAK）、已降级产出 OFFLINE，或计划到期时刻已过而直接判定，之后发系统应答并 ack UPLINK | EVENTS 或 SCRIPT_RETRY 整体故障、processor 侧 product 熔断打开时暂停拉取（EVENTS 整体故障时 `processor-script-{pool}` 与 `processor-timer` 一起暂停）；scheduler 不可用、超时、熔断打开、条目 `QUOTA_EXCEEDED` 或取不到产品配置时防抖降级为立即 OFFLINE；script-runner 平台侧故障或租户过载时原信封转存 SCRIPT_RETRY（PubAck 后才 ack UPLINK，第 5.9 节）；单条失败 NAK 退避；TRACE 与 `rt` 发布失败只计指标（第 6.4 节） |
 | data-writer | 一批全部写入成功才 ack（TDengine、最新值、追踪各自独立） | NAK 退避；TDengine 整体不可用时 `data-writer-tdengine`、`data-writer-cmdlog`、`data-dom-tsl`、`data-writer-trace` 熔断暂停拉取；`data-writer-tdengine` 取不到存储 schema（product 不可用）或无法请求补偿（PG 不可用）时同样熔断暂停；Valkey 不可写（含写满与只读）时 `data-writer-latest` 熔断暂停拉取 |
 | command | 指令记录、`cmd` 事件（`mq_outbox`）与该指令所需的定时器意图（command 库内的意图表：创建时 `rrpc` 或 `expire`，进入 QUEUED 时 `retry`，异步指令终态时取消 `expire`）在同一 PG 事务中写入，提交后才下发；定时器登记者批量调用 `ScheduleTimers` / `CancelTimers`，按条目结果把意图标为完成（第 5.5 节）；同步调用的 `rrpc` 与请求路径的 `retry` 另在提交后直接登记以缩短时延（与登记者的重复登记得到 `UNCHANGED`）；`command-status`、入队后复核会话与续批直接登记 `resend`，失败时写 resend 意图后才 ack 或返回；应答先记录再发布 `iot.rpc.reply.{mid}` | 事务失败不下发；下发失败按回执语义处理；定时器登记失败由登记者退避重试并告警，终结扫描兜底（第 5.5 节） |
-| scheduler | 定时器写入 PG 后才返回；`TimerFired` PubAck 后才结束定时器；已过到期时刻的定时器被取消或取代时，原版本的到期消息在同一 PG 事务中经 outbox 写出 | 返回 `UNAVAILABLE`，调用方重试；投递失败下一轮重发 |
+| scheduler | 定时器写入 PG 后才返回；`TimerFired` PubAck 后才结束定时器；已过到期时刻的定时器被取消或被更高版本取代时，原版本的到期消息在同一 PG 事务中经 outbox 写出。同版本替换的实现差距见第 8.2 节 | 返回 `UNAVAILABLE`，调用方重试；投递失败下一轮重发 |
 | device-status | 条件 UPSERT 提交后 ack | NAK 退避，MaxDeliver 20 |
 
 ### 12.2 幂等
@@ -1544,10 +1547,10 @@ erDiagram
 | 设备在新连接上重发、应用层重发 | processor 10 分钟去重窗口（设备、method、报文 id、报文摘要），命中重发首次 code；只适用于带 `id` 的系统 Topic 请求与应答，透传在解码后判定，自定义 Topic 不去重（第 9.1 节）。窗口内的两种例外：(a) 原消息与重发被并发处理，两者都在对方 `HSETNX` 之前完成查询；(b) 原消息的 EVENTS 已部分或全部落盘，但去重记录尚未写入就发生 NAK、PubAck 超时或崩溃。这两种情况与窗口外相同：属性按 (ts) 覆盖，结果仍然幂等；事件类按 (ts, mid) 可能各留下一行（ADR-0020 约定 3）。原消息处于 NAK 退避、且没有任何事件发布成功时不会重复：原消息重投时命中重发写入的去重记录 |
 | UPLINK 重投（processor 崩溃、NAK）、SCRIPT_RETRY 重新处理 | 派生事件 mid 确定，EVENTS 去重窗口与存储覆盖写吸收；去重窗口只在成功后写入，不会把未处理的重投当重复；转存沿用信封 mid，SCRIPT_RETRY 的去重窗口吸收同一信封的重复转存 |
 | EVENTS 重投、DLQ 重放 | TDengine (ts) / (ts, mid) 覆盖；最新值 LWW；device 按 (epoch, 状态秩)；command 先按（`tenant_id`, `device_id`, `command_mid`）核对归属（第 5.7 节），再按指令状态条件更新 |
-| 定时器重复到期、重复登记 | `fire_id` 去重窗口 10 分钟；定时器按（身份, 版本）幂等；到期处理复核业务状态。离线防抖按计划到期时刻 `fire_time` 判定（第 5.2 节），结果与处理时刻无关。已知偏差：设备在防抖期内重连后又断开，之后才发生 `TimerFired` 或断开信封的重投、从积压中处理或 DLQ 重放时，多产出一条 epoch 较小的 OFFLINE，device 按 epoch 丢弃，只使 `status_log` 多一行 |
+| 定时器重复到期、重复登记 | `fire_id` 去重窗口 10 分钟。同一身份的每个版本必须固定内容，才能依赖保留期内按版本重试幂等（第 8.2 节）。到期处理复核业务状态。离线防抖按计划到期时刻 `fire_time` 判定（第 5.2 节），结果与处理时刻无关。已知偏差：设备在防抖期内重连后又断开，之后才发生 `TimerFired` 或断开信封的重投、从积压中处理或 DLQ 重放时，多产出一条 epoch 较小的 OFFLINE，device 按 epoch 丢弃，只使 `status_log` 多一行 |
 | 回收者重复补发 `DISCONNECT`（子设备为 `SUB_LOGOUT`） | 定时器版本相同；device 按 (epoch, 状态)；计划到期时刻已过时可能多产出一条 OFFLINE（第 5.3 节） |
 | `command-status` 重复处理同一 ONLINE | 补发定时器按 (设备, epoch) 幂等；降级时 resend 意图按唯一键（定时器键, epoch）`ON CONFLICT DO NOTHING` |
-| 下行重试 | 同一 mid 即同一报文 `id`，设备对 10 分钟内重复的下行 `id` 返回上次结果（协议 §4.9）；结果未知的异步指令超出该窗口后一律不再补发，置 FAILED（`COMMAND_DELIVERY_UNKNOWN`，第 5.5 节）；同一设备的属性设置按后写者生效的规则处理（第 5.5 节）；自定义下行没有报文 `id`，可能重复送达 |
+| 下行重试 | 同一指令沿用同一报文 `id`。设备应按协议 §4.9 去重，实际执行次数取决于设备查重时记录是否仍在。十分钟从设备首次登记起算，到期、容量淘汰或内存模式重启都可能导致重做（[SDK §6.4](device-sdk.md)）。平台另按首次可能写出时间限制补发，结果未知的异步指令超窗置 FAILED（`COMMAND_DELIVERY_UNKNOWN`，第 5.5 节）。属性设置按后写者生效的规则处理（第 5.5 节）。自定义下行没有报文 `id`，可能重复送达 |
 | `cmd` 事件乱序（跨批重投、DLQ 重放） | `cmd_log` 只写 `revision` 大于已存值的记录（第 10.2 节、TD-25），最终 `revision` 与 PG 一致；PG 为指令当前状态的权威来源 |
 
 ### 12.3 顺序与时间
@@ -1612,6 +1615,13 @@ P2 接受上述窗口，不承诺掉电零丢失（TD-08、ADR-0019 约定 7）�
 | 重投保持幂等 | 第 12.2 节 | 对每个 durable 注入重复投递与 DLQ 重放，比较 TDengine 计数、最新值、设备状态与指令状态；设备重发只在收到首次应答之后注入；另注入 rev N+1 先于 rev N 写入、从 DLQ 重放旧的 `cmd` 事件两种情况，检查 `cmd_log` 最终的 `revision` 与 PG 一致；端到端注入 command 请求超时后用同一 mid 重试，检查 simulator 的执行计数为 1，指令状态与 `cmd_log` 一致 |
 | TDengine 宕机不阻塞，恢复后补写完整 | 第 5.14 节、第 13 节 | 停全部 taosAdapter 30 分钟，期间上行、状态、指令、推送正常；恢复后设备库超级表（`prop_{pid}`、`prop_ext`、`event`、`status_log`、`cmd_log`）的 `COUNT(*)` 与发送量一致，DLQ 为空，回放不因 AckWait 或单批超时进 DLQ；`iot_trace` 不在判定范围内 |
 | 脚本资源耗尽时被隔离 | 第 8.3 节 | 死循环：租户 A 与 B 在同一池，B 的成功率 100%、P99 增量 < 50 ms，A 的消息得到 6801 / 6802 且 UPLINK 无积压。不可中断的原生函数（长度 2^32 − 1 的数组 `forEach`）、灾难性回溯正则与超大分配：A 与 B 在同一池，判定标准与死循环相同，且池进程退出次数为 0、该池的按池熔断没有打开。慢脚本：租户 A 占 1% 流量、单条 45 ms（不触发熔断），其他租户的处理时延 P99 增加不超过 50 ms，`processor-uplink` 的 pending 不持续增长，`processor-*` 的 DLQ 为空，A 超出转存上限的消息得到 6801；A 的报文改为 64 KiB 时，SCRIPT_RETRY 的用量不超过一半，`processor-uplink` 不暂停。中等耗时的脚本：租户 A 占 10% 流量、单条 2 ms，占 5%、单条 5 ms，以及只剩 1 个 processor 副本时占 10%、单条 1.2 ms，三个场景各持续 5 分钟，其他租户的处理时延 P99 < 1 s，`processor-uplink` 的 pending 不持续增长。单租户透传：透传流量全部属于一个单条 1.2 ms 的租户，2 个 processor 副本时稳态没有租户过载的转存，在积压恢复与 script-runner 滚动发布期间没有 `SCRIPT_TENANT_BUSY`，消息全部处理成功。服务进程崩溃：由调用方与池之间的注入代理（`test/load/scriptproxy`）触发，代理按 `tenant_id` 识别请求，收到 A 的请求后扣住，终止对应的 script 容器，再重置调用方的连接；调用方得到的必须是在途中断，不能是服务端或代理返回的 `UNAVAILABLE` 状态，否则只计入按池熔断。只对 A 的请求注入，B 的在途请求随容器终止自然中断。A 的中断次数由代理按调用方副本统计，退出次数由注入程序统计，熔断状态读取 `iot_scriptclient_tenant_circuit_open_total`。判定：在 A 的脚本版本不变、未手动重置期间，A 的调用方侧熔断打开前的退出次数不超过「调用方副本数 ×（每池副本数 + 3）」，打开后 A 的消息得到 6801；随后停止注入，B 的成功率在 60 s 内恢复到 100%；B 的消息经 SCRIPT_RETRY 重新处理最终全部成功，没有一条进入 DLQ，`processor-script-{pool}` 上的最大 NumDelivered 低于其 MaxDeliver 20。打开后的探测次数由第 16.8 节的单元测试核对。同池租户的调用方侧熔断可能被误伤：另取同池的租户 E，单条耗时 40 ms、每次调用 16 条，在同样的注入下检查 E 的熔断要么始终不打开，要么打开后在一个半开周期（5 min）内经探测关闭，E 的成功率随后恢复到 100%。E 不与 B 共用租户，因为只有一个副本就绪时，这样的负载会超出每租户的执行名额，该租户的消息随之转存延后，影响 B 的判定。整池不可用：让一个池不可用或处于 CrashLoopBackOff 持续 10 分钟，期间非脚本租户与其他池租户的处理时延 P99 不受影响，`processor-uplink` 的 pending 不持续增长；恢复后该池的消息全部处理完成，DLQ 为空，池反复崩溃期间该池租户的消息没有一条进入 DLQ，最大 NumDelivered 低于 MaxDeliver。按租户的时延数据来源：`msg_log` 按租户取 `process_latency`（行中带租户 ID），或 simulator 按租户测得的端到端时延；基线为同一租户在故障注入前的 P99。整池不可用一项的「不受影响」只比较非脚本租户与其他池租户中 `source="uplink"` 的处理，受影响池在恢复后经 SCRIPT_RETRY 补处理的消息不参与这项比较；死循环、不可中断的原生函数、回溯正则与超大分配各项的「B 的 P99 增量」同样按 B 的按租户时延计算。同租户多产品：同一租户的产品 X、Y 使用相同脚本版本号时，X 的熔断打开不影响 Y；X 升级脚本版本后，Y 不受 X 旧键的影响 |
+
+### TLA+ 模型
+
+- 第 5.3 节的一个节点、一个回收者、一次登记见 [NodeWriteLease](tla/access/NodeWriteLease.tla)。22,044 个不同状态覆盖在途写入超期、长暂停续约及持续可用后的清理。[SessionIndex](tla/access/SessionIndex.tla) 增加同节点重连，192 个不同状态检查旧命令与索引可达性。未模拟真实时差和主从复制。
+- [TimerDispatch](tla/command/TimerDispatch.tla) 检查一个身份、两个版本和两个扫描者的到期证据与条件标记，共 2756 个状态。[TimerReplacement](tla/command/TimerReplacement.tla) 对同一旧 ID 拆开锁内裁决和提交，检查拟议的补投与到期前替换，288 个状态。未覆盖真实锁等待与跨身份批次。
+- [TimerRetry](tla/command/TimerRetry.tla) 用同版两个意图和一次重试核对登记幂等与补投，共 11 个状态，未模拟跨租户事务的并行调度。[TimerScan](tla/command/TimerScan.tla) 用两个同页候选检查扫描进展与水位，共 32 个状态，未模拟真实 PG 排队。
+- [DownlinkWindow](tla/command/DownlinkWindow.tla) 检查一次执行后的一次补发，16 个状态。只有同时排除容量淘汰与跨窗口到达的对照才保证该模型中只执行一次。未估算真实网络延迟。
 
 ## 13. 容量基线
 

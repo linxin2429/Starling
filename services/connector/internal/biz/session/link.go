@@ -33,6 +33,9 @@ type link struct {
 	mu                     sync.RWMutex
 	down                   sync.Mutex
 	session                biz.Session
+	serialIndex            int // 登记时写入，发布到 current 后不再变更。
+	reviewPosition         int // 由复核队列锁保护，0 表示不在堆中。
+	reviewOrder            uint64
 	state                  phase
 	kickedBelow            int64
 	reason                 biz.Reason

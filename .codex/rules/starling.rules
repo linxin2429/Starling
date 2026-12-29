@@ -1,0 +1,51 @@
+# Codex 命令审批规则，信任本项目后生效。与 .claude/settings.json 的命令规则对应，修改时同步。
+# 只按参数前缀匹配，例如 git -C <目录> push 不会命中。用来防止误操作，不是安全边界。
+# 校验：codex execpolicy check --rules .codex/rules/starling.rules <命令>
+
+prefix_rule(
+    pattern = ["git", "push"],
+    decision = "prompt",
+    justification = "只在仓库所有者明确要求时推送（AGENTS.md 2.4）",
+    match = ["git push", "git push -u origin feat/x"],
+    not_match = ["git pull", "git stash push"],
+)
+
+prefix_rule(
+    pattern = ["make", ["clean-data", "load-clean", "ci-e2e-clean"]],
+    decision = "prompt",
+    justification = "删除数据卷，无法恢复。其中有不是本次任务产生的数据时，先向仓库所有者确认（AGENTS.md 第 4 节）",
+    match = ["make clean-data CONFIRM=1", "make load-clean", "make ci-e2e-clean"],
+    not_match = ["make load-down", "make down"],
+)
+
+prefix_rule(
+    pattern = ["make", ["e2e", "ci-e2e"]],
+    decision = "prompt",
+    justification = "会留下无法自动修复的处理缺口，只在可回收的独立项目中运行（docs/ops/p1-e2e.md）",
+    match = ["make e2e", "make ci-e2e"],
+    not_match = ["make test-integration"],
+)
+
+prefix_rule(
+    pattern = ["docker", "volume", "rm"],
+    decision = "prompt",
+    justification = "删除数据卷，无法恢复。先确认它属于本次任务",
+    match = ["docker volume rm x"],
+    not_match = ["docker volume ls"],
+)
+
+prefix_rule(
+    pattern = ["docker", "compose", "down", ["-v", "--volumes"]],
+    decision = "prompt",
+    justification = "删除数据卷，无法恢复。先确认它属于本次任务",
+    match = ["docker compose down -v", "docker compose down --volumes"],
+    not_match = ["docker compose down"],
+)
+
+prefix_rule(
+    pattern = ["docker", ["volume", "system"], "prune"],
+    decision = "forbidden",
+    justification = "会删除本机其他项目的数据。用 docker volume rm 指定要删除的数据卷",
+    match = ["docker volume prune -f", "docker system prune --volumes"],
+    not_match = ["docker builder prune"],
+)

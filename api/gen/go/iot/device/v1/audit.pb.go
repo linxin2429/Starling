@@ -12,6 +12,7 @@
 package devicev1
 
 import (
+	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
@@ -26,6 +27,67 @@ const (
 	// Verify that runtime/protoimpl is sufficiently up-to-date.
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
+
+// Channel 记录动态注册途径或租户 CA 证书建档。
+type DeviceRegistrationAuditSummary_Channel int32
+
+const (
+	// 未指定。
+	DeviceRegistrationAuditSummary_CHANNEL_UNSPECIFIED DeviceRegistrationAuditSummary_Channel = 0
+	// HTTPS 注册。
+	DeviceRegistrationAuditSummary_CHANNEL_HTTPS DeviceRegistrationAuditSummary_Channel = 1
+	// MQTT 注册。
+	DeviceRegistrationAuditSummary_CHANNEL_MQTT DeviceRegistrationAuditSummary_Channel = 2
+	// 网关代理子设备注册。
+	DeviceRegistrationAuditSummary_CHANNEL_GATEWAY DeviceRegistrationAuditSummary_Channel = 3
+	// 租户证书即时注册。
+	DeviceRegistrationAuditSummary_CHANNEL_JITP DeviceRegistrationAuditSummary_Channel = 4
+)
+
+// Enum value maps for DeviceRegistrationAuditSummary_Channel.
+var (
+	DeviceRegistrationAuditSummary_Channel_name = map[int32]string{
+		0: "CHANNEL_UNSPECIFIED",
+		1: "CHANNEL_HTTPS",
+		2: "CHANNEL_MQTT",
+		3: "CHANNEL_GATEWAY",
+		4: "CHANNEL_JITP",
+	}
+	DeviceRegistrationAuditSummary_Channel_value = map[string]int32{
+		"CHANNEL_UNSPECIFIED": 0,
+		"CHANNEL_HTTPS":       1,
+		"CHANNEL_MQTT":        2,
+		"CHANNEL_GATEWAY":     3,
+		"CHANNEL_JITP":        4,
+	}
+)
+
+func (x DeviceRegistrationAuditSummary_Channel) Enum() *DeviceRegistrationAuditSummary_Channel {
+	p := new(DeviceRegistrationAuditSummary_Channel)
+	*p = x
+	return p
+}
+
+func (x DeviceRegistrationAuditSummary_Channel) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (DeviceRegistrationAuditSummary_Channel) Descriptor() protoreflect.EnumDescriptor {
+	return file_iot_device_v1_audit_proto_enumTypes[0].Descriptor()
+}
+
+func (DeviceRegistrationAuditSummary_Channel) Type() protoreflect.EnumType {
+	return &file_iot_device_v1_audit_proto_enumTypes[0]
+}
+
+func (x DeviceRegistrationAuditSummary_Channel) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use DeviceRegistrationAuditSummary_Channel.Descriptor instead.
+func (DeviceRegistrationAuditSummary_Channel) EnumDescriptor() ([]byte, []int) {
+	return file_iot_device_v1_audit_proto_rawDescGZIP(), []int{6, 0}
+}
 
 // DeviceSecretAuditSummary 是 device 实体 secret_reset 与 secret_revealed 审计的前后值：只记录凭证版本，不含密钥。
 type DeviceSecretAuditSummary struct {
@@ -369,11 +431,221 @@ func (x *DeviceTaskDownloadAuditSummary) GetExpireTime() *timestamppb.Timestamp 
 	return nil
 }
 
+// DeviceRegistrationAuditSummary 记录 audit.device.device.registered，不含签名、随机串或密钥。
+type DeviceRegistrationAuditSummary struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 设备 ID。
+	DeviceId string `protobuf:"bytes,1,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	// 本次注册途径。
+	Channel DeviceRegistrationAuditSummary_Channel `protobuf:"varint,2,opt,name=channel,proto3,enum=iot.device.v1.DeviceRegistrationAuditSummary_Channel" json:"channel,omitempty"`
+	// connector 核实的来源 IP，网关代理时可为空。
+	SourceIp string `protobuf:"bytes,3,opt,name=source_ip,json=sourceIp,proto3" json:"source_ip,omitempty"`
+	// 是否新建设备。
+	Created bool `protobuf:"varint,4,opt,name=created,proto3" json:"created,omitempty"`
+	// 是否在激活前重复取得新密钥。
+	RepeatedRegistration bool `protobuf:"varint,5,opt,name=repeated_registration,json=repeatedRegistration,proto3" json:"repeated_registration,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *DeviceRegistrationAuditSummary) Reset() {
+	*x = DeviceRegistrationAuditSummary{}
+	mi := &file_iot_device_v1_audit_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeviceRegistrationAuditSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeviceRegistrationAuditSummary) ProtoMessage() {}
+
+func (x *DeviceRegistrationAuditSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_device_v1_audit_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeviceRegistrationAuditSummary.ProtoReflect.Descriptor instead.
+func (*DeviceRegistrationAuditSummary) Descriptor() ([]byte, []int) {
+	return file_iot_device_v1_audit_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *DeviceRegistrationAuditSummary) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
+func (x *DeviceRegistrationAuditSummary) GetChannel() DeviceRegistrationAuditSummary_Channel {
+	if x != nil {
+		return x.Channel
+	}
+	return DeviceRegistrationAuditSummary_CHANNEL_UNSPECIFIED
+}
+
+func (x *DeviceRegistrationAuditSummary) GetSourceIp() string {
+	if x != nil {
+		return x.SourceIp
+	}
+	return ""
+}
+
+func (x *DeviceRegistrationAuditSummary) GetCreated() bool {
+	if x != nil {
+		return x.Created
+	}
+	return false
+}
+
+func (x *DeviceRegistrationAuditSummary) GetRepeatedRegistration() bool {
+	if x != nil {
+		return x.RepeatedRegistration
+	}
+	return false
+}
+
+// DeviceShadowAuditSummary 用于 device_shadow.updated 的变更前后摘要，只列出键名和版本，不携带取值。
+type DeviceShadowAuditSummary struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 本次合并涉及的顶层期望键名。
+	Keys []string `protobuf:"bytes,1,rep,name=keys,proto3" json:"keys,omitempty"`
+	// 变更前或变更后的影子版本。
+	Version       int64 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeviceShadowAuditSummary) Reset() {
+	*x = DeviceShadowAuditSummary{}
+	mi := &file_iot_device_v1_audit_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeviceShadowAuditSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeviceShadowAuditSummary) ProtoMessage() {}
+
+func (x *DeviceShadowAuditSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_device_v1_audit_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeviceShadowAuditSummary.ProtoReflect.Descriptor instead.
+func (*DeviceShadowAuditSummary) Descriptor() ([]byte, []int) {
+	return file_iot_device_v1_audit_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *DeviceShadowAuditSummary) GetKeys() []string {
+	if x != nil {
+		return x.Keys
+	}
+	return nil
+}
+
+func (x *DeviceShadowAuditSummary) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+// DeviceFileAuditSummary 用于 product_config 和 device_file 操作的摘要，不含文件内容、文件名和下载地址。
+type DeviceFileAuditSummary struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 文件大小，单位字节。
+	SizeBytes int64 `protobuf:"varint,1,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
+	// 文件 SHA-256 的小写十六进制表示。
+	Sha256 string `protobuf:"bytes,2,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	// 配置的展示版本号。设备文件留空。
+	Version int32 `protobuf:"varint,3,opt,name=version,proto3" json:"version,omitempty"`
+	// 仅签发下载地址时记录其到期时间。
+	ExpireTime    *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeviceFileAuditSummary) Reset() {
+	*x = DeviceFileAuditSummary{}
+	mi := &file_iot_device_v1_audit_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeviceFileAuditSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeviceFileAuditSummary) ProtoMessage() {}
+
+func (x *DeviceFileAuditSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_iot_device_v1_audit_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeviceFileAuditSummary.ProtoReflect.Descriptor instead.
+func (*DeviceFileAuditSummary) Descriptor() ([]byte, []int) {
+	return file_iot_device_v1_audit_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *DeviceFileAuditSummary) GetSizeBytes() int64 {
+	if x != nil {
+		return x.SizeBytes
+	}
+	return 0
+}
+
+func (x *DeviceFileAuditSummary) GetSha256() string {
+	if x != nil {
+		return x.Sha256
+	}
+	return ""
+}
+
+func (x *DeviceFileAuditSummary) GetVersion() int32 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *DeviceFileAuditSummary) GetExpireTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpireTime
+	}
+	return nil
+}
+
 var File_iot_device_v1_audit_proto protoreflect.FileDescriptor
 
 const file_iot_device_v1_audit_proto_rawDesc = "" +
 	"\n" +
-	"\x19iot/device/v1/audit.proto\x12\riot.device.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"K\n" +
+	"\x19iot/device/v1/audit.proto\x12\riot.device.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"K\n" +
 	"\x18DeviceSecretAuditSummary\x12/\n" +
 	"\x13credential_revision\x18\x01 \x01(\x03R\x12credentialRevision\"o\n" +
 	"\x17DeviceDebugAuditSummary\x12\x10\n" +
@@ -394,6 +666,28 @@ const file_iot_device_v1_audit_proto_rawDesc = "" +
 	"\x1eDeviceTaskDownloadAuditSummary\x12\x12\n" +
 	"\x04file\x18\x01 \x01(\tR\x04file\x12;\n" +
 	"\vexpire_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"expireTime\"\xea\x02\n" +
+	"\x1eDeviceRegistrationAuditSummary\x12\x1b\n" +
+	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12O\n" +
+	"\achannel\x18\x02 \x01(\x0e25.iot.device.v1.DeviceRegistrationAuditSummary.ChannelR\achannel\x12\x1b\n" +
+	"\tsource_ip\x18\x03 \x01(\tR\bsourceIp\x12\x18\n" +
+	"\acreated\x18\x04 \x01(\bR\acreated\x123\n" +
+	"\x15repeated_registration\x18\x05 \x01(\bR\x14repeatedRegistration\"n\n" +
+	"\aChannel\x12\x17\n" +
+	"\x13CHANNEL_UNSPECIFIED\x10\x00\x12\x11\n" +
+	"\rCHANNEL_HTTPS\x10\x01\x12\x10\n" +
+	"\fCHANNEL_MQTT\x10\x02\x12\x13\n" +
+	"\x0fCHANNEL_GATEWAY\x10\x03\x12\x10\n" +
+	"\fCHANNEL_JITP\x10\x04\"]\n" +
+	"\x18DeviceShadowAuditSummary\x12'\n" +
+	"\x04keys\x18\x01 \x03(\tB\x13\xbaH\x10\x92\x01\r\x10\x80\x01\x18\x01\"\x06r\x04 \x01(@R\x04keys\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\x03R\aversion\"\xa6\x01\n" +
+	"\x16DeviceFileAuditSummary\x12\x1d\n" +
+	"\n" +
+	"size_bytes\x18\x01 \x01(\x03R\tsizeBytes\x12\x16\n" +
+	"\x06sha256\x18\x02 \x01(\tR\x06sha256\x12\x18\n" +
+	"\aversion\x18\x03 \x01(\x05R\aversion\x12;\n" +
+	"\vexpire_time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"expireTimeB\xb7\x01\n" +
 	"\x11com.iot.device.v1B\n" +
 	"AuditProtoP\x01Z@github.com/linxin2429/Starling/api/gen/go/iot/device/v1;devicev1\xa2\x02\x03IDX\xaa\x02\rIot.Device.V1\xca\x02\rIot\\Device\\V1\xe2\x02\x19Iot\\Device\\V1\\GPBMetadata\xea\x02\x0fIot::Device::V1b\x06proto3"
@@ -410,24 +704,31 @@ func file_iot_device_v1_audit_proto_rawDescGZIP() []byte {
 	return file_iot_device_v1_audit_proto_rawDescData
 }
 
-var file_iot_device_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_iot_device_v1_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_iot_device_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_iot_device_v1_audit_proto_goTypes = []any{
-	(*DeviceSecretAuditSummary)(nil),          // 0: iot.device.v1.DeviceSecretAuditSummary
-	(*DeviceDebugAuditSummary)(nil),           // 1: iot.device.v1.DeviceDebugAuditSummary
-	(*DeviceGroupMembershipAuditSummary)(nil), // 2: iot.device.v1.DeviceGroupMembershipAuditSummary
-	(*DeviceTaskCleanupAuditSummary)(nil),     // 3: iot.device.v1.DeviceTaskCleanupAuditSummary
-	(*DeviceImportUploadAuditSummary)(nil),    // 4: iot.device.v1.DeviceImportUploadAuditSummary
-	(*DeviceTaskDownloadAuditSummary)(nil),    // 5: iot.device.v1.DeviceTaskDownloadAuditSummary
-	(*timestamppb.Timestamp)(nil),             // 6: google.protobuf.Timestamp
+	(DeviceRegistrationAuditSummary_Channel)(0), // 0: iot.device.v1.DeviceRegistrationAuditSummary.Channel
+	(*DeviceSecretAuditSummary)(nil),            // 1: iot.device.v1.DeviceSecretAuditSummary
+	(*DeviceDebugAuditSummary)(nil),             // 2: iot.device.v1.DeviceDebugAuditSummary
+	(*DeviceGroupMembershipAuditSummary)(nil),   // 3: iot.device.v1.DeviceGroupMembershipAuditSummary
+	(*DeviceTaskCleanupAuditSummary)(nil),       // 4: iot.device.v1.DeviceTaskCleanupAuditSummary
+	(*DeviceImportUploadAuditSummary)(nil),      // 5: iot.device.v1.DeviceImportUploadAuditSummary
+	(*DeviceTaskDownloadAuditSummary)(nil),      // 6: iot.device.v1.DeviceTaskDownloadAuditSummary
+	(*DeviceRegistrationAuditSummary)(nil),      // 7: iot.device.v1.DeviceRegistrationAuditSummary
+	(*DeviceShadowAuditSummary)(nil),            // 8: iot.device.v1.DeviceShadowAuditSummary
+	(*DeviceFileAuditSummary)(nil),              // 9: iot.device.v1.DeviceFileAuditSummary
+	(*timestamppb.Timestamp)(nil),               // 10: google.protobuf.Timestamp
 }
 var file_iot_device_v1_audit_proto_depIdxs = []int32{
-	6, // 0: iot.device.v1.DeviceImportUploadAuditSummary.expire_time:type_name -> google.protobuf.Timestamp
-	6, // 1: iot.device.v1.DeviceTaskDownloadAuditSummary.expire_time:type_name -> google.protobuf.Timestamp
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	10, // 0: iot.device.v1.DeviceImportUploadAuditSummary.expire_time:type_name -> google.protobuf.Timestamp
+	10, // 1: iot.device.v1.DeviceTaskDownloadAuditSummary.expire_time:type_name -> google.protobuf.Timestamp
+	0,  // 2: iot.device.v1.DeviceRegistrationAuditSummary.channel:type_name -> iot.device.v1.DeviceRegistrationAuditSummary.Channel
+	10, // 3: iot.device.v1.DeviceFileAuditSummary.expire_time:type_name -> google.protobuf.Timestamp
+	4,  // [4:4] is the sub-list for method output_type
+	4,  // [4:4] is the sub-list for method input_type
+	4,  // [4:4] is the sub-list for extension type_name
+	4,  // [4:4] is the sub-list for extension extendee
+	0,  // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_iot_device_v1_audit_proto_init() }
@@ -440,13 +741,14 @@ func file_iot_device_v1_audit_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_device_v1_audit_proto_rawDesc), len(file_iot_device_v1_audit_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   6,
+			NumEnums:      1,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_iot_device_v1_audit_proto_goTypes,
 		DependencyIndexes: file_iot_device_v1_audit_proto_depIdxs,
+		EnumInfos:         file_iot_device_v1_audit_proto_enumTypes,
 		MessageInfos:      file_iot_device_v1_audit_proto_msgTypes,
 	}.Build()
 	File_iot_device_v1_audit_proto = out.File

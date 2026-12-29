@@ -101,8 +101,14 @@ type Config struct {
 	Session SessionConfig `koanf:"session"`
 	// Catalog 为平台目录同步配置。
 	Catalog CatalogConfig `koanf:"catalog"`
-	// Features 为平台级功能开关（totp、oidc、ldap 等 P4 能力），默认全部关闭。
-	Features map[string]bool `koanf:"features"`
+	// Features 为部署级开关，与套餐功能和租户覆盖分离。
+	Features FeatureConfig `koanf:"features"`
+}
+
+// FeatureConfig 控制租户注销的上线次序。
+type FeatureConfig struct {
+	// TenantPurge 控制租户注销入口，默认关闭。
+	TenantPurge bool `koanf:"tenant_purge"`
 }
 
 // MigrateConfig 是迁移连接与迁移中引用的部署角色名。
@@ -381,7 +387,6 @@ func DefaultConfig() Config {
 		LoginLog: LoginLogConfig{Retention: minLogRetention},
 		Session:  SessionConfig{CleanupInterval: 10 * time.Minute, RetentionAfterEnd: 30 * 24 * time.Hour},
 		Catalog:  CatalogConfig{SyncInterval: 10 * time.Minute},
-		Features: map[string]bool{},
 	}
 	c.PrincipalToken.Audience = authn.AudienceInternalIAM
 	// iam 的 Valkey 只承载认证路径的小命令（计数、锁标记、验证码、限流），不可用时按进程内计数降级：

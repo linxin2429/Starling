@@ -4,8 +4,8 @@
 |---|---|
 | 范围 | `services/connector`、`services/device`、`services/processor`（子设备身份与登录核实）、`services/command`、`services/alarm`，共享库 `pkg/session`、`pkg/downlink`、`pkg/deviceclient`，`sdk/device-go`、`apps/simulator` |
 | 负责人 / 评审人 | 接入组 / 架构组 |
-| 状态与日期 | 设计已确定，2026-12-28，实施阶段 P4 |
-| 代码基线 | `main` 的 `62fcc7b9`。标明「新增」的表、列、方法、配置、指标尚未实现 |
+| 状态与日期 | 设计已确定，2026-12-28，实施阶段 P4。同刻归属请求的判定见 [0300](../0300-tla-findings.md)，待评审，GW-4 待实施 |
+| 代码基线 | `main` 的 `62fcc7b9`。批次 1 交付见[GW-1](../0272-p4-gateway-contracts.md)，服务实现与部署见后续任务 |
 | 决策 | [ADR-0055](../adr/0055-gateway-topology-and-sub-sessions.md)，设备请求走事件见 [ADR-0056](../adr/0056-device-request-events.md) |
 | 上游 | [共享契约](p4-contracts.md)、[设备接入协议](../protocol/device-protocol-v1.md) §3.4、§5.7、§9，[P2 数据面契约](data-plane.md) §5.12、§7.2、§7.3 |
 | 改动记录 | [0265](../0265-p4-detailed-design.md) |
@@ -103,6 +103,8 @@ flowchart LR
 
 ### 5.1 挂载与改挂
 
+**同刻冲突处理待评审。** 本节及第 5.2、6.1、9 节对同一微秒内设备请求的判定是拟议规则。原协议只约定较早、较晚请求的次序，没有可用于还原同刻先后的序号。
+
 `thing/topo/add`、`delete`、`get` 与 `thing/sub/register` 由 processor 转成 `req.topo` 事件（[契约 §3](p4-contracts.md)），device 的 `device-request` 消费并应答。
 
 ```mermaid
@@ -142,13 +144,15 @@ sequenceDiagram
 | 1 | 设备不存在或已删除 | 6200 |
 | 2 | 签名错误，`et` 早于 `receive_time` 或超过产品允许的最长有效期 | 6201 |
 | 3 | 已属于本网关 | 200，归属不变，只记录本次请求的时刻 |
-| 4 | 本次事件的 `receive_time` 早于 `topology_request_at` | 409，不修改 |
+| 4 | 已有 `topology_request_at`，本次事件的 `receive_time` 不晚于它 | 409，不修改 |
 | 5 | 新增后本网关的已挂载数超过限额 | 6205 |
 | 6 | 未挂载或属于其他网关 | 写入本网关 |
 
 任何一台失败，整条不写入，顶层 `code` 取请求次序中第一个失败项的码，`data` 只列失败项 `[{"productKey","deviceName","code"}]`。禁用的子设备可以挂载，仍不能登录。
 
 **请求的先后**由子设备行的两个时刻决定。`topology_request_at` 是最近一次已处理的归属请求的接收时刻，只用于比较先后，只增不减。`gateway_changed_at` 是归属最近一次变化的时刻，挂载期间就是挂载时间。设备请求取事件的 `receive_time`，平台挂载、解除与删除网关取 device 的当前时间。
+
+比较和存储均先统一为 UTC，截断至 PostgreSQL 的微秒精度。设备请求同刻时无法还原跨节点的到达次序，以子设备行锁内首个成功提交为准。后处理的同刻请求按当前归属判定，目标已经满足时回 200，仍需改变归属时回 409。新的接收时刻已生效后，旧请求重投也要复读当前归属，不能照搬上次的 200。平台操作在持锁时执行，写入水位取原值与操作时刻的较大值。
 
 | 处理结果 | `topology_request_at` | `gateway_changed_at` | `revision`、事件、通知、审计 |
 |---|---|---|---|
@@ -170,7 +174,7 @@ sequenceDiagram
 |---|---|
 | 不存在或已删除 | 视为已解除，200，不写入 |
 | 未挂载，或属于其他网关 | 视为已解除，200，只更新 `topology_request_at` |
-| 属于本网关，`receive_time` 早于 `topology_request_at` | 409，整条不写入 |
+| 属于本网关，`receive_time` 不晚于已有的 `topology_request_at` | 409，整条不写入 |
 | 属于本网关 | 解除，200 |
 
 `topo/get` 返回按 `id` 升序的全部子设备，1500 台、最长标识时约 198 KB，低于 256 KB 报文上限。网关在 CONNECT 中声明更小的 Maximum Packet Size 时，超出的应答会被丢弃并计数。
@@ -187,18 +191,20 @@ sequenceDiagram
 
 ### 5.2 子设备动态注册
 
+**同刻代注册待评审。** 同一网关先后发出不同 `id` 的 R1、R2，平台分配不同的 `mid`，记录的接收时间相同。若 R2 先提交，R1 在此后才准备，即使旧规则复核了修订号，仍能再次更换密钥，导致网关按 R2 应答保存的密钥失效。第 5 步拟让该时刻最多一次换密钥，沿用 409 重试，不推断哪个请求先发出。
+
 `sub/register` 每批 1～50 台，整批成功或整批失败。模拟消息、发布者节点类型、网关限速与格式检查和 `topo/add` 第 1～3 步相同，两者共用限速名额。产品资格（同租户、节点类型、动态注册开关，不满足回 6600）、产品限速（6602）和密钥生成使用[设备凭据](p4-credentials.md)第 5.7 节的 `PrepareRegistration`、`RegisterInTx` 与 `LoadPendingSecrets`，本节规定其余部分：
 
 1. 处理时刻晚于 `receive_time` 30 秒的消息只确认，不注册、不应答，积压与死信重放都按此处理。超过 30 秒后应答已经送不到网关，继续注册只会生成没有人知道的密钥，并使平台刚生成、重置或已经下发的密钥失效。网关没有收到应答时用新的 `id` 重新注册。
 2. 重投的消息先查 inbox，已处理的转到第 9 步，不再扣减限速。其余在开启事务前调用 `PrepareRegistration`，取得产品配置、限额与会话，生成并封装密钥，记下已存在设备的 `revision`。
 3. 开启租户事务，先写 `mq_inbox(consumer='device-request', mid)`。首次插入成功才执行注册与挂载。
 4. 按第 5.3 节加锁：各产品的排队锁与状态行按 `product_id` 升序，然后网关行与已存在的设备行合并按 `id` 升序。加锁由本用例完成，`RegisterInTx` 使用已锁定的行，不再另取更强的行锁。取得行锁后再核对一次第 1 步的时刻，已超过时回滚并确认。
-5. 设备已挂在其他网关时回 6202，不改挂。请求中没有子设备签名，不能证明网关持有该设备。`receive_time` 早于该设备的 `topology_request_at` 或 `registered_at` 时回 409，30 秒内乱序到达的旧请求因此不会使后一次注册下发的密钥失效。
+5. 设备已挂在其他网关时回 6202，不改挂。请求中没有子设备签名，不能证明网关持有该设备。在锁内以第 5.1 节的精度比较已有时刻。`receive_time` 早于 `topology_request_at`，或等于它且仍需挂载时回 409。新注册还必须严格晚于 `registered_at`，即使设备仍属于本网关。任一冲突回 409，整批回滚，丢弃预生成的密钥。原消息重投命中 inbox 按第 9 步处理。
 6. 调用 `RegisterInTx`。它返回「需要重做」时回滚整个事务，从第 2 步重新开始，最多 3 次，仍不成功则返回错误，消息重投。
 7. 按第 5.1 节的计数规则挂载到本网关，超限回 6205，整个事务回滚，不留下没有归属的设备。两个时刻按第 5.1 节写入，设备原来就属于本网关时只更新 `topology_request_at`。
 8. 提交后应答 `data`，包含每台的 `deviceSecret`。
 9. 重投命中 inbox 时调用 `LoadPendingSecrets`，读取仍属于本网关、尚未激活的设备的当前密钥并再次应答，不重新生成。任何一台不满足时不返回密钥：已激活回 6601，已删除或归属已变回 409。
-10. 网关对同一批子设备用新的 `id` 重复注册会得到新密钥，旧密钥失效。多次应答时以最后一次请求的应答为准，SDK 按这条规则保存，收到 409 时用新的 `id` 重新注册。注册更换密钥不写 `thing/credential_reset` 通知，网关从应答取得新密钥。
+10. 注册成功后旧密钥失效。SDK 只处理最后一次请求的应答，成功时保存密钥，收到 409 时用新的 `id` 重新注册，忽略旧请求迟到的成功或失败应答。注册更换密钥不写 `thing/credential_reset` 通知。
 
 `deviceSecret` 不写日志、追踪与 `msg_log`。应答经 `pkg/downlink.Reply` 走 core NATS，不落盘。
 
@@ -246,7 +252,7 @@ WHERE tenant_id = $1 AND gateway_id = $2 AND deleted_at IS NULL;
 
 ### 5.4 删除网关与删除子设备
 
-- **删除网关**（用户删除或产品删除流程）：先不加锁读出已挂载的子设备 ID，再按 `id` 升序分段加锁：`id` 小于网关的子设备 `FOR NO KEY UPDATE`，网关 `FOR UPDATE`，`id` 大于网关的子设备 `FOR NO KEY UPDATE`。取得网关锁后不会再有新的挂载，此时复查一次，出现未锁定的子设备则回滚重来。然后一条 `UPDATE` 把它们的 `gateway_id` 置空、`gateway_changed_at` 与 `topology_request_at` 置为当前时间、`revision` 加 1。不逐台发事件。实测锁定、更新并提交 1500 台约 31 ms。
+- **删除网关**（用户删除或产品删除流程）：先不加锁读出已挂载的子设备 ID，再按 `id` 升序分段加锁：`id` 小于网关的子设备 `FOR NO KEY UPDATE`，网关 `FOR UPDATE`，`id` 大于网关的子设备 `FOR NO KEY UPDATE`。取得网关锁后不会再有新的挂载，此时复查一次，出现未锁定的子设备则回滚重来。然后一条 `UPDATE` 把它们的 `gateway_id` 置空、`gateway_changed_at` 置为当前时间、`topology_request_at` 按第 5.1 节取大、`revision` 加 1。不逐台发事件。实测锁定、更新并提交 1500 台约 31 ms。
   - 网关用 `FOR UPDATE`，与现有删除设备一致，用来等待正在写它的影子、状态与分组成员事务。子设备没有被删除，只需要 `FOR NO KEY UPDATE`，它们的影子与状态写入不受阻塞。
   - 产品删除流程清理网关产品时，每个事务只删除一台网关，避免一批网关同时锁住上万台子设备。
   - 不需要逐台吊销：网关自身的 `access_revoked(REASON_DELETED)` 断开连接，子设备随之级联下线。已删除网关的设备 ID 不会再出现在任何连接上，仍持有旧归属的认证上下文无法登录。
@@ -553,7 +559,7 @@ stateDiagram-v2
 | 已挂载 → 未挂载 | 归属网关或平台用户解除 | `CHANGE_TOPOLOGY`、`REASON_TOPO_REMOVED`，平台操作时通知网关 |
 | 网关删除导致解除 | 删除事务 | 只提升 `revision`，见第 5.4 节 |
 
-禁用不改变归属。`receive_time` 早于 `topology_request_at` 的请求不改变归属。得到 200 而归属没有改变的请求不产生迁移，只更新 `topology_request_at`，见第 5.1 节。
+禁用不改变归属。`receive_time` 不晚于已有 `topology_request_at` 的设备请求不改变归属。得到 200 而归属没有改变的请求不产生迁移，只按第 5.1 节对 `topology_request_at` 取大。
 
 ### 6.2 connector 内的子设备会话
 
@@ -769,12 +775,12 @@ TDengine 与对象存储不涉及。`conn_log`、`msg_log` 的 `gateway_id` 列�
 | 事务提交前 | 没有变化，重投后完整执行 |
 | 提交后、应答前 | 重投时归属已符合，不再产生事件与通知，30 s 内补发应答 |
 | 应答后、确认前 | 同上，网关收到两次相同 `id` 的应答，忽略第二次 |
-| 重投晚于同一子设备的更新操作 | `receive_time` 较早，请求的结果没有成立时回 409，不改归属 |
+| 重投晚于同一子设备的更新操作 | `receive_time` 较早或相同，请求仍需改变归属时回 409 |
 | `sub/register` 重投已超过 30 s | 直接确认，不生成密钥，不应答 |
 
 子设备上下线经 processor 产出带 epoch 的 `STATUS` 事件，与直连设备相同。command 的离线补发、[Jobs](p4-jobs.md) 等待上线的执行和影子补发都由它触发。
 
-**乱序**：两个网关几乎同时提交同一台子设备，行锁决定先后，`receive_time` 较晚的胜出。较早的请求后执行时回 409。
+**乱序**由第 5.1 节裁决。两个网关争抢同一台子设备，接收时刻较晚的有效挂载胜出。同刻只有先提交者能成功挂载。
 
 ## 10. 容量评估
 
@@ -977,6 +983,14 @@ func (s *SubDevice) WaitOnline(ctx context.Context) error
 | alarm | 网关离线抑制、改挂、归属查询失败 30 s 后放行、同桶多个网关、父恢复唤醒 |
 | SDK | 断网、重启、段轮转、写满、尾部损坏、6202 拆分。`credential_reset` 后停止代理 |
 | e2e（`test/e2e/gateway_test.go`） | 注册 → 挂载 → 登录 → 打包上报 → 指令 → 禁用与通知 → 启用 → 改挂 → 删除，全程经 apigw 与 SDK |
+
+### TLA+ 模型
+
+[TopologyOrder](tla/edge/TopologyOrder.tla) 用 2 个网关、1 台子设备、3 个可反复投递的请求检查成功请求的归属与同刻水位。接收时刻不同、挂载与解除同刻各探索 5 个不同状态。模型不含平台操作、密钥、签名或批次。其他模型和故障场景见[验证附录](tla/edge/README.md#网关与子设备)。
+
+GW-4 集成测试令挂载、解除的原始时间不同但截断后相同。两种提交顺序都要覆盖，包括首次 200 没有改变归属、同刻重投、另一网关以更晚时刻改挂后旧挂载重投。另测同刻的代注册与解除冲突，整批回滚且密钥不变。
+
+[Registration](tla/edge/Registration.tla) 用同一未激活子设备、2 个注册请求和 1 次上线检查代注册。接收时刻依次增加时 132 个状态，同刻时 96 个状态。R2 已提交后 R1 不能再次换代，未覆盖发送与接收先后相反、整批提交与 SDK 应答处理。GW-4 验证同刻的两种提交次序，只有首次提交成功，另一请求回 409。验证 R2 先成功时晚到的 R1 结果被忽略，R1 先成功时 R2 冲突后网关以新 `id` 重试。原消息重投命中 inbox 不再换密钥。
 
 ## 17. 发布与回滚
 

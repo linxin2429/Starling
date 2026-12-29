@@ -421,6 +421,8 @@ docker run --rm -v /etc/iot:/etc/iot:ro starling/device:<tag> migrate up -c /etc
 
 ## 11. 本地开发
 
+需要全量 `make e2e` 时，在首次运行 `make env` 前按[全栈验收手册](p1-e2e.md#本地复现)准备隔离项目。日常环境省略 `make e2e`，避免注入截断事件。
+
 ```bash
 make env         # 生成 deploy/compose/.env 与 secret 文件；调用 bin/iotctl jwt keypair 按需生成本地密钥对
 make up          # 启动 compose 全栈：nats-init（iotctl nats init）→ iam 迁移与引导 → iam → device → product → apigw（各自先迁移）

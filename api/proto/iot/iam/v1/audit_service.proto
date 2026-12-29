@@ -190,6 +190,8 @@ message AuditLog {
   ];
   // 本记录为跨租户副本时，原记录的资源名（auditLogs/{id}，位于 tenant 所指租户）；原记录本身为空。
   string source_audit_log = 25 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 该条审计代表的操作次数，旧记录为 1。
+  int32 repeat_count = 26 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
 
 // LoginLog 是一条登录日志（登录、注销、改密登录、refresh token 重放检测），由 iam 在认证流程中直接写入。
@@ -213,6 +215,8 @@ message LoginLog {
     EVENT_CHANGE_EXPIRED_PASSWORD = 3;
     // 检测到 refresh token 重放，会话族被吊销。
     EVENT_REFRESH_TOKEN_REUSED = 4;
+    // 已签发多因素认证挑战，尚未创建会话。
+    EVENT_MFA_CHALLENGE = 5;
   }
 
   // Result 结果。
@@ -240,7 +244,7 @@ message LoginLog {
   Result result = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
   // 失败原因代码（小写），成功时为空：bad_credentials、locked、captcha_required、captcha_invalid、tenant_disabled、
   // user_disabled、ip_denied、password_expired、password_not_expired、password_policy、user_changed、
-  // refresh_token_reused。
+  // refresh_token_reused、mfa_invalid。
   string failure_reason = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
   // 客户端 IP。
   string client_ip = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
@@ -255,6 +259,11 @@ message LoginLog {
   google.protobuf.Timestamp occur_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
   // 提交的租户编码不存在时记录在平台租户的登录日志中，本字段保存提交的编码（截断到 32 字符）；其他情况为空。
   string attempted_tenant_code = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // 外部登录使用的身份源资源名，本地登录为空。
+  string identity_provider = 12 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference).type = "iam.iot/IdentityProvider"
+  ];
 }
 
 // GetAuditLogRequest 获取审计日志的请求。

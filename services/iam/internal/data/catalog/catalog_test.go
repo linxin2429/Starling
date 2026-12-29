@@ -3,6 +3,7 @@ package catalog
 import (
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -19,6 +20,7 @@ import (
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"    // 注册 device proto 描述符
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"       // 注册 iam proto 描述符
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/notify/v1"    // 注册 notify proto 描述符
+	_ "github.com/linxin2429/Starling/api/gen/go/iot/ota/v1"       // 注册 ota proto 描述符
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/pki/v1"       // 注册 pki proto 描述符
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/processor/v1" // 注册 processor proto 描述符
 	_ "github.com/linxin2429/Starling/api/gen/go/iot/product/v1"   // 注册 product proto 描述符
@@ -40,15 +42,18 @@ var templateDigests = map[int]string{
 	6: "7454b8e269d8df1b9499972b744d54f3b258101bfe1f08c82abdd3b6d4356ead", // 只增加菜单操作「在线调试」，模板不变
 	7: "efbdb6da41a370dc33f3d4ce663d85632002827df775557dd3ac574a76dd6a8e",
 	8: "f6511165a1b58f050ea5f931e3f4cdc953169276c998cbd082cf76c100b0e849",
+	9: "797ded20a6e30187f0b55f1da94b94834d7617634d4a4973a1a11f696e6b1b5a",
 }
 
 // menuReadExempt 是不出现在菜单节点上的权限码：MenuService 本身（控制台加载菜单树所需的根节点隐式权限，
 // 所有控制台角色模板都包含它）。
 const menuReadExempt = "iam:menu:read"
 
+var loadEmbeddedCatalog = sync.OnceValues(Load)
+
 func load(t *testing.T) *biz.Catalog {
 	t.Helper()
-	c, err := Load()
+	c, err := loadEmbeddedCatalog()
 	require.NoError(t, err)
 	return c
 }
@@ -68,7 +73,7 @@ func TestTemplatesVersionDigest(t *testing.T) {
 
 // catalogPackages 是目录登记了菜单与权限的服务 proto 包；新服务接入目录时追加，并空导入其生成代码以注册描述符。
 var catalogPackages = []protoreflect.FullName{
-	"iot.alarm.v1", "iot.notify.v1", "iot.rule.v1",
+	"iot.alarm.v1", "iot.notify.v1", "iot.rule.v1", "iot.ota.v1",
 	"iot.iam.v1", "iot.product.v1", "iot.device.v1", "iot.pki.v1",
 	"iot.connector.v1", "iot.processor.v1", "iot.command.v1", "iot.data.v1", "iot.scheduler.v1", "iot.script.v1",
 }
@@ -126,13 +131,18 @@ func TestProtoPermissionsScanProduct(t *testing.T) {
 	}
 }
 
-// deviceInternalPermissions 是 device InternalService 的四个内部权限码（device 设计第 9.4 节）。
+// deviceInternalPermissions 登记设备内部接口，不允许普通租户角色命中。
 var deviceInternalPermissions = []string{
 	"device:productDevice:count", "device:deviceAuthContext:resolve", "device:deviceTarget:resolve",
-	"device:deviceIdentity:resolve",
+	"device:deviceIdentity:resolve", "device:ruleScope:read", "device:security:report",
+	"device:subDevice:resolve", "device:subDevice:check", "device:deviceGateway:read",
+	"device:registration:authorize", "device:registration:execute", "device:provision:execute", "device:deviceStatus:read",
+	"device:ruleShadow:write", "device:ruleShadow:read", "device:jobShadow:write", "device:configPush:build",
+	"device:tenantUsage:read", "device:deviceSummary:read", "device:deviceTarget:list",
+	"device:purge:resolve", "device:purge:report",
 }
 
-// TestProtoPermissionsScanDevice 确认对账覆盖 device：外部权限码含设备、分组与两类任务，内部权限码含四个内部方法。
+// TestProtoPermissionsScanDevice 确认对账覆盖 device：外部权限码含设备、分组与两类任务，内部方法包括设备接入、运维与清理。
 func TestProtoPermissionsScanDevice(t *testing.T) {
 	t.Parallel()
 	external, internal := protoPermissions(t)
@@ -153,6 +163,7 @@ func publicPermissions(t *testing.T) (external, internal []string) {
 	external, internal = protoPermissions(t)
 	for _, code := range []string{
 		"alarm:alarm:export", "alarm:security:read", "rule:sink:use", "rule:subscription:use", "notify:route:use",
+		"ota:package:deploy",
 	} {
 		require.NotContains(t, external, code)
 		require.NotContains(t, internal, code)
@@ -214,7 +225,7 @@ func TestMenusReconcileWithProto(t *testing.T) {
 func TestProtoPermissionsScanScheduler(t *testing.T) {
 	t.Parallel()
 	external, internal := protoPermissions(t)
-	for _, code := range []string{"scheduler:timer:schedule", "scheduler:timer:cancel"} {
+	for _, code := range []string{"scheduler:timer:schedule", "scheduler:timer:scheduleIntents", "scheduler:timer:cancel"} {
 		assert.Contains(t, internal, code)
 		assert.NotContains(t, external, code)
 	}
@@ -244,6 +255,8 @@ func TestDataPlaneCatalog(t *testing.T) {
 	viewer := []string{
 		"connector:deviceSession:read", "command:command:read",
 		"data:property:read", "data:eventLog:read", "data:statusLog:read",
+		"command:job:read", "data:jobLog:read", "data:otaLog:read", "data:usage:read",
+		"data:statistics:read", "data:dashboard:read",
 	}
 	for _, code := range external {
 		module, _, _ := strings.Cut(code, ":")
@@ -252,8 +265,8 @@ func TestDataPlaneCatalog(t *testing.T) {
 		default:
 			continue
 		}
-		dlq := strings.HasPrefix(code, "data:dlq")
-		platform := dlq || strings.Contains(code, ":scriptCircuit:")
+		operator := strings.HasPrefix(code, "data:dlq") || code == "data:tenantUsage:read"
+		platform := operator || strings.Contains(code, ":scriptCircuit:")
 		assert.Equal(t, platform, c.MatchesPlatformOnly(code), code)
 		for _, tpl := range c.Templates() {
 			var want bool
@@ -261,7 +274,7 @@ func TestDataPlaneCatalog(t *testing.T) {
 			case "platform_super_admin":
 				want = true
 			case "platform_operator":
-				want = dlq
+				want = operator
 			case "tenant_admin":
 				want = !platform
 			case "tenant_viewer":
@@ -352,14 +365,17 @@ func TestPlansAndFeatures(t *testing.T) {
 	std, _ := c.Plan("standard")
 	assert.Equal(t, biz.StorageTierD90, std.DefaultStorageTier)
 
-	assert.Equal(t, []string{"open_api"}, biz.EffectiveFeatures(c, "standard", nil, nil))
-	assert.Empty(t, biz.EffectiveFeatures(c, "standard", map[string]bool{"open_api": false}, nil))
-	assert.Equal(t, []string{"open_api"}, biz.EffectiveFeatures(c, "basic", map[string]bool{"open_api": true}, nil))
-	assert.Empty(t, biz.EffectiveFeatures(c, "basic", map[string]bool{"totp": true}, nil), "预留功能需平台级开关")
-	assert.Equal(t, []string{"totp"}, biz.EffectiveFeatures(c, "basic", map[string]bool{"totp": true},
-		map[string]bool{"totp": true}))
-	assert.Empty(t, biz.EffectiveFeatures(c, "basic", map[string]bool{"nope": true}, nil), "未知功能被忽略")
-	assert.Empty(t, biz.EffectiveFeatures(c, "ghost", nil, nil))
+	assert.Len(t, c.Features(), 3)
+	assert.Equal(t, []string{"open_api"}, biz.EffectiveFeatures(c, "standard", nil))
+	assert.Empty(t, biz.EffectiveFeatures(c, "standard", map[string]bool{"open_api": false}))
+	assert.Equal(t, []string{"open_api"}, biz.EffectiveFeatures(c, "basic", map[string]bool{"open_api": true}))
+	assert.Equal(t, []string{"ldap", "oidc", "open_api"}, biz.EffectiveFeatures(c, "enterprise", nil))
+	assert.Equal(t, []string{"oidc", "open_api"}, biz.EffectiveFeatures(c, "enterprise", map[string]bool{"ldap": false}))
+	assert.Equal(t, []string{"ldap", "oidc"}, biz.EffectiveFeatures(c, "basic", map[string]bool{"ldap": true, "oidc": true}))
+	assert.Empty(t, biz.EffectiveFeatures(c, "basic", map[string]bool{
+		"totp": true, "user_import": true, "log_export": true, "nope": true,
+	}), "移除的功能和未知编码均忽略")
+	assert.Empty(t, biz.EffectiveFeatures(c, "ghost", nil))
 }
 
 func TestMenuInheritance(t *testing.T) {
@@ -430,8 +446,7 @@ func TestProductCatalog(t *testing.T) {
 	}
 }
 
-// TestDeviceCatalog 校验 device 的菜单与模板登记（device 设计第 9.4、9.5 节）：四个页面都在 device 目录下且不是平台专用；
-// tenant_admin 拥有全部对外权限码但不匹配内部权限码，tenant_viewer 只有四个读权限，三员与平台模板不含 device 权限。
+// TestDeviceCatalog 校验设备菜单的位置及权限。只读模板不包含设备文件下载。
 func TestDeviceCatalog(t *testing.T) {
 	t.Parallel()
 	c := load(t)
@@ -439,6 +454,8 @@ func TestDeviceCatalog(t *testing.T) {
 	for code, parent := range map[string]string{
 		"device-device": "device", "device-group": "device", "device-import-task": "device", "device-export-task": "device",
 		"device-device-reveal-secret": "device-device", "device-device-debug": "device-device",
+		"device-topology": "device-device", "device-shadow": "device-device",
+		"device-product-config": "device", "device-file": "device", "device-job": "device",
 		"device-group-add-devices":  "device-group",
 		"device-import-task-cancel": "device-import-task", "device-export-task-create": "device-export-task",
 	} {
@@ -449,6 +466,8 @@ func TestDeviceCatalog(t *testing.T) {
 	for code, perm := range map[string]string{
 		"device-device": "device:device:read", "device-group": "device:deviceGroup:read",
 		"device-import-task": "device:deviceImportTask:read", "device-export-task": "device:deviceExportTask:read",
+		"device-topology": "device:topology:read", "device-shadow": "device:deviceShadow:read",
+		"device-product-config": "device:productConfig:read", "device-file": "device:deviceFile:read",
 	} {
 		m := mustMenu(t, c, code)
 		assert.Equal(t, biz.MenuPage, m.Kind, code)
@@ -471,7 +490,7 @@ func TestDeviceCatalog(t *testing.T) {
 		assert.True(t, admin.AllowsCode(p), "tenant_admin 应拥有 %s", p)
 		assert.Equal(t, strings.HasSuffix(p, ":read"), viewer.AllowsCode(p), "tenant_viewer 只有读权限：%s", p)
 	}
-	assert.Equal(t, 21, deviceCodes, "device 对外权限码：设备 9、分组 6、导入任务 3、导出任务 3")
+	assert.Equal(t, 32, deviceCodes, "原 21 项以及拓扑 2、影子 2、配置 4、文件 3")
 	for _, p := range deviceInternalPermissions {
 		assert.False(t, admin.AllowsCode(p), "模板逐资源列举，不匹配内部权限码 %s", p)
 	}
@@ -489,7 +508,7 @@ func mustMenu(t *testing.T, c *biz.Catalog, code string) biz.Menu {
 	return m
 }
 
-// TestPKICatalog 校验 proto 对账、证书目录与模板授权，确保connector 专属内部权限不会授予租户。
+// TestPKICatalog 校验 proto 对账、证书目录与模板授权，确保内部权限不会授予租户。
 func TestPKICatalog(t *testing.T) {
 	t.Parallel()
 	c := load(t)
@@ -507,9 +526,15 @@ func TestPKICatalog(t *testing.T) {
 	perms := []string{
 		"pki:deviceCertificate:read", "pki:deviceCertificate:issue",
 		"pki:deviceCertificate:generate", "pki:deviceCertificate:revoke",
+		"pki:tenantCa:read", "pki:tenantCa:create", "pki:tenantCa:update", "pki:tenantCa:delete",
+		"pki:tenantCa:verify", "pki:tenantCa:importCrl",
 	}
 	assert.ElementsMatch(t, perms, filterPKI(external))
-	assert.ElementsMatch(t, []string{"pki:certificateBinding:resolve", "pki:certificateRevocationList:read"}, filterPKI(internal))
+	assert.ElementsMatch(t, []string{
+		"pki:certificateBinding:resolve", "pki:certificateRevocationList:read", "pki:trustedCa:read",
+		"pki:certificate:provision", "pki:certificate:bind", "pki:certificate:reportUse", "pki:certificate:resolve",
+		"pki:tenantUsage:read",
+	}, filterPKI(internal))
 	for i, code := range []string{page, page + "-issue", page + "-generate", page + "-revoke"} {
 		m := mustMenu(t, c, code)
 		assert.Equal(t, perms[i], m.Permission)
@@ -530,7 +555,7 @@ func TestPKICatalog(t *testing.T) {
 		require.True(t, ok, code)
 		set := authz.MustNewSet(tpl.Permissions...)
 		for _, p := range perms {
-			want := code == "tenant_admin" || (code == "tenant_viewer" && p == "pki:deviceCertificate:read")
+			want := code == "tenant_admin" || (code == "tenant_viewer" && strings.HasSuffix(p, ":read"))
 			assert.Equal(t, want, set.AllowsCode(p), "%s %s", code, p)
 		}
 		for _, p := range filterPKI(internal) {
