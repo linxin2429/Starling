@@ -175,8 +175,12 @@ $(TOOLS_BIN)/git-cliff: scripts/install-git-cliff.sh
 tools-squawk tools-hadolint:
 	@./scripts/install-deploy-lint.sh $(@:tools-%=%) "$(TOOLS_BIN)"
 
+.PHONY: tools-tla
+tools-tla:
+	@./scripts/install-tla.sh "$(TOOLS_BIN)"
+
 .PHONY: tools
-tools: $(TOOLS_BIN)/.stamp $(TOOLS_BIN)/git-cliff tools-squawk tools-hadolint ## 编译 / 安装全部开发工具到 .cache/tools/bin
+tools: $(TOOLS_BIN)/.stamp $(TOOLS_BIN)/git-cliff tools-squawk tools-hadolint tools-tla ## 编译 / 安装全部开发工具到 .cache/tools/bin
 
 .PHONY: hooks
 hooks: tools ## 安装 git 提交钩子（lefthook）
@@ -289,6 +293,10 @@ docs-lint: ## 文档检查（markdownlint + Mermaid 渲染校验 + 改动记录�
 	@./scripts/check-mermaid.sh
 	@./scripts/check-change-record.sh --names
 	@./scripts/agent-rules.sh --check
+
+.PHONY: tla
+tla: tools-tla ## 用 TLC 检查 docs/design/tla 下的设计模型（需要 Java；SPEC=<主题> 只检查一个，ADR-0068）
+	@./scripts/check-tla.sh "$(TOOLS_BIN)/tla2tools.jar" $(SPEC)
 
 .PHONY: secrets
 secrets: tools ## 密钥泄露扫描（gitleaks）

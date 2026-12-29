@@ -60,6 +60,7 @@ flowchart LR
 | 提交时（自动） | gofumpt、buf format、gitleaks、改动记录检查、提交信息检查 | `make hooks` 安装 lefthook |
 | 提交前（必跑） | golangci-lint（含 biz 禁 panic、禁直接取系统时间、脚本引擎与出站请求的路径规则）、buf lint/format、api-linter、reason 唯一与错误码文档一致、archcheck、actionlint、[Squawk、Hadolint](../ops/deployment-lint.md)、markdownlint、Mermaid 渲染、单测（-race）、脚本自测、覆盖率（biz 按服务统计）、变更行覆盖率、密钥扫描 | `make ci` |
 | 按需 | 集成测试、契约破坏性检查、生成代码漂移检查、提交信息检查、漏洞扫描、许可证检查 | `make test-integration`、`make lint-breaking`、`make check-generated`、`make lint-commits`、`make security` |
+| 设计评审前 | [设计模型检查](documentation.md#51-tla-模型) | `make tla`（需要 Java，不属于 `make ci`） |
 | CI（`.github/workflows/ci.yml`） | 以上全部，加 PR 改动记录检查、trivy 文件系统扫描（HIGH / CRITICAL 阻断）；发布时（`release.yml`）生成 SBOM 并 cosign 签名 | push main、PR 自动触发 |
 | 部署模板 | [Helm 模板和配置验证](../../deploy/helm/starling/README.md) | CI 的 lint job 独立执行 `make lint-helm` |
 | 全栈验收 | [冷启动、种子、冒烟、观测及全量 e2e](../ops/p1-e2e.md) | 夜间与手动触发 `p1-e2e.yml`，与 PR 门禁分开运行 |

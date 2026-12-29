@@ -177,6 +177,22 @@ stateDiagram-v2
   - 数据模型：PostgreSQL 表与 TDengine 超级表用 `erDiagram`。
 - **维护**：设计文档描述当前状态，随实现演进持续更新；重大取舍另写 ADR，并在设计文档中链接。
 
+### 5.1 TLA+ 模型
+
+- **必须**：功能设计用 TLA+ 建模（[ADR-0068](../adr/0068-tla-plus-for-functional-design.md)），评审之前 `make tla` 通过。只有单表增删改查、查询或展示的功能可以不建模，在设计文档中写明理由。
+- **位置**：`docs/design/tla/<主题>/`。文件开头的注释写明对应的设计章节、代码位置和省略的内容。
+- **配置**：文件名以第一个点之前的部分作为模块名。
+
+  | 文件 | 要求 |
+  |---|---|
+  | `<模块>.cfg`、`<模块>.<场景>.cfg` | 必须通过 |
+  | `<模块>.<场景>.violation.cfg` | 去掉关键保护或还原有缺陷的方案。第一行写 `\* 预期反例：<性质名>`，TLC 必须找到违反它的反例 |
+
+- **必须**：除类型检查 `TypeOK` 外，每条性质都有对应的反例配置，用来证明模型能发现违反它的情况。
+- **设计文档**：按[模板](../templates/design-doc.md)第 6.1 节写明检查的性质、参与者数量、状态数和没有覆盖的部分。
+- **示例**：[ProductTombstone.tla](../design/tla/product-tombstone/ProductTombstone.tla) 描述建设备与写产品墓碑的加锁，反例配置还原了改动记录 0263 修复的缺陷。
+- 编写步骤与建模要点见 `.claude/rules/design.md`。
+
 ## 6. Runbook
 
 - 每条告警规则（PrometheusRule）都必须有对应的 runbook，并在告警的 `runbook_url` 注解中给出链接。没有 runbook 的告警不能上线。
