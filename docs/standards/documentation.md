@@ -19,6 +19,7 @@
 | 路径 | 内容 | 模板或生成方式 |
 |---|---|---|
 | `AGENTS.md` | 仓库级工作约定，优先级最高 | — |
+| `.claude/rules/*.md` | 只与某些目录有关的代理规则，文件开头的 `paths` 写明适用范围 | — |
 | `README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CHANGELOG.md` | 项目简介、贡献流程、漏洞报告、版本变更说明 | — |
 | `docs/NNNN-*.md` | 改动记录，每次修改一份 | [change-record.md](../templates/change-record.md) |
 | `docs/adr/` | 架构决策记录与 [索引](../adr/README.md) | [adr.md](../templates/adr.md) |
@@ -360,17 +361,18 @@ gantt
 - **行长**：不限制（MD013 已关闭），一个段落可以写在一行内。
 - **标点**：中文语句用全角标点；代码、命令、英文术语内部用半角。
 - **HTML**：只允许表格中的 `<br/>` 与 `<!-- 注释 -->`；不使用 `<img>`。
-- **front matter**：只有 ADR 使用 YAML front matter，且不写 `title` 键。
+- **front matter**：只有 ADR 和 `.claude/rules/` 使用 YAML front matter。ADR 不写 `title` 键，规则文件只写 `paths`。
 
 ## 10. 校验与门禁
 
 ### 10.1 make docs-lint
 
-`make docs-lint` 依次执行三步，任何一步失败都会中止：
+`make docs-lint` 依次执行四步，任何一步失败都会中止：
 
 1. `npx --yes markdownlint-cli2@0.24.0`：按 `.markdownlint-cli2.yaml` 检查全部 `**/*.md`，排除 `node_modules`、`bin`、`gen`、`third_party`、`deploy/compose/data`、`.cache`、`tools`。
 2. `./scripts/check-mermaid.sh`：提取全部 Markdown 中以单独一行 ```` ```mermaid ```` 开头的代码块，由 `scripts/render-mermaid.mjs` 用 mermaid-cli 12.0.1 自带的 mermaid 与 Chromium 逐个渲染，同一浏览器页面连续渲染多张图。优先使用 Docker 镜像 `minlag/mermaid-cli:12.0.1`；没有 Docker 时回退到镜像内同版本的 npm 包 `npx @mermaid-js/mermaid-cli@12.0.0`（需要本机能运行 Chromium）。渲染失败、空图或围栏未闭合时输出「文件:行号」与原因。
 3. `./scripts/check-change-record.sh --names`：检查改动记录的命名与编号唯一性。
+4. `./scripts/agent-rules.sh --check`：检查 `.claude/rules/` 的 `paths` 能匹配到文件，以及这些规则和 `AGENTS.md` 引用的路径、make 目标、代码标识符、规则编号、ADR 与改动记录仍然存在。
 
 markdownlint 在默认规则基础上做了以下调整（`.markdownlint-cli2.yaml`）：
 

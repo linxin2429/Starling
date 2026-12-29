@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# agent-rules.sh 的自测：在 ./tmp 下的临时 git 仓库中验证按路径查询，以及每类失效引用都会被发现（make test-scripts）。
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+mkdir -p "$ROOT/tmp"
+WORK="$(mktemp -d "$ROOT/tmp/agent-rules-test.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+REPO="$WORK/repo"
+mkdir -p "$REPO"/{scripts,.claude/rules,docs/adr,docs/standards,pkg/db,services/iam/internal/data/migrations}
+cd "$REPO"
+cp "$ROOT/scripts/agent-rules.sh" scripts/
+git init -q -b main
+printf 'tmp/\n' >.gitignore
+printf 'ci: ## 门禁\n' >Makefile
+printf 'package db\n\nfunc InTx() {}\n' >pkg/db/tx.go
+printf -- '- **PG-55 必须**：示例。\n' >docs/standards/pg.md
+touch docs/adr/0017-valkey.md docs/0263-queue.md services/iam/internal/data/migrations/1.sql services/iam/internal/data/repo.go
+printf '# 约定\n\n运行 `make ci`。\n' >AGENTS.md
+
+# rule <正文> [paths 中的通配]...
+rule() {
+  local body="$1" p
+  shift
+  {
+    printf -- '---\npaths:\n'
+    for p in "$@"; do printf -- '  - "%s"\n' "$p"; done
+    printf -- '---\n\n# 示例\n\n%s\n' "$body"
+  } >.claude/rules/a.md
+}
+
+# expect <pass|fail> <输出中应包含的文字> <用例名>
+expect() {
+  local want="$1" text="$2" name="$3" got=pass out
+  out=$(./scripts/agent-rules.sh --check 2>&1) || got=fail
+  if [[ "$got" != "$want" || "$out" != *"$text"* ]]; then
+    echo "  ✗ $name（期望 $want 且包含「$text」，实际 $got）"
+    echo "$out"
+    exit 1
+  fi
+  echo "  ✓ $name"
+}
+
+# applies <期望的规则文件，没有时为空> <路径>
+applies() {
+  local got
+  got=$(./scripts/agent-rules.sh "$2")
+  if [[ "$got" != "$1" ]]; then
+    echo "  ✗ $2 应适用「$1」，实际「$got」"
+    exit 1
+  fi
+  echo "  ✓ $2 适用「${1:-无}」"
+}
+
+echo ">> agent-rules.sh 自测"
+rule '正文。' 'services/*/internal/data/**/*.go'
+applies .claude/rules/a.md services/iam/internal/data/repo.go
+applies .claude/rules/a.md services/iam/internal/data/pg/new.go
+applies .claude/rules/a.md "$REPO/services/iam/internal/data/repo.go"
+applies .claude/rules/a.md services/iam/internal/data
+applies .claude/rules/a.md ./services/
+applies "" services/iam/internal/data/migrations/1.sql
+applies "" services/a/b/internal/data/repo.go
+applies "" pkg/db/tx.go
+applies "" pkg
+if [[ "$(./scripts/agent-rules.sh pkg/db/tx.go 2>&1)" != *"没有适用的目录规则"* ]]; then
+  echo "  ✗ 没有适用规则时应当说明"
+  exit 1
+fi
+echo "  ✓ 没有适用规则时给出说明"
+
+good='见 PG-55、ADR-0017、0263 与 `pkg/db/tx.go` 的 `InTx`，运行 `make ci`，结果在 `tmp/out/`，权限为 `0600`，模板为 `docs/NNNN-<名称>.md`。'
+rule "$good" 'pkg/db/**' 'services/**/*.sql'
+expect pass "1 份规则" "引用都有效"
+
+rule "$good" 'pkg/dbx/**'
+expect fail "没有匹配到任何文件" "通配没有匹配到文件"
+rule "$good" 'pkg/{db,mq}/**'
+expect fail "只能使用" "通配包含花括号"
+rule "$good"
+expect fail "缺少 paths" "没有 paths"
+
+rule '`pkg/db/gone.go`' 'pkg/db/**'
+expect fail "pkg/db/gone.go 不存在" "文件已移走"
+rule '`make gone`' 'pkg/db/**'
+expect fail "没有目标 gone" "make 目标已删除"
+rule '`db.InOldTx`' 'pkg/db/**'
+expect fail "找不到 db.InOldTx" "函数已改名"
+rule 'PG-99' 'pkg/db/**'
+expect fail "没有 PG-99" "规则编号不存在"
+rule 'ADR-0099' 'pkg/db/**'
+expect fail "ADR-0099 不存在" "ADR 不存在"
+rule '0299' 'pkg/db/**'
+expect fail "改动记录 0299 不存在" "改动记录不存在"
+
+rule "$good" 'pkg/db/**'
+printf '# 约定\n\n运行 `make gone`。\n' >AGENTS.md
+expect fail "AGENTS.md" "AGENTS.md 中的引用失效"

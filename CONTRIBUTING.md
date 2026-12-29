@@ -68,7 +68,7 @@ make ci              # 跑一遍完整门禁，确认环境可用
 | `make lint-ci` | actionlint 检查 `.github/workflows`（安装了 shellcheck 时同时检查 `run` 脚本） | 可用 |
 | `make lint-breaking` | `buf breaking`，与本地分支 `BREAKING_BRANCH`（默认 `main`）对比 | 可用；没有基线或 proto 时跳过 |
 | `make lint-commits` | 逐个校验 `BASE..HEAD`（默认 `main..HEAD`）区间内的提交信息 | 可用 |
-| `make docs-lint` | markdownlint + Mermaid 渲染校验 + 改动记录命名检查 | 可用 |
+| `make docs-lint` | markdownlint + Mermaid 渲染校验 + 改动记录命名检查 + 代理规则引用检查 | 可用 |
 | `make secrets` | gitleaks 密钥泄露扫描 | 可用 |
 | `make vuln` | govulncheck 漏洞扫描（逐模块；`VULN_DB=<地址>` 指定漏洞库镜像） | 可用 |
 | `make license-check` | go-licenses 许可证检查（禁止 forbidden / restricted 类） | 可用 |

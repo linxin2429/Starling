@@ -195,7 +195,7 @@ make e2e E2E_FLAGS='-p 1 -timeout 30m'
 | `make lint-helm` | 校验[服务及迁移模板](deploy/helm/starling/README.md)与 Go 配置装配 |
 | `make cover-check` | 覆盖率门禁要求 pkg / protocol / sdk ≥ 80%，biz ≥ 70% |
 | `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`；合并单元与集成测试覆盖率） |
-| `make docs-lint` | markdownlint + Mermaid 渲染校验 + 改动记录命名检查 |
+| `make docs-lint` | markdownlint + Mermaid 渲染校验 + 改动记录命名检查 + 代理规则引用检查 |
 | `make ci` | 本地提交门禁（lint、docs-lint、test、test-third-party、test-scripts、cover-check、cover-diff、secrets），**提交前必跑** |
 | `make security` | 漏洞、密钥、许可证检查（CI security job 使用） |
 | `make changelog` | git-cliff 生成 CHANGELOG `[Unreleased]` 草稿 |

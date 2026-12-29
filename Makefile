@@ -284,10 +284,11 @@ lint-arch: tools ## 模块依赖与分层规则检查
 	@archcheck -root $(ROOT)
 
 .PHONY: docs-lint
-docs-lint: ## 文档检查（markdownlint + Mermaid 渲染校验 + 改动记录命名）
+docs-lint: ## 文档检查（markdownlint + Mermaid 渲染校验 + 改动记录命名 + 代理规则引用）
 	@npx --yes markdownlint-cli2@0.24.0
 	@./scripts/check-mermaid.sh
 	@./scripts/check-change-record.sh --names
+	@./scripts/agent-rules.sh --check
 
 .PHONY: secrets
 secrets: tools ## 密钥泄露扫描（gitleaks）
