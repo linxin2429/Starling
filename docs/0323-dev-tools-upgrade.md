@@ -54,6 +54,7 @@ Dependabot #25 一次升级 `tools` 与 `tools/actionlint` 的 146 个模块，�
 | 新增 | `tools/lefthook/` | lefthook 2.2.2 → 2.3.3，独立模块 |
 | 修改 | `Makefile`、`scripts/ci-test.sh` | 登记隔离的工具目录 |
 | 修改 | `.github/dependabot.yml` | 增加 `tools/lefthook`，忽略暂时无法采用的四项升级 |
+| 修改 | `.github/workflows/ci.yml` | 文档检查在 PR 上以 `origin/<目标分支>` 为基线 |
 | 修改 | `api/gen/go/**/*.pb.gw.go` | 由新版插件生成 |
 | 修改 | `pkg/httpx/gateway_test.go` | 新增 `TestGatewayBodyTrailingData` |
 | 修改 | `sdk/device-go/client.go` | 删除新版 gosec 不再需要的 `nolint`，保留原因注释 |
@@ -62,7 +63,10 @@ Dependabot #25 一次升级 `tools` 与 `tools/actionlint` 的 146 个模块，�
 
 ### 2.2 与计划的偏差
 
-无。
+首次推送后 GitHub CI 有两个作业失败，均已修复：
+
+- `docs`：文档检查以 `pull_request.base.sha` 为基线，它停在 PR 创建时的提交，而检出的是与当前 `main` 的合并结果，`main` 后来的设计文档被当成本 PR 的改动。改用 `origin/<目标分支>`，与同一作业的其他步骤一致。
+- `security`：`tools/lefthook` 独立后按 lefthook 自身的要求选到 `golang.org/x/net` 0.61.0，含两个高危漏洞（CVE-2026-78661、CVE-2026-97044），升到 0.64.0。
 
 ### 2.3 验证结果
 
@@ -70,6 +74,8 @@ Dependabot #25 一次升级 `tools` 与 `tools/actionlint` 的 146 个模块，�
 - `TestGatewayBodyTrailingData` 在重新生成代码之前失败（返回 200 且请求到达服务），生成之后通过。
 - 生成代码的差异只有 `*.pb.gw.go` 的请求体校验，`protoc-gen-go` 与 OpenAPI 文档的输出不变。
 - 由未参与实现的代理独立审查。按意见删除了没有作用的 `protobuf` 忽略规则，补上 `go.lsp.dev/*`。
+- 文档检查以旧基线 `b56ff2a5` 运行时，报告与 GitHub CI 相同的两处错误，以 `origin/main` 运行时通过。
+- 本机无法下载 trivy 的漏洞库，`x/net` 的修复由 GitHub CI 的 `security` 作业验证。
 - `make security` 与完整 `make ci` 通过。
 
 ### 2.4 遗留问题与后续事项
