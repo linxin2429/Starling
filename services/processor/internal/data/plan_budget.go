@@ -7,7 +7,6 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/protocol/alink"
-	"github.com/linxin2429/Starling/protocol/tsl"
 	"github.com/linxin2429/Starling/services/processor/internal/biz"
 )
 
@@ -22,11 +21,11 @@ const (
 )
 
 // maxPlanBytes 按协议上界复核启动时的独占预算。事件限额已含业务头和 subject，
-// 每项再给 protobuf 封装与摘要 1 KiB。固定元数据留 4 KiB，回复和原始请求各按
-// 设备报文上限算，另计丢弃的标识符列表与各分区的最大序号。
+// 每项再给 protobuf 封装与摘要 1 KiB。固定元数据留 12 KiB（含 51 个身份），
+// 回复和原始请求各按设备报文上限算，另计每项最多 97 字节的丢弃标识和各分区的最大序号。
 func maxPlanBytes(partitions int) int {
-	const perItem = maxEventBytes + 1024 + tsl.MaxIdentifierLen + 16
-	const fixed = 4096 + 2*alink.MaxPayloadBytes
+	const perItem = maxEventBytes + 1024 + 97
+	const fixed = 12288 + 2*alink.MaxPayloadBytes
 	return maxOutputs*perItem + fixed + 10*partitions
 }
 

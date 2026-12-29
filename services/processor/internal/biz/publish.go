@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/linxin2429/Starling/protocol/topic"
 )
 
 // publish 中每组操作只写本组拥有的 work。登记和会话查询失败时，降级的
@@ -82,12 +84,14 @@ func (p *Pipeline) confirm(ctx context.Context, w *work, res []Published) {
 		at = p.Clock.Now()
 	}
 	w.out.latency = max(0, at.Sub(w.e.ReceiveTime))
+	// 恢复时跳过实时产品解析。拆分计划只有打包上报推送，不能按单点是否迟到区分两种上行。
+	live := w.selected == nil || len(w.selected.Subjects) == 0 || classify(w.e).info.Kind == topic.KindPackPost
 	for i := range w.out.events {
 		ev := &w.out.events[i]
 		for j := range ev.Points {
 			p.Metrics.Points("rule", ev.ruleResult(&ev.Points[j]), 1)
 		}
-		if len(ev.Points) > 0 || ev.State != nil {
+		if live && (len(ev.Points) > 0 || ev.State != nil) {
 			p.Notify.Realtime(ctx, *ev, res[i].Bytes)
 		}
 	}

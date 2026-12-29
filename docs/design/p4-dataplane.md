@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 服务 | `services/processor`、`services/data`（data-writer、data-api），`services/rule` 的一处前置修改，`pkg/mq` |
-| 状态 | 批次 1 已交付 [DP-1](../0286-p4-dataplane-contracts.md)，读者与发布路径按后续批次接入 |
+| 状态 | 已交付 [DP-1 契约](../0286-p4-dataplane-contracts.md)、[DP-6 计划格式 2](../0318-processing-plan-v2.md)。新生产者尚未启用 |
 | 实施阶段 | P4 |
 | 基线 | `main` 的 `62fcc7b9` |
 | 关联 ADR | [0056 设备请求事件](../adr/0056-device-request-events.md)、[0057 多身份计划与报文重算](../adr/0057-multi-subject-plan-and-recompute.md)、[0053 上行完整性](../adr/0053-p3-ingest-evidence.md)、[0036 长任务](../adr/0036-long-running-task-framework.md)、[0047 追踪合并](../adr/0047-batched-message-traces.md) |
@@ -373,7 +373,7 @@ message ProcessingPlan {
 
 51 个身份来自 `pack/post` 的 50 台子设备加网关自身。`gateway_id` 和「是否一律补传」可由信封推出，不重复保存。计划级的 `product_id`、`product_revision`、`model_version`、`late_threshold` 仍表示发布者。
 
-`plan_wire.go` 按字段编号写出，`subjects` 位于输出列表之后，流式读取不需要回看。单份计划的固定部分上限由 4096 增至 12288 字节，容纳 51 个约 130 字节的身份。
+[`plan_wire.go`](../../services/processor/internal/data/plan_wire.go) 按字段编号写出，`subjects` 位于输出列表之后，流式读取不需要回看。单份计划按 12288 字节预算固定元数据，容纳 51 个约 130 字节的身份。[`plan_subjects.go`](../../services/processor/internal/data/plan_subjects.go) 在选定前和恢复时核对身份、首次引用顺序与各输出。
 
 ### 6.2 校验与恢复
 
@@ -382,8 +382,8 @@ message ProcessingPlan {
 | 编号 | 规则 |
 |---|---|
 | V1 | 格式 1 的 `subjects` 为空且全部 `subject_index` 为 0 |
-| V2 | 格式 2 只允许 `phase=ingress`、`disposition=DECIDED`、非模拟的 PUBLISH 信封，Topic 为 `history/post` 或 `pack/post`，且至少一个输出 |
-| V3 | `subjects` 为 1～51 个，`device_id` 互不相同，每个都被至少一个输出引用，首次引用的次序与列表次序一致 |
+| V2 | 格式 2 只允许 `phase=ingress`、`disposition=DECIDED`，来源有效的非模拟 PUBLISH 信封，至少一个输出。Topic 为 `history/post` 或 `pack/post`，产品码与设备名匹配信封。代理子设备不能打包。处理成功，已设置的应答码及实际应答均须表示成功 |
+| V3 | `subjects` 为 1～50 个。仅含发布者自身输出的 `pack/post` 可以有第 51 个身份。`device_id` 互不相同，每个都被至少一个输出引用，首次引用的次序与列表次序一致 |
 | V4 | `device_id` 等于信封设备的身份，其产品、修订、物模型版本与迟到阈值等于计划级字段 |
 | V5 | 子设备经代理发布的 `history/post` 只能有一个身份，即信封设备 |
 | V6 | 第 i 个输出的 mid 为 `Derive(信封 mid, i)`，租户等于信封租户，`simulated=false`，接收时间等于信封接收时间 |
@@ -1060,6 +1060,8 @@ M1 为 10 万设备、每秒 1 万条设备事件。以下为推算，未压测�
 **压测**：M1 基础负载上叠加补传、日志、请求各自上限 30 分钟，核对第 12.2 节的推算、来源证明推进与普通上报的 P99。
 
 ### TLA+ 模型
+
+[PlanRecovery](tla/plan-recovery/PlanRecovery.tla) 对应第 6 节。两代读者接管同一份含两个输出的计划，覆盖格式 1、格式 2 与损坏后缀。36 个状态检查只能发布已理解且完整的计划，以及兼容读者持续可用时能独立完成。忽略版本、只检查前缀、等待全部读者分别给出反例。模型省略字节布局和外部依赖，计划竞选与每个输出的确认由 [FrozenSubjects](tla/edge/FrozenSubjects.tla) 检查。
 
 [ReplayPage](tla/edge/ReplayPage.tla) 检查 1 页 1 条原文、2 个采样小时、3 种渲染结果。结果固定时有 14 个不同状态，允许变化时有 74 个。每次写入都与计划一致，进度最多累计一次，终态登记覆盖全部写入小时。模型允许写入结果晚于终态，不覆盖跨页、真实编码或修复执行。若在途写晚于汇总重算完成，单凭区间登记不能证明汇总已更新。DP-8 须另测此顺序，核对在途写结束后对应窗口重新计算。其余模型及反例见[验证附录](tla/edge/README.md#数据面)。
 

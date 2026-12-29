@@ -211,21 +211,32 @@ func (s *planSession) validReplyChoice(d *biz.Decision) bool {
 		(!s.env.Retry || d.Kind != biz.Transfer) && s.validContinuation(s.current, d)
 }
 
+func (s *planSession) selectionPhase(d *biz.Decision, reply bool) (string, error) {
+	if reply {
+		if !s.validReplyChoice(d) {
+			return "", biz.ErrEventInvalid
+		}
+		return phaseReply, nil
+	}
+	if s.current != nil || s.env.Delivery.Replay {
+		return "", biz.ErrEnvelopeInvalid
+	}
+	return s.phase, nil
+}
+
 // Select 同一个会话只能先选本次输入，再选应答。候选未获明确确认时由存储层取回完整赢家。
 func (s *planSession) Select(ctx context.Context, d biz.Decision, reply bool) (*biz.Decision, error) {
 	if s.owner.unavailable() {
 		return nil, biz.ErrProcessing
 	}
-	phase := s.phase
-	if reply {
-		if !s.validReplyChoice(&d) {
-			return nil, biz.ErrEventInvalid
-		}
-		phase = phaseReply
-	} else if s.current != nil || s.env.Delivery.Replay {
-		return nil, biz.ErrEnvelopeInvalid
+	phase, err := s.selectionPhase(&d, reply)
+	if err != nil {
+		return nil, err
 	}
 	data, err := s.encode(ctx, phase, &d)
+	if errors.Is(err, ingest.ErrCorrupt) {
+		return nil, s.owner.failure(err)
+	}
 	if err != nil {
 		return nil, err
 	}

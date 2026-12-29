@@ -91,7 +91,7 @@ type ingestFixture struct {
 	probe *traceProbe
 }
 
-func newPlanFixture(t *testing.T) *ingestFixture {
+func newPlanFixture(t testing.TB) *ingestFixture {
 	t.Helper()
 	src := ingest.ReceiptConfig{Epoch: idgen.NewString(), Partitions: 2, ScriptPools: []string{"p0", "p1"}}
 	pos := func(name string) ingest.Position {
@@ -150,7 +150,7 @@ func newPlanFixture(t *testing.T) *ingestFixture {
 	}}
 }
 
-func (h *ingestFixture) open(t *testing.T, e biz.Envelope) (*planSession, *biz.Decision) {
+func (h *ingestFixture) open(t testing.TB, e biz.Envelope) (*planSession, *biz.Decision) {
 	t.Helper()
 	session, d, err := h.Open(t.Context(), e)
 	require.NoError(t, err)

@@ -158,6 +158,34 @@ func TestSelectedBeforePublication(t *testing.T) {
 	require.Equal(t, 6, h.points["rule.eligible"])
 }
 
+func TestResumeSplitPlan(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{"history", "pack"} {
+		h := newIngestDouble(t)
+		e := h.at(sampleEnv(h.p, "thing/"+method+"/post", "{}"), 4)
+		child := Identity{DeviceID: idgen.New(), TenantID: e.TenantID, ProductID: idgen.New(), GatewayID: e.DeviceID}
+		h.selections[4] = []Decision{{
+			Kind: Decided, Config: h.p.Config, Code: alink.CodeOK,
+			Subjects: []PlanSubject{{DeviceID: child.DeviceID, ProductID: child.ProductID, ModelVersion: 3}},
+			Events: []Event{{
+				MID: e.MID, Identity: child, Backfill: true, Points: []Point{{Identifier: "power"}},
+				Source: e.Delivery.SourcePosition, ReceiveTime: e.ReceiveTime, EventTime: e.ReceiveTime.Add(-time.Hour),
+			}},
+		}}
+		h.productErr = ErrProductUnavailable
+		require.NoError(t, h.run(t, e)[0].Err)
+		require.Empty(t, h.resolved)
+		require.Len(t, h.events, 1)
+		require.Equal(t, child, h.events[0].Identity)
+		require.Len(t, h.proofs, 1)
+		if method == "history" {
+			require.Empty(t, h.live)
+		} else {
+			require.Len(t, h.live, 1)
+		}
+	}
+}
+
 func TestWinnerSupplantsCandidate(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []Disposition{Transfer, Finished, Decided} {

@@ -45,22 +45,29 @@ func (s *planSession) output(ctx context.Context, e *biz.Event) (*eventv1.Proces
 }
 
 func (s *planSession) readEvent(out *eventv1.ProcessingPlan_Output, index int,
-	cfg *biz.ProductConfig,
+	check *planCheck,
 ) (biz.Event, error) {
 	var body eventv1.DeviceEvent
 	var ev biz.Event
 	sum := sha256.Sum256(out.GetBody())
 	if index < 0 || index >= maxOutputs || out == nil || len(out.ProtoReflect().GetUnknown()) != 0 ||
 		!bytes.Equal(sum[:], out.Digest) ||
-		proto.Unmarshal(out.Body, &body) != nil || !s.validEvent(&body, uint32(index)) {
+		proto.Unmarshal(out.Body, &body) != nil {
 		return ev, ingest.ErrCorrupt
 	}
+	identity, basis := check.identity(s.env.Identity, out.SubjectIndex)
 	ev = biz.Event{
-		Identity: s.env.Identity, MID: idgen.Derive(s.env.MID, uint32(index)), Source: s.env.Delivery.SourcePosition,
+		Identity: identity, MID: idgen.Derive(s.env.MID, uint32(index)), Source: s.env.Delivery.SourcePosition,
 		EventTime: body.EventTime.AsTime(), ReceiveTime: s.env.ReceiveTime, TraceParent: s.env.TraceParent,
 		Backfill: body.Backfill, Corrected: body.EventTimeCorrected,
 	}
-	kind, typ := restorePayload(&ev, &body, cfg)
+	if !s.validEvent(&body, &ev) {
+		return biz.Event{}, ingest.ErrCorrupt
+	}
+	kind, typ := restorePayload(&ev, &body, basis, check.history)
+	if len(check.subjects) > 0 && !check.splitOutput(&ev, out.SubjectIndex, basis) {
+		return biz.Event{}, ingest.ErrCorrupt
+	}
 	part := mq.Partition(ev.DeviceID, s.owner.cfg.Partitions)
 	if kind == "" || out.Subject != mq.EventSubject(part, kind, ev.TenantID, ev.ProductID) {
 		return biz.Event{}, ingest.ErrCorrupt
@@ -77,24 +84,24 @@ func (s *planSession) readEvent(out *eventv1.ProcessingPlan_Output, index int,
 	return ev, nil
 }
 
-func (s *planSession) validEvent(b *eventv1.DeviceEvent, index uint32) bool {
+func (s *planSession) validEvent(b *eventv1.DeviceEvent, ev *biz.Event) bool {
 	if len(b.ProtoReflect().GetUnknown()) != 0 {
 		return false
 	}
 	e := &s.env
-	return b.Mid == idgen.Derive(e.MID, index).String() &&
-		b.TenantId == e.TenantID.String() && b.ProductId == e.ProductID.String() &&
-		b.DeviceId == e.DeviceID.String() && b.GatewayId == optionalID(e.GatewayID) &&
+	return b.Mid == ev.MID.String() &&
+		b.TenantId == e.TenantID.String() && b.ProductId == ev.ProductID.String() &&
+		b.DeviceId == ev.DeviceID.String() && b.GatewayId == optionalID(ev.GatewayID) &&
 		b.EventTime.CheckValid() == nil && b.ReceiveTime.CheckValid() == nil &&
 		b.ReceiveTime.AsTime().Equal(e.ReceiveTime) && !b.Simulated && !e.Simulated &&
 		b.Hop == 0 && b.RootMid == "" && b.CausationMid == ""
 }
 
 // restorePayload 只提取重发时的路由、推送和计数所需信息。值和脚本输出一律使用已选字节。
-func restorePayload(ev *biz.Event, b *eventv1.DeviceEvent, cfg *biz.ProductConfig) (string, string) {
+func restorePayload(ev *biz.Event, b *eventv1.DeviceEvent, basis biz.PlanSubject, history bool) (string, string) {
 	switch {
 	case b.Type == eventv1.DeviceEventType_DEVICE_EVENT_TYPE_PROPERTY && b.GetProperty() != nil:
-		if !restorePoints(ev, b.GetProperty(), cfg) {
+		if !restorePoints(ev, b.GetProperty(), basis, history) {
 			return "", ""
 		}
 		return mq.EventTypeProp, mq.CETypePropertyReported
@@ -112,10 +119,11 @@ func restorePayload(ev *biz.Event, b *eventv1.DeviceEvent, cfg *biz.ProductConfi
 	}
 }
 
-func restorePoints(ev *biz.Event, report *eventv1.PropertyReport, cfg *biz.ProductConfig) bool {
+func restorePoints(ev *biz.Event, report *eventv1.PropertyReport, basis biz.PlanSubject, history bool) bool {
 	src := &ev.Source
-	threshold := cfg.EffectiveThreshold()
-	if ev.Backfill != (ev.ReceiveTime.Sub(ev.EventTime) > threshold) || !matchesReport(report, src, cfg) {
+	threshold := basis.LateThreshold
+	if ev.Backfill != (history || ev.ReceiveTime.Sub(ev.EventTime) > threshold) ||
+		!matchesReport(report, src, basis.ModelVersion) {
 		return false
 	}
 	ev.ModelVersion = report.ThingModelVersion
@@ -134,11 +142,11 @@ func restorePoints(ev *biz.Event, report *eventv1.PropertyReport, cfg *biz.Produ
 	return true
 }
 
-func matchesReport(r *eventv1.PropertyReport, src *biz.SourcePosition, cfg *biz.ProductConfig) bool {
+func matchesReport(r *eventv1.PropertyReport, src *biz.SourcePosition, version int64) bool {
 	return len(r.ProtoReflect().GetUnknown()) == 0 &&
 		r.SourcePartition != nil && int(*r.SourcePartition) == src.Partition &&
 		r.SourceEpoch == src.Epoch && r.SourceSeq == src.Sequence &&
-		r.ThingModelVersion == cfg.ModelVersion && cfg.ModelVersion > 0 && len(r.Points) > 0
+		r.ThingModelVersion == version && version > 0 && len(r.Points) > 0
 }
 
 func frozenHeaders(raw map[string]string, ev *biz.Event, typ string) (nats.Header, error) {

@@ -63,7 +63,10 @@ func (s *planSession) metadata(phase string, d *biz.Decision) *eventv1.Processin
 
 func (s *planSession) encode(ctx context.Context, phase string, d *biz.Decision) ([]byte, error) {
 	if len(d.Events) > maxOutputs || len(d.MaxEventSeq) > s.owner.cfg.Partitions {
-		return nil, biz.ErrEventInvalid
+		return nil, ingest.ErrCorrupt
+	}
+	if s.env.Simulated && len(d.Subjects) > 0 {
+		return nil, ingest.ErrCorrupt
 	}
 	// 模拟调试的真实效果仅为跳过；调试输出沿用 P2 尽力展示，不持久化为业务决定。
 	if s.env.Simulated && d.Kind == biz.Decided {
@@ -83,14 +86,18 @@ func (s *planSession) encode(ctx context.Context, phase string, d *biz.Decision)
 		}
 		p.Outputs[i] = out
 	}
-	if !s.valid(p, phase) {
-		return nil, biz.ErrEventInvalid
+	if err := indexSubjects(p, d); err != nil {
+		return nil, err
+	}
+	check, err := s.checkPlan(p, phase)
+	if err != nil {
+		return nil, err
 	}
 	n := proto.Size(p)
 	if err := s.buffer.reserve(n); err != nil {
 		return nil, err
 	}
-	return s.marshalPlan(ctx, p, d, n)
+	return s.marshalPlan(ctx, p, d, n, &check)
 }
 
 func (s *planSession) validSimulation(d *biz.Decision) bool {
@@ -118,7 +125,7 @@ func (s *planSession) valid(p *eventv1.ProcessingPlan, phase string) bool {
 	if !s.validFormat(p) {
 		return false
 	}
-	if p.FormatVersion != planVersion || p.Phase != phase || p.SourceEpoch != s.guard.Epoch ||
+	if p.Phase != phase || p.SourceEpoch != s.guard.Epoch ||
 		p.SourcePartition == nil || int(*p.SourcePartition) != s.guard.Partition ||
 		p.SourceSeq != e.Delivery.Sequence || p.Mid != e.MID.String() ||
 		p.TenantId != e.TenantID.String() || p.ProductId != e.ProductID.String() ||
@@ -208,12 +215,17 @@ func (s *planSession) decode(selected ingest.Plan, phase string) (*biz.Decision,
 		return nil, ingest.ErrCorrupt
 	}
 	p, err := decodePlan(selected.Data)
-	if err != nil || !s.valid(p, phase) {
-		return nil, ingest.ErrCorrupt
+	if err != nil {
+		return nil, err
+	}
+	check, err := s.checkPlan(p, phase)
+	if err != nil {
+		return nil, err
 	}
 	d := &biz.Decision{
 		Kind: biz.Disposition(p.Disposition), Code: alink.Code(p.Code), ReplyCode: alink.Code(p.ReplyCode),
-		ID: p.DeviceMessageId, Method: p.Method, Pool: p.ScriptPool, Reason: p.Reason, Duplicate: p.Duplicate,
+		Subjects: check.subjects,
+		ID:       p.DeviceMessageId, Method: p.Method, Pool: p.ScriptPool, Reason: p.Reason, Duplicate: p.Duplicate,
 		Own: p.Redelivered, RecordDedup: p.RecordDedup, MaxEventSeq: p.MaxEventSeq, EncodeReply: p.EncodeReply,
 		Dropped: p.Dropped, DroppedProperties: int(p.DroppedProperties), DroppedEvents: int(p.DroppedEvents),
 		Config: biz.ProductConfig{
@@ -230,7 +242,7 @@ func (s *planSession) decode(selected ingest.Plan, phase string) (*biz.Decision,
 	}
 	d.Events = make([]biz.Event, len(p.Outputs))
 	for i, out := range p.Outputs {
-		ev, err := s.readEvent(out, i, &d.Config)
+		ev, err := s.readEvent(out, i, &check)
 		if err != nil {
 			return nil, err
 		}

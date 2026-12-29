@@ -111,6 +111,14 @@ type Product struct {
 	Model  Model
 }
 
+// PlanSubject 是拆分计划中实际产生输出的一台设备，按首次出现的顺序保存判定依据。
+// 租户、网关与来源位置由上行信封确定。
+type PlanSubject struct {
+	DeviceID, ProductID           uuid.UUID
+	ProductRevision, ModelVersion int64
+	LateThreshold                 time.Duration
+}
+
 // Event 为待投递的标准事件。内容仅取 Points、Report、Command、State、Raw 或 Delivery 之一。
 type Event struct {
 	Identity

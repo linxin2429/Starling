@@ -13,12 +13,15 @@ import (
 	"github.com/linxin2429/Starling/services/processor/internal/biz"
 )
 
-const outputsField = 16
+const (
+	outputsField  = 16
+	subjectsField = 34
+)
 
 // marshalPlan 输出与确定性 protobuf 一致的字段顺序。先写清单前部，逐条编码正文后
 // 立即放进已计入预算的最终缓冲，最后写清单后部，不同时保留两份完整批量主体。
 func (s *planSession) marshalPlan(ctx context.Context, p *eventv1.ProcessingPlan,
-	d *biz.Decision, n int,
+	d *biz.Decision, n int, check *planCheck,
 ) ([]byte, error) {
 	enc := proto.MarshalOptions{Deterministic: true}
 	outputs := p.Outputs
@@ -47,7 +50,7 @@ func (s *planSession) marshalPlan(ctx context.Context, p *eventv1.ProcessingPlan
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if err := s.fillOutput(out, index, d); err != nil {
+		if err := s.fillOutput(out, index, &d.Events[index], check); err != nil {
 			return nil, err
 		}
 		buf = protowire.AppendTag(buf, outputsField, protowire.BytesType)
@@ -68,18 +71,17 @@ func (s *planSession) marshalPlan(ctx context.Context, p *eventv1.ProcessingPlan
 	return append(buf, tail...), nil
 }
 
-func (s *planSession) fillOutput(out *eventv1.ProcessingPlan_Output, index int, d *biz.Decision) error {
-	e := &d.Events[index]
+func (s *planSession) fillOutput(
+	out *eventv1.ProcessingPlan_Output, index int, e *biz.Event, check *planCheck,
+) error {
 	ev, err := encodeDeviceEvent(e, mq.Partition(e.DeviceID, s.owner.cfg.Partitions))
 	if err != nil || len(ev.Data) != len(out.Body) {
 		return biz.ErrEventInvalid
 	}
 	sum := sha256.Sum256(ev.Data)
 	out.Body, out.Digest = ev.Data, sum[:]
-	if _, err := s.readEvent(out, index, &d.Config); err != nil {
-		return biz.ErrEventInvalid
-	}
-	return nil
+	_, err = s.readEvent(out, index, check)
+	return err
 }
 
 // decodePlan 只让输出正文引用已核验的原字节。其余字段交给 protobuf 处理，
@@ -111,10 +113,18 @@ func decodePlan(data []byte) (*eventv1.ProcessingPlan, error) {
 func extractBytes(data []byte, dst proto.Message, field protowire.Number, take func([]byte) error) error {
 	decode := proto.UnmarshalOptions{Merge: true}
 	rest := data
+	subjects := 0
 	for len(rest) > 0 {
 		num, typ, n := protowire.ConsumeField(rest)
 		if n <= 0 {
 			return ingest.ErrCorrupt
+		}
+		// 在反序列化身份列表前限制元素数，避免大量空子消息放大损坏计划的内存占用。
+		if field == outputsField && num == subjectsField {
+			subjects++
+			if subjects > maxSubjects {
+				return ingest.ErrCorrupt
+			}
 		}
 		if num == field {
 			if typ != protowire.BytesType || decode.Unmarshal(data[:len(data)-len(rest)], dst) != nil {

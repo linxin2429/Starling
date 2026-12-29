@@ -34,6 +34,7 @@ const (
 type Decision struct {
 	Kind                             Disposition
 	Config                           ProductConfig
+	Subjects                         []PlanSubject
 	Events                           []Event
 	Code, ReplyCode                  alink.Code
 	Method, ID, Reason, Pool         string

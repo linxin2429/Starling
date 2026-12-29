@@ -84,6 +84,11 @@ func readyCluster(t *testing.T, conn *mq.Conn, h *ingestFixture, replicas int) j
 
 func (h *ingestFixture) produceUplink(t *testing.T, conn *mq.Conn) {
 	t.Helper()
+	h.uplinkAt(t, conn, 1)
+}
+
+func (h *ingestFixture) uplinkAt(t *testing.T, conn *mq.Conn, seq int64) {
+	t.Helper()
 	e := &h.e
 	for mq.Partition(e.DeviceID, 2) != 0 {
 		e.DeviceID = idgen.New()
@@ -104,8 +109,8 @@ func (h *ingestFixture) produceUplink(t *testing.T, conn *mq.Conn) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, h.baseline.Uplink[0].Name, ack.Stream)
-	require.EqualValues(t, 1, ack.Sequence)
-	e.Delivery.Sequence, e.Delivery.PhysicalSequence = 1, 1
+	require.EqualValues(t, seq, ack.Sequence)
+	e.Delivery.Sequence, e.Delivery.PhysicalSequence = seq, seq
 }
 
 // expandedDecision 构造一次合法批量展开后的候选。所有子项使用原身份，原始属性点早 61 秒，

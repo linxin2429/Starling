@@ -104,11 +104,25 @@ func TestInvalidCandidateNeverSelected(t *testing.T) {
 	}
 }
 
-func planFor(t *testing.T, s *planSession, d *biz.Decision) ingest.Plan {
+func planFor(t testing.TB, s *planSession, d *biz.Decision) ingest.Plan {
 	t.Helper()
 	data, err := s.encode(t.Context(), phaseIngress, d)
 	require.NoError(t, err)
 	return ingest.Plan{Sequence: s.env.Delivery.Sequence, Phase: phaseIngress, Data: data, Digest: sha256.Sum256(data)}
+}
+
+func BenchmarkSinglePlan(b *testing.B) {
+	h := newPlanFixture(b)
+	s, _ := h.open(b, h.e)
+	defer s.Release()
+	p := planFor(b, s, &h.d)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(p.Data)))
+	for b.Loop() {
+		if _, err := s.decode(p, phaseIngress); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
 
 func TestCorruptSelectedPlan(t *testing.T) {
@@ -191,7 +205,9 @@ func TestCorruptFrozenEvent(t *testing.T) {
 		require.NoError(t, err)
 		sum := sha256.Sum256(out.Body)
 		out.Digest = sum[:]
-		_, err = s.readEvent(out, 0, &h.d.Config)
+		check, err := s.checkPlan(p, phaseIngress)
+		require.NoError(t, err)
+		_, err = s.readEvent(out, 0, &check)
 		require.ErrorIs(t, err, ingest.ErrCorrupt)
 	}
 }
@@ -217,6 +233,14 @@ func TestSourcePresence(t *testing.T) {
 }
 
 func FuzzProcessingPlan(f *testing.F) {
+	for _, history := range []bool{true, false} {
+		h := splitFixture(f, history)
+		s, _ := h.open(f, h.e)
+		f.Add(planFor(f, s, &h.d).Data)
+		s.Release()
+	}
+	marker := protowire.AppendTag(nil, subjectsField, protowire.BytesType)
+	f.Add(bytes.Repeat(protowire.AppendBytes(marker, nil), maxSubjects+1))
 	f.Add([]byte{0x08, 0x01})
 	f.Add([]byte{0x82, 0x01, 0x03, 0x1a, 1, 7})
 	f.Add([]byte{0x82, 0x01, 0x06, 0x1a, 1, 7, 0x1a, 1, 8})
