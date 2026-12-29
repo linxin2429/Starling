@@ -22,7 +22,7 @@
 
 [有序交接](OutboxRelay.coordinated.cfg) 将换主时刻限制在旧批退出之后。两任都可认领并发布，18 个状态通过 `PublishWithLease`。租约到期接管时未承诺这个前提。
 
-[OutboxRelay.takeover.violation.cfg](OutboxRelay.takeover.violation.cfg) 取与默认配置相同的两个开关，检查 MQ-39 中“只有持有租约的实例发布”若以实际发出瞬间解释是否成立。TLC 在第 5 个状态违反 `PublishWithLease`，退出 12。
+[OutboxRelay.takeover.violation.cfg](OutboxRelay.takeover.violation.cfg) 取与默认配置相同的两个开关，检查 MQ-39 中「只有持有租约的实例发布」。以发送瞬间为准，现有批前核验尚不能满足该要求。TLC 在第 5 个状态违反 `PublishWithLease`，退出 12。
 
 1. A 的 [FencingToken](../../../../pkg/leader/leader.go) 成功读到自己的 revision。`Relay.step` 在每批开始时检查一次。
 2. A 在进入 [claim](../../../../pkg/mq/outbox/store.go) 前暂停。租约到期，B 接手，A 还没处理取消信号，或取消尚未到达。

@@ -322,6 +322,7 @@ func (r *notifyRepo) HandleOnce(ctx context.Context, mid uuid.UUID, fn func(ctx 
 
 - **MQ-38 必须**：领域事件与业务审计一律经 outbox 发出：业务数据与 `mq_outbox` 记录在同一个 PostgreSQL 事务中写入。禁止在事务内直接发布 NATS，也禁止在事务提交后直接发布（两者都会导致数据与事件不一致）。业务审计的两项例外见 [日志规范](logging.md) LOG-01（ADR-0032、ADR-0043），都同步发布并等待 PubAck；领域事件没有例外。
 - **MQ-39 必须**：每个服务运行一个 outbox relay：多实例经 NATS KV 租约选主（`pkg/leader`），只有持有租约的实例发布；租约 revision 作为 fencing token，每批发布前校验租约仍然有效，失去租约立即停止。
+  - **实现差距**　批前核验失败会跳过该批。核验与实际发送之间仍可[换主](../design/tla/messaging/README.md#m1-租约检查与发布之间可以换主)，旧批仍可能发出。单靠批前检查无法保证发送瞬间独占。验收须区分这两个时刻，不能用 MQ-40 的行锁、稳定 ID 或消费端幂等证明 MQ-39 已满足。
 - **MQ-40 必须**：relay 按记录 ID（UUIDv7，按时间有序）批量读取未发布的记录（`FOR UPDATE SKIP LOCKED`），发布时 `Nats-Msg-Id` 取记录 ID（即 mid），收到 PubAck 后标记已发布。新 leader 接手后从未标记的记录继续，重复发布由去重窗口与消费端幂等吸收。有时效要求的事件可以配置为优先 subject（`outbox.RelayConfig.PrioritySubjects`，配置项 `outbox.priority_subjects`，默认为空；只接受完整 subject，不含通配符）：每批先逐个优先 subject 按记录 ID 取待发布记录，再用其他记录补满本批；优先记录经部分索引 `idx_mq_outbox_subject_id (subject, id) WHERE published_at IS NULL AND dead_at IS NULL`（由 `outbox.SchemaUp` 幂等建立）定位，探测与年龄统计的代价不随普通积压增长；优先积压的年龄见 `iot_mq_outbox_priority_lag_seconds`（device 设计第 10 节，ADR-0036 约定 9）。
 - **MQ-41 必须**：relay 采用短间隔轮询（默认 200ms，空闲时退避），不依赖 `LISTEN` / `NOTIFY`（PgBouncer 事务池模式下不可用）。
 - **MQ-42 必须**：已发布的记录保留 7 天后由 relay 分批清理；`iot_mq_outbox_lag_seconds`（最老未发布记录的年龄）超过 60 秒时告警。发布失败的记录按失败次数指数退避（`next_attempt_at`，默认 1s 起、上限 30s），退避期内不参与拉取，不得阻塞后续记录；永久错误（消息非法、超过大小上限、消息头损坏）或失败次数达到 `max_attempts` 的记录被隔离（`dead_at`），`iot_mq_outbox_dead_records` 大于 0 时告警，排查根因后用 `outbox.Requeue` 放回。
@@ -417,6 +418,7 @@ func (r *deviceRepo) Delete(ctx context.Context, tenantID, id uuid.UUID) error {
 - **MQ-48 必须**：`AckWait` 大于单批处理超时并留有余量（建议为处理超时的 2 倍）。处理超时由 handler ctx 的截止时间控制，必须小于 AckWait，否则消息会在处理过程中被重投；长耗时处理定期调用 `InProgress()` 延长确认期限。已拉取、尚未开始处理的消息由 `pkg/mq` 每隔 (AckWait − 处理超时) / 2 调用一次 `InProgress()`，排队时间不计入 AckWait；因此 `pkg/mq` 要求处理超时不超过 AckWait 的 80%。
 - **MQ-49 必须**：按错误分类处理：handler 返回的普通错误视为暂时性错误，由 `pkg/mq` 按 `NumDelivered` 计算指数退避（带抖动，上限 5 分钟）后 `NakWithDelay`；用 `mq.Permanent(err)` 包装的错误（解码失败、校验失败、缺少必需字段）视为永久错误，不再重试，直接转入 DLQ 并 `Term`。不依赖 consumer 级的 `BackOff` 配置（它只作用于 ack 超时后的重投，并与 AckWait 联动，容易误用）。
 - **MQ-50 必须**：显式设置 `MaxDeliver`（数据链路默认 8，有副作用的消费者默认 5）；最后一次投递仍失败时由 `pkg/mq` 转入 DLQ。`pkg/mq` 同时订阅 `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.>` 通告，把因进程崩溃等原因没能转入 DLQ 的消息按序号补转。
+  - **补转边界**　除已登记的 `DisableDLQ` 例外，确认写入 DLQ 后才能发出 `Term`。写入失败发出延迟 Nak，次数耗尽后不能依赖再次投递。Core 订阅可能漏收，取回和补转也可能[失败](../design/tla/messaging/README.md#m2-最后一投和通告补转都失败)。通告没有持久重试，DLQ 为空或未触发回调均不能证明业务已接管。需要完整性证明的链路按业务持久记录对账，证据不足时记录缺口并按该链路的恢复流程处理。
 - **MQ-51 必须**：收到不认识的 `ce-type`（例如新版本生产者先上线）时 ack 并计数（`result="skipped"`），不报错、不进 DLQ。
 - **MQ-52 必须**：`pkg/mq` 根据 `ce-tenant` 把租户与系统主体（`system:<svc>`）放入处理 ctx（`pkg/db` 据此设置 `app.tenant_id`），并从 `traceparent` 续接追踪；handler 不得自行解析这些头。
 

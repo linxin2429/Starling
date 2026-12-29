@@ -1,6 +1,6 @@
 # P2 上行提交、离线防抖、指令与定时器验证附录
 
-在仓库根目录执行 `make tla SPEC=command`。10 个正常配置通过，27 个指定反例均命中。其中 4 个使用现行逻辑，分别涉及定时器同版本替换与下行去重，详见下文。检查命令成功包括确认这些反例仍能重现。
+在仓库根目录执行 `make tla SPEC=command`。13 个正常配置通过，40 个指定反例均命中。保留集中清单中同版替换和下行去重的 4 条反例。另用 13 条路径核对 [ADR-0070 提议](../../../adr/0070-matured-timer-replacement.md) 的前提和现行登记重试缺口。
 
 ## TLA+ 模型
 
@@ -11,6 +11,9 @@
 | [OfflineDebounce](OfflineDebounce.tla) | [processor](../../processor.md) §6.7，[数据面](../../data-plane.md) §5.2、§12.1。一台设备、两代会话，到期前、容差内及容差后 | 829 | `DisconnectCommitted` 要求登记路径确认前有记录、水位或降级 OFFLINE。`UseFireTime` 禁止用过晚的重连压掉到期断开。`EpochWins` 禁止旧离线事件覆盖新上线 |
 | [TimerDispatch](TimerDispatch.tla) | [scheduler](../../scheduler.md) §2、§5.2–5.3、§6.3–6.5，[数据面](../../data-plane.md) §8.2。一个定时器身份、两个版本、至多两个不同的 fire_id、两任持有者，可保留各自校验过的一页 | 2756 | `NoRevival` 要求取消水位以内的登记不能复活。`DueRetained` 要求取消或更高版本覆盖时保留已到期事件。`AckMatches` 要求标记 fired 的 ID 已发布。同版本替换另有两条失败的性质 |
 | [TimerDispatch 到期前同版替换对照](TimerDispatch.before-due.cfg) | 仅限调用方在旧 ID 到期前提交同版本不同内容的登记。升版、取消和故障交错不受此限制 | 1724 | 同时检查上述三条和 `OnlyReplacementFires`、`MaturedRetained`。本对照中同版本替换的旧 ID 未投递，每个已到期 ID 均有持久证据 |
+| [TimerReplacement 提议](TimerReplacement.tla) | 一个旧 ID、一次同版改内容、两任持有者。分开取锁、裁决、提交与发布，可回滚、换主和丢页 | 288 | `MaturedRetained` 检查被替换的已到期 ID 有持久依据。仅对裁决早于到期的替换，`EarlySuppressed` 要求旧 ID 不发布 |
+| [TimerRetry](TimerRetry.tla) | 同键同版的两条已到期意图和一次重试，同批或分批 | 11 | `IntentOnce` 检查每个提交意图只分配一个 ID。`ReplacedRetained` 要求所有被替换的已到期 ID 均留在 outbox |
+| [TimerScan](TimerScan.tla) | 一位扫描者、一位写者，稳定到期的 A 与可变的同页候选 B | 32 | `SafeWatermark` 要求失效候选、未发布或扫描失败时不把水位推进到页末 |
 | [CommandLifecycle](CommandLifecycle.tla) | [command](../../command.md) §6.3–6.5、§7，[数据面](../../data-plane.md) §5.7、§12.1。单条指令，四种初态分别为同步、异步、自定义 QoS 0 和 QoS 1 | 336 | `FirstTerminalWins` 固定先提交的终态。`LocalFeedback` 拒绝模拟、其他租户或其他设备的回执。`AtomicHistory` 核对修订号、outbox 版本集合及异步终态取消意图 |
 | [CommandQueue](CommandQueue.tla) | [command](../../command.md) §6.2、§6.7。一个槽、一条持续排队且满足补登记条件的指令、两轮重建 | 576 | `CurrentGeneration` 禁止旧重建任务把失效槽置为 ready。`UnreadySchedules` 要求未就绪槽收到 ONLINE 时仍登记补发 |
 | [CommandRetry](CommandRetry.tla) | [command](../../command.md) §5.5–5.6、§6.2，[数据面](../../data-plane.md) §5.5、§12.2。一条有 ID 的异步指令，两次占用，每次最多两个下行请求 | 328 | `CurrentAttempt` 校验 retry 版本和非 WRITTEN 结果的租约。`UncertainRetained` 要求可能执行过且仍排队时保留未知标记。`OnceAtDevice` 依赖设备保留记录、重复请求在同一窗口内到达、入队后不跨界 |
@@ -22,13 +25,15 @@
 - `DeadlineTerminates` 在终结扫描和 PG 持续可用后，要求已经到期的指令最终进入终态。允许到期消息一直丢失。只对持续可执行的扫描更新施加弱公平。
 - `RepairProgress` 在标记持续正常且可核对时，队列成员会反复可见。成员稳定存在后，补发触发点也会反复可见。只对持续可执行的周期核对施加弱公平，允许重复丢键或定时器进入 DLQ。
 - `ReleaseHeld` 要求某消费者不再暂停后最终释放本地保留项。只对恢复后的保留项处理施加弱公平，不假定探测必然成功。探测退避只表示为一次到期，连续三次成功后关闭。
+- `TimerReplacement` 的 `SupplementDelivered` 要求依赖持续可用后，裁决时已到期且被替换的旧 ID 最终发布。只有能持续执行的 relay 动作受弱公平约束。允许依赖反复中断。
+- `TimerScan` 的 `ScanProgress` 检查稳定到期的 A 最终发布。前提是锁反复释放，依赖与预算最终持续满足，排队、读取和发布在持续可执行时受弱公平约束。正向配置用排队后无插队表示已排到队首的读者，未证明 PG 实际无饥饿。没有要求同页 B 停止变化。未覆盖多页游标、已投后的标记和换主。
 - 其余模型检查安全性。登记、取消、复核与终态更新以单个 PG 事务为原子动作，事务失败为停顿，提交后丢回复可由重投覆盖。发布超时分别允许已经持久化和未持久化。页或处理上下文丢失保留 PG、流内记录和去重窗口，另有丢失窗口的动作。没有假定 NATS、数据库或服务最终恢复。
 
 ### 未覆盖部分
 
 - 本组仅处理 P2 的提交与状态转换。固定消息语义、目标和租户，接入接管与 SDK 文件恢复另见 [SessionEpoch](../access/SessionEpoch.tla) 和 [SDKDedup](../access/SDKDedup.tla)。没有验证脚本计算、MQTT 编解码、批内分组、P3 上行凭证和规则授权。
 - 已确认的派生事件按 mid 表示为集合，重复发布保留同一逻辑结果。没有检查窗口外物理重复行、设备以新 mid 重发、真实去重分桶和流容量。防抖允许重连后又离线、读会话失败等已知路径多记一条旧离线日志。会话读取与决定合并为一个动作，未量化时钟漂移。
-- 定时器保留期内，未结束的同版本不同内容登记分配新 ID。同内容重复登记、拒绝、回滚归入停顿。模型忽略近端索引、配额估计、分片均衡的计数和 24 小时后的水位清理。用换主和旧页继续执行覆盖租约交错，未证明 20 秒接管与时延目标。
+- 定时器保留期内，未结束的同版本不同内容登记分配新 ID。原 `TimerDispatch` 将同内容重复登记、拒绝、回滚归入停顿。模型忽略近端索引、配额估计、分片均衡的计数和 24 小时后的水位清理。用换主和旧页继续执行覆盖租约交错，未证明 20 秒接管与时延目标。
 - 指令模型将重复消费表示成可反复选择同一回执和定时器，迟到反馈与发送状态独立交错。未跟踪同步调用方通知、广播、属性覆盖、队列容量与淘汰、数字 ID 复用、命令审计或设备自定义报文。重建模型的槽丢失与重新竞争最多有两轮实际重建，代标记完好时允许不限次数的周期核对，未证明所有失效槽最终就绪。
 - `CommandRetry` 把平台准入与设备收到合并为一步，设备正确按同一 ID 去重。到期动作可在占用与请求之间发生。`DownlinkWindow` 拆开这两步，记录平台与设备截止时刻的先后，省略精确秒数、协议重传和队列容量。未实测生产流量、PostgreSQL、NATS、Valkey 或设备。
 
@@ -57,9 +62,24 @@
 1. [旧 ID 的投递依据消失](TimerDispatch.matured.violation.cfg)，违反 `MaturedRetained`。先执行 `Register(1)`，已返回 ID 1。执行 `Expire` 后暂停扫描，此时 ID 1 已到期。在读取旧页之前再次 `Register(1)`，得到新 ID 2。此时 `matured = {1}`，页为空，PG 只剩 ID 2，TIMERS 和 outbox 都没有 ID 1。后续恢复扫描和 relay 已没有途径投递 ID 1。无需崩溃或网络故障就能违反 G1。
 2. [旧页在替换后仍能发布](TimerDispatch.replacement.violation.cfg)，违反 `OnlyReplacementFires`。先执行 `Register(1)`、`Expire`、`Read(1)`，副本已校验租约。再次 `Register(1)` 生成 ID 2，然后旧页执行 `Publish(1)`，此时 `replaced = {1}` 且 `durable = {1}`。旧页按 ID 标记失败，保留了新行，却无法撤回已发布的 ID 1。ID 2 到期后仍能正常投递，两条消息的去重键不同。
 
-源码核对了 [Decide](../../../../services/scheduler/internal/biz/decide.go)、[Registrar.fold 和 apply](../../../../services/scheduler/internal/biz/register.go)、[Dispatcher.page 和 publish](../../../../services/scheduler/internal/biz/dispatch.go)、[MarkFired](../../../../services/scheduler/internal/data/due.go)。同版本替换不补投，扫描读页后到发布之间没有按当前行重新裁决，条件更新在发布后才执行。后续集中评审需要明确验收单位是业务版本还是逐个 ID，以及到期后可否同版本改内容。观测到两个 ID 不能直接推断下游重复执行，仍要核实各消费方的业务状态复核。
+源码核对了 [Decide](../../../../services/scheduler/internal/biz/decide.go)、[Registrar.fold 和 apply](../../../../services/scheduler/internal/biz/register.go)、[Dispatcher.page 和 publish](../../../../services/scheduler/internal/biz/dispatch.go)、[ListDue 和 MarkFired](../../../../services/scheduler/internal/data/due.go)。同版本替换不补投，扫描读页后到发布之间没有按当前行重新裁决，条件更新在发布后才执行。[TestDecide](../../../../services/scheduler/internal/biz/decide_test.go)、[同批登记测试](../../../../services/scheduler/internal/biz/register_test.go)和 [FuzzTimerModel](../../../../services/scheduler/internal/biz/model_test.go) 都按这一规则验收。观测到两个 ID 不能直接推断下游重复执行，仍要核实各消费方的业务状态复核。
 
 到期前替换对照使用 `BeforeDueSpec`。只排除旧 ID 已到期时同版本改内容的输入，两条失败性质的表达式原样检查。用 TLC 的 `-dump` 复核可达状态，其中 166 个同时满足 `replaced = {1}`、`matured = {2}`、`durable = {2}`，说明同版本替换后新 ID 确实能到期并发布。另有 52 个状态中新版本 2 为 pending，`matured = {1}` 且 `outbox = {1}`，覆盖旧 ID 到期后升版补投。现行契约没有该输入限制，仍需保留两条反例，不能据此断言一般情况下 G1 通过。
+
+**拟议取舍与故障场景。** [ADR-0070](../../../adr/0070-matured-timer-replacement.md) 保留 G1 逐 ID 验收，并允许已到期、未结束的旧 ID 在同版替换后发布。原来的 `OnlyReplacementFires` 在这个区间与 G1 不相容，保留原反例。新模型以成功事务锁内取时决定早晚。旧页先读到时，允许它与同一 ID 的 outbox 消息重合。发布后丢确认等价于 `Publish` 后 `Discard`，发布未生效等价于直接 `Discard`。替换事务中途退出可 `Abort`，提交后丢响应不撤销 `Commit`。模型只投影旧 ID，不检查同批多次改内容、重试形成的新 ID、实际 SQL 锁与业务副作用。
+
+| 反例配置 | 故障顺序 | 实现验收 |
+|---|---|---|
+| [旧版写入](TimerReplacement.writer.violation.cfg) | 加锁、到期、裁决，同版替换未补投 | 断开发布者后检查旧 ID 的 outbox。插入失败应整组回滚，提交回执丢失应保留补投证据 |
+| [旧版读页](TimerReplacement.reader.violation.cfg) | 到期前裁决，事务跨过到期点，无锁读页，提交后旧页发布 | 持有登记锁时扫描须等待。分别提交和回滚，前者旧 ID 不发，后者可继续扫描 |
+| [主库时钟回拨](TimerReplacement.clock.violation.cfg) | 读取已到期页，主库取时回拨，裁决变为到期前 | 主库切换也须核验时钟前提。无此条件时不能保证到期前替换的旧 ID 不发布 |
+| [停止转发](TimerReplacement.relay.violation.cfg) | 写入补投意图，依赖已恢复但 relay 不处理 | 恢复转发后检查原 ID 到达 TIMERS。让旧页在换主后发布，确认不能标记新 ID |
+
+**登记重试阻断。** 同一版本的 A、B 都已到期且内容不同，每个租户组原子提交，扫描暂未开始。提交 `[A, B]` 后丢回复或另一租户失败，重试原批。[当前行为](TimerRetry.current.violation.cfg)重复分配 ID。[只加补投](TimerRetry.batch.violation.cfg)时，第一批保存 A1 的 outbox 与待投 B1，第二批再补投 B1、A2 并留下 B2。[分开提交](TimerRetry.split.violation.cfg)时，A、B 先后提交，迟到的 A 重试也能覆盖 B。禁止同批重复身份不够。
+
+[正向配置](TimerRetry.cfg)要求重试沿用原意图，回执与定时器、outbox 同事务提交，并覆盖全部允许重投的时段。[过早清除回执](TimerRetry.expiry.violation.cfg)会再次分配 ID，[只记录回执不补投](TimerRetry.outbox.violation.cfg)会丢失旧 ID。当前请求缺少稳定意图标识，不能按此配置推断现有服务重试安全。实现验收另验不同内容复用意图、主动改回 A 使用新标识、租户部分提交、并发占位、事务中途回滚与提交回复丢失。模型未模拟这些标识的分配、实际回执存储、返回码和配额。
+
+**到期扫描阻断。** 同内容或低版本登记不改变到期行，仍会短暂持锁。[遇锁即跳过](TimerScan.skip.violation.cfg)或[后来的写者不断插队](TimerScan.barge.violation.cfg)均能使消息一直未发布。[一项变化丢弃整页](TimerScan.discard.violation.cfg)时，反复替换 B 就能饿死 A。[读失败当空页](TimerScan.advance.violation.cfg)则提前推进水位。验收应让重登与读页竞争，单独改变同页 B，核对 A 和后续页照常投递，失效项下一轮重查。锁超时须保留原水位和近端索引，放锁后从头重扫。
 
 ### 下行去重承诺依赖设备保留记录与实际到达时间
 
@@ -69,6 +89,8 @@
 2. [去重容量淘汰](DownlinkWindow.eviction.violation.cfg)，也违反 `OneExecution`。补发通过 `Admit` 后仍在同一窗口，`CapacityPressure` 代表其他已完成记录使条数或字节数超限，最早的该条记录被淘汰。执行 `Receive` 时没有缓存，计数升到 2。可用一条记录的缓存先完成 A，再完成 B，窗口内重送 A 检查回调次数。默认上限为 4096 条或 4 MiB，达到该条件同样适用。这里存在 SDK 目标和已说明例外间的范围差异。
 
 源码证据包括 [command.send](../../../../services/command/internal/biz/dispatch.go) 设定截止，[connector.Deliver](../../../../services/connector/internal/biz/downlink/delivery.go) 在准入前检查，[peer.Deliver](../../../../services/connector/internal/service/mqtt/engine/downlink.go) 入队即可返回 WRITTEN，[WriteLoop](../../../../third_party/mochi-mqtt/clients.go) 异步写出，[Cache.Begin 和 Complete](../../../../sdk/device-go/dedup/store.go) 在设备侧检查期限和容量。MQTT 3.1.1 不携带 MQTT 5 的过期属性。对非幂等设备操作可能造成重复执行。以上属于模型复现和代码路径核对，未测量实际连接延迟或触发比例。
+
+**验收与实际保证。** 平台在发送与处理入口判定截止，设备侧从首次记录起算，在每次查重时判断记录是否仍有效。保留 [command G2](../../command.md#2-目标) 与 [SDK G3](../../device-sdk.md#2-目标) 的验收目标。按上述两个顺序分别控制传输时延与缓存条数，再用总字节超限重做第二例，均须核对真实回调次数。[SDK 单测](../../../../sdk/device-go/dedup/store_test.go) 的 `TestMemoryStates` 已覆盖淘汰和过期后重新取得执行权，`TestJournalRestart` 核对文件恢复。文件模式不能抵消容量或到期。对于不可重复的设备操作，只有接收方按业务键持久去重、覆盖全部可能重投时间且能从执行与记账之间的崩溃恢复，才能依赖业务效果至多一次。[P3 规则控制](../../p3-integration.md) 另外要求危险目标的去重证据，结果未知停止自动重发，不能把这些条件默认套到 P2 普通指令。
 
 ## 去掉保护的回归场景
 

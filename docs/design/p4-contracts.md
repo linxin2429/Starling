@@ -74,7 +74,8 @@
 
 - `DeviceEvent.mid` 沿用信封 mid，`gateway_id` 沿用信封，`simulated=true` 时属主只确认、不处理、不应答。
 - processor 发现 JSON 非法、`method` 不一致、`id` 缺失或超限时直接应答 400 或 413，不产出事件。`params` 的业务校验归属主。
-- 属主处理时刻晚于 `receive_time` 30 秒以上时照常处理，不再应答。设备用同一 `id` 重发得到完整应答。有两个例外，过期后直接确认，不执行也不应答：分片下载晚于 10 秒，因为设备已经重发；`sub/register` 晚于 30 秒，因为应答送不到网关，执行只会作废现有密钥，网关用新的 `id` 重新注册。
+- 属主处理时刻晚于 `receive_time` 30 秒以上时照常处理，不再应答。原事件重投沿用 `mid` 和 `receive_time`。设备重新发起请求会得到新的 `mid` 和接收时刻，即使用同一报文 `id`，仍按下表的幂等依据与当前业务状态判定应答。
+- 两类请求过期后直接确认，不执行也不应答。分片下载晚于 10 秒时设备已经重发。`sub/register` 晚于 30 秒时应答送不到网关，继续执行会作废现有密钥，网关须用新的 `id` 重新注册。
 - 报文签名、`csr` 与密钥类字段不写日志、不写追踪。
 
 ### 3.3 路由与幂等
@@ -155,16 +156,18 @@
 | command | `ota.PrepareUpgrades`，`ota:upgrade:prepare` | `items[1..100]{execution_id, attempt, device_id, message_id, deadline_time}` 与任务级升级参数 → 逐项结论与待发报文，以 `(execution_id, attempt)` 幂等，3 s |
 | ota | `command.ReportJobExecutions`，`command:jobExecution:report` | `reports[1..100]{job_id, execution_id, attempt, state, progress, error_reason, status_details, occur_time}` → 逐项 `APPLIED`、`CONFLICT`、`NOT_FOUND`。只接受 `ota_upgrade` 类任务 |
 
-`PrepareUpgrades` 的结论与执行状态的对应关系：
+`PrepareUpgrades` 的结论与执行状态的对应关系如下。OTA 占用和阶段名额的衔接采用 [ADR-0071 提议](../adr/0071-ota-stage-admission.md)，执行逻辑尚未实施。
 
 | 结论 | 执行状态 | 是否计入失败率 |
 |---|---|---|
-| `READY` | 发送升级通知，写出后进入 `IN_PROGRESS` | 结束后计入 |
+| `READY` | 模块已可查询。发送升级通知，即使确定未写出也进入 `IN_PROGRESS`，不归还阶段与在途名额 | 结束后计入 |
 | `ALREADY_APPLIED` | `SUCCEEDED`，原因 `ALREADY_APPLIED` | 首次放行即得出时不计。重试或重新通知时得出，按最近一次结果为成功处理 |
 | `SKIPPED`（产品不符、源版本不符、版本无法比较、不允许降级、模块被其他任务占用） | `CANCELED`，原因为具体值，附冲突任务 ID。冲突任务在 command 中已经结束或正在强制取消，或该设备在冲突任务中的执行已经结束时，占用只是尚未释放，按 `DEFERRED` 处理 | 不计 |
 | `DEFERRED`（设备尚未上报版本、上一次占用未释放或其结果尚未回报） | 保持 `QUEUED`，首次 60 s 后重新放行，之后每次翻倍，上限 1 小时 | 不计 |
 
 设备上线后重新通知 `IN_PROGRESS` 的执行时也会调用本方法。此时得到 `DEFERRED` 或 `SKIPPED`，command 不发送通知，执行保持 `IN_PROGRESS`，等待 ota 回报或到期超时。
+
+准备请求超时或接管未完成的放行时，原请求仍可能生效。按[Jobs 第 5.4 节](p4-jobs.md)保留 `QUEUED` 中的 `RELEASING`，在原截止前按同一尝试恢复。恢复时 `DEFERRED` 也不归还名额。请求已过模块截止或撞到同一执行的更晚尝试时，ota 整批回滚，分别返回 `DEADLINE_EXCEEDED`、`ABORTED`，command 按结果未知处理。收到回报时按执行 ID 与尝试号结算。
 
 升级包、签名密钥、下载方式或任务状态不满足时，整次调用返回 `FAILED_PRECONDITION` 或 `NOT_FOUND`。command 暂停任务并记录原因，执行保持 `QUEUED`，不逐台判失败。
 
@@ -180,6 +183,8 @@
 | data | `processor.RenderUplink`，`processor:uplink:render` | `items[1..100]` 原始报文 → 规范化后的事件，不发布、不写缓存、不应答 |
 | data、command | `device.ListTenantDeviceIds`，`device:deviceTarget:list` | 分页返回租户设备 ID，含已软删除的行，供按键删除 |
 | 清理参与方 | `<编排者>.ResolvePurge`、`ReportPurge`，`<svc>:purge:resolve`、`<svc>:purge:report` | 编排者为 device、product、iam。device 同时参与产品级与租户级清理，product 同时参与租户级清理。消息与错误 `PURGE_NOT_FOUND`、`PURGE_ROUND_MISMATCH` 定义在 `iot.common.v1`，字段见[清理与注销](p4-purge.md) |
+
+[ADR-0069 提议](../adr/0069-purge-completion-evidence.md)在 `ReportPurgeRequest` 追加字段 8 `bool zero_deletion_verified`。现有 [proto](../../api/proto/iot/common/v1/purge.proto) 尚无此字段。缺失或为假均表示本轮未证明零删除，不能从删除计数下限推导。旧编排方会忽略该字段，升级与回退条件见[运维设计 §5](p4-operations.md)。
 
 iam 为调用 iam-egress 持有一把 SERVICE 主体的内部令牌密钥，受众只限 iam-egress。这是 [ADR-0027](../adr/0027-internal-principal-token-keys.md)「iam 不持有内部主体密钥」的唯一例外，见 [ADR-0063](../adr/0063-mfa-and-external-identity.md)。
 
@@ -243,12 +248,18 @@ sequenceDiagram
 
 ### 6.3 失败率与阶段的统一口径
 
-- **分母**：当前阶段内至少结束过一次尝试的设备数。取消、排队、等待上线、`ALREADY_APPLIED` 不计。
+- **分母**：当前阶段内至少结束过一次尝试的设备数。取消、排队、等待上线、首次放行即得出的 `ALREADY_APPLIED` 不计。重试或重新通知时的 `ALREADY_APPLIED` 按第 4.3 节计为最近一次成功。按 [ADR-0071 提议](../adr/0071-ota-stage-admission.md)，接管后重做才得出该结论时，原准备可能已使升级可取，也按再次放行成功处理，同一设备只计一次。
 - **分子**：分母中最近一次尝试结果为 `FAILED`、`TIMED_OUT` 或 `REJECTED` 的设备数。等待重试时仍计为失败，重试成功后移出。
 - **触发**：分母达到 `min_finished`（默认 10）且分子 ÷ 分母 ≥ 阈值时，任务转 `PAUSED`，停止放行与重试，在途执行继续到结束。阶段内已放行的设备全部结束时，不要求达到 `min_finished`，直接按比例判定一次，避免小阶段全部失败却自动进入下一阶段。分母为 0 时不触发。
 - **评估轮次**：进入新阶段或人工恢复时轮次加一，分子、分母从零开始，只计本轮次内结束过尝试的设备。不用「减去基线」的增量，旧设备重试成功会使增量为负并掩盖新的失败。
-- **在途上限**：`max_in_flight` 限制已通知未结束的设备数，OTA 任务必填，其他类型默认 5000。没有该上限时，长超时会让大量设备在首批失败出现之前已经开始升级。
-- **阶段**：以累计放行台数或百分比表示。阶段内已放行的设备全部结束、未触发阈值且满足观察时长后进入下一阶段，或等待人工确认。离线设备不占阶段名额。
+- **在途上限**：`max_in_flight` 限制放行中与进行中的执行总数，OTA 任务必填，其他类型默认 5000。没有该上限时，长超时会让大量设备在首批失败出现之前已经开始升级。
+- **阶段**：以累计放行台数或百分比表示。阶段内已放行的设备全部结束、未触发阈值且满足观察时长后进入下一阶段，或等待人工确认。尚未放行的离线设备不占阶段名额。OTA 将能通过通知或 `firmware/get` 取得参数的设备计入同一累计上限。放行后掉线、通知失败、尝试结束或取消均不抹去已有的放行记录。
+
+#### TLA+ 模型
+
+[UpgradeStage](tla/ota/UpgradeStage.tla) 的[修订场景](tla/ota/UpgradeStage.charged.cfg)检查首阶段两台设备争用一个名额，含一次接管和一次重试。TLC 探索 1704 个不同状态，阶段计数及实际取得参数的设备数均不超过一，模块占用始终计入阶段。未验证真实下载、跨阶段推进与混用实现。详见[验证附录](tla/ota/README.md#灰度阶段内可取得升级的设备数)。
+
+§4.4 的 [TenantProof](tla/purge/TenantProof.tla) 以一个批次代表阶段 1、2，最多三轮。默认 194 个状态，混入缺字段回执 200 个状态，均要求签发前有整轮零删除的证据。未模拟旧编排方忽略新字段。
 
 ## 7. 兼容字段与领域事件
 

@@ -36,16 +36,17 @@ Revoke ==
     /\ child' = "revoked"
     /\ UNCHANGED <<parent, used, reported, reissued>>
 
-\* 逐字落实 §8.1 表第 8 条，“且后继仍有效”与宽限期判定为合取。
-AnotherRequest ==
+\* 只模拟会另签的申请。同公钥取回原有未吊销后继不改变状态。
+AnotherRequest(requireValidChild) ==
     /\ child \in {"valid", "revoked"} /\ parent # "retired"
-    /\ ~(GuardGrace /\ parent = "grace" /\ child = "valid")
+    /\ ~(GuardGrace /\ parent = "grace" /\ (~requireValidChild \/ child = "valid"))
     /\ reissued' = (reissued \/ parent = "grace")
     /\ child' = "replaced"
     /\ UNCHANGED <<parent, used, reported>>
 
-Next == Issue \/ Use \/ Report \/ Sweep \/ Revoke \/ AnotherRequest
-Spec == Init /\ [][Next]_vars
+Next(requireValidChild) == Issue \/ Use \/ Report \/ Sweep \/ Revoke \/ AnotherRequest(requireValidChild)
+Spec == Init /\ [][Next(FALSE)]_vars
+OriginalSpec == Init /\ [][Next(TRUE)]_vars
 FirstUseBeforeGrace == parent # "active" => used
 GraceIsFinal == ~reissued
 =============================================================================

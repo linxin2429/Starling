@@ -21,19 +21,26 @@ Boundary ==
     /\ phase = "open" /\ phase' = "closing"
     /\ sample' = remote
     /\ UNCHANGED <<remote, highest>>
-ReadAgain(finish) ==
+Max(a, b) == IF a >= b THEN a ELSE b
+ReadAgain(finish, byColumn) ==
     /\ phase = "closing"
-    /\ sample' = IF Msgs(remote) > Msgs(sample) THEN remote ELSE sample
+    /\ sample' = IF byColumn
+                 THEN Max(Msgs(remote), Msgs(sample)) + Max(Rejected(remote), Rejected(sample))
+                 ELSE IF Msgs(remote) > Msgs(sample) THEN remote ELSE sample
     /\ phase' = IF finish THEN "settled" ELSE phase
     /\ UNCHANGED <<remote, highest>>
 Expire ==
     /\ phase = "closing" /\ phase' = "incomplete"
     /\ UNCHANGED <<remote, highest, sample>>
-Other == Expire \/ ReadAgain(FALSE) \/ ReadAgain(TRUE) \/ (\E f \in 0..3 : Flush(f))
-Next == Boundary \/ Other
+Other(byColumn) == Expire \/ ReadAgain(FALSE, byColumn) \/ ReadAgain(TRUE, byColumn)
+                   \/ (\E f \in 0..3 : Flush(f))
+Next == Boundary \/ Other(FALSE)
 Spec == Init /\ [][Next]_vars
+\* 仍允许跨零点后迟到，快照编号由逐列取大的消息数和拒绝数还原。
+ColumnNext == Boundary \/ Other(TRUE)
+ColumnSpec == Init /\ [][ColumnNext]_vars
 \* 对照组中，第三条事件的累计已在首轮采样之前写回。旧快照仍可在采样后重放。
-TimelyNext == (highest = 3 /\ Boundary) \/ Other
+TimelyNext == (highest = 3 /\ Boundary) \/ Other(FALSE)
 TimelySpec == Init /\ [][TimelyNext]_vars
 
 AbsoluteUsage == remote = highest /\ (phase = "settled" => Msgs(sample) = Msgs(highest))

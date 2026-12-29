@@ -339,12 +339,16 @@ sequenceDiagram
   L->>E: 全部 Ack，跳过的旧 revision 计数
 ```
 
-- **串行保证**：消费者只在选主键 `cmdlog.data` 的 leader 上运行，每分区并发 1 批；同一设备的 `cmd` 事件总在同一分区，因此同一 `command_mid` 不会有两批同时先读后写。
+- **串行保证**：消费者只在选主键 `cmdlog.data` 的 leader 上运行，每分区并发 1 批。同一设备的 `cmd` 事件总在同一分区，同一任期内同一 `command_mid` 的批次串行先读后写。
 - **leader 切换**：`pkg/mq` 的处理 ctx 不随消费者停止而取消，因此 handler 把 leader 任期的 ctx 与处理 ctx 合并，失去租约时立即取消，由 `pkg/tdx` 关闭写连接中断请求。旧 leader 最晚在最后一次续约后 10 s 取消，约 2 s 后写请求中断；新 leader 最早在 15 s 后接管。每次写入前（含补偿后的重试）再次校验 FencingToken。TDengine 已接收、在连接关闭 3 s 之后才生效的旧写入仍可能覆盖新 `revision`，这是已知残余：以 command 的 PG 为准，由 G4 的一致性检查统计。
 - **读取**：每个（库, 租户）一条语句，条件为 `tenant_id`、`device_id` 集合、`mid IN (…)`（每条语句 ≤ 200 个）与批内 `create_time` 的最小、最大值，结果行数以 mid 个数为上限。经写入用 taosAdapter 执行，一批的全部语句并发 4、共用 3 s。
 - **处理时间预算**：攒批 200 ms + 读取 3 s + 2 ×（单批 8 s + 关闭连接约 2 s）+ 补偿等待 5 s ≈ 28.2 s ≤ HandlerTimeout 30 s。
 - 每次写入携带全部列（TD-25）。`CommandRecord` 已保证是完整快照，缺失的可空字段绑定 NULL 是正确语义。
 - 旧 `revision`（跨批重投、死信重放）跳过写入并 ack，计入 `iot_data_cmdlog_stale_revisions_total`。
+
+#### TLA+ 模型
+
+[CommandHistory](tla/ingest/CommandHistory.tla) 用一条指令、两个修订、两任 leader 检查 30 个状态。旧主在预读后换主，写前复核必须失败。旧主在复核后才换主，应另外让新修订先落盘、[旧写最后生效](tla/ingest/README.md#指令流水的已知残余)，按 G4 对比 PG 和归档。任期内串行只约束处理程序，无法保证 TD-25 所需的跨任期写入串行。若出现不一致，该场景未达 G4。交接前排空在途写的对照可保证该模型下修订不倒退。模型未检查实际延迟、PG 写入或自动修复，不能由租约交接推断两库最终一致。
 
 ### 6.4 最新值与回填
 

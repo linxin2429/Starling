@@ -1,28 +1,35 @@
-# 存量设计的反例与待决事项
+# 存量设计的 22 条反例与处理结论
 
-本清单来自[验证索引](README.md)中的有界模型，按后果和证据类型分组。22 行分别对应 22 份可重放配置。**每行都保留所研究机制的保护。** 对文档有两种解释的项目，明确指出所取解释。其余人为拆掉保护的测试不列入本清单。
+[0297](../../0297-tla-coverage.md) 记录的 22 条路径已逐项复核。[0300](../../0300-tla-findings.md) 更新设计和有界模型，**没有修改运行代码或启用新契约**。同一问题可有多条轨迹，不能据此统计线上事故。
 
-点击第一列查看前提、动作顺序、相关实现或设计章节，点击最后一列取得完整配置。按[运行与复现](README.md#运行与复现)的命令可查看 TLC 轨迹。这里没有修改原设计、确定修复方案或把模型轨迹当成生产事故。
+第一列给出复现顺序、依据及未覆盖条件。最后一列保留原机制或原文强解释的反例，按[运行与复现](README.md#运行与复现)查看轨迹。修订配置检查新的保护，文末的受限对照只隔离触发条件。TLC 命中预期反例也计作检查成功。
+
+**实施前先核对四项提议。** [ADR-0069](../../adr/0069-purge-completion-evidence.md) 要求回执能证明零删除并核实在途请求已结束。[ADR-0070](../../adr/0070-matured-timer-replacement.md) 涉及不同到期 ID 的投递和请求幂等。[ADR-0071](../../adr/0071-ota-stage-admission.md) 涉及掉线后的名额与 J5 验收。[ADR-0072](../../adr/0072-connector-write-lease.md) 依赖分片时钟和实例身份。四项均未获批准。文件完成与同刻拓扑的 P4 协议修订也待评审。
 
 ## 涉及清理、设备执行或持久结果的路径
 
-| 详细记录 | 可复现条件与后果 | 集中复核时需要判明 | 配置 |
+| 详细记录 | 可复现条件与后果 | 处理结论与实现差距 | 原反例 |
 |---|---|---|---|
-| [注销证明](purge/README.md#清除证明使用的零计数可能少计) | 删除提交后、计数持久化前退出，重做报告零删除。已经删除数据的一轮可被当成零删除轮 | 证明要求实际零删除，还是仅依据保守下限和剩余行数 | [FullZeroPass](purge/TenantProof.current.violation.cfg) |
-| [清理后重建](purge/README.md#写入副本刷新滞后时设备子表可能重建) | 写入副本持续 25 小时未刷新墓碑，其他副本完成复查。此时仍可写入的旧副本收到可重放的旧事件，子表可能被建回 | 完成证明需要哪些仍能写入的副本参与，怎样判定追平 | [NoRecreation](purge/PurgeFence.current.violation.cfg) |
-| [节点回收与在途登记](access/README.md#在途登记晚于回收生效) | 本地复核时有租约，登记写入晚于立碑及索引清理，在默认操作时限内可出现指向已回收节点的会话 | 回收与登记以哪一步为生效点，剩余索引能否找回该条目 | [NoReturnAfterReap](access/NodeLease.inflight.violation.cfg) |
-| [设备重复执行](command/README.md#下行去重承诺依赖设备保留记录与实际到达时间) | 首次执行应答丢失，补发在十分钟内入队，实际到设备时去重记录已到期，可再次执行 | 截止约束的是入队、写出还是设备处理 | [OneExecution](command/DownlinkWindow.delay.violation.cfg) |
-| [去重容量](command/README.md#下行去重承诺依赖设备保留记录与实际到达时间) | 设备在窗口内因条数或容量淘汰旧完成记录，同一 ID 重投仍可能再执行 | 设备侧一次执行承诺适用的流量与持久化条件 | [OneExecution](command/DownlinkWindow.eviction.violation.cfg) |
-| [OTA 灰度范围](ota/README.md#灰度阶段内可取得升级的设备数) | 首次通知确定未写出，Jobs 释放阶段名额，设备仍可凭模块占用主动获取升级。名额一台时两台可取得参数 | 阶段上限统计在途行、已通知设备还是取得升级参数的设备 | [StageExposure](ota/UpgradeStage.current.violation.cfg) |
-| [证书宽限](edge/README.md#e2-宽限期内后继另行吊销时轮换判定不一致) | 后继证书另行吊销，按判定表旧证书在宽限期内还能发起下一轮，和 ADR-0059 约定冲突 | 后继失效时旧证书的宽限状态是否仍决定轮换资格 | [GraceIsFinal](edge/Renewal.revoked.violation.cfg) |
-| [历史重算](edge/README.md#e1-重算的计划范围可能遗漏实际写入) | 两次渲染间发布新版脚本，实际落盘小时不同于计划，进度提交前退出后终态修复漏掉实际小时 | 两次渲染的版本依据及修复区间证据 | [AllHoursRepaired](edge/ReplayPage.deploy.violation.cfg) |
-| [文件完成](edge/README.md#e3-按时到达的文件完成请求可能输给到期清理) | 完成请求在期限内到达且 HEAD 成功，到期扫描先提交删除标志，后续完成无法转为 READY | 接收时刻和锁内状态的优先级 | [TimelyComplete](edge/DeviceFile.delayed.violation.cfg) |
-| [产品删除](registry/README.md#延迟处理产品删除时竞态创建设备可能被保留) | 首次处理迟到，24 小时裁剪改变删除窗口下界，五分钟内竞态创建的设备可被保留 | P-N-2 的适用时限及迟到后的保留与人工核实条件 | [ProductWindowClean](registry/DeletionWindow.contract.violation.cfg) |
-| [用量结算](ota/README.md#日末拒绝累计) | UTC 日末采样后仅拒绝数增长，后续刷新已送达，按消息数判新仍少计拒绝 | 比较整组绝对值时哪一列能表示最新提交 | [SettledRejects](ota/UsageDay.current.violation.cfg) |
+| [注销证明](purge/README.md#清除证明使用的零计数可能少计) | 删除提交后、计数保存前退出，重做报告零删除 | ADR-0067 要求整轮实际零删除。[修订模型](purge/TenantProof.cfg)先记可能删除，再核零并收齐明确回执。计数下限为零不够。P4 尚缺证明位及跨轮排空证据 | [FullZeroPass](purge/TenantProof.current.violation.cfg) |
+| [清理后重建](purge/README.md#写入副本刷新滞后时设备子表可能重建) | 副本 25 小时未刷新墓碑，复查后收到旧事件，重建子表 | [修订模型](purge/PurgeFence.cfg)等待所有可写实例装入相应代并结清旧写。失联或超时不能代替排空，异常退出后自动取得存储证据仍待验证 | [NoRecreation](purge/PurgeFence.current.violation.cfg) |
+| [节点回收与在途登记](access/README.md#在途登记晚于回收生效) | 本地通过，远端登记晚于清理，索引已无法查找该会话 | [目标分片复核](access/NodeWriteLease.cfg)按实际执行时刻拒绝过期写。[同设备未决操作](access/SessionIndex.cfg)也要隔离，防止旧登记或移除晚到。现行本地检查不够 | [NoReturnAfterReap](access/NodeLease.inflight.violation.cfg) |
+| [设备重复执行](command/README.md#下行去重承诺依赖设备保留记录与实际到达时间) | 首次执行丢应答，补发在十分钟内入队，到达时记录已过期 | 平台只检查准入截止，写出和设备收件可能更晚。非幂等操作须由业务持久识别已执行的请求，不能仅凭平台重试时限保证一次执行 | [OneExecution](command/DownlinkWindow.delay.violation.cfg) |
+| [去重容量](command/README.md#下行去重承诺依赖设备保留记录与实际到达时间) | 条数或字节超限淘汰了完成记录，窗口内同 ID 又到达 | [SDK](../device-sdk.md) 只在记录仍可查时去重。验收覆盖容量淘汰、重启与持久恢复，不能按窗口长度单独推断 | [OneExecution](command/DownlinkWindow.eviction.violation.cfg) |
+| [OTA 灰度范围](ota/README.md#灰度阶段内可取得升级的设备数) | 首次通知未写出，名额退给 B，A 仍能主动查询 | [修订模型](ota/UpgradeStage.charged.cfg)按通知与主动查询能够覆盖的设备并集限额。准备结果未知也保留名额。待 command 与 ota 联合实施并核准掉线口径 | [StageExposure](ota/UpgradeStage.current.violation.cfg) |
+| [证书宽限](edge/README.md#e2-宽限期内后继另行吊销时轮换判定不一致) | 后继另行吊销，旧判定表允许宽限中的旧证书另签 | 按 ADR-0059 锁内检查旧证书的宽限状态。[后继吊销](edge/Renewal.manual.cfg)不恢复轮换资格。CR-9、CR-10 待实施 | [GraceIsFinal](edge/Renewal.revoked.violation.cfg) |
+| [历史重算](edge/README.md#e1-重算的计划范围可能遗漏实际写入) | 两次渲染间换版，写后退出，计划未覆盖实际小时 | [写前核对结果摘要](edge/ReplayPage.changing.cfg)，不一致停止写入。现有修复完成后迟到的写入不会触发再次计算。DP-8 在能证明最终汇总晚于最后落盘前不得开放重算 | [AllHoursRepaired](edge/ReplayPage.deploy.violation.cfg) |
+| [文件完成](edge/README.md#e3-按时到达的文件完成请求可能输给到期清理) | 按时收到、HEAD 成功，清理先标记删除 | DO-11 拟将逐行超时清理推迟至[到期后一小时](edge/DeviceFile.grace.cfg)，之后按锁内状态裁定。[积压跨过清理点](edge/DeviceFile.late.violation.cfg)仍可能失败，原无条件承诺未满足 | [TimelyComplete](edge/DeviceFile.delayed.violation.cfg) |
+| [产品删除](registry/README.md#延迟处理产品删除时竞态创建设备可能被保留) | 首批迟到导致时间被裁到最近 24 小时，竞态创建的设备留存 | 保持首次立碑冻结的窗口。越界保留、告警、核准后处理，仍有竞态设备则 P-N-2 未通过。[空批复核](registry/DeletionSettlement.cfg)还需落实到仓储 | [ProductWindowClean](registry/DeletionWindow.contract.violation.cfg) |
+| [用量结算](ota/README.md#日末拒绝累计) | 日末只增长拒绝数，刷新已送达，按消息数判新仍少计 | [逐列取大](ota/UsageDay.columns.cfg)覆盖同日单调计数，模型检查消息、拒绝两列。QT-G5 仍须验证其余列、丢键与换主后迟写 | [SettledRejects](ota/UsageDay.current.violation.cfg) |
 
 ## 同版定时器替换的两种顺序
 
 同一旧 ID 已到期但未标记完成，此时接受同版本、不同内容的替换。若要求每个到期 ID 均获投递，同时又要求只投新 ID，两个目标不能同时成立。两条轨迹均不依赖网络故障。
+
+[拟议裁决](command/TimerReplacement.cfg)采用成功事务锁内的主库时刻。到期前替换只投新 ID。到期后保留旧 ID 的投递依据，同事务写 outbox，已读旧页也沿用原 ID。**现有同版替换仍缺补投和读写互斥。**
+
+- [同版重试](command/TimerRetry.cfg)需要稳定的意图标识和同事务回执，防止同批不同内容在提交结果未知后生成更多 ID。现有请求无法区分重试和有意改回原值，切换前须先解决兼容性与消费端复核。
+- [扫描进展](command/TimerScan.cfg)要求避免遇锁反复跳过同一到期行。锁等待超时不能推进水位，同页其他条目反复变化不能妨碍稳定行投递。
 
 | 详细记录 | 不同之处 | 结果 | 配置 |
 |---|---|---|---|
@@ -31,17 +38,17 @@
 
 ## 时限、文字歧义与已知故障边界
 
-| 详细记录 | 触发条件与可见结果 | 仍需区分的范围 | 配置 |
+| 详细记录 | 触发条件与可见结果 | 处理结论与实现差距 | 原反例 |
 |---|---|---|---|
-| [长期暂停](access/README.md#节点回收超过-24-小时后旧进程可以重新登记) | 旧实例一直未观察到墓碑，超过 24 小时才恢复，以原身份续租和登记 | 是否有独立的进程最长暂停或退出保证 | [NoReturnAfterReap](access/NodeLease.expired.violation.cfg) |
-| [节点换主](messaging/README.md#m1-租约检查与发布之间可以换主) | A 核验后换主，尚未处理取消时 A 仍可发出该批 | MQ-39 的批次入口约束与发送瞬间独占不同，未证明重复副作用 | [PublishWithLease](messaging/OutboxRelay.takeover.violation.cfg) |
-| [死信补转](messaging/README.md#m2-最后一投和通告补转都失败) | 最后一投与通告补转先后失败，处理已结束但死信不存在 | MQ-50 补转和业务对账分别能保证什么 | [AlwaysArchived](messaging/DeadLetter.advisory.violation.cfg) |
-| [指令归档](ingest/README.md#指令流水的已知残余) | 任期检查后旧主在途写晚于新主落盘，历史表显示较低修订 | data 已说明此风险，未证明指令主记录倒退 | [MonotoneHistory](ingest/CommandHistory.inflight.violation.cfg) |
-| [兴趣保留](operations/README.md#放流后丢失消费者) | 放流后丢失一个 durable，另一读者确认，流不再保证保留 | P3 契约已声明的损失边界，不能把 Pod 退出等同于删除 durable | [NoSilentLoss](operations/InterestCutover.disappeared.violation.cfg) |
-| [告警解除](alarm/README.md#配额告警的解除条件) | 若将断档后第一个完整低值桶也视作不许解除，配额模板可能不再收到下一份回落样本 | 跳窗规则和单桶解除条件的解释，未证实运行时误判 | [CompleteLowClears](alarm/QuotaSignal.gap.violation.cfg) |
-| [拓扑同刻](edge/README.md#e4-同一接收时刻的拓扑请求缺少次序约定) | 相同接收时刻的挂载和解除反序提交，最终归属未随最后到达请求 | 同刻没有约定全序，按接收先后是额外期望 | [LatestSuccess](edge/TopologyOrder.tied.violation.cfg) |
-| [设备首报](registry/README.md#首条落库的状态不一定是在线) | 上线先产生，离线先提交，首次持久状态可直接为离线 | 状态图表达生产次序还是可见状态 | [FirstEdgeInDiagram](registry/DeviceStatus.diagram.violation.cfg) |
-| [脚本并发](rule/README.md#熔断阈值与实际资源失败次数) | 第五次失败触发熔断时另一批已在执行，随后仍有第六次资源失败 | 开始拒绝新批的阈值和实际失败总数上界 | [FivePhysicalFailures](rule/ScriptBreaker.inflight.violation.cfg) |
+| [长期暂停](access/README.md#节点回收超过-24-小时后旧进程可以重新登记) | 旧进程未见墓碑，24 小时后恢复并续租 | 无暂停时长保证。拟按[最后一次签发时间](access/NodeWriteLease.cfg)限制续约，过旧须换实例 ID。现有缺键重建路径仍可复现 | [NoReturnAfterReap](access/NodeLease.expired.violation.cfg) |
+| [节点换主](messaging/README.md#m1-租约检查与发布之间可以换主) | A 核验后换主，取消尚未到达时仍可发送 | 保留 MQ-39。批前核验不能证明发送时独占，现有实现存在差距。分别核对发出与消费端接管次数 | [PublishWithLease](messaging/OutboxRelay.takeover.violation.cfg) |
+| [死信补转](messaging/README.md#m2-最后一投和通告补转都失败) | 最后一投与补转均失败，死信不存在 | MQ-50 通告没有持久重试。需要完整性证明时核对源序号与业务接管记录，DLQ 为空不能证明成功 | [AlwaysArchived](messaging/DeadLetter.advisory.violation.cfg) |
+| [指令归档](ingest/README.md#指令流水的已知残余) | 任期检查后旧写最后落盘，归档修订倒退 | 以 command 的 PG 为准。断连无法证明旧写结清。TD-25 跨任期串行仍有缺口，实测两库不一致按 data G4 失败 | [MonotoneHistory](ingest/CommandHistory.inflight.violation.cfg) |
+| [兴趣保留](operations/README.md#放流后丢失消费者) | 丢失一个 durable，另一读者确认，保留失去保障 | 按 P3 §6.2 冻结发布与派发，核准缺口与损失后恢复。单 Pod 退出不等同于丢失 durable，补建不能证明补齐 | [NoSilentLoss](operations/InterestCutover.disappeared.violation.cfg) |
+| [告警解除](alarm/README.md#配额告警的解除条件) | 忽略断档后首个完整低值桶会错过唯一的解除样本 | 断档中止连续计数，当前可信桶可重新计为第一桶。配额 ≤ 80% 即解除，与规则引擎一致。P4 新来源及范围待接通 | [CompleteLowClears](alarm/QuotaSignal.gap.violation.cfg) |
+| [拓扑同刻](edge/README.md#e4-同一接收时刻的拓扑请求缺少次序约定) | 同刻挂载与解除反序提交，不能还原到达先后。代注册还可能[再次换掉密钥](edge/Registration.tied.violation.cfg) | GW-4 拟按[同一微秒首个成功提交](edge/TopologyOrder.simultaneous.cfg)固定归属。后续同刻请求已满足则成功，冲突回 409。[同刻代注册](edge/Registration.simultaneous.cfg)最多换代一次，最新请求遇 409 用新 `id` 重试 | [LatestSuccess](edge/TopologyOrder.tied.violation.cfg) |
+| [设备首报](registry/README.md#首条落库的状态不一定是在线) | 上线先产生、离线先提交 | [状态图](../device.md)按提交后可见状态表达，首次可为在线、休眠或离线。迟到上线可提前激活时间，不倒退较新状态 | [FirstEdgeInDiagram](registry/DeviceStatus.diagram.violation.cfg) |
+| [脚本并发](rule/README.md#熔断阈值与实际资源失败次数) | 第五次失败打开熔断，已准入的另一批还能失败 | 默认连续 5 次约束熔断时机。G5 核对新批拒绝和半开探测，在途批的实际损耗另计，六也不是多条批的一般上界 | [FivePhysicalFailures](rule/ScriptBreaker.inflight.violation.cfg) |
 
 ## 相同性质在哪些条件下成立
 
