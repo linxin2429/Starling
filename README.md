@@ -232,6 +232,7 @@ make e2e E2E_FLAGS='-p 1 -timeout 30m'
 | [安全策略](SECURITY.md) | 漏洞报告方式与安全实践 |
 | [变更日志](CHANGELOG.md) | Keep a Changelog 格式的版本变更 |
 | [服务设计](docs/design/) | 各阶段服务和消息总线的设计、时序、模型与容量假设，P2 的跨服务约定见[数据面契约](docs/design/data-plane.md) |
+| [反例治理待实施清单](docs/design/counterexample-backlog.md) | 22 条反例对应的实施优先级、待审决策、上线条件和验证缺口，附[原始反例](docs/design/tla/findings.md) |
 | [设备 SDK 与模拟器](docs/design/device-sdk.md) | 接入方式、重连、去重、负载场景和数据核对方法 |
 | [P3 详细设计](docs/design/p3.md) | [规则](docs/design/rule.md)、[告警](docs/design/alarm.md)、[通知](docs/design/notify.md)及配套能力，[跨服务契约](docs/design/p3-contracts.md)、[部署与容量](docs/design/p3-operations.md)、[验收设计](docs/design/p3-acceptance.md) |
 | [P4 详细设计](docs/design/p4.md) | [网关与子设备](docs/design/p4-gateway.md)、[设备凭据](docs/design/p4-credentials.md)、[设备数据与文件](docs/design/p4-device-ops.md)、[数据面](docs/design/p4-dataplane.md)、[Jobs](docs/design/p4-jobs.md)、[OTA](docs/design/ota.md)、[IAM](docs/design/p4-iam.md)、[配额与计量](docs/design/p4-quota.md)、[清理与注销](docs/design/p4-purge.md)，[跨服务契约](docs/design/p4-contracts.md)、[部署与运维](docs/design/p4-operations.md)、[验收设计](docs/design/p4-acceptance.md) |
