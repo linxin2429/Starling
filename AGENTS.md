@@ -33,12 +33,14 @@ Starling 是 IoT 云平台的后端，不含前端。目标是能在生产环境
 
 每完成一个任务就提交，包含它的全部改动和已补全的改动记录。不攒多个任务，不提交半成品、构建产物和本地配置。
 
+开发中反复验证优先用 `make ci-incremental`。它可复用 Go 测试和 Markdown、Mermaid 校验的成功结果，保留竞态检测和覆盖率门禁，但不打乱测试顺序。若测试依赖的跨模块文件或外部状态有变化，或需要排查竞态、执行顺序问题，直接用 `make ci` 强制重跑。
+
 提交前按改动内容依次检查。`make agent-checks` 根据 Git 差异和消息依赖列出建议顺序，只提示，不执行。间接影响仍需结合代码判断。
 
 1. 改了 proto：`make generate` 更新生成代码，再跑 `make lint-breaking`。它与本地 `main` 比较，在 `main` 上提交之后再跑就检查不出问题。
 2. 改了数据访问代码、`pkg` 基础设施包或消息处理：`make test-integration`。它要在 `make ci` 之前运行，变更行覆盖率门禁会合并它的结果。
 3. 新增或升级依赖：`make security`。改了 Compose 或 Helm 模板：`make lint-helm`，它会展开两者的配置。
-4. 任何改动：`make ci`。它不包含前三项。
+4. 任何改动提交前都必须通过完整的 `make ci`，即使增量检查已通过。它不包含前三项，也不运行 TLC。模型检查按 2.6 节单独执行 `make tla`。
 
 提交信息的 header 用英文：`<type>(<scope>): <description>`。正文用中文写「背景」「改动」「验证」，接口、数据库、事件、配置、部署或兼容性有变化时加「影响」，脚注写 `Refs: docs/NNNN-<短名>.md`。「改动」要让读者不看 diff 也知道改了什么。格式细节与示例见 [Git 工作流](docs/standards/git-workflow.md)第 4 节。
 
