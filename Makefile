@@ -132,7 +132,6 @@ endef
 TOOL_PKGS := \
 	github.com/bufbuild/buf/cmd/buf \
 	github.com/conventionalcommit/commitlint \
-	github.com/evilmartians/lefthook/v2 \
 	github.com/golangci/golangci-lint/v2/cmd/golangci-lint \
 	github.com/google/go-licenses/v2 \
 	github.com/googleapis/api-linter/v2/cmd/api-linter \
@@ -150,7 +149,8 @@ TOOL_PKGS := \
 OWN_TOOL_PKGS := ./cmd/...
 # 与 tools 主模块依赖冲突、需要独立 go.mod 隔离的工具：子模块目录（tools/<目录>）→ 其 go.mod 中声明的 tool
 #   actionlint 依赖 go.yaml.in/yaml/v4 rc.3，与 gosec（golangci-lint）要求的 rc.6 不兼容
-ISOLATED_TOOL_DIRS := actionlint
+#   lefthook 使用 github.com/gobwas/glob v0 的接口，与 golangci-lint 要求的 v1 不兼容
+ISOLATED_TOOL_DIRS := actionlint lefthook
 # 错误码文档（由 errcodes 从 proto 描述集生成）
 ERROR_CODES_DOC := docs/api/error-codes.md
 

@@ -163,6 +163,21 @@ func TestGatewayRoutingErrors(t *testing.T) {
 	assert.NotContains(t, logs.String(), `"level":"WARN"`)
 }
 
+// 正文是完整的 JSON 但其后还有内容时，请求不得到达服务。
+func TestGatewayBodyTrailingData(t *testing.T) {
+	t.Parallel()
+	impl := &countingEcho{routes: make(chan string, 1)}
+	h := newGateway(t, impl)
+	for _, body := range []string{`{} {}`, `{}x`, `{}]`} {
+		rec := do(t, h, http.MethodPost, "/api/v1/testing/echo", body, nil)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, body)
+	}
+	assert.Zero(t, impl.echoCalls.Load())
+
+	rec := do(t, h, http.MethodPost, "/api/v1/testing/echo", "{} \r\n", nil)
+	assert.Equal(t, http.StatusOK, rec.Code, "正文之后可以有空白")
+}
+
 func TestGatewayBodyTooLarge(t *testing.T) {
 	t.Parallel()
 	impl := &countingEcho{routes: make(chan string, 1)}

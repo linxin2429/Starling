@@ -49,8 +49,23 @@ updates:
     directories:
       - "/tools"
       - "/tools/actionlint"
+      - "/tools/lefthook"
     allow:
       - dependency-type: all
+    # 间接依赖的升级受工具自身的接口约束。上游适配后删除对应条目
+    ignore:
+      # api-linter 2.4.1 使用 0.x 的接口
+      - dependency-name: github.com/olekukonko/tablewriter
+        update-types: ["version-update:semver-major"]
+      # lefthook 2.3.3 使用 0.x 的接口。golangci-lint 需要的 1.x 随它自身的升级引入
+      - dependency-name: github.com/gobwas/glob
+        update-types: ["version-update:semver-major"]
+      # 1.75 起依赖未发布的 protobuf，会使 protoc-gen-go 变成预发布版。protobuf 1.37.0 发布后，与下一条一起删除
+      - dependency-name: github.com/bufbuild/buf
+        versions: [">= 1.75.0"]
+      # buf 1.74 使用 0.x 的接口
+      - dependency-name: go.lsp.dev/*
+        update-types: ["version-update:semver-major"]
     schedule:
       interval: weekly
       day: monday

@@ -7,8 +7,8 @@ work=$(mktemp -d "$PWD/tmp/ci-test.XXXXXXXX")
 trap 'rm -r -- "$work"' EXIT
 cp Makefile "$work/"
 cd "$work"
-mkdir -p pkg sdk/device-go tools/actionlint third_party/mochi-mqtt .cache/cover .cache/tools/bin scripts
-touch tools/{,actionlint/}go.{mod,sum} scripts/install-{cache,go-tools}.sh .cache/tools/bin/.stamp .cache/cover/stale.out
+mkdir -p pkg sdk/device-go tools/{actionlint,lefthook} third_party/mochi-mqtt .cache/cover .cache/tools/bin scripts
+touch tools/{,actionlint/,lefthook/}go.{mod,sum} scripts/install-{cache,go-tools}.sh .cache/tools/bin/.stamp .cache/cover/stale.out
 # 隔离外层 make 的路径与变量覆盖，避免清理到真实的覆盖率目录。
 unset FAIL_LIST FAIL_TEST
 fixture_make() {

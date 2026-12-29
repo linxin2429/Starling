@@ -96,6 +96,7 @@
 - **IAM 权限目录升至第 9 版。** 第 8 版的长期授权仍可续租。内置角色新增权限后，有些自定义管理角色将无法再分配对应的内置角色或编辑持有该角色的用户。租户管理员请按[模板增量](docs/design/p4-iam.md#82-管理接口)逐项复核。企业版默认启用 OIDC 与 LDAP 套餐功能，其他套餐可按租户覆盖。部署配置的 `features` 仅保留默认关闭的 `tenant_purge`。
 - **REST PATCH 清空字段需要显式掩码。** 省略查询参数 `updateMask` 时，网关不再从请求体推断掩码，空字符串、`false` 等零值不会覆盖原值。清空产品描述应同时传 `?updateMask=description` 和 `{"description":""}`。详见 [0121](docs/0121-patch-update-mask.md)。
 - **IAM 目录升级至 7。** 内置模板加入会话、指令和数据查询权限。缺少新增权限的自定义管理角色无法继续分配相应的 `tenant_admin` 或 `tenant_viewer`，也可能无法编辑持有这些角色的用户。租户管理员应按[模板差异](docs/ops/p2-upgrade.md#2-租户管理员核对角色)逐资源复核。
+- **REST 请求体在完整的 JSON 之后不能再有内容。** 除空白外的多余内容返回 400，此前被忽略。详见 [0323](docs/0323-dev-tools-upgrade.md)。
 - PKI 将证书查询就绪与签发可用性分开。KMS 故障时查询仍可用，签发监控改看逐副本的 `iot_pki_signer_ready`。网关对 command 后端默认等待 33 秒，超时后应先查询指令记录。
 - **报文日志默认只记录异常报文。** `GET /api/v1/devices/{id}/messageLogs` 只返回处理失败、应答编码失败、部分数据点被丢弃、重复和在线调试注入的报文，不再返回处理成功的报文。`GET /api/v1/messageTraces/{mid}` 查询成功的属性上报、自定义 Topic 上行或指令应答时返回 `MESSAGE_TRACE_NOT_FOUND`；查询指令时成功的应答不出现在 `messageLogs` 中，应答码与输出见 `commandLog`。确认数据是否处理成功应查属性历史或事件记录；联调需要逐条查看时，开启产品的 `runtime.debugEnabled`，生效后处理的报文全部记录并保存原文，联调结束后关闭。详见 [ADR-0054](docs/adr/0054-exception-only-message-traces.md)。
 
