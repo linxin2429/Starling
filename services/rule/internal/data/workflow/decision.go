@@ -22,6 +22,32 @@ func (s *Store) Committed(ctx context.Context, in wf.Input) (wf.CommitResult, bo
 	return result, result.Duplicate, err
 }
 
+// CommittedHistory 在一次只读查询中核对整条补传的已提交组。并发重投仍由提交事务去重。
+func (s *Store) CommittedHistory(ctx context.Context, in wf.Input, mids []string) (map[string]bool, error) {
+	var done map[string]bool
+	tenant := in.Envelope.TenantID
+	err := s.transaction(ctx, tenant, func(_ context.Context, tx *gorm.DB) error {
+		var rows []struct {
+			InputMID    string `gorm:"column:input_mid"`
+			InputDigest []byte
+		}
+		const query = `SELECT input_mid,input_digest FROM rule_input
+            WHERE tenant_id=? AND consumer=? AND input_mid IN ?`
+		if err := tx.Raw(query, tenant, in.Consumer, mids).Scan(&rows).Error; err != nil {
+			return err
+		}
+		done = make(map[string]bool, len(rows))
+		for _, r := range rows {
+			if !bytes.Equal(r.InputDigest, in.Digest[:]) {
+				return corrupt()
+			}
+			done[r.InputMID] = true
+		}
+		return nil
+	})
+	return done, err
+}
+
 func committed(tx *gorm.DB, in wf.Input) (wf.CommitResult, error) {
 	var row struct {
 		ID          string

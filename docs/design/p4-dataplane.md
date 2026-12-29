@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 服务 | `services/processor`、`services/data`（data-writer、data-api），`services/rule` 的一处前置修改，`pkg/mq` |
-| 状态 | 已交付 [DP-1 契约](../0286-p4-dataplane-contracts.md)、[DP-6 计划格式 2](../0318-processing-plan-v2.md)。新生产者尚未启用 |
+| 状态 | 已交付 [DP-1 契约](../0286-p4-dataplane-contracts.md)、[DP-4 规则消费](../0315-history-rule.md)、[DP-6 计划格式 2](../0318-processing-plan-v2.md)。新生产者尚未启用 |
 | 实施阶段 | P4 |
 | 基线 | `main` 的 `62fcc7b9` |
 | 关联 ADR | [0056 设备请求事件](../adr/0056-device-request-events.md)、[0057 多身份计划与报文重算](../adr/0057-multi-subject-plan-and-recompute.md)、[0053 上行完整性](../adr/0053-p3-ingest-evidence.md)、[0036 长任务](../adr/0036-long-running-task-framework.md)、[0047 追踪合并](../adr/0047-batched-message-traces.md) |
@@ -549,13 +549,15 @@ P4 不在 processor 内增加按租户排队。单租户过载已有四层约束
 
 ### 8.5 rule-eval 的前置修改
 
-`properties()`（[`device.go`](../../services/rule/internal/service/workflow/device.go)）遇到重复标识符时返回永久错误。`history/post` 的 PROPERTY 会因此全部进入 `rule-eval` 的死信。改为：
+[`properties()`](../../services/rule/internal/service/workflow/device.go) 校验整条 PROPERTY，保留各属性的采样时间。多采样补传由 [rule-eval](../../services/rule/internal/biz/workflow/history.go) 按以下规则处理。
 
 - `backfill=true` 且同一标识符有多个采样时间时，按采样时间升序拆成多个输入。每个输入的 `MID = Derive(原 mid, 500 + 组序号)`，`RootMID` 为原 mid，`EventTime` 为该组时间。加 500 是因为第一条事件的 mid 就是信封 mid，直接用组序号会与同一信封其他事件的编号（0～499）相同，被去重误判。
 - 拆分之前先用标识符并集匹配绑定。没有绑定声明接收历史数据时，整条消息直接确认，不展开。补传默认不触发实时规则，绝大多数消息在这里结束。
-- 同一标识符在同一采样时间出现两次，或非补传事件出现重复标识符，仍为永久错误。processor 已按第 5.4 节合并重复点，设备报文不会产生这两种事件，出现时说明生产者有缺陷。
+- 按设备协议的 UTC 毫秒分组。同一标识符在同一毫秒出现两次，或非补传事件出现重复标识符，均为永久错误。生产者须按第 5.4 节合并重复点。
+- 多采样补传必须有来源位置和模型版本，各点的 `rule_eligible` 显式为 false。8,192 个展开字段的上限按采样组核算。索引只对字段并集匹配一次。
+- 同根的历史转发用各组派生 MID 作为固定路径分支。该标记只在引擎内拆分时产生，不能由设备指定。反馈链继续沿已提交动作核对祖先，原有冷却、速率与授权检查仍然有效。
 - 单一采样时间的事件不改变 MID 与处理路径，已有的去重记录继续有效。
-- 各输入依次提交，全部完成后才确认消息。中途超时或进程退出时，重投按 `(consumer, input_mid)` 跳过已提交的输入，从剩余部分继续，不会因为展开的数量多而反复从头执行。
+- 各输入依次提交，全部完成后才确认消息。消费者本地续期不会增加 JetStream 投递次数。每次展开都按租户批查 `(consumer, input_mid)` 和来源摘要，跳过已提交的输入。选版失败时，只有全部组均有一致的提交证据才能确认。
 
 这项修改必须先于 `features.split_uplink` 上线。
 
@@ -1062,6 +1064,8 @@ M1 为 10 万设备、每秒 1 万条设备事件。以下为推算，未压测�
 ### TLA+ 模型
 
 [PlanRecovery](tla/plan-recovery/PlanRecovery.tla) 对应第 6 节。两代读者接管同一份含两个输出的计划，覆盖格式 1、格式 2 与损坏后缀。36 个状态检查只能发布已理解且完整的计划，以及兼容读者持续可用时能独立完成。忽略版本、只检查前缀、等待全部读者分别给出反例。模型省略字节布局和外部依赖，计划竞选与每个输出的确认由 [FrozenSubjects](tla/edge/FrozenSubjects.tla) 检查。
+
+[HistoryInput](tla/history-input/HistoryInput.tla) 对应第 8.5 节。两个副本处理同一条有两组采样的补传，同信封已有两个事件。两组均有权触发同一绑定，分别检查输入与动作路径的唯一性。46 个状态检查每组最多生效一次、整条确认前两组均已生效，以及有一个持续工作的副本时最终确认。重复提交、提前确认、编号重叠、共用动作路径、遇到已提交项停住分别产生反例。模型允许提交前后退出或丢失应答，假定每组提交遵循 [RuleDecision](tla/rule/RuleDecision.tla)，不覆盖字段解析、授权、事务耗时或网络必达。
 
 [ReplayPage](tla/edge/ReplayPage.tla) 检查 1 页 1 条原文、2 个采样小时、3 种渲染结果。结果固定时有 14 个不同状态，允许变化时有 74 个。每次写入都与计划一致，进度最多累计一次，终态登记覆盖全部写入小时。模型允许写入结果晚于终态，不覆盖跨页、真实编码或修复执行。若在途写晚于汇总重算完成，单凭区间登记不能证明汇总已更新。DP-8 须另测此顺序，核对在途写结束后对应窗口重新计算。其余模型及反例见[验证附录](tla/edge/README.md#数据面)。
 

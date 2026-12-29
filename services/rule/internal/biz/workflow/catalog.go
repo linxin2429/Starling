@@ -23,6 +23,8 @@ type Selection struct {
 	// Observe 仅供首次处理普通观测时查找当前可结算的托管出口。
 	// 已有动作、恢复查询和等待结算不得改写自己的固定版本。
 	Observe bool
+	// HistoryOnly 在计算候选预算前排除实时绑定。
+	HistoryOnly bool
 	// Restore 限定既有执行的固定版本只读恢复，产生后继前仍需重新核权。
 	Restore                                   bool
 	ModelVersion                              int64

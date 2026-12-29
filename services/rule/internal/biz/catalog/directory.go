@@ -321,7 +321,7 @@ func (c *Catalog) Select(ctx context.Context, q workflow.Selection) ([]workflow.
 		TenantID: q.TenantID, RuleID: q.RuleID,
 		BindingID: q.BindingID, VersionID: q.VersionID, ProductID: q.ProductID, DeviceID: q.DeviceID,
 		ObjectType: q.ObjectType, ObjectID: q.ObjectID, Groups: v.scope.groupIDs(q.DeviceID, q.At),
-		At: q.At, Kind: q.Kind, Keys: q.Keys, Revision: q.Revision,
+		At: q.At, Kind: q.Kind, Keys: q.Keys, Revision: q.Revision, HistoryOnly: q.HistoryOnly,
 	})
 	if errors.Is(err, ruleengine.ErrBudget) {
 		return nil, ErrBudget

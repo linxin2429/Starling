@@ -70,7 +70,7 @@ func validID(s string) bool {
 }
 
 func (e *Engine) process(ctx context.Context, in Input) (CommitResult, error) {
-	if in.Redelivered {
+	if in.Redelivered && len(in.ExtraSamples) == 0 {
 		out, found, err := e.Store.Committed(ctx, in)
 		if err != nil || found {
 			return out, err
@@ -82,12 +82,17 @@ func (e *Engine) process(ctx context.Context, in Input) (CommitResult, error) {
 	}
 	trigger = trigger && in.Envelope.Hop < 8
 	bindings, err := e.selectBindings(ctx, q, trigger)
+	if err == nil {
+		e.Metrics.Candidates(ctx, string(q.Kind), len(bindings))
+		if len(bindings) > 64 {
+			err = budgetExceeded()
+		}
+	}
+	if q.HistoryOnly {
+		return e.commitHistory(ctx, in, bindings, err)
+	}
 	if err != nil {
 		return CommitResult{}, err
-	}
-	e.Metrics.Candidates(ctx, string(q.Kind), len(bindings))
-	if len(bindings) > 64 {
-		return CommitResult{}, budgetExceeded()
 	}
 	required := evidenceRequired(in)
 	if required || readsMutable(bindings) {
@@ -167,6 +172,7 @@ func selection(in Input, now time.Time) (Selection, bool, error) {
 	case ruleengine.Raw, ruleengine.Event, ruleengine.Status, ruleengine.Alarm, ruleengine.Security:
 		q.Keys = []string{cmp.Or(ev.EventID, ev.Topic, ev.PolicyID, ev.SecurityKind, ev.State)}
 	case ruleengine.Property:
+		q.HistoryOnly = len(in.ExtraSamples) > 0
 		model, err := readingModel(ev.Fields)
 		if err != nil || model == 0 {
 			return q, false, err

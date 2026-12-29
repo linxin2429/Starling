@@ -147,6 +147,8 @@ func TestWorkflowIntegration(t *testing.T) {
 		{"cronFlow", cronFlow},
 		{"aggregateFlow", aggregateFlow},
 		{"stateFlow", stateFlow},
+		{"history", historyFlow},
+		{"historySink", historySinkFlow},
 		{"archive", archiveFlow},
 		{"archive_conflict", archiveConflict},
 		{"notify", notifyFlow},

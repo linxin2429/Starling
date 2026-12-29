@@ -103,7 +103,10 @@ func (s *Store) repeated(tx *gorm.DB, v wf.ExecutionView, in wf.Input, at time.T
 	if err != nil || !ok {
 		return !ok, err
 	}
-	steps = append(steps, pathStep{RuleID: v.RuleID, BindingID: v.BindingID, ObjectID: v.ObjectID})
+	// 历史转发限于无状态 Sink 和 Subscription。同根的不同采样组可分别投递，普通反馈路径不变。
+	steps = append(steps, pathStep{
+		RuleID: v.RuleID, BindingID: v.BindingID, ObjectID: v.ObjectID, Branch: in.HistoryBranch(),
+	})
 	path, err := encode(steps)
 	if err != nil {
 		return false, err

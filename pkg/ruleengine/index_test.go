@@ -39,6 +39,9 @@ func TestCandidateIndex(t *testing.T) {
 		}
 	}
 	check(q, 1, 0)
+	q.HistoryOnly = true
+	check(q)
+	q.HistoryOnly = false
 	q.ProductID = ""
 	check(q, 2, 0)
 	q.DeviceID = ""

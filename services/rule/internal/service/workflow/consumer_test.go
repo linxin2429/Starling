@@ -3,6 +3,8 @@ package workflow
 import (
 	"context"
 	"crypto/sha256"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -102,6 +104,151 @@ func TestDeviceBatch(t *testing.T) {
 	require.True(t, field.Eligible)
 	require.Equal(t, int64(3), field.Value.Int)
 	require.Equal(t, int64(2), field.ModelVersion)
+}
+
+func TestHistoryReport(t *testing.T) {
+	c := &capture{}
+	s := &Ingress{Engine: c, Partitions: 8}
+	e := propertyEvent()
+	m := e.Payload.(*eventv1.DeviceEvent)
+	m.Backfill = true
+	p := m.GetProperty()
+	p.Points[0].RuleEligible = new(false)
+	handle := func() error { return classified(s.device(t.Context(), delivery(t, "processor", e, false))) }
+	require.NoError(t, handle())
+	require.Equal(t, e.ID.String(), c.in.Envelope.MID)
+	require.Empty(t, c.in.Envelope.RootMID)
+	point := proto.CloneOf(p.Points[0])
+	point.SampleTime = timestamppb.New(now().Add(-time.Millisecond))
+	p.Points = append(p.Points, point)
+	require.NoError(t, handle())
+	require.Len(t, c.in.ExtraSamples, 2)
+	for _, sample := range c.in.ExtraSamples {
+		require.Equal(t, point.GetSampleTime().AsTime(), sample.Reading.SampleTime)
+		require.False(t, sample.Reading.Eligible)
+		require.True(t, sample.Reading.Proven)
+	}
+	point.Value = &eventv1.PropertyValue{Value: &eventv1.PropertyValue_JsonValue{JsonValue: `[{"humidity":50}]`}}
+	require.NoError(t, handle())
+	require.Len(t, c.in.ExtraSamples, 1)
+	require.Equal(t, int64(50), c.in.Envelope.Fields["sensor[0].humidity"].Value.Int)
+	require.Equal(t, point.GetSampleTime().AsTime(), c.in.Envelope.Fields["sensor[0].humidity"].SampleTime)
+	m.Backfill = false
+	require.True(t, mq.IsPermanent(handle()))
+	m.Backfill = true
+	p.Points = append(p.Points, point)
+	require.True(t, mq.IsPermanent(handle()))
+	p.Points[2] = proto.CloneOf(point)
+	p.Points[2].SampleTime = stamp()
+	require.True(t, mq.IsPermanent(handle()))
+	p.Points[2].SampleTime = timestamppb.New(now().Add(time.Nanosecond))
+	require.True(t, mq.IsPermanent(handle()))
+	p.Points[2].SampleTime = timestamppb.New(point.GetSampleTime().AsTime().Add(time.Nanosecond))
+	require.True(t, mq.IsPermanent(handle()))
+	p.Points[2].SampleTime = timestamppb.New(now().Add(-2 * time.Millisecond))
+	p.Points[2].Value = &eventv1.PropertyValue{Value: &eventv1.PropertyValue_JsonValue{JsonValue: "{"}}
+	require.True(t, mq.IsPermanent(handle()))
+	p.Points = p.Points[2:]
+	require.True(t, mq.IsPermanent(handle()))
+	p.Points[0].PropertyId = "sensor.field"
+	require.Error(t, properties(new(wf.Input), p))
+}
+
+func TestHistoryEligibility(t *testing.T) {
+	for _, eligible := range []*bool{new(true), nil} {
+		for i := range 2 {
+			ev := propertyEvent().Payload.(*eventv1.DeviceEvent)
+			ev.Backfill = true
+			p := ev.GetProperty()
+			p.Points[0].RuleEligible = new(false)
+			next := proto.CloneOf(p.Points[0])
+			next.SampleTime = timestamppb.New(now().Add(-time.Second))
+			p.Points = append(p.Points, next)
+			p.Points[i].RuleEligible = eligible
+			in := wf.Input{Envelope: re.Envelope{Backfill: true}}
+			require.Error(t, properties(&in, p), "第 %d 个点缺少补传资格证据或与补传冲突", i)
+		}
+	}
+}
+
+func TestHistoryFieldBudget(t *testing.T) {
+	p := propertyEvent().Payload.(*eventv1.DeviceEvent).GetProperty()
+	p.Points = nil
+	body := "[" + strings.Repeat("0,", 511) + "0]"
+	for i := range 17 {
+		p.Points = append(p.Points, &eventv1.PropertyPoint{
+			PropertyId: "sensor" + strconv.Itoa(i%16), RuleEligible: new(false),
+			SampleTime: timestamppb.New(now().Add(-time.Duration(i) * time.Second)),
+			Value:      &eventv1.PropertyValue{Value: &eventv1.PropertyValue_JsonValue{JsonValue: body}},
+		})
+	}
+	history := func() *wf.Input { return &wf.Input{Envelope: re.Envelope{Backfill: true}} }
+	in := history()
+	require.NoError(t, properties(in, p))
+	require.Len(t, in.Envelope.Fields, 16*513)
+	require.Len(t, in.ExtraSamples, 513)
+	for _, pt := range p.Points[:16] {
+		pt.SampleTime = stamp()
+	}
+	require.Error(t, properties(history(), p), "单组仍受字段上限约束")
+	p.Points = p.Points[:16]
+	require.Error(t, properties(history(), p), "单采样仍受字段上限约束")
+}
+
+func FuzzHistoryReport(f *testing.F) {
+	f.Add([]byte{0, 128, 2, 1}, true)
+	f.Add([]byte{1, 2, 1}, true)
+	f.Add([]byte{2, 1}, false)
+	f.Fuzz(func(t *testing.T, samples []byte, history bool) {
+		if len(samples) > wf.MaxHistoryPoints {
+			return
+		}
+		p := &eventv1.PropertyReport{
+			ThingModelVersion: 1, SourceEpoch: uid(), SourcePartition: new(uint32(0)), SourceSeq: 1,
+			Points: make([]*eventv1.PropertyPoint, len(samples)),
+		}
+		var seen [256]bool
+		var used [2]bool
+		invalid := len(samples) == 0
+		for i, b := range samples {
+			// 高位选择属性，低七位选择毫秒。相邻点附加不同纳秒，不能因此绕过同毫秒去重。
+			id := b >> 7
+			invalid = invalid || seen[b] || !history && used[id]
+			seen[b], used[id] = true, true
+			at := now().Add(time.Duration(b&127)*time.Millisecond + time.Duration(i)*time.Nanosecond)
+			p.Points[i] = &eventv1.PropertyPoint{
+				PropertyId: [2]string{"temp", "rpm"}[id], SampleTime: timestamppb.New(at),
+				RuleEligible: new(false),
+				Value:        &eventv1.PropertyValue{Value: &eventv1.PropertyValue_IntValue{IntValue: int64(i)}},
+			}
+		}
+		in := wf.Input{Envelope: re.Envelope{Backfill: history}}
+		err := properties(&in, p)
+		if invalid {
+			require.Error(t, err)
+			return
+		}
+		require.NoError(t, err)
+		require.Equal(t, len(samples), len(in.Envelope.Fields)+len(in.ExtraSamples))
+	})
+}
+
+func BenchmarkHistoryFields(b *testing.B) {
+	p := &eventv1.PropertyReport{ThingModelVersion: 2, SourceEpoch: uid(), SourcePartition: new(uint32(0)), SourceSeq: 1}
+	for i := range 500 {
+		p.Points = append(p.Points, &eventv1.PropertyPoint{
+			PropertyId: "temp", SampleTime: timestamppb.New(now().Add(-time.Duration(i) * time.Millisecond)),
+			Value:        &eventv1.PropertyValue{Value: &eventv1.PropertyValue_IntValue{IntValue: int64(i)}},
+			RuleEligible: new(false),
+		})
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		in := wf.Input{Envelope: re.Envelope{Backfill: true, ReceiveTime: now()}}
+		if err := properties(&in, p); err != nil || len(in.ExtraSamples) != 499 {
+			b.Fatalf("未保留全部采样，%v", err)
+		}
+	}
 }
 
 func TestDeviceKinds(t *testing.T) {

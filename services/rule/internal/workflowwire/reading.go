@@ -8,6 +8,16 @@ import (
 
 // Fields 只提升经过校验的标量、结构字段和固定下标。不能解读的结构保留 UNKNOWN，禁止自动转为零。
 func Fields(dst map[string]ruleengine.Reading, key string, base ruleengine.Reading, value *eventv1.PropertyValue) bool {
+	ok := VisitFields(key, base, value, func(path string, r ruleengine.Reading) {
+		dst[path] = r
+	})
+	return ok && len(dst) <= wf.MaxInputFields
+}
+
+// VisitFields 在转换时逐个返回完整路径和采样值，重复采样不需要为每个点分配临时字段表。
+func VisitFields(
+	key string, base ruleengine.Reading, value *eventv1.PropertyValue, visit func(string, ruleengine.Reading),
+) bool {
 	switch v := value.GetValue().(type) {
 	case *eventv1.PropertyValue_IntValue:
 		base.Value = ruleengine.Value{Type: ruleengine.Int, Int: v.IntValue}
@@ -19,14 +29,14 @@ func Fields(dst map[string]ruleengine.Reading, key string, base ruleengine.Readi
 		base.Value = ruleengine.Value{Type: ruleengine.Text, Text: v.StringValue}
 	case *eventv1.PropertyValue_JsonValue:
 		fields, err := wf.ParseFields(key, []byte(v.JsonValue))
-		if err != nil || len(dst)+len(fields) > wf.MaxInputFields {
+		if err != nil || len(fields) >= wf.MaxInputFields {
 			return false
 		}
 		for sub := range fields {
 			r := fields[sub]
 			item := base
 			item.Value = r.Value
-			dst[sub] = item
+			visit(sub, item)
 		}
 		base.Reason = "STRUCTURED_VALUE"
 	default:
@@ -35,6 +45,6 @@ func Fields(dst map[string]ruleengine.Reading, key string, base ruleengine.Readi
 	if base.Reason == "" && !base.Value.Valid() {
 		base.Reason = "INVALID_VALUE"
 	}
-	dst[key] = base
-	return len(dst) <= wf.MaxInputFields
+	visit(key, base)
+	return true
 }

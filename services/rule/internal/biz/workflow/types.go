@@ -35,6 +35,9 @@ type CommandFact struct {
 
 // Input 只接受已核实的来源与 ID。Digest 覆盖原始载荷，禁止同一 ID 替换内容。
 type Input struct {
+	// ExtraSamples 仅用于多采样补传。每条路径的首个值在 Envelope.Fields，提交前按时刻拆开。
+	ExtraSamples                  []Sample
+	historyGroup                  bool
 	Position                      SourcePosition
 	Redelivered                   bool
 	Raw                           []byte
@@ -170,6 +173,7 @@ type Projection interface {
 type Decisions interface {
 	LoadState(ctx context.Context, key ruleengine.StateKey, validFrom time.Time, digest [32]byte) (Checkpoint, error)
 	Committed(ctx context.Context, in Input) (CommitResult, bool, error)
+	CommittedHistory(ctx context.Context, in Input, mids []string) (map[string]bool, error)
 	Commit(ctx context.Context, b Batch, lock Catalog, targets Destinations) (CommitResult, error)
 	Receive(ctx context.Context, f Feedback) error
 }

@@ -41,6 +41,7 @@ type Query struct {
 	Keys                                      []string
 	Revision                                  int64
 	Incomplete                                bool
+	HistoryOnly                               bool
 }
 
 type bucket struct {
@@ -130,6 +131,9 @@ func (t Trigger) keys() []string {
 }
 
 func (entry IndexEntry) covers(q Query) bool {
+	if q.HistoryOnly && !entry.Plan.def.Trigger.Historical {
+		return false
+	}
 	if q.RuleID != "" && entry.RuleID != q.RuleID || q.Revision != 0 && q.Revision != entry.Revision {
 		return false
 	}

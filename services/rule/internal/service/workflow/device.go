@@ -105,7 +105,7 @@ func deviceInput(in *wf.Input, m *eventv1.DeviceEvent) error {
 	ev := &in.Envelope
 	switch m.GetType() {
 	case eventv1.DeviceEventType_DEVICE_EVENT_TYPE_PROPERTY:
-		return properties(ev, m.GetProperty())
+		return properties(in, m.GetProperty())
 	case eventv1.DeviceEventType_DEVICE_EVENT_TYPE_EVENT:
 		src := m.GetEvent()
 		if src.GetEventId() == "" {
@@ -136,27 +136,89 @@ func deviceInput(in *wf.Input, m *eventv1.DeviceEvent) error {
 	return nil
 }
 
-func properties(ev *ruleengine.Envelope, p *eventv1.PropertyReport) error {
+func properties(in *wf.Input, p *eventv1.PropertyReport) error {
 	if len(p.GetPoints()) == 0 {
 		return invalid()
 	}
+	ev := &in.Envelope
 	ev.Source = ruleengine.Property
+	if ev.Backfill && repeatedProperty(p.GetPoints()) {
+		return historyProperties(in, p)
+	}
 	ev.Fields = make(map[string]ruleengine.Reading, len(p.GetPoints()))
+	proof := provenReport(p)
 	for _, point := range p.GetPoints() {
 		key := point.GetPropertyId()
-		if key == "" || strings.ContainsAny(key, ".[]") || !point.GetSampleTime().IsValid() || point.GetValue() == nil {
+		base, valid := propertyReading(ev, p.GetThingModelVersion(), point, proof)
+		if _, dup := ev.Fields[key]; !valid || dup || !wire.Fields(ev.Fields, key, base, point.GetValue()) {
 			return invalid()
 		}
-		if _, dup := ev.Fields[key]; dup {
+	}
+	return nil
+}
+
+func propertyReading(
+	ev *ruleengine.Envelope, version int64, point *eventv1.PropertyPoint, proof bool,
+) (ruleengine.Reading, bool) {
+	key := point.GetPropertyId()
+	if key == "" || strings.ContainsAny(key, ".[]") || !point.GetSampleTime().IsValid() || point.GetValue() == nil {
+		return ruleengine.Reading{}, false
+	}
+	at := point.GetSampleTime().AsTime()
+	proven := point.RuleEligible != nil && proof
+	return ruleengine.Reading{
+		SampleTime: at, ModelVersion: version, Complete: true, Proven: proven,
+		Eligible: proven && point.GetRuleEligible() && !ev.Simulated && !ev.Backfill &&
+			at.UnixMilli() <= ev.ReceiveTime.UnixMilli(),
+	}, true
+}
+
+// 末点也可能是第一次重复。展开结构字段之前就要确定预算按整条还是按采样组核算。
+func repeatedProperty(points []*eventv1.PropertyPoint) bool {
+	seen := make(map[string]bool)
+	for _, p := range points {
+		if seen[p.GetPropertyId()] {
+			return true
+		}
+		seen[p.GetPropertyId()] = true
+	}
+	return false
+}
+
+type sampleKey struct {
+	property string
+	ms       int64
+}
+
+func historyProperties(in *wf.Input, p *eventv1.PropertyReport) error {
+	n := len(p.GetPoints())
+	if n > wf.MaxHistoryPoints || in.Envelope.Hop != 0 || !provenReport(p) {
+		return invalid()
+	}
+	seen := make(map[sampleKey]bool, n)
+	width := make(map[int64]int, n)
+	fields := make(map[string]ruleengine.Reading)
+	in.Envelope.Fields = fields
+	in.ExtraSamples = make([]wf.Sample, 0, n-1)
+	for _, pt := range p.GetPoints() {
+		r, valid := propertyReading(&in.Envelope, p.GetThingModelVersion(), pt, true)
+		if !valid || !r.Proven || pt.GetRuleEligible() {
 			return invalid()
 		}
-		at := point.GetSampleTime().AsTime()
-		proven := point.RuleEligible != nil && provenReport(p)
-		if !wire.Fields(ev.Fields, key, ruleengine.Reading{
-			SampleTime: at, ModelVersion: p.GetThingModelVersion(), Complete: true, Proven: proven,
-			Eligible: proven && point.GetRuleEligible() && !ev.Simulated && !ev.Backfill &&
-				at.UnixMilli() <= ev.ReceiveTime.UnixMilli(),
-		}, point.GetValue()) {
+		key := sampleKey{pt.GetPropertyId(), r.SampleTime.UnixMilli()}
+		if seen[key] {
+			return invalid()
+		}
+		seen[key] = true
+		ok := wire.VisitFields(key.property, r, pt.GetValue(), func(path string, reading ruleengine.Reading) {
+			width[key.ms]++
+			if _, exists := fields[path]; exists {
+				in.ExtraSamples = append(in.ExtraSamples, wf.Sample{Path: path, Reading: reading})
+			} else {
+				fields[path] = reading
+			}
+		})
+		if !ok || width[key.ms] > wf.MaxInputFields {
 			return invalid()
 		}
 	}
