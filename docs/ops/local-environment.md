@@ -130,12 +130,12 @@ sequenceDiagram
 | 类别 | 镜像 |
 |---|---|
 | 数据存储 | `postgres:17.11`、`valkey/valkey:8.1.11`、`tdengine/tsdb:3.4.3.9`、`chrislusf/seaweedfs:4.52` |
-| 消息 | `nats:2.15.2-alpine`（与 `nats:2.15.2` 同版本；默认镜像基于 scratch，没有 healthcheck 可用的命令） |
+| 消息 | `nats:2.15.4-alpine`（与 `nats:2.15.4` 同版本；默认镜像基于 scratch，没有 healthcheck 可用的命令） |
 | 媒体 | `zlmediakit/zlmediakit@sha256:96182a1d07cea1ed9ec6d8bdd9df5a0524b7dc3281f17ec7bf71967117806e94`（上游只发布滚动标签，按 digest 固定） |
 | 可观测性 | `otel/opentelemetry-collector-contrib:0.165.0`、`prom/prometheus:v3.16.0`、`prom/alertmanager:v0.34.2`、`grafana/grafana:13.2.5`、`grafana/loki:3.6.20`、`grafana/tempo:2.10.10` |
-| exporter | `prometheuscommunity/postgres-exporter:v0.20.1`、`oliver006/redis_exporter:v1.97.0-alpine`、`natsio/prometheus-nats-exporter:0.20.3` |
+| exporter | `prometheuscommunity/postgres-exporter:v0.21.1`、`oliver006/redis_exporter:v1.99.0-alpine`、`natsio/prometheus-nats-exporter:0.20.3` |
 | 开发入口 | `nginx:1.31.11-alpine`，签票和托管订阅使用同一 TLS 终止点 |
-| 其他 | `axllent/mailpit:v1.33.1`、`busybox:1.38.0-musl`、`natsio/nats-box:0.20.2`、`amazon/aws-cli:2.39.6`、`ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.165.0` |
+| 其他 | `axllent/mailpit:v1.34.0`、`busybox:1.38.0-musl`、`natsio/nats-box:0.20.2`、`amazon/aws-cli:2.39.6`、`ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.166.0` |
 
 ## 5. 端口
 

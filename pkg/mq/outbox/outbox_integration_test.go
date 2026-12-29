@@ -126,7 +126,7 @@ func unpublished(t *testing.T, e *itEnv) int {
 	return n
 }
 
-// TestIntegrationOutbox 在真实的 postgres:17.11 与 nats:2.15.2 上验证 outbox 的事务一致性、重发去重、选主与清理。
+// TestIntegrationOutbox 在真实的 postgres:17.11 与 nats:2.15.4 上验证 outbox 的事务一致性、重发去重、选主与清理。
 func TestIntegrationOutbox(t *testing.T) {
 	dsn := mqtest.StartPostgres(t)
 	natsURL := mqtest.StartNATS(t)

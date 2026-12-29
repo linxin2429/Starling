@@ -21,7 +21,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 )
 
-// TestIntegrationMessaging 在真实的 nats:2.15.2（-js）与 valkey:8.1.11 上验证消息去重、追踪传播、错误语义与 DLQ。
+// TestIntegrationMessaging 在真实的 nats:2.15.4（-js）与 valkey:8.1.11 上验证消息去重、追踪传播、错误语义与 DLQ。
 func TestIntegrationMessaging(t *testing.T) {
 	natsURL := mqtest.StartNATS(t)
 	valkeyURL := mqtest.StartValkey(t)

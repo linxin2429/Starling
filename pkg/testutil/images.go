@@ -10,7 +10,7 @@ const (
 	// ValkeyImage 为 Valkey 镜像。
 	ValkeyImage = "valkey/valkey:8.1.11"
 	// NATSImage 为 NATS 镜像（JetStream 由启动参数 -js 开启）。
-	NATSImage = "nats:2.15.2"
+	NATSImage = "nats:2.15.4"
 	// OpenBaoImage 为 OpenBao 镜像，集成测试以开发模式（-dev）运行，用于 Transit KMS。
 	OpenBaoImage = "openbao/openbao:2.7.2"
 	// TDengineImage 为 TDengine 镜像（TD-02：固定到补丁版本，禁止 latest），集成测试与技术验证④共用。
