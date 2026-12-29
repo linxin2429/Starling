@@ -23,6 +23,8 @@ export PATH := $(TOOLS_BIN):$(PATH)
 # 由工具在所有包之间调度并只加载一次共同依赖
 MODULE_DIRS = $(shell $(GO) list -m -f '{{.Dir}}' 2>/dev/null)
 MODULE_PKGS = $(addsuffix /...,$(MODULE_DIRS))
+# test/spike 的协议用例需要等待真实计时器，提前调度，避免所有其他包结束后再等十余秒。
+unit_pkgs = $(filter $(ROOT)/test/%,$(1)) $(filter-out $(ROOT)/test/% $(ROOT)/sdk/%,$(1))
 
 VERSION    ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT     ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
@@ -344,7 +346,7 @@ $(TEST_TMPDIR):
 test: ## 单元测试（-race -shuffle，全部模块，输出覆盖率）
 	@rm -rf $(COVER_DIR) && mkdir -p $(COVER_DIR)
 	@echo ">> test 工作区全部模块"; $(GO) test -race -shuffle=on -count=1 -covermode=atomic \
-		-coverprofile=$(COVER_DIR)/workspace.out $(filter-out $(ROOT)/sdk/%,$(MODULE_PKGS))
+		-coverprofile=$(COVER_DIR)/workspace.out $(call unit_pkgs,$(MODULE_PKGS))
 	@# SDK 的覆盖率按整个模块统计，-coverpkg=./... 只能限定到单个模块，因此单独执行
 	@for d in $(filter $(ROOT)/sdk/%,$(MODULE_DIRS)); do \
 		name=$$(echo $${d#$(ROOT)/} | tr '/' '_'); echo ">> test $${d#$(ROOT)/}"; \
@@ -400,11 +402,10 @@ spike-tdengine: ## 技术验证④：TDengine STMT2 吞吐与语义（-tags spik
 		$(GO) test -count=1 -tags spike -timeout 60m -v ./spike/tdengine/... | grep -E '^(=== RUN|--- |ok|FAIL|PASS)|RESULT'
 
 # 互不依赖的检查并行执行，每个目标的输出在其结束时整体打印；覆盖率门禁读取 test 的结果，最后执行。
-# 耗时最长的 test 排在最前，最先开始
+# 全量模型与单测优先启动。即便调用方指定 SPEC，ci 也必须覆盖所有主题。
 .PHONY: ci
 ci: ## 本地等价 CI 门禁（提交前必跑）
-	@$(MAKE) tla SPEC=
-	@$(MAKE) -j4 --output-sync=target test docs-lint lint test-third-party test-scripts secrets
+	@$(MAKE) -j4 --output-sync=target test tla docs-lint lint test-third-party test-scripts secrets SPEC=
 	@$(MAKE) cover-check cover-diff
 
 .PHONY: ci-e2e ci-e2e-clean

@@ -539,9 +539,13 @@ func TestCacheMarkStaleAndRefresh(t *testing.T) {
 		assert.Equal(t, 1, e.res.count(k))
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- e.cache.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		assert.NoError(t, <-done)
+	})
 	interval := time.Second / 10
 	// 待复核队列按标记时的访问顺序（从新到旧）：keyA、k3、k2、k1；每个限速间隔只刷新一个键
 	order := []struct {
@@ -557,6 +561,10 @@ func TestCacheMarkStaleAndRefresh(t *testing.T) {
 		e.clk.Advance(interval)
 		require.Eventually(t, func() bool { return e.res.count(step.key) == step.calls }, time.Second, time.Millisecond)
 	}
+	// 回源开始时定时器已触发，等 Run 记完最后一次刷新结果再检查缓存和指标。
+	require.Eventually(t, func() bool {
+		return e.refreshes(t, refreshSuccess)+e.refreshes(t, refreshError) == float64(len(order))
+	}, time.Second, time.Millisecond)
 	assert.Equal(t, int64(5), e.revision(t, keyA), "已观测 revision 仍拦住旧值回填")
 	assert.Equal(t, 3, e.res.count(keyA))
 	for _, k := range keys {
@@ -567,8 +575,6 @@ func TestCacheMarkStaleAndRefresh(t *testing.T) {
 	assert.Zero(t, e.regressions(t))
 	assert.InDelta(t, 4, e.refreshes(t, refreshSuccess), 0)
 	assert.Zero(t, e.refreshes(t, refreshError))
-	cancel()
-	require.NoError(t, <-done)
 }
 
 // TestCacheRefreshResults：后台刷新失败时计数并在 TTL 内沿用旧值；产品已不存在时删除条目、计为成功。

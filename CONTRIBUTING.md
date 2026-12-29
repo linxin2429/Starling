@@ -77,7 +77,7 @@ Codex 的命令规则按参数前缀匹配。设置 `approval_policy = "never"` 
 | `make lint-breaking` | `buf breaking`，与本地分支 `BREAKING_BRANCH`（默认 `main`）对比 | 可用；没有基线或 proto 时跳过 |
 | `make lint-commits` | 逐个校验 `BASE..HEAD`（默认 `main..HEAD`）区间内的提交信息 | 可用 |
 | `make docs-lint` | 检查 TLA+ 设计与审查依据、Markdown、Mermaid、改动记录命名和代理规则引用 | 可用 |
-| `make tla` | 用 TLC 检查 `docs/design/tla` 下的[设计模型](docs/standards/documentation.md#51-tla-模型)（`SPEC=<主题>` 只检查一个） | 需要 Java |
+| `make tla` | 用 TLC 检查 `docs/design/tla` 下的[设计模型](docs/standards/documentation.md#51-tla-模型)，`SPEC=<主题>` 只检查一个主题 | 需要 Java。默认并行模块数取可用 CPU 数的一半向上取整，最多 6 个。可用 `TLA_JOBS=1` 串行排查，取值 1～8，每个 JVM 堆上限 512 MiB |
 | `make tla-staged` | 提交钩子核对暂存的设计依据与模型版本 | 需要 Node.js 和 Git，不运行 TLC |
 | `make secrets` | gitleaks 密钥泄露扫描 | 可用 |
 | `make vuln` | govulncheck 漏洞扫描（逐模块；`VULN_DB=<地址>` 指定漏洞库镜像） | 可用 |
@@ -87,7 +87,7 @@ Codex 的命令规则按参数前缀匹配。设置 `approval_policy = "never"` 
 | `make cover-check` | 覆盖率门禁：pkg / protocol ≥ 80%，`internal/biz` ≥ 70% | 可用；需先执行 `make test` |
 | `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`；含未提交改动；合并单元与集成测试覆盖率） | 可用；需先执行 `make test`，改动 data 层时再执行 `make test-integration` |
 | `make test-integration` | 集成测试（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） | 可用 |
-| `make ci` | 先检查全部 TLA+ 模型，再并行执行 lint、docs-lint、test、test-third-party、test-scripts、secrets，通过后执行 cover-check、cover-diff，**提交前必跑** | 可用；各目标的输出在其结束时整体打印 |
+| `make ci` | 并行执行全量 tla、lint、docs-lint、test、test-third-party、test-scripts、secrets，全部通过后执行 cover-check、cover-diff，**提交前必跑** | 忽略 `SPEC`，支持 `TLA_JOBS`。各目标结束时整体打印输出 |
 | `make lint-helm` | [服务模板和配置装载](deploy/helm/starling/README.md) | 需要 Helm 4.3.3 和 Docker Compose v2，离线验证，无需集群 |
 | `make ci-e2e` / `make ci-e2e-clean` | [P1 全栈验收与资源回收](docs/ops/p1-e2e.md) | 仅用于 GitHub 托管运行器，夜间与手动触发 |
 | `make build` | 构建全部服务与应用二进制到 `bin/` | 可用；目前产物为 `iotctl` |

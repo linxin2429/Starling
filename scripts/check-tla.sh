@@ -21,35 +21,18 @@ report() {
   failed=1
 }
 
-[[ $# -ge 1 && $# -le 2 ]] || fail "用法：$0 <tla2tools.jar> [主题]"
-jar=$1
-topic=${2:-}
-[[ -f "$jar" ]] || fail "找不到 $jar，请执行 make tools-tla"
-java -version >/dev/null 2>&1 || fail "没有可用的 Java，TLC 需要 Java 8 或以上版本"
-
-if [[ -n "$topic" ]]; then
-  [[ -d "docs/design/tla/$topic" ]] || fail "没有主题目录 docs/design/tla/$topic"
-  dirs=("docs/design/tla/$topic/")
-else
-  dirs=(docs/design/tla/*/)
-fi
-[[ ${#dirs[@]} -gt 0 ]] || fail "docs/design/tla 下没有模型"
-
-mkdir -p tmp
-work=$(mktemp -d "$PWD/tmp/check-tla.XXXXXX")
-trap 'rm -rf "$work"' EXIT
-
 # run_tlc <目录> <模块> <配置>，返回 TLC 的退出码。TLC 按秒命名状态目录，每次运行使用单独的 metadir 以免重名
 run_tlc() {
   local meta
-  meta=$(mktemp -d "$work/meta.XXXXXX")
-  java -XX:+UseParallelGC -XX:-UsePerfData -Djava.io.tmpdir="$work" -cp "$jar" tlc2.TLC \
-    -workers auto -metadir "$meta" -config "$1$3" "$1$2.tla" >"$work/out" 2>&1
+  meta=$(mktemp -d "$work/meta.XXXXXX") || exit 1
+  # 并行度分给独立模块。每份配置的 JVM 生存时间很短，只做第一层 JIT 编译。
+  java -XX:+UseParallelGC -XX:ParallelGCThreads=1 "${jvm[@]}" tlc2.TLC \
+    -workers 1 -metadir "$meta" -config "$1$3" "$1$2.tla" >"$work/out" 2>&1
 }
 
 # 复用 TLC 的分词器以处理嵌套块注释和字符串。v1.7.4 的 ModelConfig 将每个词单独写到 stderr。
 names() {
-  if ! java -XX:-UsePerfData -Djava.io.tmpdir="$work" -cp "$jar" tlc2.tool.impl.ModelConfig "$1" 2>"$work/tokens"; then
+  if ! java "${jvm[@]}" tlc2.tool.impl.ModelConfig "$1" 2>"$work/tokens"; then
     cat "$work/tokens" >&2
     fail "$1 无法读取配置"
   fi
@@ -99,6 +82,7 @@ check_module() {
     return
   fi
   for path in "$dir$module.cfg" "$dir$module".*.cfg; do
+    [[ ! -e "$cancelled" ]] || exit 1
     cfg=${path##*/}
     code=0
     run_tlc "$dir" "$module" "$cfg" || code=$?
@@ -124,17 +108,46 @@ check_module() {
       report "$path 未通过（TLC 退出码 $code）"
     fi
   done
+  # 进程替换不会传递 sort 的退出状态，两个集合都排序成功后再核对。
+  required=$(sort -u <<<"$required")
+  shown=$(sort -u <<<"$shown")
   while IFS= read -r name; do
     [[ -z "$name" ]] || grep -qxF -- "$name" <<<"$shown" ||
       report "$spec 的 $name 没有对应的反例配置，不能证明模型会发现违反它的情况"
-  done < <(sort -u <<<"$required")
+  done <<<"$required"
   while IFS= read -r name; do
     [[ -z "$name" ]] || grep -qxF -- "$name" <<<"$required" ||
       report "$spec 的 $name 仅出现在反例中，正常配置必须检查同一业务性质（TypeOK 不计）"
-  done < <(sort -u <<<"$shown")
+  done <<<"$shown"
 }
 
 failed=0
+if [[ $# == 4 && $2 == --module ]]; then
+  work=$3
+  cancelled=${work%/*}/cancelled
+  [[ ! -e "$cancelled" ]] || exit 1
+  dir=${4%/*}/
+  mkdir "$work"
+  jvm=(-Xmx512m -XX:TieredStopAtLevel=1 -XX:-UsePerfData -Djava.io.tmpdir="$work" -cp "$1")
+  check_module "$4" >"$work/log" 2>"$work/errors"
+  exit "$failed"
+fi
+
+[[ $# -ge 1 && $# -le 2 ]] || fail "用法：$0 <tla2tools.jar> [主题]"
+jar=$1
+topic=${2:-}
+[[ -f "$jar" ]] || fail "找不到 $jar，请执行 make tools-tla"
+java -version >/dev/null 2>&1 || fail "没有可用的 Java，TLC 需要 Java 8 或以上版本"
+
+if [[ -n "$topic" ]]; then
+  [[ -d "docs/design/tla/$topic" ]] || fail "没有主题目录 docs/design/tla/$topic"
+  dirs=("docs/design/tla/$topic/")
+else
+  dirs=(docs/design/tla/*/)
+fi
+[[ ${#dirs[@]} -gt 0 ]] || fail "docs/design/tla 下没有模型"
+
+modules=()
 for dir in "${dirs[@]}"; do
   for path in "$dir"*.cfg; do
     cfg=${path##*/}
@@ -143,8 +156,39 @@ for dir in "${dirs[@]}"; do
   done
   specs=("$dir"*.tla)
   [[ ${#specs[@]} -gt 0 ]] || fail "$dir 没有模型"
-  for spec in "${specs[@]}"; do
-    check_module "$spec"
-  done
+  modules+=("${specs[@]}")
+done
+
+# 默认给其他门禁留一半 CPU，限制同时驻留的 JVM 数量。
+jobs=${TLA_JOBS:-}
+if [[ -z "$jobs" ]]; then
+  cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)
+  jobs=$((cores > 12 ? 6 : (cores + 1) / 2))
+fi
+[[ "$jobs" =~ ^[1-8]$ ]] || fail "TLA_JOBS 必须是 1 到 8 的整数"
+
+mkdir -p tmp
+work=$(mktemp -d "$PWD/tmp/check-tla.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+# 只给父脚本发信号时，先阻止新检查，等在途进程退出再清理，避免 TLC 重建状态目录。
+cancel() {
+  trap '' HUP INT TERM
+  : >"$work/cancelled" || { wait; exit 1; }
+  wait
+  exit "$1"
+}
+trap 'cancel 129' HUP
+trap 'cancel 130' INT
+trap 'cancel 143' TERM
+
+# xargs 等待所有子进程。按原顺序合并日志，避免多个反例的轨迹交错。
+for i in "${!modules[@]}"; do
+  printf '%s\0%s\0' "$work/$i" "${modules[i]}"
+done | xargs -0 -n 2 -P "$jobs" ./scripts/check-tla.sh "$jar" --module &
+wait "$!" || failed=1
+for i in "${!modules[@]}"; do
+  cat "$work/$i/log"
+  cat "$work/$i/errors" >&2
 done
 exit "$failed"

@@ -19,7 +19,29 @@ cat >"$WORK/bin/java" <<'EOF'
 #!/usr/bin/env bash
 if [[ " $* " == *" tlc2.tool.impl.ModelConfig "* ]]; then exec "$REAL_JAVA" "$@"; fi
 while [[ $# -gt 0 ]]; do
+  if [[ "$1" == -Djava.io.tmpdir=* ]]; then work=${1#*=}; fi
   if [[ "$1" == -config ]]; then
+    if [[ -n "${CANCEL_TEST_PID:-}" ]]; then
+      echo "$2" >>"$STARTED_CONFIGS"
+      if [[ "$2" == */first/M.cfg ]]; then
+        kill -TERM "$CANCEL_TEST_PID"
+        # 等父进程处理取消，再像 TLC 一样创建状态目录。先清理后退出会留下它。
+        until [[ -e "${work%/*}/cancelled" || ! -d "$work" ]]; do
+          ((SECONDS < 15)) || exit 1
+          sleep 0.01
+        done
+        mkdir -p "$work/state"
+      fi
+    fi
+    if [[ -n "${BARRIER:-}" && "$2" == */M.cfg ]]; then
+      topic=${2%/*}
+      printf '%s\n' "$work" >"$BARRIER/${topic##*/}.dir"
+      if [[ "$2" == */first/* ]]; then
+        if ! read -r -t 15 <"$BARRIER/ready"; then echo "未等到另一个模块"; exit 1; fi
+      else
+        echo ready >"$BARRIER/ready"
+      fi
+    fi
     echo "12 states generated, 7 distinct states found, 0 states left on queue."
     sed -nE 's/^\\\* 返回 [0-9]+ (.+)$/\1/p' "$2"
     exit "$(sed -nE 's/^\\\* 返回 ([0-9]+).*$/\1/p' "$2")"
@@ -72,12 +94,51 @@ expect() {
 echo ">> check-tla.sh 自测"
 expect fail "没有模型" "没有任何模型"
 
+for key in first second; do
+  topic "$key"
+  cfg "$key" M.cfg "$PASS" "" "TypeOK Safe"
+  cfg "$key" M.violation.cfg "$SAFE" Safe "TypeOK Safe"
+done
+mkdir -p "$WORK/barrier"
+mkfifo "$WORK/barrier/ready"
+# 保持管道打开，第二个模块先到时也能留下信号。
+BARRIER="$WORK/barrier" TLA_JOBS=2 expect pass "second/M.cfg 通过" "同名模块并行执行" 9<>"$WORK/barrier/ready"
+if [[ ! -s "$WORK/barrier/first.dir" || ! -s "$WORK/barrier/second.dir" ]] ||
+    [[ $(<"$WORK/barrier/first.dir") == "$(<"$WORK/barrier/second.dir")" ]]; then
+  echo "  ✗ 两个模块没有独立的临时目录"
+  failed=1
+fi
+cfg first M.cfg "$SAFE" "" "TypeOK Safe"
+TLA_JOBS=2 expect fail "first/M.cfg 未通过" "首个模块失败，其他模块成功仍须返回失败"
+TLA_JOBS=0 expect fail "TLA_JOBS" "禁止 xargs 无上限并发"
+
+# 第一份配置只向检查脚本发 TERM。等 xargs 也关闭输出后再核对，避免漏掉父进程退出后启动的任务。
+code=0
+PATH="$WORK/bin:$PATH" TLA_JOBS=1 STARTED_CONFIGS="$WORK/started" \
+  bash -c 'export CANCEL_TEST_PID=$$; exec "$@"' _ "$REPO/scripts/check-tla.sh" "$jar" 2>&1 |
+  cat >"$WORK/cancel.log" || code=$?
+if [[ "$code" != 143 || $(<"$WORK/started") != docs/design/tla/first/M.cfg ]]; then
+  echo "  ✗ 取消时退出码 $code，已启动配置：$(cat "$WORK/started")"
+  failed=1
+else
+  echo "  ✓ 取消后不再运行剩余配置"
+fi
+if [[ -n $(find "$REPO/tmp" -mindepth 1 -print -quit) ]]; then
+  echo "  ✗ 检查结束后残留临时目录"
+  failed=1
+fi
+rm -rf "${TLA:?}/first" "$TLA/second"
+
 topic a
 cfg a M.cfg "$PASS" "" "TypeOK Safe" Live
 cfg a M.rolling.cfg "$PASS" "" "TypeOK Safe"
 cfg a M.unsafe.violation.cfg "$SAFE" Safe "TypeOK Safe"
 cfg a M.stuck.violation.cfg "$LIVE" Live "TypeOK Safe" Live
 expect pass "7 个不同状态" "通过与反例配置都符合预期"
+mkdir "$WORK/nosort"
+printf '%s\n' '#!/usr/bin/env bash' 'echo "模拟排序失败" >&2' 'exit 1' >"$WORK/nosort/sort"
+chmod +x "$WORK/nosort/sort"
+PATH="$WORK/nosort:$PATH" expect fail "模拟排序失败" "模块性质集合校验失败必须上报"
 JAVA_DIR="$WORK/nojava" expect fail "没有可用的 Java" "缺少 Java"
 expect fail "没有主题目录" "主题不存在" missing
 
