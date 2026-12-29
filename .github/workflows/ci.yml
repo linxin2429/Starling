@@ -82,7 +82,9 @@ jobs:
           node-version: "24"
       - name: 文档检查（含 TLA+ 设计与审查依据）
         env:
-          BASE: ${{ github.event.pull_request.base.sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || 'origin/main' }}
+          # PR 检出的是与目标分支最新提交的合并结果。pull_request.base.sha 可能停在 PR 创建时的提交，
+          # 用它比较会把目标分支后来的改动算进本 PR
+          BASE: ${{ (github.event_name == 'pull_request' && format('origin/{0}', github.base_ref)) || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || 'origin/main' }}
         run: make docs-lint
       - name: TLC 检查全部设计模型及预期反例
         run: make tla

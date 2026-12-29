@@ -507,7 +507,7 @@ sequenceDiagram
 | `google.protobuf.Duration` | 秒数字符串 | `"timeout": "1.500s"` |
 | `google.protobuf.FieldMask` | 逗号分隔的 lowerCamelCase 路径 | `"updateMask": "displayName,labels"` |
 | `bytes` | Base64 | — |
-| 未知字段 | 忽略；JSON 无法解析时返回 400 `INVALID_ARGUMENT` | — |
+| 未知字段 | 忽略；JSON 无法解析，或正文之后还有多余内容时，返回 400 `INVALID_ARGUMENT` | — |
 
 - **API-90 必须**：客户端必须容忍响应中出现新增字段和新增枚举值（向后兼容的前提）。
 - **API-91 禁止**：在 JSON 中用数字表示枚举、用浮点数表示 int64、用本地时区表示时间。

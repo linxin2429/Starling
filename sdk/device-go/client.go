@@ -87,7 +87,8 @@ func New(cfg Config, opts ...Option) (*Client, error) {
 		cfg.TLS = cfg.TLS.Clone()
 	}
 	cfg.Endpoints = slices.Clone(cfg.Endpoints)
-	rand.Shuffle(len(cfg.Endpoints), func(i, j int) { //nolint:gosec // 仅打散节点次序，不用于生成凭据。
+	// 仅打散节点次序，不用于生成凭据。
+	rand.Shuffle(len(cfg.Endpoints), func(i, j int) {
 		cfg.Endpoints[i], cfg.Endpoints[j] = cfg.Endpoints[j], cfg.Endpoints[i]
 	})
 	if o.store == nil {

@@ -50,7 +50,7 @@ make hooks           # 安装 lefthook 提交钩子（pre-commit 与 commit-msg�
 make ci              # 跑一遍本地提交检查，确认环境可用
 ```
 
-开发工具（buf、golangci-lint、gofumpt、goimports、goose、mockgen、gitleaks、govulncheck、go-licenses、api-linter、lefthook、commitlint、protoc 插件、actionlint，以及自研的 archcheck、covercheck、diffcover、protoc-gen-go-errors）统一在独立的 `tools` 模块中固定版本（actionlint 因依赖冲突放在子模块 `tools/actionlint`）；非 Go 工具 git-cliff、tla2tools 分别由 `scripts/install-git-cliff.sh`、`scripts/install-tla.sh` 按固定版本与 SHA-256 下载。Makefile 会自动把 `.cache/tools/bin` 加入 `PATH`，无需全局安装。
+开发工具（buf、golangci-lint、gofumpt、goimports、goose、mockgen、gitleaks、govulncheck、go-licenses、api-linter、lefthook、commitlint、protoc 插件、actionlint，以及自研的 archcheck、covercheck、diffcover、protoc-gen-go-errors）统一在独立的 `tools` 模块中固定版本（actionlint 与 lefthook 因依赖冲突，分别放在子模块 `tools/actionlint`、`tools/lefthook`）；非 Go 工具 git-cliff、tla2tools 分别由 `scripts/install-git-cliff.sh`、`scripts/install-tla.sh` 按固定版本与 SHA-256 下载。Makefile 会自动把 `.cache/tools/bin` 加入 `PATH`，无需全局安装。
 
 关联工作树无需额外配置。单元测试通过 `-trimpath` 复用 Go 编译缓存。CI 用的 Go 工具、Squawk、Hadolint 以及增量文档检查的成功记录保存在 `$(git rev-parse --git-common-dir)/starling-cache/`。每棵工作树仍使用自己的 `.cache/tools/bin/` 和覆盖率目录。完整 `make ci` 重跑测试并全检文档。详见[跨工作树缓存](docs/design/ci-cache.md)。
 
