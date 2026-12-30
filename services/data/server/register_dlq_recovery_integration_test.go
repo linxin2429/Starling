@@ -159,9 +159,11 @@ func (r *dlqRig) recovery(t *testing.T) {
 	t.Run("步骤间与提交前结束执行者", func(t *testing.T) {
 		s := dlqSource{"processor", "processor-script-recovery", "iot.scriptretry.recovery", mq.CETypeUplinkReceived}
 		tenant := idgen.New()
+		pending := make(map[string]scriptReplay, 5)
 		for range 5 {
-			r.publish(t, s.event(tenant, []byte{8, 1}))
+			r.publish(t, s.scriptEvent(tenant, pending))
 		}
+		require.Equal(t, 5, len(pending))
 		task, err := r.create(t, s)
 		require.NoError(t, err)
 		// 第一批已审计、第二批已发布但未提交、第三批已审计。
@@ -174,6 +176,7 @@ func (r *dlqRig) recovery(t *testing.T) {
 		require.Zero(t, done.GetResult().GetSkippedCount())
 		require.Zero(t, done.GetResult().GetUnconfirmedCount())
 		r.assertRemaining(t, s, 0, 5)
+		r.checkScriptReplays(t, s, pending)
 	})
 	for _, when := range []struct {
 		name                                string

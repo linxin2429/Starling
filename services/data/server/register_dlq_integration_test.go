@@ -502,20 +502,75 @@ func (r *dlqRig) batch(t *testing.T) {
 	}
 }
 
-// volume 验证 G10。脚本重试流没有活跃消费者，能够复核重放后的实际行数和头。
+type scriptReplay struct {
+	tenant uuid.UUID
+	body   [2]byte
+}
+
+func (s dlqSource) scriptEvent(tenant uuid.UUID, pending map[string]scriptReplay) mq.Event {
+	// 旧版重放路径透传原始字节。保持两字节的负载，让相邻消息的正文可以区分。
+	want := scriptReplay{tenant: tenant, body: [2]byte{8, byte(len(pending)%127 + 1)}}
+	ev := s.event(tenant, want.body[:])
+	pending[ev.ID.String()] = want
+	return ev
+}
+
+// 重放完成后只拉取本场景的 subject，不确认消息，以免从 WorkQueue 中删除已写入的记录。
+func (r *dlqRig) checkScriptReplays(t *testing.T, s dlqSource, pending map[string]scriptReplay) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	js := r.w.mq.JetStream()
+	name := "verify-" + idgen.NewString()
+	c, err := js.CreateConsumer(ctx, mq.StreamScriptRetry, jetstream.ConsumerConfig{
+		Name: name, FilterSubject: s.target, AckPolicy: jetstream.AckExplicitPolicy,
+		AckWait: time.Minute, InactiveThreshold: time.Minute, MaxAckPending: len(pending),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		require.NoError(t, js.DeleteConsumer(cleanup, mq.StreamScriptRetry, name))
+	})
+	for len(pending) > 0 {
+		before := len(pending)
+		size := min(1000, before)
+		batch, err := c.Fetch(size, jetstream.FetchContext(ctx))
+		require.NoError(t, err)
+		for msg := range batch.Messages() {
+			h := msg.Headers()
+			mid := h.Get(mq.HeaderID)
+			want, ok := pending[mid]
+			require.True(t, ok, "重复或未知的 MID %q", mid)
+			require.Equal(t, s.target, msg.Subject(), mid)
+			require.Equal(t, []string{mid}, h[mq.HeaderID])
+			require.Equal(t, []string{want.tenant.String()}, h[mq.HeaderTenant], mid)
+			require.Equal(t, []string{mid + "-r1"}, h[mq.HeaderMsgID])
+			require.Equal(t, []string{"1"}, h[mq.HeaderReplay], mid)
+			require.Equal(t, want.body[:], msg.Data(), mid)
+			delete(pending, mid)
+		}
+		require.NoError(t, batch.Error())
+		require.Equal(t, size, before-len(pending), "剩余 %d 条未核对", len(pending))
+	}
+}
+
+// volume 验证 G10。计时只覆盖任务创建到重放完成。
 func (r *dlqRig) volume(t *testing.T) {
 	s := dlqSource{"processor", "processor-script-bulk", "iot.scriptretry.bulk", mq.CETypeUplinkReceived}
 	const count = 10_000
 	tenants := []uuid.UUID{idgen.New(), idgen.New()}
+	pending := make(map[string]scriptReplay, count)
 	ctx := t.Context()
 	for range count / 100 {
 		events := make([]mq.Event, 100)
 		for i := range events {
-			events[i] = s.event(tenants[i%len(tenants)], []byte{8, 1})
+			events[i] = s.scriptEvent(tenants[i%len(tenants)], pending)
 		}
 		_, err := r.w.publisher.PublishBatch(ctx, events)
 		require.NoError(t, err)
 	}
+	require.Equal(t, count, len(pending))
 	start := r.w.app.Clock().Now()
 	task, err := r.create(t, s)
 	require.NoError(t, err)
@@ -537,6 +592,9 @@ func (r *dlqRig) volume(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, last.Header.Get(mq.HeaderID)+"-r1", last.Header.Get(mq.HeaderMsgID))
 	require.Equal(t, "1", last.Header.Get(mq.HeaderReplay))
+	verify := r.w.app.Clock().Now()
+	r.checkScriptReplays(t, s, pending)
+	t.Logf("一万条逐条验数用时 %s", r.w.app.Clock().Since(verify))
 }
 
 // 目标有 core 订阅，没有持久化应答，用于验证 PubAck 未知时的审计。
