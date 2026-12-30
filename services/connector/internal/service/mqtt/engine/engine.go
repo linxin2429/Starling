@@ -150,7 +150,16 @@ func state(cl *mqtt.Client) *peer { p, _ := cl.Net.Conn.(*peer); return p }
 func (e *Engine) ServeConnection(ctx context.Context, conn net.Conn, transport string, chain []*x509.Certificate,
 	started time.Time,
 ) error {
-	p := &peer{Conn: conn, engine: e, chain: chain, deadline: started.Add(e.cfg.ConnectTimeout)}
+	p := &peer{Conn: conn, engine: e, chain: chain}
+	if err := p.prepare(ctx, started); err != nil {
+		return err
+	}
+	return p.finish(e.broker.EstablishConnection(transport, p))
+}
+
+func (p *peer) prepare(ctx context.Context, started time.Time) error {
+	e := p.engine
+	p.deadline = started.Add(e.cfg.ConnectTimeout)
 	ctx, span := otelx.Tracer("connector").Start(ctx, "mqtt.connect")
 	p.measure = func(duration time.Duration) {
 		if !p.connectStart.IsZero() {
@@ -167,12 +176,10 @@ func (e *Engine) ServeConnection(ctx context.Context, conn net.Conn, transport s
 		span.End()
 		return fmt.Errorf("mqtt: 设置握手时限: %w", err)
 	}
-	err := e.broker.EstablishConnection(transport, p)
-	p.finish(err)
-	return err
+	return nil
 }
 
-func (p *peer) finish(err error) {
+func (p *peer) finish(err error) error {
 	if !p.recorded {
 		result := biz.BadProtocol
 		if p.link != nil || errors.Is(err, net.ErrClosed) || errors.Is(err, context.DeadlineExceeded) {
@@ -190,6 +197,7 @@ func (p *peer) finish(err error) {
 	if p.reserved {
 		p.engine.reserved.Add(-1)
 	}
+	return err
 }
 
 func (p *peer) record(result biz.Result) {

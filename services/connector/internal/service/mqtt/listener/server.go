@@ -229,6 +229,11 @@ func (s *Server) waitAccept(ctx context.Context) bool {
 }
 
 func (s *Server) accept(ctx, run context.Context, transport string, ln net.Listener, workers *sync.WaitGroup) error {
+	// 同一监听入口的连接共享传输名，避免在每个读循环的闭包中重复保存。
+	entry := &struct {
+		*Server
+		transport string
+	}{s, transport}
 	for s.waitAccept(ctx) {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -240,15 +245,24 @@ func (s *Server) accept(ctx, run context.Context, transport string, ln net.Liste
 			continue
 		}
 		workers.Go(func() {
-			defer s.release(conn)
-			err := s.serve(run, conn, transport, started)
-			if err != nil && run.Err() == nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
-				// 传输错误可能带有设备提供的报文字段。引擎按协议记录结果，此处仅记录错误类型。
-				s.log.DebugContext(run, "设备连接关闭", "transport", transport, "error_type", fmt.Sprintf("%T", err))
+			defer entry.release(conn)
+			stream, chain, err := entry.handshake(run, conn, entry.transport, started)
+			if err == nil {
+				err = entry.handler.ServeConnection(run, stream, entry.transport, chain, started)
+			}
+			if err != nil {
+				entry.logClose(run, entry.transport, err)
 			}
 		})
 	}
 	return nil
+}
+
+func (s *Server) logClose(ctx context.Context, transport string, err error) {
+	if ctx.Err() == nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+		// 传输错误可能带有设备提供的报文字段。引擎按协议记录结果，此处仅记录错误类型。
+		s.log.DebugContext(ctx, "设备连接关闭", "transport", transport, "error_type", fmt.Sprintf("%T", err))
+	}
 }
 
 func (s *Server) register(conn net.Conn) bool {

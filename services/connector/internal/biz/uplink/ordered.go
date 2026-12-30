@@ -14,11 +14,12 @@ type Stream struct {
 	slots            chan struct{}
 	mu               sync.Mutex
 	reading, writing bool
-	queue            []*entry
+	head, tail       *entry
 	idle             chan struct{}
 }
 
 type entry struct {
+	next     *entry
 	callback func(biz.Ack)
 	ack      biz.Ack
 	ready    bool
@@ -68,7 +69,12 @@ func (s *Stream) enqueue(ctx context.Context, done func(biz.Ack)) *entry {
 	defer s.mu.Unlock()
 
 	slot := &entry{callback: done}
-	s.queue = append(s.queue, slot)
+	if s.tail == nil {
+		s.head = slot
+	} else {
+		s.tail.next = slot
+	}
+	s.tail = slot
 	return slot
 }
 
@@ -80,10 +86,13 @@ func (s *Stream) complete(slot *entry, ack biz.Ack) {
 		return
 	}
 	s.writing = true
-	for len(s.queue) > 0 && s.queue[0].ready {
-		first := s.queue[0]
-		s.queue[0] = nil
-		s.queue = s.queue[1:]
+	for s.head != nil && s.head.ready {
+		first := s.head
+		s.head = first.next
+		first.next = nil
+		if s.head == nil {
+			s.tail = nil
+		}
 		s.mu.Unlock()
 		first.callback(first.ack)
 		<-s.slots
@@ -109,7 +118,7 @@ func (s *Stream) EndRead() {
 }
 
 func (s *Stream) signalIdle() {
-	if s.idle != nil && !s.reading && !s.writing && len(s.queue) == 0 {
+	if s.idle != nil && !s.reading && !s.writing && s.head == nil {
 		close(s.idle)
 		s.idle = nil
 	}
@@ -118,7 +127,7 @@ func (s *Stream) signalIdle() {
 // Drain 在停止读取新报文后等待所有已排队的确认写出。
 func (s *Stream) Drain(ctx context.Context) error {
 	s.mu.Lock()
-	if s.idle == nil && (s.reading || s.writing || len(s.queue) > 0) {
+	if s.idle == nil && (s.reading || s.writing || s.head != nil) {
 		s.idle = make(chan struct{})
 	}
 	idle := s.idle

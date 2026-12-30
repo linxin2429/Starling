@@ -150,6 +150,7 @@ type Server struct {
 	Log          *slog.Logger         // minimal no-alloc logger
 	hooks        *Hooks               // hooks contains hooks for extra functionality such as auth and persistent storage
 	inlineClient *Client              // inlineClient is a special client used for inline subscriptions and inline Publish
+	reads        *readPool            // 按需模式复用深调用栈，不排队
 }
 
 // loop contains interval tickers for the system events loop.
@@ -200,6 +201,10 @@ func New(opts *Options) *Server {
 		hooks: &Hooks{
 			Log: opts.Logger,
 		},
+	}
+
+	if opts.OnDemandWriteTimeout > 0 {
+		s.reads = &readPool{jobs: make(chan *readJob)}
 	}
 
 	if !opts.DisableSysTopics {
@@ -372,6 +377,10 @@ func (s *Server) Serve() error {
 		}
 	}
 
+	if s.reads != nil {
+		// 按每个深调用 32 KiB 栈估算，256 个同时处理约占 8 MiB。
+		s.reads.start(s.done, 256)
+	}
 	go s.eventLoop()                            // spin up event loop for issuing $SYS values and closing server.
 	s.Listeners.ServeAll(s.EstablishConnection) // start listening on all listeners.
 	s.publishSysTopics()                        // begin publishing $SYS system values.
@@ -409,37 +418,50 @@ func (s *Server) eventLoop() {
 	}
 }
 
-// EstablishConnection establishes a new client when a listener accepts a new connection.
-func (s *Server) EstablishConnection(listener string, c net.Conn) error {
+func (s *Server) startClient(listener string, c net.Conn) (*Client, bool) {
 	cl := s.NewClient(c, listener, "", false)
-	return s.attachClient(cl, listener)
-}
-
-// attachClient validates an incoming client connection and if viable, attaches the client
-// to the server, performs session housekeeping, and reads incoming packets.
-func (s *Server) attachClient(cl *Client, listener string) error {
-	defer s.Listeners.ClientsWg.Done()
 	s.Listeners.ClientsWg.Add(1)
-
-	if s.Options.OnDemandWriteTimeout > 0 {
-		// 先 Stop 封闭入队入口，再等待最后一名写者归还正在写的报文。
-		defer cl.State.writers.Wait()
-	} else {
+	onDemand := s.Options.OnDemandWriteTimeout > 0
+	if !onDemand {
 		go cl.WriteLoop()
 	}
-	defer cl.Stop(nil)
+	return cl, onDemand
+}
 
+// EstablishConnection establishes a new client when a listener accepts a new connection.
+func (s *Server) EstablishConnection(listener string, c net.Conn) error {
+	cl, onDemand := s.startClient(listener, c)
+	wg := &s.Listeners.ClientsWg
 	var counted bool
+	// 清理的栈空间只在读循环退出后占用，先归还计数，再关闭、等待写者、通知监听。
 	defer func() {
+		defer wg.Done()
+		if onDemand {
+			defer cl.State.writers.Wait()
+		}
+		defer cl.Stop(nil)
 		if counted {
 			atomic.AddInt64(&s.Info.ClientsConnected, -1)
 		}
 	}()
-	if err := s.handshake(cl, listener, &counted); err != nil {
+	if err := s.runHandshake(cl, listener, &counted); err != nil {
 		return err
 	}
 
 	err := s.readClient(cl)
+	return s.finishClient(cl, listener, err)
+}
+
+func (s *Server) runHandshake(cl *Client, listener string, counted *bool) error {
+	if s.reads == nil {
+		return s.handshake(cl, listener, counted)
+	}
+	_, err := s.reads.run(readJobInput{fn: readHandshake, server: s, client: cl, listener: listener, counted: counted})
+	return err
+}
+
+// 断开清理所需的临时变量不随读循环常驻。
+func (s *Server) finishClient(cl *Client, listener string, err error) error {
 	if err != nil {
 		s.sendLWT(cl)
 		cl.Stop(err)
@@ -456,12 +478,11 @@ func (s *Server) attachClient(cl *Client, listener string) error {
 		s.UnsubscribeClient(cl)
 		s.Clients.Delete(cl.ID) // [MQTT-4.1.0-2] ![MQTT-3.1.2-23]
 	}
-
 	return err
 }
 
 // 让 CONNECT 报文所在的栈帧在进入读循环前退出。认证通过即开始计数，
-// 此后握手失败和正常断开都由 attachClient 归还计数。
+// 此后握手失败和正常断开都由 EstablishConnection 归还计数。
 func (s *Server) handshake(cl *Client, listener string, counted *bool) error {
 	pk, err := s.readConnectionPacket(cl)
 	if err != nil {
@@ -532,9 +553,12 @@ func (s *Server) handshake(cl *Client, listener string, counted *bool) error {
 
 // readClient 只在 CONNECT 完成后的读循环中发送协议原因。处理报文时已断开的连接不再写入。
 func (s *Server) readClient(cl *Client) error {
-	// Read 同样会返回写响应时的错误。只有读报文超时才表示心跳超时。
-	handled, err := cl.read(s, nil)
-	if err == nil || handled || cl.Closed() || cl.Properties.ProtocolVersion != 5 {
+	return cl.read(s, nil)
+}
+
+// 写响应失败由处理函数直接返回。只有读报文超时才表示心跳超时。
+func (s *Server) readError(cl *Client, err error) error {
+	if cl.Closed() || cl.Properties.ProtocolVersion != 5 {
 		return err
 	}
 	var netErr net.Error
@@ -1656,6 +1680,9 @@ func (s *Server) Close() error {
 	close(s.done)
 	s.Log.Info("gracefully stopping server")
 	s.Listeners.CloseAll(s.closeListenerClients)
+	if s.reads != nil {
+		s.reads.wait()
+	}
 	s.hooks.OnStopped()
 	s.hooks.Stop()
 

@@ -183,6 +183,18 @@ func TestEviction(t *testing.T) {
 	require.Equal(t, 2, r.order.Len())
 }
 
+func TestUplinkOnlyFlowAllocations(t *testing.T) {
+	gate, _, _ := setup()
+	allocs := testing.AllocsPerRun(100, func() {
+		flow := gate.NewFlow(false)
+		if !flow.Uplink(1) {
+			t.Fatal("新连接没有上行额度")
+		}
+	})
+	// 仅需 Flow、上行条数桶和字节桶。
+	require.LessOrEqual(t, allocs, 3.0)
+}
+
 func TestFlow(t *testing.T) {
 	t.Parallel()
 	gate, _, clk := setup()

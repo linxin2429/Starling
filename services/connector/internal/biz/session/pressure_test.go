@@ -13,9 +13,65 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/services/connector/internal/biz"
 	"github.com/linxin2429/Starling/services/connector/internal/telemetry"
 )
+
+func TestTableOverlappingConnections(t *testing.T) {
+	tab := newTable()
+	var session biz.Session
+	session.Key = biz.Key{ProductKey: "a1B2c3D4e5F", DeviceName: "dev-0001"}
+	session.DeviceID, session.TenantID, session.Fingerprint = idgen.New(), idgen.New(), "device"
+	controls := []biz.Control{
+		{Action: biz.KickSession, ClientID: session.ClientID()},
+		{Action: biz.KickDevice, DeviceID: session.DeviceID},
+		{Action: biz.KickTenant, TenantID: session.TenantID},
+		{Action: biz.KickCertificate, Fingerprint: session.Fingerprint},
+	}
+	check := func(want ...*link) {
+		t.Helper()
+		for _, c := range controls {
+			got := tab.targets(c)
+			require.Lenf(t, got, len(want), "action=%s", c.Action)
+			for _, l := range want {
+				require.Truef(t, slices.Contains(got, l), "action=%s", c.Action)
+			}
+		}
+	}
+	first, second, third := &link{}, &link{}, &link{}
+	tab.pending(first, &biz.Session{}, &session)
+	tab.registered(session.Key, first)
+	tab.pending(second, &biz.Session{}, &session)
+	tab.pending(second, &session, &session)
+	check(first, second)
+	tab.pending(third, &biz.Session{}, &session)
+	tab.pending(second, &session, &session)
+	check(first, second, third)
+	tab.remove(second, &session)
+	check(first, third)
+	tab.remove(second, &session)
+	check(first, third)
+	tab.remove(first, &session)
+	check(third)
+	tab.registered(session.Key, third)
+	check(third)
+	tab.remove(third, &session)
+	check()
+}
+
+func BenchmarkConnectionIndex(b *testing.B) {
+	tab := newTable()
+	l := &link{}
+	l.session.DeviceID, l.session.TenantID = idgen.New(), idgen.New()
+	l.session.Key = biz.Key{ProductKey: "a1B2c3D4e5F", DeviceName: "dev-0001"}
+	b.ReportAllocs()
+	for b.Loop() {
+		tab.pending(l, &biz.Session{}, &l.session)
+		tab.registered(l.session.Key, l)
+		tab.remove(l, &l.session)
+	}
+}
 
 func TestReviewWhileBusyAndClosing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

@@ -15,7 +15,11 @@ import (
 )
 
 type (
-	set   map[*link]struct{}
+	// 每台设备通常只有一个连接。接管时把新连接留在索引中，旧连接退出即释放额外的集合。
+	set struct {
+		latest *link
+		others map[*link]struct{}
+	}
 	shard struct {
 		mu        sync.RWMutex
 		current   map[biz.Key]*link
@@ -62,18 +66,50 @@ func (t *table) lock(k biz.Key) func() {
 	return mu.Unlock
 }
 
-func index[K comparable](m map[K]set, k K, l *link, add bool) {
-	if add {
-		if m[k] == nil {
-			m[k] = make(set)
-		}
-		m[k][l] = struct{}{}
+func (s *set) add(l *link) {
+	if s.latest == l {
 		return
 	}
-	delete(m[k], l)
-	if len(m[k]) == 0 {
-		delete(m, k)
+	if _, ok := s.others[l]; ok {
+		return
 	}
+	if s.latest != nil {
+		if s.others == nil {
+			s.others = make(map[*link]struct{})
+		}
+		s.others[s.latest] = struct{}{}
+	}
+	s.latest = l
+}
+
+func (s set) snapshot() []*link {
+	if s.latest == nil && s.others == nil {
+		return nil
+	}
+	out := make([]*link, 0, len(s.others)+1)
+	if s.latest != nil {
+		out = append(out, s.latest)
+	}
+	return slices.AppendSeq(out, maps.Keys(s.others))
+}
+
+func index[K comparable](m map[K]set, k K, l *link, add bool) {
+	s := m[k]
+	if add {
+		s.add(l)
+	} else if s.latest == l {
+		s.latest = nil
+	} else {
+		delete(s.others, l)
+		if len(s.others) == 0 {
+			s.others = nil
+		}
+	}
+	if s.latest == nil && s.others == nil {
+		delete(m, k)
+		return
+	}
+	m[k] = s
 }
 
 func (t *table) secondary(l *link, s *biz.Session, add bool) {
@@ -178,7 +214,7 @@ func (t *table) targets(c biz.Control) []*link {
 		sh := t.shard(k)
 		sh.mu.RLock()
 		defer sh.mu.RUnlock()
-		links := slices.Collect(maps.Keys(sh.pending[k]))
+		links := sh.pending[k].snapshot()
 		if l := sh.current[k]; l != nil {
 			links = append(links, l)
 		}
@@ -197,7 +233,7 @@ func (t *table) targets(c biz.Control) []*link {
 	case biz.KickSession, biz.Drain:
 		return nil
 	}
-	return slices.Collect(maps.Keys(matches))
+	return matches.snapshot()
 }
 
 func (t *table) markUnknown(k biz.Key, add bool) {

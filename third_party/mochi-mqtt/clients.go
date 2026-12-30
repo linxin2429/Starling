@@ -201,13 +201,9 @@ func newClient(c net.Conn, o *ops) *Client {
 	ctx, cancel := context.WithCancel(context.Background())
 	cl := &Client{
 		State: ClientState{
-			Inflight:      NewInflights(),
-			Inbound:       NewInflights(),
-			Subscriptions: NewSubscriptions(),
-			TopicAliases:  NewTopicAliases(o.options.Capabilities.TopicAliasMaximum),
-			open:          ctx,
-			cancelOpen:    cancel,
-			Keepalive:     defaultKeepalive,
+			open:       ctx,
+			cancelOpen: cancel,
+			Keepalive:  defaultKeepalive,
 		},
 		Properties: ClientProperties{
 			ProtocolVersion: defaultClientProtocolVersion, // default protocol version
@@ -215,8 +211,22 @@ func newClient(c net.Conn, o *ops) *Client {
 		ops: o,
 	}
 
+	maximum := o.options.Capabilities.TopicAliasMaximum
 	if o.options.OnDemandWriteTimeout <= 0 {
+		cl.State.Inflight = NewInflights()
+		cl.State.Inbound = NewInflights()
+		cl.State.Subscriptions = NewSubscriptions()
+		cl.State.TopicAliases = NewTopicAliases(maximum)
 		cl.State.outbound = make(chan *packets.Packet, o.options.Capabilities.MaximumClientWritesPending)
+	} else {
+		// 按需写入的连接不为在途报文、订阅和别名预分配空表。
+		cl.State.Inflight = &Inflight{}
+		cl.State.Inbound = &Inflight{}
+		cl.State.Subscriptions = &Subscriptions{}
+		cl.State.TopicAliases = TopicAliases{
+			Inbound:  &InboundTopicAliases{maximum: maximum},
+			Outbound: &OutboundTopicAliases{maximum: maximum},
+		}
 	}
 
 	if c != nil {
@@ -272,7 +282,11 @@ func (cl *Client) ParseConnect(lid string, pk packets.Packet) {
 	cl.State.Keepalive = pk.Connect.Keepalive                                              // [MQTT-3.2.2-22]
 	cl.State.Inflight.ResetReceiveQuota(int32(cl.ops.options.Capabilities.ReceiveMaximum)) // server receive max per client
 	cl.State.Inflight.ResetSendQuota(int32(cl.Properties.Props.ReceiveMaximum))            // client receive max
-	cl.State.TopicAliases.Outbound = NewOutboundTopicAliases(cl.Properties.Props.TopicAliasMaximum)
+	if cl.ops.options.OnDemandWriteTimeout > 0 {
+		cl.State.TopicAliases.Outbound = &OutboundTopicAliases{maximum: cl.Properties.Props.TopicAliasMaximum}
+	} else {
+		cl.State.TopicAliases.Outbound = NewOutboundTopicAliases(cl.Properties.Props.TopicAliasMaximum)
+	}
 
 	cl.ID = pk.Connect.ClientIdentifier
 	if cl.ID == "" {
@@ -408,41 +422,53 @@ func (cl *Client) ClearExpiredInflights(now, maximumExpiry int64) []uint16 {
 // Read reads incoming packets from the connected client and transforms them into
 // packets to be handled by the packetHandler.
 func (cl *Client) Read(packetHandler ReadFn) error {
-	_, err := cl.read(nil, packetHandler)
-	return err
+	return cl.read(nil, packetHandler)
 }
 
-// 服务端直接分派，避免在读循环与处理函数之间再复制整包。返回值区分处理失败与读失败。
-func (cl *Client) read(s *Server, custom ReadFn) (handled bool, err error) {
+// 服务端直接分派，避免在读循环与处理函数之间再复制整包。只有读失败才转换为协议断开原因。
+func (cl *Client) read(s *Server, custom ReadFn) error {
+	var err error
 	for {
 		if cl.Closed() {
 			// 异步写失败可能发生在处理两帧之间，不能当成正常断开并丢失遗嘱。
 			if end := cl.State.writeEnd.Load(); end != nil && !end.disconnect {
-				return false, end.cause
+				return end.cause
 			}
-			return false, nil
+			return nil
 		}
 
-		deadline, err := cl.refreshDeadline(cl.State.Keepalive)
+		var deadline time.Time
+		deadline, err = cl.refreshDeadline(cl.State.Keepalive)
 		if err != nil {
-			return false, err
+			break
 		}
 		fh := new(packets.FixedHeader)
 		err = cl.ReadFixedHeader(fh)
 		if err != nil {
-			return false, err
+			break
 		}
 
-		if s != nil && fh.Type == packets.Pingreq && fh.Remaining == 0 && cl.skipPingReadHooks() {
-			atomic.AddInt64(&cl.ops.info.PacketsReceived, 1)
-			handled, err = true, s.replyPing(cl)
+		var handled bool
+		if s != nil && s.reads != nil {
+			handled, err = s.runPacket(cl, *fh, deadline)
 		} else {
 			handled, err = cl.readOne(fh, s, custom, deadline)
 		}
 		if err != nil {
-			return handled, err
+			if handled {
+				return err
+			}
+			break
 		}
 	}
+	if s == nil {
+		return err
+	}
+	return s.readError(cl, err)
+}
+
+func (s *Server) runPacket(cl *Client, fh packets.FixedHeader, deadline time.Time) (bool, error) {
+	return s.reads.run(readJobInput{fn: readFrame, server: s, client: cl, header: fh, deadline: deadline})
 }
 
 // 只有所有读钩子都同意时才省去空心跳的解码与读回调。
@@ -466,6 +492,10 @@ type publishAdmission interface {
 }
 
 func (cl *Client) readOne(fh *packets.FixedHeader, s *Server, custom ReadFn, deadline time.Time) (bool, error) {
+	if s != nil && fh.Type == packets.Pingreq && fh.Remaining == 0 && cl.skipPingReadHooks() {
+		atomic.AddInt64(&cl.ops.info.PacketsReceived, 1)
+		return true, s.replyPing(cl)
+	}
 	if fh.Type == packets.Publish && fh.Qos > 0 {
 		if guard, ok := cl.Net.Conn.(publishAdmission); ok {
 			if err := guard.BeforePublish(cl.State.open, fh.Remaining, deadline); err != nil {

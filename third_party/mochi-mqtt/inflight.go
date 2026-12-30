@@ -32,6 +32,9 @@ func NewInflights() *Inflight {
 // Set adds or updates an inflight packet by packet id.
 func (i *Inflight) Set(m packets.Packet) bool {
 	i.Lock()
+	if i.internal == nil {
+		i.internal = make(map[uint16]packets.Packet)
+	}
 	old, ok := i.internal[m.PacketID]
 	m.OutboundLease.Retain()
 	i.internal[m.PacketID] = m
@@ -62,9 +65,12 @@ func (i *Inflight) Len() int {
 // Clone returns a new instance of Inflight with the same message data.
 // This is used when transferring inflights from a taken-over session.
 func (i *Inflight) Clone() *Inflight {
-	c := NewInflights()
 	i.RLock()
 	defer i.RUnlock()
+	if i.internal == nil {
+		return &Inflight{}
+	}
+	c := NewInflights()
 	for k, v := range i.internal {
 		v.OutboundLease.Retain()
 		c.internal[k] = v

@@ -59,6 +59,9 @@ func (a *InboundTopicAliases) Set(id uint16, topic string) string {
 		return existing
 	}
 
+	if a.internal == nil {
+		a.internal = make(map[uint16]string)
+	}
 	a.internal[id] = topic
 	return topic
 }
@@ -99,6 +102,9 @@ func (a *OutboundTopicAliases) Set(topic string) (uint16, bool) {
 		return 0, false
 	}
 
+	if a.internal == nil {
+		a.internal = make(map[string]uint16)
+	}
 	a.internal[topic] = uint16(i) + 1
 	atomic.StoreUint32(&a.cursor, i+1)
 	return uint16(i) + 1, false
@@ -254,7 +260,13 @@ func (s *InlineSubscriptions) Delete(id int) {
 // Subscriptions is a map of subscriptions keyed on client.
 type Subscriptions struct {
 	internal map[string]*packets.Subscription
+	single   *singleSubscription
 	sync.RWMutex
+}
+
+type singleSubscription struct {
+	id  string
+	sub packets.Subscription
 }
 
 // NewSubscriptions returns a new instance of Subscriptions.
@@ -269,10 +281,21 @@ func NewSubscriptions() *Subscriptions {
 func (s *Subscriptions) Add(id string, val packets.Subscription) {
 	s.Lock()
 	defer s.Unlock()
+	// 零值表先只保存单条订阅，出现第二个键后一直使用 map，避免反复扩缩。
 	if s.internal == nil {
-		s.internal = make(map[string]*packets.Subscription)
+		if s.single == nil {
+			s.single = &singleSubscription{id: id, sub: val}
+			return
+		}
+		if s.single.id == id {
+			*s.single = singleSubscription{id: id, sub: val}
+			return
+		}
+		s.internal = map[string]*packets.Subscription{s.single.id: &s.single.sub}
+		s.single.id = "" // 键已由 map 持有，后续替换时不再保留旧字符串。
+		s.single = nil
 	}
-	// 单条订阅无需为整个桶预留结构体。指针只在锁内使用，替换时可复用原有存储。
+	// 指针只在锁内使用，替换时可复用原有存储。
 	sub := s.internal[id]
 	if sub == nil {
 		sub = new(packets.Subscription)
@@ -285,6 +308,9 @@ func (s *Subscriptions) Add(id string, val packets.Subscription) {
 func (s *Subscriptions) GetAll() map[string]packets.Subscription {
 	s.RLock()
 	defer s.RUnlock()
+	if s.single != nil {
+		return map[string]packets.Subscription{s.single.id: s.single.sub}
+	}
 	m := map[string]packets.Subscription{}
 	for k, v := range s.internal {
 		m[k] = *v
@@ -296,6 +322,9 @@ func (s *Subscriptions) GetAll() map[string]packets.Subscription {
 func (s *Subscriptions) GetOnly() (id string, sub packets.Subscription, ok bool) {
 	s.RLock()
 	defer s.RUnlock()
+	if s.single != nil {
+		return s.single.id, s.single.sub, true
+	}
 	if len(s.internal) == 1 {
 		for k, v := range s.internal {
 			return k, *v, true
@@ -308,6 +337,9 @@ func (s *Subscriptions) GetOnly() (id string, sub packets.Subscription, ok bool)
 func (s *Subscriptions) Get(id string) (val packets.Subscription, ok bool) {
 	s.RLock()
 	defer s.RUnlock()
+	if s.single != nil && s.single.id == id {
+		return s.single.sub, true
+	}
 	if v, found := s.internal[id]; found {
 		return *v, true
 	}
@@ -318,6 +350,9 @@ func (s *Subscriptions) Get(id string) (val packets.Subscription, ok bool) {
 func (s *Subscriptions) Len() int {
 	s.RLock()
 	defer s.RUnlock()
+	if s.single != nil {
+		return 1
+	}
 	val := len(s.internal)
 	return val
 }
@@ -326,6 +361,10 @@ func (s *Subscriptions) Len() int {
 func (s *Subscriptions) Delete(id string) {
 	s.Lock()
 	defer s.Unlock()
+	if s.single != nil && s.single.id == id {
+		s.single = nil
+		return
+	}
 	delete(s.internal, id)
 }
 
@@ -775,31 +814,30 @@ func IsValidFilter(filter string, forPublish bool) bool {
 
 // particle is a child node on the tree.
 type particle struct {
-	key                 string               // the key of the particle
-	parent              *particle            // a pointer to the parent of the particle
-	particles           particles            // a map of child particles
-	subscriptions       *Subscriptions       // a map of subscriptions made by clients to this ending address
-	shared              *SharedSubscriptions // a map of shared subscriptions keyed on group name
-	inlineSubscriptions *InlineSubscriptions // a map of inline subscriptions for this particle
-	retainPath          string               // path of a retained message
-	sync.Mutex                               // mutex for when making changes to the particle
+	key                 string              // the key of the particle
+	parent              *particle           // a pointer to the parent of the particle
+	particles           particles           // a map of child particles
+	subscriptions       *Subscriptions      // a map of subscriptions made by clients to this ending address
+	shared              SharedSubscriptions // a map of shared subscriptions keyed on group name
+	inlineSubscriptions InlineSubscriptions // a map of inline subscriptions for this particle
+	retainPath          string              // path of a retained message
+	sync.Mutex                              // mutex for when making changes to the particle
 }
 
 // newParticle returns a pointer to a new instance of particle.
 func newParticle(key string, parent *particle) *particle {
-	// 中间节点往往没有订阅，叶节点没有子节点。各表在首次写入时持原有锁初始化。
+	// 内联和共享订阅的零值表随节点分配，避免每个节点另建两个对象。
 	return &particle{
-		key:                 key,
-		parent:              parent,
-		subscriptions:       &Subscriptions{},
-		shared:              &SharedSubscriptions{},
-		inlineSubscriptions: &InlineSubscriptions{},
+		key:           key,
+		parent:        parent,
+		subscriptions: &Subscriptions{},
 	}
 }
 
 // particles is a concurrency safe map of particles.
 type particles struct {
 	internal map[string]*particle
+	single   *particle
 	sync.RWMutex
 }
 
@@ -813,17 +851,26 @@ func newParticles() particles {
 // add adds a new particle.
 func (p *particles) add(val *particle) {
 	p.Lock()
+	defer p.Unlock()
+	// 设备独有的主题后缀通常不分叉，首个子节点直接用自身不可变的 key 查找。
 	if p.internal == nil {
-		p.internal = make(map[string]*particle)
+		if p.single == nil || p.single.key == val.key {
+			p.single = val
+			return
+		}
+		p.internal = map[string]*particle{p.single.key: p.single}
+		p.single = nil
 	}
 	p.internal[val.key] = val
-	p.Unlock()
 }
 
 // getAll returns all particles.
 func (p *particles) getAll() map[string]*particle {
 	p.RLock()
 	defer p.RUnlock()
+	if p.single != nil {
+		return map[string]*particle{p.single.key: p.single}
+	}
 	m := map[string]*particle{}
 	for k, v := range p.internal {
 		m[k] = v
@@ -835,6 +882,9 @@ func (p *particles) getAll() map[string]*particle {
 func (p *particles) get(id string) *particle {
 	p.RLock()
 	defer p.RUnlock()
+	if p.single != nil && p.single.key == id {
+		return p.single
+	}
 	return p.internal[id]
 }
 
@@ -842,6 +892,9 @@ func (p *particles) get(id string) *particle {
 func (p *particles) len() int {
 	p.RLock()
 	defer p.RUnlock()
+	if p.single != nil {
+		return 1
+	}
 	val := len(p.internal)
 	return val
 }
@@ -850,5 +903,9 @@ func (p *particles) len() int {
 func (p *particles) delete(id string) {
 	p.Lock()
 	defer p.Unlock()
+	if p.single != nil && p.single.key == id {
+		p.single = nil
+		return
+	}
 	delete(p.internal, id)
 }

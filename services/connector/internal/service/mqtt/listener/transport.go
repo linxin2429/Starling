@@ -19,32 +19,35 @@ import (
 	"github.com/linxin2429/Starling/services/connector/conf"
 )
 
-func (s *Server) serve(ctx context.Context, raw net.Conn, transport string, started time.Time) error {
+// 在进入长期读循环前归还准入和传输握手的临时栈空间。
+func (s *Server) handshake(ctx context.Context, raw net.Conn, transport string,
+	started time.Time,
+) (net.Conn, []*x509.Certificate, error) {
 	deadline := started.Add(s.cfg.ConnectTimeout)
 	if err := raw.SetDeadline(deadline); err != nil {
-		return fmt.Errorf("mqtt: 设置握手时限: %w", err)
+		return nil, nil, fmt.Errorf("mqtt: 设置握手时限: %w", err)
 	}
 	conn, err := s.source(raw)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	ip, ok := peerIP(conn.RemoteAddr())
 	if !ok {
-		return errors.New("mqtt: 无效对端地址")
+		return nil, nil, errors.New("mqtt: 无效对端地址")
 	}
 	result, err := ratelimit.Allow(ctx, s.ipRate, ip.String(), s.limits.IP)
 	if err != nil {
-		return fmt.Errorf("mqtt: IP 准入: %w", err)
+		return nil, nil, fmt.Errorf("mqtt: IP 准入: %w", err)
 	}
 	if !result.Allowed {
-		return errors.New("mqtt: IP 连接过于频繁")
+		return nil, nil, errors.New("mqtt: IP 连接过于频繁")
 	}
 
 	var chain []*x509.Certificate
 	if transport == "tls" || transport == "wss" {
 		secured := tls.Server(conn, s.tls.current.Load())
 		if err := secured.HandshakeContext(ctx); err != nil {
-			return fmt.Errorf("mqtt: TLS 握手: %w", err)
+			return nil, nil, fmt.Errorf("mqtt: TLS 握手: %w", err)
 		}
 		if verified := secured.ConnectionState().VerifiedChains; len(verified) > 0 {
 			chain = verified[0]
@@ -54,10 +57,10 @@ func (s *Server) serve(ctx context.Context, raw net.Conn, transport string, star
 	if transport == "ws" || transport == "wss" {
 		conn, err = s.upgrade(conn, deadline)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 	}
-	return s.handler.ServeConnection(ctx, conn, transport, chain, started)
+	return conn, chain, nil
 }
 
 func trustedProxies(cfg conf.ProxyProtocol) ([]netip.Prefix, error) {

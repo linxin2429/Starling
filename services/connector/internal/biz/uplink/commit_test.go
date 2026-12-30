@@ -158,6 +158,33 @@ func TestAdmissionDuration(t *testing.T) {
 	})
 }
 
+func TestOrderedAckWhileWriting(t *testing.T) {
+	s := setup(t)
+	ctx := t.Context()
+	first := func(ack biz.Ack) {
+		queued := s.stream.Immediate(ctx, biz.Ack{Result: biz.Invalid}, s.done)
+		require.Equal(t, biz.Queued, queued.Result)
+		require.Empty(t, s.results)
+		s.done(ack)
+	}
+	queued := s.stream.Immediate(ctx, biz.Ack{Result: biz.Denied}, first)
+	require.Equal(t, biz.Queued, queued.Result)
+	require.NoError(t, s.stream.Drain(ctx))
+	require.Len(t, s.results, 2)
+	require.Equal(t, biz.Denied, (<-s.results).Result)
+	require.Equal(t, biz.Invalid, (<-s.results).Result)
+}
+
+func TestSingleAckAllocations(t *testing.T) {
+	s := setup(t)
+	ctx := t.Context()
+	allocs := testing.AllocsPerRun(100, func() {
+		s.stream.Immediate(ctx, biz.Ack{Result: biz.Denied}, func(biz.Ack) {})
+	})
+	// 每次只为这条确认分配一个队列元素。
+	require.LessOrEqual(t, allocs, 1.0)
+}
+
 func TestOrderedAcks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := setup(t)
