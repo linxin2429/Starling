@@ -252,6 +252,30 @@ func composeWorkloads() []string {
 	}), "connector-1", "connector-2")
 }
 
+// 不限并行度时，三个 NATS 进程会用满空闲核逐条唤醒，挤占同机的其他服务。空值表示交给运行时自动选择。
+func TestComposeNATSParallelism(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		override []string
+		want     string
+	}{
+		"默认": {want: "3"},
+		"覆盖": {override: []string{"IOT_LOAD_NATS_PROCS=6"}, want: "6"},
+		"自动": {override: []string{"IOT_LOAD_NATS_PROCS="}, want: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := renderComposeFiles(t, []string{"-f", "docker-compose.load.yaml", "--profile", "infra"},
+				append(tc.override, "IOT_LOAD_GATEWAY=172.17.0.1")...)
+			for _, node := range []string{"nats", "nats-2", "nats-3"} {
+				procs, ok := cfg.Services[node].Environment["GOMAXPROCS"]
+				require.True(t, ok, node)
+				require.Equal(t, tc.want, procs, node)
+			}
+		})
+	}
+}
+
 func TestComposeTenantRollout(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

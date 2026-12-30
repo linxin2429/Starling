@@ -3,6 +3,7 @@ name: starling-load
 
 # 单机承载全部服务与压测端，线程数远多于逻辑核时，三副本写入的每次跨进程唤醒都要排队。
 # 下面的 GOMAXPROCS 限制可运行线程数，cpu_shares 只在 CPU 争用时让主链路优先于观测组件。
+# NATS 有空闲核时会逐条唤醒处理，CPU 不随负载成比例增长，因此默认限为 3。设为空值时由运行时自动选择。
 x-cluster: &cluster
   command: ["nats-server", "--config", "/etc/nats/nats-cluster.conf"]
   cpu_shares: 8192
@@ -110,7 +111,7 @@ services:
     ports: ["${IOT_LOAD_GATEWAY:-127.0.0.1}:${IOT_NATS_PORT:-4222}:4222"]
     environment:
       IOT_NATS_SERVER_NAME: nats
-      GOMAXPROCS: "${IOT_LOAD_NATS_PROCS:-}"
+      GOMAXPROCS: "${IOT_LOAD_NATS_PROCS-3}"
 
   nats-2:
     <<: *nats-replica
@@ -119,7 +120,7 @@ services:
       - ${IOT_LOAD_GATEWAY:-127.0.0.1}:${IOT_LOAD_NATS2_PORT:-14222}:4222
     environment:
       IOT_NATS_SERVER_NAME: nats-2
-      GOMAXPROCS: "${IOT_LOAD_NATS_PROCS:-}"
+      GOMAXPROCS: "${IOT_LOAD_NATS_PROCS-3}"
     volumes:
       - ./data/secrets/p3/nats-load.conf:/etc/nats/nats-server.conf:ro
       - nats-data-2:/data
@@ -131,7 +132,7 @@ services:
       - ${IOT_LOAD_GATEWAY:-127.0.0.1}:${IOT_LOAD_NATS3_PORT:-24222}:4222
     environment:
       IOT_NATS_SERVER_NAME: nats-3
-      GOMAXPROCS: "${IOT_LOAD_NATS_PROCS:-}"
+      GOMAXPROCS: "${IOT_LOAD_NATS_PROCS-3}"
     volumes:
       - ./data/secrets/p3/nats-load.conf:/etc/nats/nats-server.conf:ro
       - nats-data-3:/data

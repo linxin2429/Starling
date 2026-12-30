@@ -1553,7 +1553,7 @@ test/integration/sdk/    SDK 与 mochi fork 的集成测试
   | connector | 4 个节点 `connector-load-1`～`4`，使用宿主网络，参数见下表；`connector-1`、`connector-2` 不启动。经容器端口映射时，全部连接在 connector 看来都来自网桥地址 |
   | 副本数 | processor、command、scheduler、data-writer、data-api 与每个脚本池各 2 个，不映射宿主端口。device 2 个（[device 设计](device.md)第 12 节的部署规模，D-N-16 的判定以它为前提）：`device` 保留宿主端口。`device-2` 以网络别名 `device` 加入，额外映射一个 gRPC 端口，与 `device` 的 gRPC 端口一样绑定回环和 compose 网关地址。四个接入节点均分到两台副本，避免认证全部落到同一实例。其余服务 1 个 |
   | 容量 | Valkey `maxmemory` 1 GiB，各服务的资源限额取其设计的 P2 压测值 |
-  | 并行度与 CPU 权重 | 单机同时运行压测端与全部服务，可运行线程远多于逻辑核。接入节点、网关与 taosAdapter 的 `GOMAXPROCS` 为 4，其余低负载服务与观测组件为 2；有 `GOMEMLIMIT` 的服务设 `GOGC=300`。`cpu_shares` 只在争用时生效：NATS 与 Valkey 8192，processor 4096，接入节点与 data 2048，观测组件 256～512，其余为默认值 |
+  | 并行度与 CPU 权重 | 单机同时运行压测端与全部服务，可运行线程远多于逻辑核。接入节点、网关与 taosAdapter 的 `GOMAXPROCS` 为 4，每个 NATS 节点为 3（`IOT_LOAD_NATS_PROCS` 可改），其余低负载服务与观测组件为 2；有 `GOMEMLIMIT` 的服务设 `GOGC=300`。`cpu_shares` 只在争用时生效：NATS 与 Valkey 8192，processor 4096，接入节点与 data 2048，观测组件 256～512，其余为默认值 |
 
   `connector-load-1`～`4` 共用宿主的网络命名空间，监听与依赖地址逐项设置（依赖端口取 `.env` 中映射到宿主的端口，下表为默认值）：
 
