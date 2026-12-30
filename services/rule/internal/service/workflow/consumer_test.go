@@ -196,6 +196,14 @@ func TestHistoryFieldBudget(t *testing.T) {
 	require.Error(t, properties(history(), p), "单组仍受字段上限约束")
 	p.Points = p.Points[:16]
 	require.Error(t, properties(history(), p), "单采样仍受字段上限约束")
+	// 16 个根属性加上 15 × 512 + 496 个数组元素，恰好等于设备协议的单组上限。
+	last := p.Points[15].Value.Value.(*eventv1.PropertyValue_JsonValue)
+	last.JsonValue = "[" + strings.Repeat("0,", 495) + "0]"
+	in = history()
+	require.NoError(t, properties(in, p))
+	require.Len(t, in.Envelope.Fields, 8192)
+	last.JsonValue = "[" + strings.Repeat("0,", 496) + "0]"
+	require.Error(t, properties(history(), p), "8193 个字段")
 }
 
 func FuzzHistoryReport(f *testing.F) {

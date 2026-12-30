@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"strconv"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -16,6 +19,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/ingest"
+	"github.com/linxin2429/Starling/protocol/tsl"
 	"github.com/linxin2429/Starling/services/processor/internal/biz"
 )
 
@@ -66,6 +70,49 @@ func TestPlanWireIsCanonical(t *testing.T) {
 		require.Equal(t, ev.Data, out.Body)
 		require.Equal(t, ev.Subject, out.Subject)
 	}
+}
+
+func TestBatchFieldBudgetResumesSelectedPlan(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		h := newPlanFixture(t)
+		h.e.Topic = "/sys/Product1/meter1/thing/batch/post"
+		h.d.Method, h.d.ID = "thing.batch.post", "1"
+		// 旧版已经选定的 8208 字段计划必须按原字节恢复，不能再按新上限判定。
+		raw := "[" + strings.Repeat("0,", 511) + "0]"
+		ev := &h.d.Events[0]
+		ev.Points = make([]biz.Point, 16)
+		for i := range ev.Points {
+			ev.Points[i] = biz.Point{
+				Identifier: "a" + strconv.Itoa(i), Value: tsl.Value{Type: tsl.TypeArray, JSON: []byte(raw)},
+				Time: ev.ReceiveTime, RuleEligible: true,
+			}
+		}
+		s, _ := h.open(t, h.e)
+		first, err := s.Select(t.Context(), h.d, false)
+		require.NoError(t, err)
+		require.NotNil(t, first)
+		require.Len(t, first.Events, 1)
+		require.NotNil(t, first.Events[0].Frozen)
+		want := bytes.Clone(first.Events[0].Frozen.Body)
+		s.Release()
+		reader, got := h.open(t, h.e)
+		defer reader.Release()
+		require.NotNil(t, got)
+		require.Equal(t, h.d.Code, got.Code)
+		require.Equal(t, h.d.ReplyCode, got.ReplyCode)
+		require.Len(t, got.Events, 1)
+		require.NotNil(t, got.Events[0].Frozen)
+		require.Equal(t, want, got.Events[0].Frozen.Body)
+		var body eventv1.DeviceEvent
+		require.NoError(t, proto.Unmarshal(want, &body))
+		points := body.GetProperty().GetPoints()
+		require.Len(t, points, 16)
+		for i, point := range points {
+			require.Equal(t, "a"+strconv.Itoa(i), point.GetPropertyId())
+			require.Equal(t, raw, point.GetValue().GetJsonValue())
+		}
+	})
 }
 
 func TestInvalidCandidateNeverSelected(t *testing.T) {

@@ -1,7 +1,9 @@
 package biz
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
+	"fmt"
 
 	"github.com/linxin2429/Starling/protocol/alink"
 )
@@ -76,5 +78,72 @@ func batch(e Envelope, p Product, body jsontext.Value, top sampleTime) verdict {
 	if len(points) > maxPoints {
 		return failure(alink.CodeTooLarge)
 	}
-	return normalizePoints(e, p, top, points, mode{batch: true, lenient: p.Config.Lenient})
+	v := normalizePoints(e, p, top, points, mode{batch: true, lenient: p.Config.Lenient})
+	// 只计校时、丢弃和同名合并后的最终取值。有一组超限时，整条请求都不能发布。
+	for i := range v.events {
+		over, err := overFieldLimit(v.events[i].Points)
+		if err != nil {
+			return verdict{err: err}
+		}
+		if over {
+			rejected := failure(alink.CodeTooLarge)
+			rejected.recheck = v.recheck
+			return rejected
+		}
+	}
+	return v
+}
+
+func overFieldLimit(points []Point) (bool, error) {
+	// 每个属性占一个根字段。结构化 JSON 中每个标量至少占一字节，后面还有分隔符或结束符。
+	// 上界未超限的采样组不需要再解析。
+	upper := len(points)
+	for i := range points {
+		upper += len(points[i].Value.JSON) / 2
+	}
+	if upper <= alink.MaxExpandedFields {
+		return false, nil
+	}
+	remaining := alink.MaxExpandedFields - len(points)
+	var decoder jsontext.Decoder
+	for i := range points {
+		raw := points[i].Value.JSON
+		if len(raw) == 0 {
+			continue
+		}
+		decoder.Reset(bytes.NewBuffer(raw))
+		n, err := scalarPaths(&decoder)
+		if err != nil {
+			return false, err
+		}
+		remaining -= n
+		if remaining < 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// scalarPaths 只数规范化 struct、array 中的标量，不为路径字符串和字段表分配空间。
+func scalarPaths(d *jsontext.Decoder) (int, error) {
+	n := 0
+	for {
+		tok, err := d.ReadToken()
+		if err != nil {
+			return 0, fmt.Errorf("%w: 结构化属性在偏移 %d 处无法解析", ErrEventInvalid, d.InputOffset())
+		}
+		switch tok.Kind() {
+		case '{', '[':
+			continue
+		case '}', ']':
+			if d.StackDepth() == 0 {
+				return n, nil
+			}
+		default:
+			// 对象内键和值各占一个位置，奇数位置为键。
+			if kind, pos := d.StackIndex(d.StackDepth()); kind != '{' || pos%2 == 0 {
+				n++
+			}
+		}
+	}
 }

@@ -7,10 +7,11 @@ import (
 	"strings"
 
 	"github.com/linxin2429/Starling/pkg/ruleengine"
+	"github.com/linxin2429/Starling/protocol/alink"
 )
 
-// MaxInputFields 限制单次完整展开的物模型标量，避免嵌套结构在字段查找前放大分配。
-const MaxInputFields = 8192
+// MaxInputFields 限制单次展开的字段数。属性输入还要为每个根属性保留一个位置。
+const MaxInputFields = alink.MaxExpandedFields
 
 // ParseFields 用固定下标和结构字段展开物模型值。API 和脚本仍用仅接受标量对象的 ParseObject。
 func ParseFields(key string, data []byte) (map[string]ruleengine.Reading, error) {

@@ -211,7 +211,7 @@ flowchart TB
 
 输入为信封、产品配置、物模型校验器，输出为判定结果。规则来自协议 §4、§5 与数据面契约 §5.4、§5.6、§7.4，此处给出判定次序与边界。
 
-**次序**：产品存在（404）→ 报文大小与结构（`protocol/alink`）→ `method` 与 Topic 一致 → 物模型已发布（6100）→ 报文 `ts` 可解析（6109）→ `params` 结构（460）→ 数量上限 → 逐数据点校验 → 组装事件。前一步失败时返回该步的 code，不继续。
+**次序**：产品存在（404）→ 报文大小与结构（`protocol/alink`）→ `method` 与 Topic 一致 → 物模型已发布（6100）→ 报文 `ts` 可解析（6109）→ `params` 结构（460）→ 数量上限 → 逐数据点校验 → 组装事件 → 核对 `batch/post` 单组字段数。前一步失败时返回该步的 code，不继续。
 
 | 判定 | 规则 |
 |---|---|
@@ -228,6 +228,7 @@ flowchart TB
 | 数据点时间 | 取自身 `time`，没有时取报文 `ts`；超前的处理同报文 `ts`；无法解析或早于 2000-01-01 判为该点的 6109 |
 | 严格模式 | 按报文中的出现次序取第一个错误的 code，整条不产出 |
 | 宽松模式 | 丢弃非法数据点，其余照常，应答 200 并列出 `data.dropped`（`batch/post` 的 `{time}` 为原取值的 JSON 文本）；事件上报没有可丢弃的单位，非法时与严格模式相同 |
+| 批量上报的展开字段 | 按[设备协议](../protocol/device-protocol-v1.md)第 5.6 节核对各 PROPERTY 的最终取值，每组最多 8,192 个根属性与结构中的标量路径。超限时整个 `batch/post` 回 413，不保留该请求的 PROPERTY、EVENT 或丢弃清单。未知标识符仍触发复核。透传解码时其余元素独立判定，只有保留的事件参与编号 |
 | `ts` 过早时的 `property/post` | 各数据点按上面三行判定：自带合法 `time` 的属性仍然产出。此时 PROPERTY 的事件时间改用接收时间，置 `event_time_corrected` |
 | 迟到 | `property/post` 按事件时间、`batch/post` 按每组时间、事件按自身时间与接收时间比较，落后超过产品迟到阈值置 `backfill` |
 | `event_time_corrected` | 事件时间或其中任一数据点的时间被改用接收时间时为 true |
@@ -239,6 +240,8 @@ flowchart TB
 | `command_mid` | 产品开启「数字 ID 兼容」时留空，否则复制报文 `id` |
 | `get_reply` | 先产出 REPLY；`code` 为 200、`data` 是对象、至少一个取值合法时再产出 PROPERTY，全部时间取接收时间，不受校验模式影响。`data` 的取值一律按直接取值解析：`{value, time}` 形式的对象不拆包装，按物模型判为不合法并列入 `dropped`。解码出的 `thing.property.get` 应答相同 |
 | 编号 | 一条信封的全部事件按产出次序从 0 编号：第 0 条沿用信封 mid，第 i 条（i ≥ 1）为 `idgen.Derive(信封 mid, i)` |
+
+字段数核算只依赖本次规范化的结果，不增加状态转换。发布、重投与确认沿用第 6.12 节的处理计划和 [ProcessorCommit](tla/command/ProcessorCommit.tla) 的提交次序。模型不展开属性值，计数与应答边界由回归测试核对。
 
 **按失败复核**：以下三种情况可能是本副本的产品配置缓存落后，流水线按 ADR-0033 约定 2 调用 `productclient.Cache.Recheck`（每副本每产品 10 秒一次）：
 
@@ -1067,6 +1070,7 @@ type Notifier interface {
 
 ## 18. 发布与回滚
 
+- **批量上报的字段上限**：升级前先核对设备和脚本的输出。旧处理计划和去重结果仍可能返回 200。P2 兼容模式升级、回滚均须排空，透传数组删除一个超限元素的产出也可能改变后续事件的派生 mid。操作及限制见 [ADR-0078](../adr/0078-batch-field-budget.md)。
 - **前置**：第 6.11 节第 1 步列出的流已建；NATS、Valkey 用户 `processor` 与授权已配置，含这些流的 `$JS.API.STREAM.INFO` 与 `audit.processor.>`；product、scheduler、script-runner 登记 `processordev1`（生产为正式 kid）与 `internal.callers`；product 已注明单个产品的数据损坏（第 7.2 节），否则几个损坏的产品就会打开熔断；script-runner 两个池可用。
 - **次序**：product、scheduler、script-runner → processor → connector。connector 先上线时消息积压在 UPLINK，不丢失。管理入口：先在 iam 目录登记权限码，再升级 apigw。
 - **分组规则变化**：未设置 `ingest.source_epoch` 的 P2 兼容模式在部分发布后重投时会再次规范化。新旧版本若把同一信封拆成不同数量的事件，相同的派生 mid 可能对应不同内容。升级和回滚前先暂停新增上行、调试注入和重放，保持当前版本消费，排空各分区 UPLINK、各池 SCRIPT_RETRY 和在途 EVENTS 发布。逐个核对待投与未确认数均为零、发布结果已确定。清点 DLQ 与待重放记录，按原信封和已发布的事件核对处理结果，未结清时保留原版本处理能力并停止切换。确认原副本退出后再换版放流。启用第 6.12 节处理计划后，已选结果按原字节恢复。
