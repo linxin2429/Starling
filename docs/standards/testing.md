@@ -25,7 +25,9 @@
 
 单元测试和第三方 fork 测试都加 `-trimpath`，使不同工作树能复用同一 `GOCACHE` 中的编译结果。堆栈里的源码路径会变成模块路径。集成和端到端测试保留原路径。首次运行可能没有缓存。Go 无法感知所有运行时输入，例如从其他模块直接读取的文件、时间及外部进程状态。修改此类输入、排查竞态或顺序问题时，对受影响的用例禁用缓存复测。全量测试只在[最后一轮](../../AGENTS.md#24-提交与分支)按累计改动执行。
 
-开发时优先用 `make test-integration MODULES='services/data services/rule'`。模块名是相对仓库根目录的路径，按工作区顺序去重执行。`make agent-checks` 根据直接改动提示模块，跨模块的消费者和测试由提交者补充。也可以用 `make test-integration SHARD=1/3` 按模块序号轮流分片。两种选择互斥，只能在 make 命令行指定，环境中残留选项会报错。所有集成测试均带 `-count=1`。
+开发时优先用 `make test-integration MODULES='services/data services/rule'`。模块名是相对仓库根目录的路径，重复的只执行一次。`make agent-checks` 根据直接改动提示模块，跨模块的消费者和测试由提交者补充。也可以用 `make test-integration SHARD=1/3` 按模块序号轮流分片。两种选择互斥，只能在 make 命令行指定，环境中残留选项会报错。所有集成测试均带 `-count=1`。
+
+选中的模块[按机器核数并行执行](../design/ci-cache.md#一轮内的模块并行)，输出在模块结束时成段显示。排查相互影响时用 `IT_LANES=1` 逐个执行。用例不能假设独占机器，期望成功的操作不要使用贴近正常耗时的时限。结论依赖相对耗时的模块在 `scripts/integration.py` 中登记为独占执行，目前只有 IAM。
 
 同机全仓集成串行运行，含 `SHARD=1/1` 和选中全部模块的命令。同一工作树的局部验证也要等待正在执行的集成测试。完成独立审查和修改后，需要集成验收的改动先运行无分片的 `make test-integration`，通过后单独运行完整 `make ci`。
 
@@ -120,9 +122,11 @@ type DeviceRepo interface {
 
 ## 6. 集成测试
 
-- **TEST-24 必须**：文件首行为 `//go:build integration`，文件名以 `_integration_test.go` 结尾；用 `make test-integration` 运行（逐模块执行 `go test -race -count=1 -tags integration -covermode=atomic -coverpkg=./... ./...`，覆盖率输出到 `.cache/cover-integration/<模块目录>.out`，供变更行覆盖率合并，见 TEST-57）。
+- **TEST-24 必须**：文件首行为 `//go:build integration`，文件名以 `_integration_test.go` 结尾；用 `make test-integration` 运行（每个模块执行一次 `go test -race -count=1 -tags integration -covermode=atomic -coverpkg=./... ./...`，覆盖率输出到 `.cache/cover-integration/<模块目录>.out`，供变更行覆盖率合并，见 TEST-57）。
 - **TEST-25 必须**：真实依赖用 testcontainers-go 启动，镜像版本与生产一致：PostgreSQL 17、Valkey 8、NATS 2.15、`tdengine/tsdb:3.4.3.9`、SeaweedFS。镜像 tag 集中定义在 `testutil` 中，禁止使用 `latest`。
 - **TEST-26 必须**：每个测试包用 `TestMain` 启动一次容器并复用；每个测试使用独立的命名空间：PostgreSQL 独立 database、TDengine 独立库、NATS 独立的 stream 名与 subject 前缀、Valkey 独立的 key 前缀；用 `t.Cleanup` 清理。
+  - PostgreSQL 用 `StartPostgres`，数据在内存盘。只有验证持久化提交的用例使用 `StartDurablePostgres`。测试库大量写磁盘会使整机启停容器排队。
+  - 直接连接测试实例时把 `app.shutdown.drain_delay` 设为 0。摘流等待默认 5 秒，每次停止服务都会重复，它由 `pkg/app` 单独验证。
 - **TEST-27 必须**：PostgreSQL 相关的集成测试覆盖：全部迁移能在空库上执行成功；注释完整性检查（[PostgreSQL 规范](database-postgresql.md) 12.3 节的查询结果为空）；每张租户表的 RLS 隔离（PG-29）；仓储的增删改查，以及乐观锁冲突、唯一约束冲突到领域错误的翻译。
 - **TEST-28 必须**：消息相关的集成测试覆盖：重复发布被去重、重复投递时消费端幂等、永久错误转入 DLQ、优雅 drain 不丢消息（[NATS 消息规范](messaging-nats.md)）。
 - **TEST-29 必须**：TDengine 相关的集成测试覆盖：STMT2 批量写入与自动建子表、加列后继续写入、`(ts, mid)` 覆盖写的幂等、查询三要素的强制（[TDengine 规范](database-tdengine.md)）。

@@ -8,7 +8,11 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from functools import partial
 from pathlib import Path
 
 
@@ -149,6 +153,79 @@ def profiles(cover):
         pending.rename(cover)
 
 
+# 耗时最长的模块先开始，避免其他通道都空闲后才轮到它们。只影响先后，新模块不必登记。
+LONG_MODULES = ("services/data", "test", "services/rule", "pkg", "services/processor", "services/device",
+                "services/command")
+# 与其他模块争用处理器会改变结论的模块，在其余模块全部通过后逐个独占执行。
+# IAM 要求三种登录失败的耗时中位数相差不到 10%，防止由此判断用户是否存在。
+EXCLUSIVE_MODULES = ("services/iam",)
+
+
+def cpus():
+    # 按进程亲和性计数，不识别容器的 CPU 配额。macOS 没有亲和性接口。
+    return len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+
+
+def capacity(count):
+    # 集成测试大多在等待容器和计时器。每四个核开一条通道，四核运行器仍逐个执行模块。
+    # GOMAXPROCS 表示本轮的包并行总量，由各通道平分，每条至少两个包。Go 把无效值当作未设置。
+    value = os.environ.get("GOMAXPROCS", "")
+    total = int(value) if value.isdigit() and int(value) else cpus()
+    lanes = os.environ.get("IT_LANES") or str(max(1, min(4, cpus() // 4, total // 2)))
+    if not lanes.isdigit() or not int(lanes):
+        sys.exit("IT_LANES 必须是正整数")
+    lanes = min(int(lanes), count)
+    return lanes, max(1, total // lanes)
+
+
+def plan(selected):
+    # 返回先后执行的各组模块，以及每组的通道数和每条通道的包并行度。
+    lanes, packages = capacity(len(selected))
+    if lanes == 1:
+        return [(selected, lanes, packages)]
+    shared = [m for m in LONG_MODULES if m in selected]
+    shared += [m for m in selected if m not in shared and m not in EXCLUSIVE_MODULES]
+    groups = [shared] + [[m] for m in selected if m in EXCLUSIVE_MODULES]
+    return [(names, *capacity(len(names))) for names in groups if names]
+
+
+def run_modules(names, lanes, execute):
+    # 任一模块失败后不再开始新模块，已开始的正常收尾，由它们自行回收容器。
+    # execute 在取得退出码后立即设置 stop，等待显示日志期间其他通道也不能再开始。
+    stop = threading.Event()
+    failed = []
+
+    def lane(name):
+        if stop.is_set():
+            return
+        code = 1
+        try:
+            code = execute(name, stop)
+        finally:
+            if code:
+                stop.set()
+                failed.append((name, code))
+
+    with ThreadPoolExecutor(lanes) as pool:
+        try:
+            tasks = [pool.submit(lane, name) for name in names]
+            for task in tasks:
+                task.result()
+        except BaseException as exc:
+            stop.set()
+            if isinstance(exc, KeyboardInterrupt):
+                try:
+                    print(">> 已中断，等待已开始的模块结束。再按一次 Ctrl-C 立即退出", file=sys.stderr, flush=True)
+                    pool.shutdown()
+                except KeyboardInterrupt:
+                    # 正常退出仍会等待线程。与被直接终止时相同，由剩余的 Go 命令持锁。
+                    os._exit(130)
+            raise
+    if failed:
+        print(f">> 集成测试失败：{' '.join(name for name, _ in failed)}", file=sys.stderr)
+        sys.exit(failed[0][1])
+
+
 def run(host_lock):
     root = Path.cwd()
     go = shlex.split(os.environ["GO"])
@@ -161,23 +238,48 @@ def run(host_lock):
         else:
             print(f">> 局部集成 {len(selected)}/{len(modules)}，仅合并本轮覆盖率", flush=True)
 
+        # 参数无效时保留上一轮的覆盖率。
+        groups = plan(selected)
         pending = stack.enter_context(profiles(integration_dir()))
         state = source_state(modules)
-        for name in selected:
-            print(f">> test-integration {name}", flush=True)
+        output = threading.Lock()
+
+        def execute(name, stop, lanes, packages):
             profile = pending / profile_name(name)
             # 模块间不能共用 -coverpkg=./...。测试结果依赖真实容器，始终重新执行。
-            test = subprocess.run(
-                [*go, "test", "-race", "-count=1", "-tags", "integration",
-                 "-covermode=atomic", "-coverpkg=./...", f"-coverprofile={profile}", "./..."],
-                cwd=root / name, pass_fds=locks,
-            )
-            if test.returncode:
-                sys.exit(test.returncode)
+            command = [*go, "test", f"-p={packages}", "-race", "-count=1", "-tags", "integration",
+                       "-covermode=atomic", "-coverpkg=./...", f"-coverprofile={profile}", "./..."]
+            with output:
+                # 等待其他模块显示日志期间可能已有失败。
+                if stop.is_set():
+                    return 0
+                print(f">> test-integration {name}", flush=True)
+            begin = time.monotonic()
+            if lanes == 1:
+                code = subprocess.run(command, cwd=root / name, pass_fds=locks).returncode
+            else:
+                # 输出先写入文件，结束后整段显示，避免各模块的日志交错。运行中可直接查看该文件。
+                with (pending.parent / profile.with_suffix(".log").name).open("w+b") as log:
+                    code = subprocess.run(command, cwd=root / name, pass_fds=locks,
+                                          stdout=log, stderr=subprocess.STDOUT).returncode
+                    if code:
+                        stop.set()
+                    log.seek(0)
+                    with output:
+                        result = "失败" if code else "通过"
+                        print(f">> {name} {result}，用时 {time.monotonic() - begin:.0f} 秒", flush=True)
+                        shutil.copyfileobj(log, sys.stdout.buffer)
+                        sys.stdout.buffer.flush()
+            if code:
+                return code
             if not profile.is_file() or profile.is_symlink() or profile.stat().st_size == 0:
                 sys.exit(f"{name} 没有生成集成覆盖率")
             proof = profile.with_suffix(".out.sha256")
             proof.write_text(f"{state[0]} {digest(profile).hex()} {profile.name}\n", encoding="utf-8")
+            return 0
+
+        for names, lanes, packages in groups:
+            run_modules(names, lanes, partial(execute, lanes=lanes, packages=packages))
         if source_state(modules) != state:
             sys.exit("测试期间源码发生变化，未发布集成覆盖率，请重新运行 make test-integration")
 

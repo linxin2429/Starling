@@ -25,6 +25,8 @@ func startSearch(t *testing.T, m *biz.Material) sinkDatabase {
 			"discovery.type": "single-node", "ingest.geoip.downloader.enabled": "false", "xpack.ml.enabled": "false",
 			"xpack.security.enabled": "true", "xpack.security.http.ssl.enabled": "false",
 			"xpack.security.authc.token.enabled": "true", "ELASTIC_PASSWORD": password,
+			// 默认在宿主磁盘占用超过 90% 时不再分配分片，写请求会一直等到超时。
+			"cluster.routing.allocation.disk.threshold_enabled": "false",
 			"ES_JAVA_OPTS": "-Xms512m -Xmx512m -XX:ActiveProcessorCount=2",
 		}),
 		testcontainers.WithWaitStrategyAndDeadline(2*time.Minute,

@@ -50,6 +50,7 @@ func StartPostgres(tb testing.TB) string {
 		tcpostgres.WithUsername("iot_test"),
 		tcpostgres.WithPassword("iot_test"),
 		tcpostgres.BasicWaitStrategies(),
+		testutil.PostgresInMemory(),
 	)
 	testcontainers.CleanupContainer(tb, c)
 	if err != nil {

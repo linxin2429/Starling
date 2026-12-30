@@ -230,6 +230,7 @@ func testConfig(t *testing.T, d *pkgtestutil.Database, iamAddr string, signers .
 	cfg := conf.DefaultConfig()
 	cfg.App.Admin.Addr = "127.0.0.1:0"
 	cfg.App.Log.Level = "error"
+	cfg.App.Shutdown.DrainDelay = 0 // 直接连接测试实例，没有负载均衡需要摘流。
 	cfg.App.Shutdown.Timeout = 20 * time.Second
 	cfg.GRPC.Addr = "127.0.0.1:0"
 	cfg.DB = testutil.Config(d.AppDSN, d.Password, nil)

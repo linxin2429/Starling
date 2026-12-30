@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -25,13 +26,24 @@ type Postgres struct {
 	seq      atomic.Int64
 }
 
-// StartPostgres 启动 PostgreSQL 容器（随机映射端口），等待其可以接受连接。
+// PostgresInMemory 把数据目录放在内存盘。dockerd 逐个执行网络操作并同步落盘，测试库大量写磁盘时，
+// 其他测试包启停一个容器会从不到 1 秒变成数秒乃至数十秒。限制 WAL 以控制内存，容器停止后数据即丢失。
+func PostgresInMemory() testcontainers.CustomizeRequestOption {
+	return func(req *testcontainers.GenericContainerRequest) error {
+		return errors.Join(
+			testcontainers.WithTmpfs(map[string]string{"/var/lib/postgresql/data": "rw"})(req),
+			testcontainers.WithCmdArgs("-c", "max_wal_size=256MB")(req),
+		)
+	}
+}
+
+// StartPostgres 启动 PostgreSQL 容器（随机映射端口），等待其可以接受连接。数据只在内存中。
 func StartPostgres(ctx context.Context) (*Postgres, error) {
-	return startPostgres(ctx, postgres.BasicWaitStrategies())
+	return startPostgres(ctx, postgres.BasicWaitStrategies(), PostgresInMemory())
 }
 
 // StartDurablePostgres 在需要测量持久化提交开销的测试中显式开启刷盘。
-// testcontainers 的普通 PostgreSQL 容器默认关闭 fsync，StartPostgres 保留原有行为。
+// 数据目录保留在磁盘上。StartPostgres 关闭 fsync 并把数据放在内存盘。
 func StartDurablePostgres(ctx context.Context) (*Postgres, error) {
 	return startPostgres(ctx, postgres.BasicWaitStrategies(),
 		testcontainers.WithCmd("postgres", "-c", "fsync=on", "-c", "synchronous_commit=on"))

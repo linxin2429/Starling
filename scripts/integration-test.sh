@@ -6,15 +6,18 @@ mkdir -p "$root/tmp"
 work=$(mktemp -d "$root/tmp/integration.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-mkfifo events release
-exec 3<>events 4<>release
-for tree in a b; do
-  mkdir -p "$tree"/{api,pkg,services/data,scripts}
+mkfifo events release.{api,pkg,data,iam}
+exec 3<>events 4<>release.api 5<>release.pkg 6<>release.data 8<>release.iam
+for tree in a b d; do
+  mkdir -p "$tree"/{api,pkg,services/{data,iam},scripts}
   cp "$root/Makefile" "$tree/"
   ln -s "$root/scripts/integration.py" "$tree/scripts/driver.py"
   cat >"$tree/scripts/integration.py" <<'EOF'
+import signal
 from pathlib import Path
 from driver import run
+# 后台作业继承了忽略 SIGINT 的设置，恢复成终端中的行为。
+signal.signal(signal.SIGINT, signal.default_int_handler)
 run(Path.cwd().parent / "host")
 EOF
 done
@@ -24,16 +27,18 @@ set -eu
 if [[ $1 == list ]]; then
   printf '%s\n' "${LIST_ROOT:-$PWD}"/{api,pkg,services/data}
   if [[ $PWD == "$WORK/c" ]]; then printf '%s\n' "$PWD"/{apps/simulator,services/iam}; fi
+  if [[ $PWD == "$WORK/d" ]]; then printf '%s\n' "$PWD/services/iam"; fi
   if [[ -n ${BAD_LIST:-} ]]; then echo '枚举中断' >&2; exit 1; fi
   exit 0
 fi
 tree=${PWD#"$WORK/"}
 module=${tree#*/}
 tree=${tree%%/*}
-[[ $* == 'test -race -count=1 -tags integration -covermode=atomic -coverpkg=./... -coverprofile='*' ./...' ]]
+if [[ $tree/$module == d/services/iam ]]; then PACKAGES=8; fi
+[[ $* == "test -p=$PACKAGES"' -race -count=1 -tags integration -covermode=atomic -coverpkg=./... -coverprofile='*' ./...' ]]
 [[ $TMPDIR == "$WORK/$tree/tmp/gotest" && -d $TMPDIR ]]
 for arg; do
-  if [[ $arg == -coverprofile=* ]]; then
+  if [[ $arg == -coverprofile=* && $module != "${NO_PROFILE:-}" ]]; then
     if [[ $tree == c ]]; then
       printf 'mode: atomic\nexample.org/repo/%s/value.go:2.16,2.28 1 1\n' "$module" >"${arg#*=}"
     else
@@ -42,17 +47,23 @@ for arg; do
   fi
 done
 echo "$module" >>"$WORK/$tree/calls"
-if [[ $module == api && -n ${HOLD:-} ]]; then
-  echo "$tree running $PPID" >"$WORK/events"
-  read -r -t 20 _ <"$WORK/release"
+echo "$module 开始"
+echo $$ >"$WORK/$tree/pid.${module##*/}"
+if [[ " ${HOLD:-} " == *" $module "* ]]; then
+  echo "$tree running $module $PPID" >"$WORK/events"
+  read -r -t 20 _ <"$WORK/release.${module##*/}"
 fi
-if [[ $module == "${FAIL_MODULE:-}" ]]; then echo "$module 测试失败" >&2; exit 1; fi
+if [[ " ${BULK:-} " == *" $module "* ]]; then printf '%0200000d\n' 0; fi
+if [[ $module == "${FAIL_MODULE:-}" ]]; then echo "$module 测试失败" >&2; exit 3; fi
+echo "$module 完成"
 EOF
 chmod +x go
 fixture() {
   local tree=$1
   shift
   env -i PATH="$PATH" WORK="$work" HOLD="${HOLD:-}" FAIL_MODULE="${FAIL_MODULE:-}" BAD_LIST="${BAD_LIST:-}" \
+    GOMAXPROCS=8 IT_LANES="${LANES:-1}" PACKAGES="${PACKAGES:-8}" \
+    BULK="${BULK:-}" NO_PROFILE="${NO_PROFILE:-}" \
     LIST_ROOT="${LIST_ROOT:-}" ${AMBIENT:+"$AMBIENT"} \
     make --no-print-directory -C "$tree" GO="$work/go" test-integration "$@"
 }
@@ -63,10 +74,18 @@ event() {
   fi
 }
 
-HOLD=1 fixture a >a/log 2>&3 &
+# 1 秒内没有新事件。
+idle() {
+  if read -r -t 1 line <&3; then
+    echo "✗ 不应出现 $line" >&2
+    exit 1
+  fi
+}
+
+HOLD=api fixture a >a/log 2>&3 &
 first=$!
 event 'a running'
-HOLD=1 fixture b SHARD=1/1 >b/log 2>&3 &
+HOLD=api fixture b SHARD=1/1 >b/log 2>&3 &
 second=$!
 event '等待本机全仓集成'
 echo go >&4
@@ -77,7 +96,7 @@ wait "$second"
 diff -u a/calls b/calls
 echo '✓ 不同工作树的全仓与 1/1 互斥，先后完成相同清单'
 
-HOLD=1 fixture a MODULES='services/data api pkg' >a/log 2>a/stop &
+HOLD=api fixture a MODULES='services/data api pkg' >a/log 2>a/stop &
 first=$!
 event 'a running'
 driver=${line##* }
@@ -88,7 +107,7 @@ writer=$!
 event '等待本工作树'
 kill -TERM "$driver"
 if wait "$first"; then exit 1; fi
-HOLD=1 fixture b >b/log 2>&3 &
+HOLD=api fixture b >b/log 2>&3 &
 second=$!
 event '等待本机全仓集成'
 echo go >&4
@@ -120,11 +139,183 @@ grep -q 枚举中断 log
 [[ ! -s a/calls && -s $cover/api.out ]]
 if FAIL_MODULE=pkg fixture a >log 2>&1; then exit 1; fi
 grep -q 'pkg 测试失败' log
+grep -q 'Error 3' log
 diff -u <(printf 'api\npkg\n') a/calls
 [[ ! -e $cover ]]
 fixture a SHARD=2/3 >log
 [[ -e $cover/pkg.out && ! -e $cover/api.out && ! -e $cover/services_data.out ]]
 echo '✓ 无效选择和枚举错误在执行前阻断，测试失败不发布覆盖率，重试只发布本轮结果'
+
+# 三个模块都停在测试中。两条通道只能收到两个开始事件，放行一个后才开始第三个。
+export LANES=2 PACKAGES=4
+: >a/calls
+HOLD='api pkg services/data' fixture a >log 2>&3 &
+first=$!
+event 'a running'
+event 'a running'
+idle
+echo go >&6
+event 'a running api'
+echo go >&4
+echo go >&5
+wait "$first"
+[[ $(sort a/calls | paste -sd' ') == 'api pkg services/data' ]]
+for module in api pkg services/data; do
+  [[ $(<"$cover/${module//\//_}.out") == "$module" ]]
+  [[ $(grep -A2 "^>> $module 通过，用时" log | tail -2 | paste -sd' ') == "$module 开始 $module 完成" ]]
+done
+echo '✓ 同时执行的模块不超过通道数，平分包并行度，输出按模块成段显示'
+
+: >a/calls
+HOLD='pkg services/data' FAIL_MODULE=pkg fixture a >log 2>/dev/null &
+first=$!
+event 'a running'
+event 'a running'
+echo go >&5
+for ((i = 0; i < 200; i++)); do
+  if grep -q '^>> pkg 失败' log; then break; fi
+  sleep 0.05
+done
+grep -q '^>> pkg 失败' log
+echo go >&6
+if wait "$first"; then exit 1; fi
+[[ $(sort a/calls | paste -sd' ') == 'pkg services/data' && ! -e $cover ]]
+grep -q 'pkg 测试失败' log
+grep -q '^>> services/data 通过' log
+echo '✓ 失败后不开始新模块，等已开始的模块收尾，不发布覆盖率'
+
+HOLD='pkg services/data' fixture a >log 2>/dev/null &
+first=$!
+event 'a running'
+event 'a running'
+kill -TERM "${line##* }"
+if wait "$first"; then exit 1; fi
+HOLD=services/data fixture b >b/log 2>&3 &
+second=$!
+event '等待本机全仓集成'
+echo go >&5
+idle
+echo go >&6
+event 'b running services/data'
+echo go >&6
+wait "$second"
+unset LANES PACKAGES
+echo '✓ 调度进程中断后，最后一个 Go 命令退出才释放全仓锁'
+
+# 独占模块不能补上先空出的通道，等其余模块全部结束后用完整的包并行度执行。
+LANES=2 PACKAGES=4 HOLD='api services/data services/iam' fixture d >log 2>&3 &
+first=$!
+event 'd running'
+event 'd running'
+echo go >&4
+idle
+echo go >&6
+event 'd running services/iam'
+echo go >&8
+wait "$first"
+[[ $(tail -1 d/calls) == services/iam && $(sort d/calls | uniq | wc -l) == 4 ]]
+if LANES=2 PACKAGES=4 FAIL_MODULE=api fixture d >log 2>&1; then exit 1; fi
+[[ $(grep -c services/iam d/calls) == 1 ]]
+echo '✓ 独占模块最后单独执行，其余模块失败时不开始'
+
+# 两份日志都超过管道容量。停在显示失败日志的中途，空出的通道不能开始第三个模块。
+mkfifo slow
+exec 7<>slow
+: >a/calls
+LANES=2 PACKAGES=4 HOLD='pkg services/data' BULK='pkg services/data' FAIL_MODULE=pkg fixture a >slow 2>/dev/null &
+first=$!
+event 'a running'
+event 'a running'
+echo go >&6
+skip_to() {
+  while read -r -t 15 line <&7 && [[ $line != "$1"* ]]; do :; done
+  [[ $line == "$1"* ]]
+}
+skip_to '>> services/data 通过'
+echo go >&5
+# 调度器收到 pkg 的退出码后才恢复读取，否则空出的通道可以正常开始 api。
+while kill -0 "$(<a/pid.pkg)" 2>/dev/null; do sleep 0.05; done
+idle
+skip_to '>> pkg 失败'
+idle
+cat <&7 >log &
+reader=$!
+if wait "$first"; then exit 1; fi
+kill "$reader"
+[[ $(sort a/calls | paste -sd' ') == 'pkg services/data' ]]
+echo '✓ 输出受阻时失败仍立即生效'
+
+: >a/calls
+LANES=2 PACKAGES=4 HOLD='pkg services/data' fixture a >log 2>&3 &
+first=$!
+event 'a running'
+event 'a running'
+kill -INT "${line##* }"
+event '已中断'
+echo go >&5
+echo go >&6
+if wait "$first"; then exit 1; fi
+[[ $(sort a/calls | paste -sd' ') == 'pkg services/data' && ! -e $cover ]]
+while read -r -t 0.2 line <&3; do :; done
+
+LANES=2 PACKAGES=4 HOLD='pkg services/data' fixture a >log 2>&3 &
+first=$!
+event 'a running'
+event 'a running'
+driver=${line##* }
+kill -INT "$driver"
+event '已中断'
+kill -INT "$driver"
+# 两个模块仍停在测试中，调度器应已退出。
+if wait "$first"; then exit 1; fi
+kill -0 "$(<a/pid.pkg)"
+echo go >&5
+echo go >&6
+while read -r -t 0.2 line <&3; do :; done
+echo '✓ 中断后提示并等待已开始的模块，不再开始新模块，再次中断立即退出'
+
+HOLD=pkg fixture a MODULES='api pkg' >log 2>&3 &
+first=$!
+event 'a running pkg'
+grep -q 'pkg 开始' log
+echo go >&5
+wait "$first"
+echo '✓ 单通道直接输出，模块结束前即可看到'
+
+for lanes in 1 2; do
+  if LANES=$lanes PACKAGES=$((8 / lanes)) NO_PROFILE=pkg fixture a >log 2>&1; then exit 1; fi
+  grep -q 'pkg 没有生成集成覆盖率' log
+  if grep -q '已中断' log || [[ -e $cover ]]; then exit 1; fi
+done
+# 只选一个模块时使用全部包并行度。
+LANES=4 PACKAGES=8 fixture a MODULES=pkg >log
+for lanes in 0 -1 x; do
+  if fixture a IT_LANES=$lanes >log 2>&1; then exit 1; fi
+  grep -q '正整数' log
+  [[ -s $cover/pkg.out ]]
+done
+PYTHONPATH="$root/scripts" python3 -B - <<'EOF'
+import os
+import integration
+for cores, total, count, want in (
+        (12, "", 23, (3, 4)), (12, "", 1, (1, 12)), (12, "", 2, (2, 6)), (4, "", 23, (1, 4)), (2, "", 8, (1, 2)),
+        (32, "", 23, (4, 8)), (12, "6", 23, (3, 2)), (12, "5", 23, (2, 2)), (12, "3", 23, (1, 3)),
+        (12, "1", 23, (1, 1)), (12, "0", 23, (3, 4)), (12, "x", 23, (3, 4))):
+    os.environ.pop("IT_LANES", None)
+    os.environ["GOMAXPROCS"] = total
+    integration.cpus = lambda: cores
+    got = integration.capacity(count)
+    assert got == want, (cores, total, count, got, want)
+    assert got[0] * got[1] <= (int(total) if total.isdigit() and int(total) else cores)
+os.environ["GOMAXPROCS"] = ""
+integration.cpus = lambda: 12
+assert integration.plan(["api", "services/iam", "services/data"]) == [
+    (["services/data", "api"], 2, 6), (["services/iam"], 1, 12)]
+assert integration.plan(["services/iam"]) == [(["services/iam"], 1, 12)]
+integration.cpus = lambda: 4
+assert integration.plan(["api", "services/iam", "services/data"]) == [(["api", "services/iam", "services/data"], 1, 4)]
+EOF
+echo '✓ 缺少覆盖率时失败，无效参数保留旧结果，默认并行度不超过设定总量'
 
 failed=0
 for name in SHARD=1/3 MODULES=pkg; do
@@ -234,7 +425,7 @@ echo 'package api' >c/api/new_test.go
 must_fail '0/1' gate
 echo '✓ 同行替换和跨模块新增测试会使旧集成命中失效，文档修改和内容恢复不影响已有结果'
 
-HOLD=1 fixture c MODULES=api >log 2>&3 &
+HOLD=api fixture c MODULES=api >log 2>&3 &
 running=$!
 event 'c running'
 mv c/pkg/value.go c/tmp/before.bak

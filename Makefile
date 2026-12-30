@@ -451,7 +451,7 @@ cover-diff: $(TOOLS_BIN)/diffcover ## 变更行覆盖率门禁（相对 BASE 的
 # 只接受命令行明确选择的模块，避免环境中的同名变量缩小验收范围。
 .PHONY: test-integration
 test-integration: private export GO := $(GO)
-test-integration: ## 同机全仓集成串行。开发可用 MODULES='pkg services/data'，CI 可用 SHARD=1/3
+test-integration: ## 同机一次一轮全仓集成，模块按核数并行（IT_LANES=1 逐个执行）。开发可用 MODULES='pkg services/data'，CI 可用 SHARD=1/3
 ifneq ($(filter environment,$(origin SHARD) $(origin MODULES)),)
 	@echo "请清除环境中的 SHARD 和 MODULES，在 make 命令行指定分片" >&2; exit 1
 endif

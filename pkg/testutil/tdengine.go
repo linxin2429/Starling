@@ -156,7 +156,7 @@ func hasReadyDnode(body io.Reader) bool {
 		len(resp.Data) == 1 && len(resp.Data[0]) == 1 && resp.Data[0][0] > 0
 }
 
-// Terminate 停止并删除容器。
+// Terminate 立即结束并删除容器。数据随容器丢弃，不等待 taosd 优雅停止（约 4 秒）。
 func (t *TDengine) Terminate(ctx context.Context) error {
-	return t.Container.Terminate(ctx)
+	return t.Container.Terminate(ctx, testcontainers.StopTimeout(0))
 }

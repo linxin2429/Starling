@@ -153,9 +153,9 @@ func (s *SeaweedFS) Shell(ctx context.Context, command string) (string, error) {
 	return string(b), nil
 }
 
-// Terminate 停止并删除容器。
+// Terminate 立即结束并删除容器。数据随容器丢弃，weed 收到停止信号后也会等满 10 秒宽限期。
 func (s *SeaweedFS) Terminate(ctx context.Context) error {
-	return s.Container.Terminate(ctx)
+	return s.Container.Terminate(ctx, testcontainers.StopTimeout(0))
 }
 
 // s3Credential 返回 n 字节随机数的十六进制形式（测试凭据）。
