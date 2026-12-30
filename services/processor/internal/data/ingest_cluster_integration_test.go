@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
+	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/ingest"
@@ -40,6 +41,36 @@ func clusterConn(t testing.TB, url string, pending int) *mq.Conn {
 	}, 45*time.Second, 250*time.Millisecond)
 	t.Cleanup(func() { assert.NoError(t, conn.Close(context.WithoutCancel(t.Context()))) })
 	return conn
+}
+
+func TestIntegrationDisconnectWhileQueued(t *testing.T) {
+	ctx := t.Context()
+	url := mqtest.RunServer(t)
+	business := clusterConn(t, url, mq.DefaultAsyncMaxPending)
+	tech := clusterConn(t, url, IngestPending)
+	h := newPlanFixture(t)
+	readyCluster(t, business, h, 1)
+	clk := clock.NewFake(time.Unix(1, 0))
+	h.pub.clock = clk
+	i, err := NewIngest(ctx, tech, h.pub, IngestOptions{
+		Sources: h.cfg, BlockSize: h.block, Gates: h.budget.gates,
+		Baseline: h.baseline, Business: business, Replicas: 1,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, i.Drain(context.WithoutCancel(ctx))) })
+	done := make(chan error, 1)
+	go func() {
+		_, writeErr := i.store.Select(ctx, h.baseline.Guards[0], 1, phaseIngress, []byte("pending"))
+		done <- writeErr
+	}()
+	require.Eventually(t, func() bool { return clk.Waiters() > 0 }, 5*time.Second, time.Millisecond)
+	i.connectionEvent(mq.ConnEvent{Kind: mq.ConnDisconnected})
+	clk.Advance(time.Second)
+	writeErr := <-done
+	stream, err := tech.JetStream().Stream(ctx, h.baseline.Plans[0].Name)
+	require.NoError(t, err)
+	require.Zero(t, stream.CachedInfo().State.Msgs)
+	require.Error(t, writeErr)
 }
 
 func readyCluster(t testing.TB, conn *mq.Conn, h *ingestFixture, replicas int) jetstream.Consumer {

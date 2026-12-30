@@ -42,6 +42,10 @@ func (s *memoryStore) Usage(context.Context, int) (mq.StreamUsage, error) {
 	return s.usage, s.usageErr
 }
 
+func (s *memoryStore) IngressProgress(context.Context, ingest.Guard, int64) (int64, bool, error) {
+	return 0, false, nil
+}
+
 func (s *memoryStore) Lookup(_ context.Context, _ ingest.Guard, n int64, phase string,
 	hold ...func(int) error,
 ) (ingest.Plan, bool, error) {

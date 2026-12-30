@@ -35,6 +35,7 @@ type planBudget struct {
 	ordinary, exclusive int
 	needOrdinary        int
 	needExclusive       bool
+	paused              bool
 	metrics             *Metrics
 	gates               []*biz.Gate
 }
@@ -47,8 +48,12 @@ func (b *planBudget) update() {
 		b.needExclusive = false
 	}
 	paused := b.needOrdinary > 0 || b.needExclusive
-	b.metrics.planMemory.WithLabelValues("ordinary").Set(float64(b.ordinary))
-	b.metrics.planMemory.WithLabelValues("exclusive").Set(float64(b.exclusive))
+	b.metrics.ordinaryMemory.Set(float64(b.ordinary))
+	b.metrics.exclusiveMemory.Set(float64(b.exclusive))
+	if b.paused == paused {
+		return
+	}
+	b.paused = paused
 	for _, gate := range b.gates {
 		gate.Set("plan_memory", paused)
 	}

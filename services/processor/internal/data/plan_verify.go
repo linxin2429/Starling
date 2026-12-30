@@ -98,6 +98,7 @@ func (v *partitionVerifier) verify(ctx context.Context, g ingest.Guard, plan ing
 func (v *partitionVerifier) flush(ctx context.Context, b *verifyBatch) {
 	defer close(b.done)
 	defer func() {
+		b.plans = nil
 		if recover() != nil {
 			b.err = biz.ErrHandlerPanic
 		}

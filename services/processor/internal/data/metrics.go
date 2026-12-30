@@ -71,6 +71,7 @@ func NewMetrics(reg prometheus.Registerer, pools []string) (*Metrics, error) {
 			m.rulePoints, m.ingestFailures, m.planUsage, m.planBytes, m.planParts,
 			m.receiptBatches, m.receiptItems, m.verifyItems, m.planMemory,
 			m.planReads, m.planSize, m.receiptSize, m.verifyDuration,
+			m.ioDuration, m.ioItems, m.planFresh,
 		} {
 			if err := reg.Register(collector); err != nil {
 				return nil, fmt.Errorf("processor: 注册指标: %w", err)
@@ -90,7 +91,8 @@ func (m *Metrics) init(pools []string) {
 	m.latency.WithLabelValues("uplink")
 	m.latency.WithLabelValues("script_retry")
 	for _, name := range []string{
-		"resolve", "script", "dedup", "recheck", "publish", "record", "encode", "defer", "receipt",
+		"admit", "open", "resolve", "script", "dedup", "recheck", "select",
+		"publish", "record", "encode", "defer", "receipt",
 	} {
 		m.stage.WithLabelValues(name)
 	}

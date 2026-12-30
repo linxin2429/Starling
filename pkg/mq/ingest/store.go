@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 )
@@ -42,17 +43,22 @@ const (
 // Store 为同一受限身份共用的条件存储客户端。连接与处理期限由调用者持有。
 // 不缓存已选计划、分区关闭边界或校验结果，激活代切换时必须更换客户端。
 type Store struct {
-	js    jetstream.JetStream
-	ids   idgen.Generator
-	slots chan struct{}
+	js                               jetstream.JetStream
+	ids                              idgen.Generator
+	clock                            clock.Clock
+	observe                          IOObserver
+	atomicConn                       atomicPublisher
+	blocked                          func() bool
+	control, verifies, reads, writes permits
 
 	mu      sync.RWMutex
 	streams map[string]binding
 }
 
 type binding struct {
-	epoch  string
-	stream jetstream.Stream
+	epoch     string
+	stream    jetstream.Stream
+	partition *planPartition
 }
 
 // NewStore 基于 processor 专用技术连接或 data-writer 的维护连接创建客户端。
@@ -62,23 +68,19 @@ func NewStore(c *mq.Conn) *Store {
 
 // NewStoreFromJS 供 iotctl 复用管理连接，在停流时初始化或核对关闭边界。
 func NewStoreFromJS(js jetstream.JetStream) *Store {
-	return &Store{js: js, ids: idgen.V7{}, slots: make(chan struct{}, maxConcurrent), streams: make(map[string]binding)}
+	return &Store{
+		js: js, ids: idgen.V7{}, clock: clock.Real(), streams: make(map[string]binding),
+		control: make(permits, controlSlots), verifies: make(permits, verifySlots),
+		reads: make(permits, readSlots), writes: make(permits, writeSlots),
+	}
 }
 
 func (s *Store) acquire(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	select {
-	case s.slots <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return s.control.acquire(ctx)
 }
 
 func (s *Store) release() {
-	<-s.slots
+	s.control.release()
 }
 
 // stream 只缓存已核对版本与安全约束的访问句柄。所有技术读取都经普通 MSG.GET 取已提交记录。
@@ -109,11 +111,17 @@ func (s *Store) stream(ctx context.Context, epoch string, want jetstream.StreamC
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if prev, found := s.streams[want.Name]; found &&
-		(prev.epoch != epoch || !prev.stream.CachedInfo().Created.Equal(info.Created)) {
-		return nil, fmt.Errorf("%w: 技术存储的绑定已改变", mq.ErrStreamMismatch)
+	if prev, found := s.streams[want.Name]; found {
+		if prev.epoch != epoch || !prev.stream.CachedInfo().Created.Equal(info.Created) {
+			return nil, fmt.Errorf("%w: 技术存储的绑定已改变", mq.ErrStreamMismatch)
+		}
+		return prev.stream, nil
 	}
-	s.streams[want.Name] = binding{epoch: epoch, stream: stream}
+	b = binding{epoch: epoch, stream: stream}
+	if want.Name != mq.StreamProcGuard {
+		b.partition = &planPartition{reads: make(permits, readSlots/2), writes: make(permits, writeSlots/2)}
+	}
+	s.streams[want.Name] = b
 	return stream, nil
 }
 
@@ -141,10 +149,16 @@ func (s *Store) Usage(ctx context.Context, p int) (mq.StreamUsage, error) {
 }
 
 func (s *Store) read(ctx context.Context, stream jetstream.Stream, subject string) (*jetstream.RawStreamMsg, error) {
-	if err := s.acquire(ctx); err != nil {
+	name := stream.CachedInfo().Config.Name
+	operation := "read"
+	if name == mq.StreamProcGuard {
+		operation = "guard"
+	}
+	p, err := s.request(ctx, name, operation)
+	if err != nil {
 		return nil, err
 	}
-	defer s.release()
+	defer p.release(1)
 	rec, err := stream.GetLastMsgForSubject(ctx, subject)
 	if err != nil {
 		return nil, fmt.Errorf("ingest: 从主节点读取记录: %w", err)
@@ -152,7 +166,7 @@ func (s *Store) read(ctx context.Context, stream jetstream.Stream, subject strin
 	if rec.Subject != subject || rec.Sequence == 0 || rec.Sequence > math.MaxInt64 || len(rec.Data) == 0 {
 		return nil, fmt.Errorf("%w: 技术记录的键、序号或内容无效", ErrCorrupt)
 	}
-	if !conditionalRecord(rec, stream.CachedInfo().Config.Name) {
+	if !conditionalRecord(rec, name) {
 		return nil, fmt.Errorf("%w: 技术记录的条件写头不符", ErrCorrupt)
 	}
 	return rec, nil
@@ -193,29 +207,44 @@ func (s *Store) compareWrite(
 	if seq < 0 {
 		return 0, ErrInvalid
 	}
-	if err := s.acquire(ctx); err != nil {
+	operation := "write"
+	if stream == mq.StreamProcGuard {
+		operation = "guard"
+		if subject != compare {
+			operation = "verify"
+		}
+	}
+	p, err := s.request(ctx, stream, operation)
+	if err != nil {
 		return 0, err
 	}
-	defer s.release()
+	defer p.release(1)
 	precondition := jetstream.WithExpectLastSequencePerSubject(uint64(seq))
 	if compare != subject {
 		precondition = jetstream.WithExpectLastSequenceForSubject(uint64(seq), compare)
 	}
+	if s.blocked != nil && s.blocked() {
+		return 0, mq.ErrStreamMismatch
+	}
 	ack, err := s.js.Publish(ctx, subject, data, jetstream.WithExpectStream(stream), precondition,
 		jetstream.WithRetryAttempts(0))
 	if err != nil {
-		if e, ok := errors.AsType[*jetstream.APIError](err); ok &&
-			(e.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence ||
-				e.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant) {
-			return 0, fmt.Errorf("%w: %w", ErrConflict, err)
-		}
-		return 0, fmt.Errorf("%w: %w", ErrAmbiguous, err)
+		return 0, writeError(err)
 	}
 	if ack == nil || ack.Stream != stream || ack.Duplicate || ack.Sequence <= uint64(seq) ||
 		ack.Sequence > math.MaxInt64 {
 		return 0, ErrAmbiguous
 	}
 	return int64(ack.Sequence), nil
+}
+
+func writeError(err error) error {
+	if e, ok := errors.AsType[*jetstream.APIError](err); ok &&
+		(e.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence ||
+			e.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant) {
+		return fmt.Errorf("%w: %w", ErrConflict, err)
+	}
+	return fmt.Errorf("%w: %w", ErrAmbiguous, err)
 }
 
 func marshal(msg proto.Message) ([]byte, error) {

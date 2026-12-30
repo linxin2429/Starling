@@ -2,7 +2,10 @@ package biz
 
 import (
 	"context"
+	"errors"
 	"sync"
+
+	"github.com/google/uuid"
 
 	"github.com/linxin2429/Starling/protocol/alink"
 )
@@ -83,31 +86,101 @@ func (ev *Event) ruleResult(pt *Point) string {
 	}
 }
 
-func releaseBatch(jobs []work) {
-	for i := range jobs {
-		if s := jobs[i].session; s != nil {
+func releaseBatch(jobs []*work) {
+	for _, w := range jobs {
+		if s := w.session; s != nil {
+			// 慢组仍持有整批 jobs。预算归还前断开事件正文到原计划的引用，
+			// 只保留结果、追踪和上报所需内容。异步发布独立持有预算。
+			w.session, w.selected, w.primary = nil, nil, nil
+			w.out.events, w.out.ack.events = nil, nil
+			w.reply, w.output, w.ms = Reply{}, ScriptOutput{}, messageSet{}
 			s.Release()
 		}
 	}
 }
 
-// openBatch 仅在本轮共用分区边界。脚本重试可能来自不同的原分区。
-func (p *Pipeline) openBatch(ctx context.Context, jobs []work) {
-	var group sync.WaitGroup
+// 普通上报按设备分两组，同组保留输入顺序、已选首项和批内重发依赖。
+// 状态信号和脚本沿用原组，避免拆散定时器操作或脚本租户批次。
+func (p *Pipeline) ingestLanes(ctx context.Context, jobs []*work, lagging bool) {
 	partitions := make(map[int]OpenPlan)
-	for i := range jobs {
-		w := &jobs[i]
+	assigned := make(map[uuid.UUID]int, len(jobs))
+	for _, w := range jobs {
 		if w.e.Delivery == nil {
 			w.err = ErrEnvelopeInvalid
 			continue
 		}
 		w.progress.Position = *w.e.Delivery
 		part := w.e.Delivery.Partition
-		open := partitions[part]
-		if open == nil {
-			open = p.Ingest.OpenPartition(ctx, part)
-			partitions[part] = open
+		if partitions[part] == nil {
+			partitions[part] = p.Ingest.OpenPartition(ctx, part)
 		}
+		if !w.e.PlainReport() {
+			assigned[w.e.DeviceID] = combinedLane
+		}
+	}
+	run := func(items []*work) {
+		defer releaseBatch(items)
+		defer recoverJobs(items)
+		start := p.Clock.Now()
+		openBatch(items, partitions)
+		p.Metrics.Stage(ctx, "open", p.Clock.Since(start))
+		p.resolveGroups(ctx, items, lagging)
+	}
+	var group sync.WaitGroup
+	lanes := reportLanes(jobs, len(partitions), assigned)
+	for key, items := range lanes {
+		if key == combinedLane {
+			continue
+		}
+		group.Go(func() {
+			defer recoverJobs(items)
+			start := p.Clock.Now()
+			n := int64(len(items))
+			if err := p.reports.Acquire(ctx, n); err != nil {
+				for _, w := range items {
+					w.err = errors.Join(ErrProcessing, err)
+				}
+				return
+			}
+			defer p.reports.Release(n)
+			p.Metrics.Stage(ctx, "admit", p.Clock.Since(start))
+			run(items)
+		})
+	}
+	if other := lanes[combinedLane]; len(other) > 0 {
+		run(other)
+	}
+	group.Wait()
+}
+
+const combinedLane = -1
+
+func reportLanes(jobs []*work, partitions int, assigned map[uuid.UUID]int) map[int][]*work {
+	lanes := make(map[int][]*work, 2*partitions)
+	for _, w := range jobs {
+		if w.err != nil {
+			continue
+		}
+		key, ok := assigned[w.e.DeviceID]
+		if !ok {
+			key = w.progress.Position.Partition * 2
+			if len(lanes[key]) > len(lanes[key+1]) {
+				key++
+			}
+			assigned[w.e.DeviceID] = key
+		}
+		lanes[key] = append(lanes[key], w)
+	}
+	return lanes
+}
+
+func openBatch(jobs []*work, partitions map[int]OpenPlan) {
+	var group sync.WaitGroup
+	for _, w := range jobs {
+		if w.err != nil {
+			continue
+		}
+		open := partitions[w.progress.Position.Partition]
 		group.Go(func() {
 			defer w.recoverMessage()
 			var chosen *Decision

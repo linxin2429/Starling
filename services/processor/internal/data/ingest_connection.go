@@ -13,6 +13,9 @@ import (
 // connectionIdentity 在重新核对两端前保持拉取门关闭。校验与连接事件之间只能
 // 交换版本，不能把网络调用放在连接事件回调持有的锁内。
 type connectionIdentity struct {
+	checkMu    sync.Mutex
+	started    atomic.Uint64
+	blocked    bool
 	mu         sync.Mutex
 	version    uint64
 	changed    error
@@ -61,11 +64,25 @@ func (i *Ingest) unavailable() bool {
 	if i.invalidSource.Load() {
 		return true
 	}
-	for n, conn := range i.identity.conn {
+	// Stats 需要连接写锁。只接受在本次调用开始之后才发起的检查，
+	// 不能复用排队之前已在途的旧检查或按时间缓存结果。
+	s := &i.identity
+	seen := s.started.Load()
+	s.checkMu.Lock()
+	defer s.checkMu.Unlock()
+	if seen == s.started.Load() {
+		s.started.Add(1)
+		s.blocked = s.disconnected()
+	}
+	return s.blocked || i.invalidSource.Load()
+}
+
+func (s *connectionIdentity) disconnected() bool {
+	for n, conn := range s.conn {
 		if conn == nil {
 			continue
 		}
-		if !conn.NATS().IsConnected() || conn.NATS().Stats().Reconnects != i.identity.reconnects[n].Load() {
+		if !conn.NATS().IsConnected() || conn.NATS().Stats().Reconnects != s.reconnects[n].Load() {
 			return true
 		}
 	}

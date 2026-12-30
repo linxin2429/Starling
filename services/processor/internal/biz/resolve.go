@@ -33,13 +33,12 @@ func (w *work) needsProduct() bool {
 	return debounced(w.e)
 }
 
-func (p *Pipeline) resolve(ctx context.Context, jobs []work) {
+func (p *Pipeline) resolve(ctx context.Context, jobs []*work) {
 	ctx, done := p.stage(ctx, "resolve", 2*time.Second)
 	defer done()
 	keys := make([]string, 0, len(jobs))
 	lookup := make(map[string][]*work)
-	for i := range jobs {
-		w := &jobs[i]
+	for _, w := range jobs {
 		if !w.active() || w.selected != nil || !w.needsProduct() {
 			continue
 		}
@@ -68,8 +67,7 @@ func (p *Pipeline) resolve(ctx context.Context, jobs []work) {
 		}
 	}
 	p.refresh(ctx, recheck, false)
-	for i := range jobs {
-		w := &jobs[i]
+	for _, w := range jobs {
 		if !w.missing && w.selected == nil {
 			w.r = w.r.permitted(w.p, w.e.Simulated)
 		}

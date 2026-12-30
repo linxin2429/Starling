@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/prometheus/client_golang/prometheus"
@@ -20,7 +21,11 @@ type ingestMetrics struct {
 	receiptBatches, receiptItems, verifyItems        *prometheus.CounterVec
 	planReads                                        *prometheus.CounterVec
 	planUsage, planMemory                            *prometheus.GaugeVec
+	ordinaryMemory, exclusiveMemory                  prometheus.Gauge
 	planSize, receiptSize, verifyDuration            *prometheus.HistogramVec
+	ioDuration                                       *prometheus.HistogramVec
+	ioItems                                          *prometheus.CounterVec
+	planFresh                                        prometheus.Counter
 	receiptPools                                     []string
 }
 
@@ -44,7 +49,11 @@ func newIngestMetrics(pools []string) ingestMetrics {
 		receiptItems:   counter("ingest_receipt_items_total", "已确认发布的处理凭证序号数。", "source"),
 		verifyItems:    counter("ingest_verified_total", "获得明确关闭边界校验确认的计划数。", "partition"),
 		planMemory:     gauge("ingest_plan_memory_bytes", "规范化计划实际预留的在途字节数。", "class"),
-		planReads:      counter("ingest_plan_reads_total", "已选规范化结果的读回次数。", "partition", "reason"),
+		ioDuration: ingestHistogram("ingest_io_seconds", "技术请求等待名额或发出至应答的耗时。",
+			[]float64{.00001, .0001, .0005, .001, .002, .005, .01, .02, .05, .1}, "operation", "stage"),
+		ioItems:   counter("ingest_io_items_total", "各类技术请求提交的项数，含失败请求。", "operation"),
+		planFresh: counter("ingest_plan_fresh_total", "经分区查空免去逐条读取的上报数。").WithLabelValues(),
+		planReads: counter("ingest_plan_reads_total", "已选规范化结果的读回次数。", "partition", "reason"),
 		planSize: ingestHistogram("ingest_plan_size_bytes", "提交的完整规范化计划大小。",
 			prometheus.ExponentialBuckets(512, 2, 21), "partition", "phase"),
 		receiptSize: ingestHistogram("ingest_receipt_size_bytes", "已确认凭证的消息大小，含头。",
@@ -52,12 +61,22 @@ func newIngestMetrics(pools []string) ingestMetrics {
 		verifyDuration: ingestHistogram("ingest_verification_seconds", "关闭边界条件校验批次耗时，含排队。",
 			[]float64{.001, .005, .01, .015, .02, .03, .04, .05}, "partition", "result"),
 	}
+	m.ordinaryMemory = m.planMemory.WithLabelValues("ordinary")
+	m.exclusiveMemory = m.planMemory.WithLabelValues("exclusive")
 	initLabels(m.rulePoints, "eligible", "simulated", "backfill", "late", "future", "missing")
 	initLabels(m.ingestFailures, "guard", "lookup", "selection", "verify", "verify_timeout",
 		"corrupt", "receipt", "pressure")
 	initLabels(m.receiptBatches, "uplink", "script_retry")
 	initLabels(m.receiptItems, "uplink", "script_retry")
 	return m
+}
+
+func (m *Metrics) observeIO(operation string, wait, elapsed time.Duration, items int) {
+	m.ioDuration.WithLabelValues(operation, "wait").Observe(wait.Seconds())
+	if items > 0 {
+		m.ioDuration.WithLabelValues(operation, "request").Observe(elapsed.Seconds())
+		m.ioItems.WithLabelValues(operation).Add(float64(items))
+	}
 }
 
 func (m *Metrics) failIngest(stage string) { m.ingestFailures.WithLabelValues(stage).Inc() }

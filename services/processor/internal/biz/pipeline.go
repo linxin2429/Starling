@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/protocol/alink"
@@ -39,12 +40,16 @@ type Dependencies struct {
 // Pipeline 按批次解析配置，随后并行执行普通消息和每个脚本租户的全部阶段。
 type Pipeline struct {
 	Dependencies
-	load *scriptLoad
+	load    *scriptLoad
+	reports *semaphore.Weighted
 }
 
 // NewPipeline 创建供主消费、脚本重试和到期判定共用的流水线。
 func NewPipeline(deps Dependencies, perTenant, perPool int) *Pipeline {
-	return &Pipeline{Dependencies: deps, load: newScriptLoad(perTenant, perPool)}
+	return &Pipeline{
+		Dependencies: deps, load: newScriptLoad(perTenant, perPool),
+		reports: semaphore.NewWeighted(UplinkPending),
+	}
 }
 
 // Result 是单条消费的结论。可重试错误由消费边界根据暂停门决定是否保留。
@@ -119,14 +124,28 @@ func (p *Pipeline) HandleBatch(ctx context.Context, envs []Envelope) []Result {
 		}
 	}
 	lagging := age > 0 && p.load.observe(age, start)
-	if p.Ingest != nil {
-		defer releaseBatch(jobs)
-		p.openBatch(ctx, jobs)
+	items := make([]*work, len(jobs))
+	for i := range jobs {
+		items[i] = &jobs[i]
 	}
+	if p.Ingest != nil {
+		p.ingestLanes(ctx, items, lagging)
+	} else {
+		p.resolveGroups(ctx, items, lagging)
+	}
+	p.trace(ctx, jobs)
+	results := make([]Result, len(envs))
+	for i := range jobs {
+		results[i] = jobs[i].result()
+		p.report(ctx, &jobs[i])
+	}
+	return results
+}
+
+func (p *Pipeline) resolveGroups(ctx context.Context, jobs []*work, lagging bool) {
 	p.resolve(ctx, jobs)
 	groups := make(map[uuid.UUID][]*work)
-	for i := range jobs {
-		w := &jobs[i]
+	for _, w := range jobs {
 		if !w.active() {
 			continue
 		}
@@ -137,13 +156,6 @@ func (p *Pipeline) HandleBatch(ctx context.Context, envs []Envelope) []Result {
 		groups[group] = append(groups[group], w)
 	}
 	p.processGroups(ctx, groups, lagging)
-	p.trace(ctx, jobs)
-	results := make([]Result, len(envs))
-	for i := range jobs {
-		results[i] = jobs[i].result()
-		p.report(ctx, &jobs[i])
-	}
-	return results
 }
 
 // processGroups 单组沿用消费协程。多组仍独立推进，避免慢租户拖住普通消息。

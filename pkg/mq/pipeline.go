@@ -48,6 +48,7 @@ func ProcPlanStream(epoch uuid.UUID, p int, o StreamOptions) jetstream.StreamCon
 	cfg := conditionalStream(o)
 	cfg.Name = PartitionStreamName(StreamProcPlan, p)
 	cfg.Description = "上行规范化结果（临时条件存储）"
+	cfg.AllowAtomicPublish = true
 	cfg.Subjects = []string{"ingest.plan." + idgen.Compact(epoch) + "." + strconv.Itoa(p) + ".block.>"}
 	cfg.DiscardNewPerSubject = true
 	return cfg

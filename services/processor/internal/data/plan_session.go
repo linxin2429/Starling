@@ -34,6 +34,7 @@ func (i *Ingest) OpenPartition(ctx context.Context, partition int) biz.OpenPlan 
 		return g, nil
 	}
 	shared := sync.OnceValues(read)
+	var probe ingressProbe
 	return func(e biz.Envelope) (biz.PlanSession, *biz.Decision, error) {
 		if !i.validEnvelope(&e) || e.Delivery.Partition != partition {
 			return nil, nil, biz.ErrEnvelopeInvalid
@@ -50,18 +51,46 @@ func (i *Ingest) OpenPartition(ctx context.Context, partition int) biz.OpenPlan 
 		if err != nil {
 			return nil, nil, err
 		}
+		fresh, err := probe.fresh(ctx, i, g, &e)
+		if err != nil {
+			return nil, nil, err
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, nil, errors.Join(biz.ErrProcessing, err)
 		}
 		if i.unavailable() {
 			return nil, nil, biz.ErrProcessing
 		}
-		return i.openPosition(ctx, e, g)
+		return i.openPosition(ctx, e, g, fresh)
 	}
 }
 
+type ingressProbe struct {
+	once        sync.Once
+	block, high int64
+	proven      bool
+	err         error
+}
+
+func (p *ingressProbe) fresh(ctx context.Context, i *Ingest, g ingest.Guard, e *biz.Envelope) (bool, error) {
+	n := e.Delivery.Sequence
+	if n <= g.RetiredThrough || e.NumDelivered != 1 || e.Delivery.Replay || !e.PlainReport() {
+		return false, nil
+	}
+	current := (n - 1) / g.BlockSize
+	p.once.Do(func() {
+		p.block = current
+		p.high, p.proven, p.err = i.store.IngressProgress(ctx, g, n)
+		if p.err != nil {
+			i.metrics.failIngest("lookup")
+			p.err = i.failure(p.err)
+		}
+	})
+	return p.proven && p.block == current && n > p.high, p.err
+}
+
 // 缺首个决定的受控重放不得产生新资格。已关闭位置不再尝试重建其计划。
-func (i *Ingest) openPosition(ctx context.Context, e biz.Envelope, g ingest.Guard) (
+func (i *Ingest) openPosition(ctx context.Context, e biz.Envelope, g ingest.Guard, fresh bool) (
 	biz.PlanSession, *biz.Decision, error,
 ) {
 	pos := e.Delivery
@@ -85,6 +114,9 @@ func (i *Ingest) openPosition(ctx context.Context, e biz.Envelope, g ingest.Guar
 	}()
 	if closed {
 		s.current = &biz.Decision{Kind: biz.Finished}
+	} else if fresh {
+		s.phase = phaseIngress
+		i.metrics.planFresh.Inc()
 	} else if err := s.restore(ctx); err != nil {
 		return nil, nil, i.failure(err)
 	}
@@ -398,4 +430,7 @@ func (s *planSession) Transfer(ctx context.Context) (int64, error) {
 }
 
 // Release 由本批所有者调用一次。异步回调仍持有引用时继续保留预算。
-func (s *planSession) Release() { s.buffer.release() }
+func (s *planSession) Release() {
+	s.current = nil
+	s.buffer.release()
+}

@@ -71,6 +71,7 @@ func (p *Pipeline) compute(ctx context.Context, jobs []*work, scripted, lagging 
 }
 
 func (p *Pipeline) selectAndPublish(ctx context.Context, jobs []*work) {
+	start := p.Clock.Now()
 	var group sync.WaitGroup
 	for _, w := range jobs {
 		if w.active() && w.e.Kind == Publish && w.selected == nil {
@@ -78,6 +79,7 @@ func (p *Pipeline) selectAndPublish(ctx context.Context, jobs []*work) {
 		}
 	}
 	group.Wait()
+	p.Metrics.Stage(ctx, "select", p.Clock.Since(start))
 	immediate := make([]*work, 0, len(jobs))
 	for _, w := range jobs {
 		if !w.active() {

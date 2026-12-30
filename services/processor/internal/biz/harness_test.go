@@ -72,6 +72,8 @@ func (h *fixture) run(t testing.TB, envs ...Envelope) []Result {
 }
 
 func (h *fixture) Resolve(_ context.Context, keys []string) (map[string]Product, map[string]error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.resolved = append(h.resolved, keys...)
 	return map[string]Product{"Product1": h.p}, map[string]error{"Product1": h.productErr}
 }

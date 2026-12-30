@@ -20,6 +20,11 @@ import (
 )
 
 func TestIntegrationConditionalStore(t *testing.T) {
+	t.Run("三副本新旧写者", func(t *testing.T) {
+		stores := cluster(t)
+		checkAtomicHeads(t, stores[0], stores[1], initial(t, stores[0], 0))
+		checkProgress(t, stores[0], stores[2], initial(t, stores[0], 1))
+	})
 	t.Run("单副本", func(t *testing.T) {
 		checkRetirement(t, storeAt(t, mqtest.StartNATS(t), 1, 32<<20))
 	})

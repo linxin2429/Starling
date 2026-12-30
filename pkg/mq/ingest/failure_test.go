@@ -115,6 +115,8 @@ func TestPlanCorruptionDoesNotReselect(t *testing.T) {
 	s := newStore(t)
 	ctx := t.Context()
 	g := initial(t, s, 0)
+	_, err := s.planStream(ctx, g)
+	require.NoError(t, err)
 	sum := sha256.Sum256([]byte("a"))
 	head := &eventv1.IngestPlanHead{
 		FormatVersion: formatVersion, SourceEpoch: g.Epoch, SourcePartition: new(int32(0)),

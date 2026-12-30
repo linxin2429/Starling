@@ -12,16 +12,72 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
-	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/ingest"
 	"github.com/linxin2429/Starling/services/processor/internal/biz"
 )
 
 type measuredStore struct {
 	planStore
-	reads [mq.DefaultPartitions]atomic.Int64
+	reads [32]atomic.Int64
 	heads atomic.Int64
 	fail  error
+}
+
+type probeStore struct {
+	*measuredStore
+	calls  atomic.Int64
+	high   int64
+	proven bool
+	err    error
+}
+
+func (s *probeStore) IngressProgress(context.Context, ingest.Guard, int64) (int64, bool, error) {
+	s.calls.Add(1)
+	return s.high, s.proven, s.err
+}
+
+func TestFreshOnlyForProvenReports(t *testing.T) {
+	t.Parallel()
+	h := newPlanFixture(t)
+	store := &probeStore{measuredStore: &measuredStore{planStore: h.store}, high: 7, proven: true}
+	h.store = store
+	h.mem.lookupErr = errors.New("必须精确查头")
+	e := h.e
+	e.Topic, e.ProductKey, e.DeviceName = "/sys/Product1/meter1/thing/property/post", "Product1", "meter1"
+	e.NumDelivered = 1
+	ctx := t.Context()
+	open := h.OpenPartition(ctx, 0)
+	s, d, err := open(e)
+	require.NoError(t, err)
+	require.Nil(t, d)
+	s.Release()
+	require.Zero(t, store.heads.Load())
+	for _, change := range []func(*biz.Envelope){
+		func(v *biz.Envelope) { v.NumDelivered = 0 },
+		func(v *biz.Envelope) { v.NumDelivered = 2 },
+		func(v *biz.Envelope) { v.Delivery.Sequence, v.Delivery.PhysicalSequence = 7, 7 },
+		func(v *biz.Envelope) { v.Delivery.Sequence, v.Delivery.PhysicalSequence = 4097, 4097 },
+		func(v *biz.Envelope) { v.Delivery.PhysicalSequence, v.Delivery.Replay = 9, true },
+		func(v *biz.Envelope) { v.Topic = h.e.Topic },
+		func(v *biz.Envelope) { v.Topic = "/sys/Product1/meter1/user/x" },
+		func(v *biz.Envelope) { v.Simulated = true },
+		func(v *biz.Envelope) { *v = h.retry(phaseDecode, [32]byte{1}) },
+	} {
+		v := e
+		v.Delivery = new(*e.Delivery)
+		change(&v)
+		_, _, err = open(v)
+		require.ErrorIs(t, err, h.mem.lookupErr)
+	}
+	require.EqualValues(t, 1, store.calls.Load())
+	store.proven = false
+	_, _, err = h.Open(ctx, e)
+	require.ErrorIs(t, err, h.mem.lookupErr)
+	store.err = context.DeadlineExceeded
+	_, _, err = h.Open(ctx, e)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.EqualValues(t, 3, store.calls.Load())
+	require.Zero(t, h.budget.ordinary)
 }
 
 func (s *measuredStore) Lookup(ctx context.Context, g ingest.Guard, seq int64, phase string,

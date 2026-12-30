@@ -558,7 +558,8 @@ flowchart TD
 - 真正执行状态机前，逐一核对 mid、租户、产品及设备身份均为 RFC 4122 变体的 UUIDv7。实际上下线要求会话代次大于零。受控重放由 data-api 登记原位置保护，直到新物理位置获得连续证明。若原位置已关闭，未经证明的重放隔离。JetStream 再次投递已关闭的重放 U 时，只为该 U 补凭证。
 - 恢复已选计划时，用其中待记账的去重键初始化批内索引。新到的同键设备重发必须等原项发布成功后才可选定重发结果。已有的两个独立决定保持各自原字节。
 - 在 `internal/biz/normalize.go` 确定每个点的有效采样时间后计算 `rule_eligible`。当且仅当信封非模拟、事件非补传，且接收毫秒值减去采样毫秒值在零和本次产品阈值之间时为真，含两个端点。控制资格缺席时下游不可补算。
-- `internal/data/plan_session.go` 在同一批、同一来源代的普通首次 PUBLISH 中按原分区共用一次关闭边界读取。首个通过身份和位置检查的输入发起读取。状态信号、重投、受控重放和脚本重试都逐条读。每项独立查已选计划，再决定能否访问产品、脚本和重发窗口。原始转存、解码和编码应答以摘要相连。重试编码只补应答，在 SCRIPT_RETRY 内禁止递归转存。
+- `internal/biz/ingest.go` 将普通上报按来源分区分为两组，新设备加入较短的一组。同一设备所有输入保持原顺序，含脚本、信号或其他类型的设备留在原组，脚本继续按租户执行。普通组按条数共享每进程 1024 条准入，完成后即释放会话与名额。每组独立读计划、计算、选择、发布和提交凭证。追踪和源 ACK 仍等待本次消费调用返回，组内批量查重与主从项依赖仍保留。双组会增加产品、重发窗口和凭证批次。
+- `internal/data/plan_session.go` 在同一批、同一来源代的普通首次 PUBLISH 中按原分区共用一次关闭边界读取。首个通过身份和位置检查的输入发起读取。普通上报只在本次分区探测证实没有既有计划时省去精确查头，详见[上行设计 §3.2](p3-ingest.md#32-选中一个完整结果)。重投、受控重放、脚本重试逐条读边界与原头。状态信号只核对各自边界。原始转存、解码和编码应答以摘要相连。重试编码只补应答，在 SCRIPT_RETRY 内禁止递归转存。
 - 重放或脚本重试依赖的原计划头缺失时，重新读取分区关闭边界。只有新边界与实际投递能证明重复时才补凭证，读失败退避，未关闭的缺头仍拒绝。
 - 候选按确定性 protobuf 编码，写前从最终字节恢复和核验全部输出。单输出在预留内存后复用估长时构造的消息，多输出逐条编码。只有存储明确确认创建并交回同一段内存，阶段、位置与摘要都一致时才复用本轮核验结果。读回的赢家即使内容相同也从读回字节恢复，校验槽明确通过后才从同一份原文按序发布。
 - `internal/data/plan_verify.go` 将同一分区和同一关闭边界的计划合并校验。每副本主消费每分区最多同时处理两批、每批 64 项。达到 128 项、8 MiB 或等待 10 ms 即提交，单次校验上限 50 ms。10164 随机退避 1～8 ms，10071 直接结束该批。下一次源投递须重读边界和整份结果。大项独占一个 512 MiB 名额，普通项在全部分区共享 128 MiB。启动核算完整批次展开上界，运行时按实际字节预留。预留失败暂停拉取，异步回调未结束时继续保留相应预算。
@@ -566,6 +567,10 @@ flowchart TD
 - 计划空间达到 70% 时限制普通并发，达到 80% 或者余量不足时停止新计划。每个 UPLINK 分区独立暂停。首次停止时读取该分区 durable 的 `Delivered.Stream`，固定当时已交付的范围。只允许其中受阻后本地保留的原项、服务端重投和已选计划的后续阶段使用补全余量。每分区至多跟踪 1024 个受阻位置，普通准入成功后清空。这个范围只限制容量分配，关闭与回收仍以 writer 的实际凭证为准。范围以外的缺口或物理空间不足时应检查回收进度并按需扩容。
 
 ### 6.13 TLA+ 模型
+
+[Selection](tla/processor-pipeline/Selection.tla) 检查同块两位置、未知提交、关闭及一次重启，纯新版 240 个状态，旧单写与新批写共存时 472 个状态。模型将乱序确认推迟到前缀连续时才应用。跳过探测、跨过缺口、接受未知确认或跳过边界复核均产生反例。
+
+[Lanes](tla/processor-pipeline/Lanes.tla) 检查两个独立组的 64 个状态。一个组可停顿，另一组在本身步骤公平执行时最终退出且释放占用，凭证失败不确认源。移除独立推进、名额隔离、压力通知、引用清理或凭证约束均有反例。[Queue](tla/processor-pipeline/Queue.tla) 检查两批独立到期和提交前断连的 16 个状态，取消范围混用或不复核连接均有反例。模型将原子提交视为全成或全败，省略协议编码、真实时限、字节数、乱序暂存、切块和回调实现，另由 Go 用例和 JetStream 实测核对。
 
 [BatchGuard](tla/processor-batch/BatchGuard.tla) 检查两个分区、三项输入与一次重投的读取隔离和失败退出，共 3570 个状态。[Restore](tla/processor-batch/Restore.tla) 检查一个读者与回收者交错时的字节归属和缺头复核，共 42 个状态。[ReplayGuard](tla/processor-batch/ReplayGuard.tla) 检查同批首项、受控重放和分块回收的 9 个状态。实际时限和负载由专项验证，模型边界与反例见[上行设计 §8.2](p3-ingest.md#82-tla-模型)。
 
@@ -874,11 +879,14 @@ PostgreSQL、TDengine、S3：不涉及，本服务没有这些存储的账号。
 | `iot_processor_ingest_plan_bytes_total`、`iot_processor_ingest_plan_parts_total` | counter | `partition`、`phase` | 提交计划的字节数和逻辑分片数，内联按一片计算 |
 | `iot_processor_ingest_plan_size_bytes` | histogram | `partition`、`phase` | 每次提交的完整计划大小 |
 | `iot_processor_ingest_plan_reads_total` | counter | `partition`、`reason` | `restore` 恢复已有选择，`selection` 未获明确创建确认后读回 |
+| `iot_processor_ingest_plan_fresh_total` | counter | 无 | 获得分区查空证据并省去精确读取的普通上报数 |
+| `iot_processor_ingest_io_seconds` | histogram | `operation`、`stage` | `guard`、`probe`、`read`、`write`、`verify` 分别记录 `wait` 名额等待和 `request` 请求往返，含服务端处理时间 |
+| `iot_processor_ingest_io_items_total` | counter | `operation` | 技术请求携带的项数，写入按计划头或片计，除以对应的请求次数得到平均批量 |
 | `iot_processor_ingest_verified_total` | counter | `partition` | 获得明确校验确认的计划数 |
 | `iot_processor_ingest_verification_seconds` | histogram | `partition`、`result` | 单批校验含排队和退避耗时，`stale` 表示 10071，`conflict` 表示 10164 |
 | `iot_processor_ingest_receipts_total`、`iot_processor_ingest_receipt_items_total` | counter | `source` | 获得发布确认的凭证批数和实际序号数 |
 | `iot_processor_ingest_receipt_size_bytes` | histogram | `source`、`partition`、`pool` | 已确认凭证的消息大小含头，UPLINK 填分区，SCRIPT_RETRY 填池 |
-| `iot_processor_batch_stage_duration_seconds` | histogram | `stage`（`resolve` / `script` / `dedup` / `recheck` / `publish` / `record` / `encode` / `defer` / `receipt`） | 各阶段、转存与凭证确认的耗时，每组每阶段记一次 |
+| `iot_processor_batch_stage_duration_seconds` | histogram | `stage`（`admit` / `open` / `resolve` / `script` / `dedup` / `recheck` / `select` / `publish` / `record` / `encode` / `defer` / `receipt`） | 准入、打开计划、选择至校验、转存与凭证确认等耗时，每组每阶段记一次 |
 | `iot_processor_dedup_total`、`iot_processor_dedup_errors_total` | counter | `result`（`hit` / `miss`）；— | 去重 |
 | `iot_processor_debounce_total` | counter | `result`（`scheduled` / `superseded` / `offline` / `reconnected`） | 防抖登记与到期判定的正常结果，到期时刻已过的直接判定计入后两项 |
 | `iot_processor_debounce_degraded_total` | counter | `cause` | 数据面契约 §5.2 |

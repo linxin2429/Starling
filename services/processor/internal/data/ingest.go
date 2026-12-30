@@ -27,6 +27,7 @@ const (
 type planStore interface {
 	guardVerifier
 	ReadGuard(context.Context, string, int) (ingest.Guard, error)
+	IngressProgress(context.Context, ingest.Guard, int64) (int64, bool, error)
 	Usage(context.Context, int) (mq.StreamUsage, error)
 	Lookup(context.Context, ingest.Guard, int64, string, ...func(int) error) (ingest.Plan, bool, error)
 	Select(context.Context, ingest.Guard, int64, string, []byte, ...func(int) error) (ingest.Plan, error)
@@ -78,7 +79,11 @@ func NewIngest(ctx context.Context, tech *mq.Conn, business *Publisher, opts Ing
 	if tech == nil || opts.Business == nil || opts.Business == tech || business == nil || opts.Replicas < 1 {
 		return nil, ingest.ErrInvalid
 	}
-	i, err := newIngest(ingest.NewStore(tech), business, opts)
+	var i *Ingest
+	store := ingest.NewProcessorStore(tech, business.clock, business.metrics.observeIO, func() bool {
+		return i == nil || i.unavailable()
+	})
+	i, err := newIngest(store, business, opts)
 	if err != nil {
 		return nil, err
 	}

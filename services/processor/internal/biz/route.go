@@ -27,6 +27,11 @@ type route struct {
 	script bool
 }
 
+// PlainReport 只允许路由本身已确定无需脚本的普通上报。
+func (e *Envelope) PlainReport() bool {
+	return e.Kind == Publish && !e.Retry && !e.Simulated && classify(*e).op == post
+}
+
 func classify(e Envelope) route {
 	if e.InvalidSource {
 		return route{}

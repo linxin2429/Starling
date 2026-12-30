@@ -303,8 +303,19 @@ func (s *Store) create(ctx context.Context, stream jetstream.Stream, plan *Plan)
 	if err != nil {
 		return err
 	}
-	subject := k.base + ".head"
-	_, err = s.compareWrite(ctx, k.stream, subject, subject, 0, body)
+	h := inlineHead{seq: k.seq, subject: k.base + ".head", body: body}
+	if s.atomicConn != nil && k.phase == "ingress" && len(plan.Data) <= partSize &&
+		stream.CachedInfo().Config.AllowAtomicPublish {
+		return s.writeHead(ctx, k, h)
+	}
+	return s.singleHead(ctx, k.stream, h)
+}
+
+func (s *Store) singleHead(ctx context.Context, stream string, h inlineHead) error {
+	seq, err := s.compareWrite(ctx, stream, h.subject, h.subject, 0, h.body)
+	if err == nil && seq > 0 {
+		s.partition(stream).progress.committed(uint64(seq), uint64(seq), h.seq)
+	}
 	return err
 }
 
@@ -323,8 +334,9 @@ func (s *Store) storeParts(
 			sum := sha256.Sum256(fragment)
 			parts[i] = sum[:]
 			key := k.part(attempt, i)
-			_, err := s.compareWrite(work, k.stream, key, key, 0, fragment)
-			if err == nil {
+			seq, err := s.compareWrite(work, k.stream, key, key, 0, fragment)
+			if err == nil && seq > 0 {
+				s.partition(k.stream).progress.committed(uint64(seq), uint64(seq), 0)
 				return nil
 			}
 			// 未决的片段只有在主节点按精确键读回原字节后才能被引用。
