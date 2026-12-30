@@ -206,6 +206,34 @@ func TestBatchOrder(t *testing.T) {
 	require.Equal(t, v, evaluate(e, p))
 }
 
+// 两个属性都在迟到组之后再次写入首组。首组只有中间的 active 点经过校时，被覆盖后仍须保留校时标记。
+func TestBatchInterleavedTimes(t *testing.T) {
+	t.Parallel()
+	p := sampleProduct(t)
+	e := sampleEnv(p, "thing/batch/post", `{"id":1,"params":{"properties":{
+		"power":[{"value":1,"time":1700000000000},{"value":2,"time":1699999939999},{"value":3,"time":1700000000000}],
+		"active":[{"value":true,"time":1700000300001},{"value":true,"time":1699999939999},{"value":false,"time":1700000000000}]}}}`)
+	v := evaluate(e, p)
+	require.Equal(t, alink.CodeOK, v.code)
+	require.Len(t, v.events, 2)
+	first, second := v.events[0], v.events[1]
+	require.Equal(t, e.ReceiveTime, first.EventTime)
+	require.True(t, first.Corrected)
+	require.False(t, first.Backfill)
+	require.ElementsMatch(t, []Point{
+		{Identifier: "power", Time: e.ReceiveTime, Value: tsl.Value{Type: tsl.TypeInt, Int: 3}, RuleEligible: true},
+		{Identifier: "active", Time: e.ReceiveTime, Value: tsl.Value{Type: tsl.TypeBool, Bool: false}, RuleEligible: true},
+	}, first.Points)
+	late := time.UnixMilli(1699999939999).UTC()
+	require.Equal(t, late, second.EventTime)
+	require.False(t, second.Corrected)
+	require.True(t, second.Backfill)
+	require.ElementsMatch(t, []Point{
+		{Identifier: "power", Time: late, Value: tsl.Value{Type: tsl.TypeInt, Int: 2}},
+		{Identifier: "active", Time: late, Value: tsl.Value{Type: tsl.TypeBool, Bool: true}},
+	}, second.Points)
+}
+
 // 规则运行时把同一事件内重复的标识符判为永久错误，并冻结该分区的窗口规则，因此同一时刻只能输出一个点。
 func TestBatchMergesSameTime(t *testing.T) {
 	t.Parallel()
