@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -231,6 +233,59 @@ func TestRunMultipleDirs(t *testing.T) {
 				t.Errorf("输出缺少 %q：\n%s", tt.want, out.String())
 			}
 		})
+	}
+}
+
+func TestIntegrationProfile(t *testing.T) {
+	repo, unit := setupScenario(t)
+	integration := t.TempDir()
+	path := filepath.Join(integration, "shard:1.out")
+	if err := os.Rename(filepath.Join(unit, "other.out"), path); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	pair := hex.EncodeToString(sum[:]) + ":" + path
+	args := []string{"-base", "main", "-repo", repo, "-module-root", testRoot, "-dir", unit, "-integration"}
+	var out, errOut bytes.Buffer
+	if code := run(t.Context(), append(args, pair), &out, &errOut); code != exitBelow ||
+		!strings.Contains(out.String(), "变更语句行 4/7") {
+		t.Fatalf("合法的跨包覆盖应合并：%d %s %s", code, &out, &errOut)
+	}
+	// 换成格式合法、能把所有未覆盖行变成命中的另一份文件。
+	writeProfile(t, integration, filepath.Base(path), testRoot+"/pkg/a/a.go:5.1,7.10 3 1", testRoot+"/pkg/c/c.go:2.1,3.5 2 1")
+	for _, tc := range []struct{ name, value, message string }{
+		{"replaced", pair, "摘要不符"},
+		{"missing", pair + ".missing", "打开"},
+		{"malformed", ":" + path, "sha256"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			summary := filepath.Join(t.TempDir(), "summary.md")
+			code := run(t.Context(), append(args, tc.value, "-summary", summary), &stdout, &stderr)
+			if code != exitError || stdout.Len() > 0 || !strings.Contains(stderr.String(), tc.message) {
+				t.Fatalf("未阻断错误的覆盖率：%d %s %s", code, &stdout, &stderr)
+			}
+			if _, err := os.Stat(summary); !os.IsNotExist(err) {
+				t.Fatalf("失败时不能输出报告：%v", err)
+			}
+		})
+	}
+}
+
+func TestUnitDirectoryRejectsIntegration(t *testing.T) {
+	repo, unit := setupScenario(t)
+	if err := os.WriteFile(filepath.Join(unit, "pkg.out.sha256"), []byte("marker"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := run(t.Context(), []string{"-base", "main", "-repo", repo, "-module-root", testRoot, "-dir", unit},
+		&out, &errOut)
+	if code != exitError || out.Len() != 0 || !strings.Contains(errOut.String(), "混入") {
+		t.Fatalf("不能通过单元目录直接合并集成结果：%d %s %s", code, &out, &errOut)
 	}
 }
 

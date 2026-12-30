@@ -391,9 +391,14 @@ endif
 .PHONY: test test-cover-init test-workspace test-sdk-tools
 test: test-workspace test-sdk-tools ## 单元测试（-race -shuffle，全部模块，输出覆盖率）
 
+test-cover-init cover-check cover-diff test-integration: private export CACHE_DIR := $(CACHE_DIR)
+test-cover-init cover-check cover-diff test-integration: private export COVER_DIR := $(COVER_DIR)
+test-cover-init cover-check cover-diff test-integration: private export COVER_IT_DIR := $(COVER_IT_DIR)
+
 # 两组测试写不同的文件。并行执行时也只在开始前清空一次覆盖率目录。
 test-cover-init:
-	@rm -rf $(COVER_DIR) && mkdir -p $(COVER_DIR)
+	@python3 -B scripts/integration.py check-dirs
+	@rm -rf -- "$(COVER_DIR)" && mkdir -p "$(COVER_DIR)"
 
 test-workspace: test-cover-init
 	@echo ">> test 工作区全部模块"; $(GO) test $(UNIT_BUILD) $(UNIT_FLAGS) -covermode=atomic \
@@ -430,22 +435,22 @@ test-scripts: test-scripts-local test-tla ## 完整脚本自测（含真实 TLC�
 
 .PHONY: cover-check
 cover-check: $(TOOLS_BIN)/.stamp ## 覆盖率门禁（pkg / protocol / sdk ≥ COVER_PKG_MIN；每个服务 / 应用的 biz 分别 ≥ COVER_BIZ_MIN）
-	@covercheck -dir $(COVER_DIR) -module-root $(MODULE_ROOT) \
+	@python3 -B scripts/integration.py check-dirs
+	@covercheck -dir "$(COVER_DIR)" -module-root $(MODULE_ROOT) \
 		-rule 'pkg/=$(COVER_PKG_MIN)' -rule 'protocol/=$(COVER_PKG_MIN)' -rule 'sdk/=$(COVER_PKG_MIN)' \
 		-rule 'services/*/internal/biz/=$(COVER_BIZ_MIN)' -rule 'apps/*/internal/biz/=$(COVER_BIZ_MIN)'
 
 # 同时读取单元测试与集成测试（存在时）的覆盖率，只由集成测试覆盖的 data 层代码也能计入
 .PHONY: cover-diff
+cover-diff: private export GO := $(GO)
+cover-diff: private export SUMMARY := $(SUMMARY)
 cover-diff: $(TOOLS_BIN)/diffcover ## 变更行覆盖率门禁（相对 BASE 的 merge-base，≥ COVER_DIFF_MIN；合并单元与集成测试覆盖率；SUMMARY=文件 追加 Markdown 报告）
-	@test -z "$$(find $(COVER_IT_DIR) -name '*.out' 2>/dev/null)" || \
-		echo ">> 合并集成测试覆盖率 $(COVER_IT_DIR)（由最近一次 make test-integration 生成）"
-	@diffcover -base '$(BASE)' -dir $(COVER_DIR) -dir $(COVER_IT_DIR) -module-root $(MODULE_ROOT) \
-		-min $(COVER_DIFF_MIN) $(if $(SUMMARY),-summary '$(SUMMARY)')
+	@python3 -B scripts/integration.py cover-diff -base '$(BASE)' -dir "$(COVER_DIR)" -module-root $(MODULE_ROOT) \
+		-min $(COVER_DIFF_MIN)
 
 # 只接受命令行明确选择的模块，避免环境中的同名变量缩小验收范围。
 .PHONY: test-integration
 test-integration: private export GO := $(GO)
-test-integration: private export COVER_IT_DIR := $(COVER_IT_DIR)
 test-integration: ## 同机全仓集成串行。开发可用 MODULES='pkg services/data'，CI 可用 SHARD=1/3
 ifneq ($(filter environment,$(origin SHARD) $(origin MODULES)),)
 	@echo "请清除环境中的 SHARD 和 MODULES，在 make 命令行指定分片" >&2; exit 1

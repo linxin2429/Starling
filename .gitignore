@@ -4,6 +4,7 @@
 *.exe
 *.test
 *.out
+*.out.sha256
 *.prof
 *.pprof
 

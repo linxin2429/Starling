@@ -187,7 +187,8 @@ cd test && IOT_TEST_SUITE=interop go test -count=1 -tags e2e ./interop/...
   - 统计范围：只统计非测试、非生成的 Go 文件，排除 `_test.go`、`testdata/`、`testutil/`，以及带 `// Code generated ... DO NOT EDIT.` 文件头的生成代码（含 mockgen、protoc 的产物）；
   - 判定：变更行落在任一已执行的语句块内为已覆盖，只落在未执行的语句块内为未覆盖，不在任何语句块行范围内的行（函数签名、块外的注释与空行、类型与变量声明）不计入，语句块范围内的注释行随语句块统计；没有可统计的变更语句时直接通过；
   - 覆盖率来源：合并 `.cache/cover`（`make test`）与 `.cache/cover-integration`（`make test-integration`，存在时）两个目录，同一语句块任一来源执行过即为已覆盖。Go 1.22 起，没有测试的包也会以执行次数 0 写入覆盖率文件，因此**只由集成测试覆盖的代码（data 层仓储、消息消费者等）不会被豁免**：本地改动这类代码时，先执行 `make test-integration` 再执行 `make cover-diff`（否则这些行计为未覆盖）；CI 的 cover-diff job 总是合并两份覆盖率。集成测试的 `-coverpkg=./...` 只统计本模块，`test/integration` 中跨模块的测试不计入被测模块的覆盖率；
-  - 每轮集成开始执行测试前清理旧结果，所选模块全部通过后才发布到 `.cache/cover-integration`。一次选多个模块会保留这一批的覆盖率，分多次运行只保留最后一批。使用 `COVER_IT_DIR` 时给集成和门禁指定同一个专用目录，目录内只放覆盖率文件。代码变更后行号可能过时，应重新运行。开发分片不能代替提交前的全仓验收。远端按同一提交汇总三个作业的产物；
+  - 每轮集成执行测试前清理旧结果，所选模块全部通过后才发布到 `.cache/cover-integration`。一次选多个模块会保留这一批的覆盖率，分多次运行只保留最后一批。使用 `COVER_IT_DIR` 时给集成和门禁指定同一个专用目录，只放生成的 `*.out` 和配套的 `*.out.sha256`，不得与完整或增量单测的目录重叠。开发分片不能代替提交前的全仓验收；
+  - `make cover-diff` 核验[集成覆盖率来源](../design/ci-cache.md#集成覆盖率的交接)。本地源码不符或整批旧结果没有摘要时给出提示，只按单测判定。需要集成覆盖率时重新运行 `make test-integration`。文件和摘要不成对或校验失败会阻断门禁。GitHub Actions 汇总同一提交的三个作业，必须包含全部工作区模块且与源码一致。单元覆盖率仍需先用当前源码执行 `make test` 生成；
   - 有变更但不在任何覆盖率文件中的文件（例如所在模块未参与测试、被构建约束排除）会单独列出、不计入分母，评审时逐一确认；
   - CI 中把报告追加到 GitHub Step Summary（`SUMMARY=$GITHUB_STEP_SUMMARY`），按文件列出未覆盖的行号。
 

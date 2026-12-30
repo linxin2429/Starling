@@ -2,8 +2,7 @@
 //
 // 用法：
 //
-//	diffcover -base origin/main -dir .cache/cover -dir .cache/cover-integration \
-//	    -module-root github.com/linxin2429/Starling -min 80 [-summary $GITHUB_STEP_SUMMARY]
+//	make cover-diff BASE=origin/main [SUMMARY=$GITHUB_STEP_SUMMARY]
 //
 // 处理流程：
 //
@@ -11,9 +10,9 @@
 //     （含工作区未提交的改动），未跟踪的 Go 文件视为整文件新增（可用 -untracked=false 关闭）；
 //  2. 只统计非测试、非生成的 Go 文件：排除 _test.go、顶层 third_party/、testdata/、testutil/ 与带有
 //     「// Code generated ... DO NOT EDIT.」文件头的生成代码；
-//  3. 读取各 -dir（可重复，例如单元测试与集成测试各一个目录）下全部 *.out 覆盖率文件，把导入路径去掉
+//  3. 读取各 -dir 下全部 *.out 单元覆盖率文件和 -integration 指定的集成覆盖率文件，核对集成摘要，把导入路径去掉
 //     -module-root 前缀映射为仓库相对路径（各模块路径与目录一一对应），同一语句块在多个文件中出现时
-//     任一次执行即视为已覆盖；不存在的目录视为空目录，但全部目录合计至少要有一个覆盖率文件；
+//     任一次执行即视为已覆盖；不存在的目录视为空目录，但至少要有一个单元覆盖率文件；
 //  4. 变更行落在任一已执行的语句块内记为已覆盖，只落在未执行的语句块内记为未覆盖，
 //     不在任何语句块行范围内的行（函数签名、块外的注释与空行、类型与变量声明等）不计入；
 //  5. 已覆盖 / 可统计变更行低于 -min 时退出码为 1；参数或环境错误时退出码为 2。
@@ -44,13 +43,14 @@ const (
 
 // options 为命令行参数。
 type options struct {
-	base       string
-	repo       string
-	dirs       dirList
-	moduleRoot string
-	summary    string
-	min        float64
-	untracked  bool
+	base        string
+	repo        string
+	dirs        dirList
+	integration []string
+	moduleRoot  string
+	summary     string
+	min         float64
+	untracked   bool
 }
 
 // dirList 是可重复指定的 -dir 参数。
@@ -89,6 +89,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "diffcover:", err)
 		return exitError
 	}
+	if len(opts.integration) != 0 {
+		fmt.Fprintf(stdout, ">> 合并 %d 份已核验的集成覆盖率\n", len(opts.integration))
+	}
 	rep.writeText(stdout)
 	if opts.summary != "" {
 		if err := appendSummary(opts.summary, rep); err != nil {
@@ -108,7 +111,11 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	var o options
 	fs.StringVar(&o.base, "base", "", "对比基线（分支、tag 或提交，例如 origin/main），必填")
 	fs.StringVar(&o.repo, "repo", ".", "git 仓库内任意目录")
-	fs.Var(&o.dirs, "dir", "覆盖率文件目录（*.out），可重复；默认 .cache/cover")
+	fs.Var(&o.dirs, "dir", "单元覆盖率目录（*.out），可重复；默认 .cache/cover")
+	fs.Func("integration", "集成覆盖率 sha256:文件路径，由 make cover-diff 提供，可重复", func(value string) error {
+		o.integration = append(o.integration, value)
+		return nil
+	})
 	fs.StringVar(&o.moduleRoot, "module-root", "", "模块根路径前缀，例如 github.com/linxin2429/Starling，必填")
 	fs.StringVar(&o.summary, "summary", "", "以 Markdown 追加写入报告的文件（例如 $GITHUB_STEP_SUMMARY），可选")
 	fs.Float64Var(&o.min, "min", 80, "变更行覆盖率下限（百分比）")
@@ -146,7 +153,7 @@ func evaluate(ctx context.Context, o options) (*report, error) {
 	if err != nil {
 		return nil, err
 	}
-	prof, err := loadProfiles(o.dirs, o.moduleRoot)
+	prof, err := loadProfiles(o.dirs, o.integration, o.moduleRoot)
 	if err != nil {
 		return nil, err
 	}

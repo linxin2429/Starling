@@ -6,8 +6,10 @@ mkdir -p tmp
 work=$(mktemp -d "$PWD/tmp/ci-test.XXXXXXXX")
 trap 'rm -r -- "$work"' EXIT
 cp Makefile "$work/"
+mkdir "$work/scripts"
+cp scripts/integration.py "$work/scripts/"
 cd "$work"
-mkdir -p pkg sdk/device-go tools/{actionlint,lefthook} third_party/mochi-mqtt .cache/cover .cache/tools/bin scripts
+mkdir -p pkg sdk/device-go tools/{actionlint,lefthook} third_party/mochi-mqtt .cache/cover .cache/tools/bin
 touch tools/{,actionlint/,lefthook/}go.{mod,sum} scripts/install-{cache,go-tools}.sh .cache/tools/bin/.stamp .cache/cover/stale.out
 # 隔离外层 make 的路径与变量覆盖，避免清理到真实的覆盖率目录。
 unset FAIL_LIST FAIL_TEST
@@ -67,6 +69,17 @@ EOF
 chmod +x .cache/tools/bin/{go,covercheck,diffcover,submake}
 
 failed=0
+if fixture_make test COVER_IT_DIR=.cache/cover >log 2>&1 || ! grep -q '独立目录' log ||
+    [[ ! -f .cache/cover/stale.out ]]; then
+  echo '✗ 结果目录重叠时不能清理或写入单元覆盖率'
+  failed=1
+fi
+touch .cache/cover/stale.out.sha256
+if fixture_make cover-check >log 2>&1 || ! grep -q '混入集成摘要' log; then
+  echo '✗ 包级门禁必须拒绝混入集成结果的单元覆盖率'
+  failed=1
+fi
+rm .cache/cover/stale.out.sha256
 if FAIL_LIST=1 fixture_make test >log 2>&1 || ! grep -q '模拟模块枚举中途失败' log; then
   echo '✗ 模块枚举失败时必须保留原始错误并阻断测试'
   failed=1
