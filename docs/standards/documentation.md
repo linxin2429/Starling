@@ -10,7 +10,7 @@
 - **必须**：用中文撰写；技术名词、标识符、命令、配置键保留英文。推荐在中文与英文、数字之间加一个空格。
 - **必须**：每次修改开始前新建改动记录（第 3 节）；架构级决策写 ADR（第 4 节）。
 - **必须**：所有图使用 Mermaid（第 8 节）。**禁止** ASCII 画图、截图和外链图片。
-- **必须**：提交前 `make docs-lint` 通过（`make ci` 已包含该步骤）。
+- **必须**：[最后一轮](../../AGENTS.md#24-提交与分支)通过 `make docs-lint`（`make ci` 已包含该步骤）。
 - **禁止**：手工修改自动生成的文档（第 11 节）。
 - **禁止**：在文档中写入密钥、口令、证书私钥、真实的内网地址或个人信息。示例统一使用占位值（如 `example.com`、`<token>`）。提交钩子中的 gitleaks 会拦截疑似密钥。
 
@@ -405,7 +405,7 @@ gantt
 
 开发时的 `make ci-incremental` 仍枚举实际工作区（含未跟踪文件），仅第 2、3 步可复用成功记录。同一仓库的工作树共用 Git 公共目录下的 `starling-cache/docs/`，无 Git 元数据的源码副本使用本地 `.cache/docs/`。Markdown 按路径、内容、根配置、Node.js 版本和 npm 安装的工具及依赖锁定信息匹配。没有锁定信息、使用嵌套配置或外部规则时，交给原 CLI 全量检查。Mermaid 每次重新核对围栏，按图源码、检查及渲染脚本和 Docker 镜像 ID 匹配。没有本地镜像或使用 npx 时全量渲染。
 
-运行中修改输入后需重新检查。独立 `make docs-lint`、提交前 `make ci` 和远端作业始终执行全量校验。缓存失效与并发写入的约定见[增量文档检查设计](../design/ci-cache.md)。
+运行中修改输入后需重新检查。独立 `make docs-lint`、最后一轮的 `make ci` 和远端作业始终执行全量校验。缓存失效与并发写入的约定见[增量文档检查设计](../design/ci-cache.md)。
 
 markdownlint 在默认规则基础上做了以下调整（`.markdownlint-cli2.yaml`）：
 
@@ -422,7 +422,7 @@ markdownlint 在默认规则基础上做了以下调整（`.markdownlint-cli2.ya
 
 ### 10.2 提交钩子与 CI
 
-- `make hooks` 安装 lefthook 钩子。pre-commit 中的 `change-record` 执行 `--staged` 检查；`docs-lint` 耗时较长，不在 pre-commit 中执行，提交前通过 `make ci` 运行。
+- `make hooks` 安装 lefthook 钩子。pre-commit 中的 `change-record` 执行 `--staged` 检查。`docs-lint` 耗时较长，在最后一轮通过 `make ci` 运行。
 - CI（`.github/workflows/ci.yml` 的 docs job）执行与本地一致的 `make docs-lint`；在 PR 上另用 `--range origin/<目标分支>...HEAD` 检查提交区间内是否新增了改动记录。
 
 ### 10.3 本地排错

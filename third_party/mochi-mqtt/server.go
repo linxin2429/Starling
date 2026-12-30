@@ -533,12 +533,8 @@ func (s *Server) handshake(cl *Client, listener string, counted *bool) error {
 // readClient 只在 CONNECT 完成后的读循环中发送协议原因。处理报文时已断开的连接不再写入。
 func (s *Server) readClient(cl *Client) error {
 	// Read 同样会返回写响应时的错误。只有读报文超时才表示心跳超时。
-	var handledErr error
-	err := cl.Read(func(client *Client, pk packets.Packet) error {
-		handledErr = s.receivePacket(client, pk)
-		return handledErr
-	})
-	if err == nil || handledErr != nil || cl.Closed() || cl.Properties.ProtocolVersion != 5 {
+	handled, err := cl.read(s, nil)
+	if err == nil || handled || cl.Closed() || cl.Properties.ProtocolVersion != 5 {
 		return err
 	}
 	var netErr net.Error
@@ -581,18 +577,18 @@ func (s *Server) readConnectionPacket(cl *Client) (pk packets.Packet, err error)
 func (s *Server) receivePacket(cl *Client, pk packets.Packet) error {
 	err := s.processPacket(cl, pk)
 	if err != nil {
-		if code, ok := err.(packets.Code); ok && !cl.Closed() &&
-			cl.Properties.ProtocolVersion == 5 &&
-			code.Code >= packets.ErrUnspecifiedError.Code {
-			_ = s.DisconnectClient(cl, code)
-		}
-
-		s.Log.Warn("error processing packet", "error", err, "client", cl.ID, "listener", cl.Net.Listener, "pk", pk)
-
-		return err
+		s.packetError(cl, pk, err)
 	}
+	return err
+}
 
-	return nil
+func (s *Server) packetError(cl *Client, pk packets.Packet, err error) {
+	if code, ok := err.(packets.Code); ok && !cl.Closed() &&
+		cl.Properties.ProtocolVersion == 5 &&
+		code.Code >= packets.ErrUnspecifiedError.Code {
+		_ = s.DisconnectClient(cl, code)
+	}
+	s.Log.Warn("error processing packet", "error", err, "client", cl.ID, "listener", cl.Net.Listener, "pk", pk)
 }
 
 // validateConnect validates that a connect packet is compliant.
@@ -736,7 +732,7 @@ func (s *Server) processPacket(cl *Client, pk packets.Packet) error {
 	case packets.Disconnect:
 		err = s.processDisconnect(cl, pk)
 	case packets.Pingreq:
-		err = s.processPingreq(cl, pk)
+		err = s.processPingreq(cl)
 	case packets.Publish:
 		code := pk.PublishValidate(s.Options.Capabilities.TopicAliasMaximum)
 		if code != packets.CodeSuccess {
@@ -778,6 +774,10 @@ func (s *Server) processPacket(cl *Client, pk packets.Packet) error {
 		return err
 	}
 
+	return cl.sendPending()
+}
+
+func (cl *Client) sendPending() error {
 	if cl.State.Inflight.Len() > 0 && atomic.LoadInt32(&cl.State.Inflight.sendQuota) > 0 {
 		if next, ok := cl.State.Inflight.claimPending(); ok {
 			return cl.WritePacket(next)
@@ -785,6 +785,21 @@ func (s *Server) processPacket(cl *Client, pk packets.Packet) error {
 	}
 
 	return nil
+}
+
+func (s *Server) replyPing(cl *Client) error {
+	version := cl.Properties.ProtocolVersion
+	err := s.processPingreq(cl)
+	// 写入期间可新增钩子，须在发送后按当前列表通知。
+	pk := packets.Packet{FixedHeader: packets.FixedHeader{Type: packets.Pingreq}, ProtocolVersion: version}
+	s.hooks.OnPacketProcessed(cl, pk, err)
+	if err == nil {
+		err = cl.sendPending()
+	}
+	if err != nil {
+		s.packetError(cl, pk, err)
+	}
+	return err
 }
 
 // processConnect processes a Connect packet. The packet cannot be used to establish
@@ -795,7 +810,7 @@ func (s *Server) processConnect(cl *Client, _ packets.Packet) error {
 }
 
 // processPingreq processes a Pingreq packet.
-func (s *Server) processPingreq(cl *Client, _ packets.Packet) error {
+func (s *Server) processPingreq(cl *Client) error {
 	return cl.WritePacket(packets.Packet{
 		FixedHeader: packets.FixedHeader{
 			Type: packets.Pingresp, // [MQTT-3.12.4-1]
@@ -967,20 +982,17 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 		pk.FixedHeader.Qos = s.Options.Capabilities.MaximumQos // [MQTT-3.2.2-9] Reduce qos based on server max qos capability
 	}
 
-	var reason packets.Code
-	pkx, err := s.hooks.OnPublish(cl, pk)
-	if err == nil {
+	if pkx, err := s.hooks.OnPublish(cl, pk); err == nil {
 		pk = pkx
-	} else if errors.Is(err, packets.ErrRejectPacket) {
+	} else if err == packets.ErrRejectPacket || errors.Is(err, packets.ErrRejectPacket) {
 		return nil
 	} else if errors.Is(err, packets.CodeSuccessIgnore) {
 		pk.Ignore = true
-	} else if cl.Properties.ProtocolVersion == 5 && pk.FixedHeader.Qos > 0 && errors.As(err, &reason) {
-		err = cl.WritePacket(s.buildAck(pk.PacketID, packets.Puback, 0, pk.Properties, reason))
-		if err != nil {
-			return err
+	} else if cl.Properties.ProtocolVersion == 5 && pk.FixedHeader.Qos > 0 {
+		var reason packets.Code
+		if errors.As(err, &reason) {
+			return cl.WritePacket(s.buildAck(pk.PacketID, packets.Puback, 0, pk.Properties, reason))
 		}
-		return nil
 	}
 
 	if pk.FixedHeader.Retain { // [MQTT-3.3.1-5] ![MQTT-3.3.1-8]
@@ -1007,7 +1019,7 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 		s.hooks.OnQosPublish(cl, ack, ack.Created, 0)
 	}
 
-	err = cl.WritePacket(ack)
+	err := cl.WritePacket(ack)
 	if err != nil {
 		return err
 	}
@@ -1085,29 +1097,37 @@ func (s *Server) publishToSubscribers(pk packets.Packet) {
 // 入队钩子不得在同一调用栈中再次向该连接投递，按需写模式下也不能同步调用 Stop。
 func (s *Server) PublishToClient(cl *Client, sub packets.Subscription, pk packets.Packet) (packets.Packet, error) {
 	pk.OutboundLease = nil
-	return s.publishDirect(cl, sub, pk)
+	out, err := s.deliverToClient(cl, sub, &pk, true)
+	return *out, err
 }
 
-func (s *Server) publishDirect(cl *Client, sub packets.Subscription, pk packets.Packet) (packets.Packet, error) {
+func prepareDirect(cl *Client, pk *packets.Packet) error {
 	if cl == nil || cl.Closed() || cl.Net.Conn == nil {
-		return packets.Packet{}, packets.CodeDisconnect
+		return packets.CodeDisconnect
 	}
 	if pk.FixedHeader.Type != packets.Publish {
-		return packets.Packet{}, packets.ErrNoValidPacketAvailable
+		return packets.ErrNoValidPacketAvailable
 	}
 	pk.ProtocolVersion = cl.Properties.ProtocolVersion
 	// Message Expiry 传给设备，不能据此提前移除本地在途记录，接入层要等到设备确认。
 	if pk.Created == 0 {
 		pk.Created = time.Now().Unix()
 	}
-	return s.deliverToClient(cl, sub, pk, true)
+	return nil
 }
 
 func (s *Server) publishToClient(cl *Client, sub packets.Subscription, pk packets.Packet) (packets.Packet, error) {
-	return s.deliverToClient(cl, sub, pk, false)
+	out, err := s.deliverToClient(cl, sub, &pk, false)
+	return *out, err
 }
 
-func (s *Server) deliverToClient(cl *Client, sub packets.Subscription, pk packets.Packet, direct bool) (packets.Packet, error) {
+// pk 指向入口的值拷贝。队列持有独立的 out，入队后各方只读，返回到库外时仍按值拷贝。
+func (s *Server) deliverToClient(cl *Client, sub packets.Subscription, pk *packets.Packet, direct bool) (*packets.Packet, error) {
+	if direct {
+		if err := prepareDirect(cl, pk); err != nil {
+			return &packets.Packet{}, err
+		}
+	}
 	if sub.NoLocal && pk.Origin == cl.ID {
 		if direct {
 			return pk, packets.ErrNotAuthorized
@@ -1115,7 +1135,7 @@ func (s *Server) deliverToClient(cl *Client, sub packets.Subscription, pk packet
 		return pk, nil // [MQTT-3.8.3-3]
 	}
 
-	out := deliveryCopy(&pk, direct)
+	out := deliveryCopy(pk, direct)
 	if !s.hooks.OnACLCheck(cl, pk.TopicName, false) {
 		return out, packets.ErrNotAuthorized
 	}
@@ -1149,7 +1169,7 @@ func (s *Server) deliverToClient(cl *Client, sub packets.Subscription, pk packet
 		}
 		if cl.writeQueueFull() {
 			atomic.AddInt64(&s.Info.MessagesDropped, 1)
-			cl.ops.hooks.OnPublishDropped(cl, pk)
+			cl.ops.hooks.OnPublishDropped(cl, *pk)
 			return out, packets.ErrPendingClientWritesExceeded
 		}
 	}
@@ -1165,7 +1185,7 @@ func (s *Server) deliverToClient(cl *Client, sub packets.Subscription, pk packet
 
 		i, err := cl.NextPacketID() // [MQTT-4.3.2-1] [MQTT-4.3.3-1]
 		if err != nil {
-			s.hooks.OnPacketIDExhausted(cl, pk)
+			s.hooks.OnPacketIDExhausted(cl, *pk)
 			atomic.AddInt64(&s.Info.InflightDropped, 1)
 			s.Log.Warn("packet ids exhausted", "error", err, "client", cl.ID, "listener", cl.Net.Listener)
 			return out, packets.ErrQuotaExceeded
@@ -1193,9 +1213,9 @@ func (s *Server) deliverToClient(cl *Client, sub packets.Subscription, pk packet
 	}
 
 	if out.FixedHeader.Qos > 0 {
-		if cl.State.Inflight.Set(out) { // [MQTT-4.3.2-3] [MQTT-4.3.3-3]
+		if cl.State.Inflight.Set(*out) { // [MQTT-4.3.2-3] [MQTT-4.3.3-3]
 			atomic.AddInt64(&s.Info.Inflight, 1)
-			s.hooks.OnQosPublish(cl, out, out.Created, 0)
+			s.hooks.OnQosPublish(cl, *out, out.Created, 0)
 		}
 		if !reserved {
 			return out, nil
@@ -1206,9 +1226,9 @@ func (s *Server) deliverToClient(cl *Client, sub packets.Subscription, pk packet
 		return out, packets.CodeDisconnect
 	}
 
-	if !cl.enqueue(&out) {
+	if !cl.enqueue(out) {
 		atomic.AddInt64(&s.Info.MessagesDropped, 1)
-		cl.ops.hooks.OnPublishDropped(cl, pk)
+		cl.ops.hooks.OnPublishDropped(cl, *pk)
 		if out.FixedHeader.Qos > 0 {
 			if cl.State.Inflight.Delete(out.PacketID) {
 				atomic.AddInt64(&s.Info.Inflight, -1)
@@ -1496,6 +1516,9 @@ func (s *Server) UnsubscribeClient(cl *Client) {
 }
 
 // processAuth processes an Auth packet.
+// 避免 OnAuthPacket 的两个整包栈槽被内联到每一次 PUBLISH 的调用链上。
+//
+//go:noinline
 func (s *Server) processAuth(cl *Client, pk packets.Packet) error {
 	_, err := s.hooks.OnAuthPacket(cl, pk)
 	if err != nil {

@@ -122,6 +122,9 @@ func NewSharedSubscriptions() *SharedSubscriptions {
 func (s *SharedSubscriptions) Add(group, id string, val packets.Subscription) {
 	s.Lock()
 	defer s.Unlock()
+	if s.internal == nil {
+		s.internal = make(map[string]map[string]packets.Subscription)
+	}
 	if _, ok := s.internal[group]; !ok {
 		s.internal[group] = map[string]packets.Subscription{}
 	}
@@ -208,6 +211,9 @@ func NewInlineSubscriptions() *InlineSubscriptions {
 func (s *InlineSubscriptions) Add(val InlineSubscription) {
 	s.Lock()
 	defer s.Unlock()
+	if s.internal == nil {
+		s.internal = make(map[int]InlineSubscription)
+	}
 	s.internal[val.Identifier] = val
 }
 
@@ -247,14 +253,14 @@ func (s *InlineSubscriptions) Delete(id int) {
 
 // Subscriptions is a map of subscriptions keyed on client.
 type Subscriptions struct {
-	internal map[string]packets.Subscription
+	internal map[string]*packets.Subscription
 	sync.RWMutex
 }
 
 // NewSubscriptions returns a new instance of Subscriptions.
 func NewSubscriptions() *Subscriptions {
 	return &Subscriptions{
-		internal: map[string]packets.Subscription{},
+		internal: map[string]*packets.Subscription{},
 	}
 }
 
@@ -263,7 +269,16 @@ func NewSubscriptions() *Subscriptions {
 func (s *Subscriptions) Add(id string, val packets.Subscription) {
 	s.Lock()
 	defer s.Unlock()
-	s.internal[id] = val
+	if s.internal == nil {
+		s.internal = make(map[string]*packets.Subscription)
+	}
+	// 单条订阅无需为整个桶预留结构体。指针只在锁内使用，替换时可复用原有存储。
+	sub := s.internal[id]
+	if sub == nil {
+		sub = new(packets.Subscription)
+	}
+	*sub = val
+	s.internal[id] = sub
 }
 
 // GetAll returns all subscriptions.
@@ -272,17 +287,31 @@ func (s *Subscriptions) GetAll() map[string]packets.Subscription {
 	defer s.RUnlock()
 	m := map[string]packets.Subscription{}
 	for k, v := range s.internal {
-		m[k] = v
+		m[k] = *v
 	}
 	return m
+}
+
+// GetOnly 仅当表中恰好有一条订阅时，返回键和值的浅拷贝。
+func (s *Subscriptions) GetOnly() (id string, sub packets.Subscription, ok bool) {
+	s.RLock()
+	defer s.RUnlock()
+	if len(s.internal) == 1 {
+		for k, v := range s.internal {
+			return k, *v, true
+		}
+	}
+	return "", packets.Subscription{}, false
 }
 
 // Get returns a subscriptions for a specific client or filter id.
 func (s *Subscriptions) Get(id string) (val packets.Subscription, ok bool) {
 	s.RLock()
 	defer s.RUnlock()
-	val, ok = s.internal[id]
-	return val, ok
+	if v, found := s.internal[id]; found {
+		return *v, true
+	}
+	return val, false
 }
 
 // Len returns the number of subscriptions.
@@ -758,13 +787,13 @@ type particle struct {
 
 // newParticle returns a pointer to a new instance of particle.
 func newParticle(key string, parent *particle) *particle {
+	// 中间节点往往没有订阅，叶节点没有子节点。各表在首次写入时持原有锁初始化。
 	return &particle{
 		key:                 key,
 		parent:              parent,
-		particles:           newParticles(),
-		subscriptions:       NewSubscriptions(),
-		shared:              NewSharedSubscriptions(),
-		inlineSubscriptions: NewInlineSubscriptions(),
+		subscriptions:       &Subscriptions{},
+		shared:              &SharedSubscriptions{},
+		inlineSubscriptions: &InlineSubscriptions{},
 	}
 }
 
@@ -784,6 +813,9 @@ func newParticles() particles {
 // add adds a new particle.
 func (p *particles) add(val *particle) {
 	p.Lock()
+	if p.internal == nil {
+		p.internal = make(map[string]*particle)
+	}
 	p.internal[val.key] = val
 	p.Unlock()
 }

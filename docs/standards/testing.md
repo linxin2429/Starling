@@ -23,7 +23,7 @@
 
 开发时可用 `make ci-incremental` 反复验证。仍枚举所有包，保留 `-race`，省去 `-count=1` 和 `-shuffle=on`。Go 按测试程序、参数和能追踪的输入决定是否复用成功结果，命中时输出 `(cached)`。覆盖率由本次 Go 命令写到 `.cache/cover-incremental`，门禁和集成覆盖率合并方式同第 11 节。完整检查使用独立的 `.cache/cover`。
 
-单元测试和第三方 fork 测试都加 `-trimpath`，使不同工作树能复用同一 `GOCACHE` 中的编译结果。堆栈里的源码路径会变成模块路径。集成和端到端测试保留原路径。首次运行可能没有缓存。Go 无法感知所有运行时输入，例如从其他模块直接读取的文件、时间及外部进程状态。修改此类输入、排查竞态或顺序问题时用 `make ci` 强制重跑。提交前仍须通过 `make ci`。
+单元测试和第三方 fork 测试都加 `-trimpath`，使不同工作树能复用同一 `GOCACHE` 中的编译结果。堆栈里的源码路径会变成模块路径。集成和端到端测试保留原路径。首次运行可能没有缓存。Go 无法感知所有运行时输入，例如从其他模块直接读取的文件、时间及外部进程状态。修改此类输入、排查竞态或顺序问题时，对受影响的用例禁用缓存复测。全量测试只在[最后一轮](../../AGENTS.md#24-提交与分支)按累计改动执行。
 
 开发时优先用 `make test-integration MODULES='services/data services/rule'`。模块名是相对仓库根目录的路径，按工作区顺序去重执行。`make agent-checks` 根据直接改动提示模块，跨模块的消费者和测试由提交者补充。也可以用 `make test-integration SHARD=1/3` 按模块序号轮流分片。两种选择互斥，只能在 make 命令行指定，环境中残留选项会报错。所有集成测试均带 `-count=1`。
 
@@ -33,9 +33,9 @@
 
 | 层级 | 位置 | build tag | 依赖 | 运行方式 | 触发时机 |
 |---|---|---|---|---|---|
-| 单元 | 被测包内的 `*_test.go` | 无 | 无外部依赖（mock、fake） | `make test` | 每次提交前（`make ci`） |
-| fuzz | 被测包内的 `FuzzXxx` | 无 | 无 | 种子语料随 `make test` 运行；长时运行见第 7 节 | 每次提交；长时 fuzz 定时运行（CI 规划） |
-| 集成 | 包内的 `*_integration_test.go`；跨模块的放 `test/integration` | `integration` | Docker：PostgreSQL、Valkey、NATS、TDengine、SeaweedFS | `make test-integration` | 改动数据访问、`pkg` 基础设施包或消息处理时提交前必跑；CI |
+| 单元 | 被测包内的 `*_test.go` | 无 | 无外部依赖（mock、fake） | `make test` | 最后一轮（`make ci`） |
+| fuzz | 被测包内的 `FuzzXxx` | 无 | 无 | 种子语料随 `make test` 运行，长时运行见第 7 节 | 最后一轮执行种子语料，长时 fuzz 定时运行（CI 规划） |
+| 集成 | 包内的 `*_integration_test.go`，跨模块的放 `test/integration` | `integration` | Docker：PostgreSQL、Valkey、NATS、TDengine、SeaweedFS | `make test-integration` | 改动数据访问、`pkg` 基础设施包或消息处理时最后一轮跑全仓，CI 另行执行 |
 | 契约 | `api/`（proto 与事件样例） | 无 | buf、api-linter | `make lint-proto`、`make lint-breaking`、`make check-generated` | 改动 proto 时 |
 | e2e | `test/e2e` | `e2e` | compose 全栈 + simulator + REST 客户端 | `make e2e`（连接参数由 `deploy/compose/.env` 映射为 `IOT_E2E_*`） | P1 夜间与手动验收，主干合并后自动运行仍在规划中 |
 | 互通 | `test/interop` | `e2e` | Leshan、Anjay、GB28181、paho | 按目录运行（第 9 节） | P0 技术验证；P6、P9 验收；协议相关变更 |

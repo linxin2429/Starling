@@ -564,6 +564,7 @@ sequenceDiagram
 | [Payload](tla/connector-density/Payload.tla) | 两个连接争用一份额度，写入和确认都结束后才释放，短写后不再写 | 56，假设独立时限能中断写，省略广播共享和内核缓冲 |
 | [Will](tla/connector-density/Will.tla) | 两条遗嘱争用一个名额，登记失败和异步提交完成后归还 | 16，假设提交最终结束，省略报文长度和认证过程 |
 | [Drain](tla/connector-density/Drain.tla) | 两台设备在摘流、续约、接管、确认超时、崩溃中保持归属，确认且清理完成才主动撤租 | 565，退出可转交回收，未验证回收耗时与跨槽迟到写 |
+| [Ping](tla/connector-hotpath/Ping.tla) | 单连接的读循环与断开操作竞争。读钩子拒绝时不响应，DISCONNECT 必须最后写出。发送时启用的完成回调不能遗漏，合法心跳最终响应并发送可投递的暂存消息或终止连接 | 50，一次心跳和一条暂存消息，假设读写最终结束，省略字节、网络调度和时钟 |
 
 ### 6.11 下行与回执
 
@@ -1003,6 +1004,8 @@ sequenceDiagram
 
 [0338 回环专项](../0338-connector-density.md)使用独立设备进程和外部依赖替身。五万 TCP 连接上报并主动回收后，每连接 RSS 增量从 37.27 降至 22.76 KiB。十万 TCP 连续三轮上报，30 万次确认与应答齐全。默认 Go 内存软限制下实测速率为每秒 8269～8485 条，后续集中心跳时进程峰值达到 3252.5 MiB。仅在试验节点使用 `GOMEMLIMIT=2432MiB`，同负载峰值降至 2714.5 MiB，实测速率为每秒 8700～8915 条，CPU 用量和客户端 P99 增大。吞吐与 RSS 未达联合目标。该结果不作为生产容量依据。
 
+[0340 回环对照](../0340-connector-hotpath.md)在同样的十万 TCP、`GOMEMLIMIT=2432MiB` 条件下进一步核对应答内容。两组限速对照中，处理相同数量的上报少用 18.1% CPU 时间，心跳阶段新增 GC 从两次降至零次，进程峰值从 2725～2726 MiB 降至 2352～2361 MiB。每秒一万条的节拍下实测吞吐从每秒 9014 条降至 8858 条。另一次取消上报节拍的短时对照从每秒 16423 条升至 18907 条。外部依赖使用替身，仍需验证全栈稳态目标。
+
 **节点宕机后的回收实测**（[0155](../0155-p2-connector.md)，2026-12-24）
 
 在单机 Valkey（`appendfsync always`）中预置同一故障节点的 50,000 条会话，并向单副本 JetStream 的一个 UPLINK 分区发布离线信封。从首次扫描到最后一个索引成员清理完成用时 29.454 s，平均 1,697.6 条/秒。测试核对了 50,000 条 JetStream 消息、回收计数和空索引。逐条清理的初版在 90 s 内仅完成 33,726 条，按批执行有代次校验的释放脚本与索引清理后达到上述速率。
@@ -1284,7 +1287,7 @@ services/connector/
 | DISCONNECT 携带 Session Expiry Interval 时按协议错误处理或保留会话 | 在 `OnPacketRead` 清除；服务端 Session Expiry 固定为 0 |
 | 清理过期在途报文时不归还发送配额 | 下行只设置 Message Expiry 属性，不设置 mochi 的过期时间 |
 | 出站 Topic Alias 在并发写时可能乱序 | 把客户端的 Topic Alias Maximum 置 0 |
-| `publishToClient` 只写出 `Subscription.Identifiers`，它在主题树匹配时由 `Merge` 汇总；客户端订阅表的条目只有单个 `Identifier` | 直接投递前用 `Merge` 合并该连接全部匹配的订阅（只匹配一个时也执行），再传给 fork 导出的投递方法 |
+| `publishToClient` 只写出 `Subscription.Identifiers`，客户端订阅表的条目只有单个 `Identifier` | 多项订阅用 `Merge` 合并匹配结果。表中只有一项时按相同语义取 QoS、No Local 与正值订阅标识符，没有标识符时省去临时表 |
 | 不检查共享订阅与订阅数；`OnSubscribed` 在订阅登记之后才调用，只能改变 SUBACK | 在 `OnSubscribe` 中按第 6.7.2 节逐个判定，把被拒绝的 filter 置空，mochi 按非法 filter 处理、不登记；`OnSubscribed` 再按记录的判定结果改写原因码 |
 | `OnACLCheck` 的读检查同时用于订阅与下行投递 | 读检查只判断 Topic 范围与是否已取代，不判断订阅数 |
 | 日志携带完整报文 | 包装 `slog.Handler` 去掉报文属性，WARN / ERROR 降为 DEBUG |
@@ -1304,6 +1307,7 @@ services/connector/
 | `$SYS` 发布可关闭 | v2.7.9 只能把间隔设为极大值 |
 | 在固定头与正文之间增加可选准入接口，解码使用本次读取独占的缓冲。过期清理仅复制已断开的条目或连接指针，空在途表跳过排序 | [0307](../0307-connector-pressure.md) 控制大包排队时的内存及空闲连接的周期分配 |
 | 分离握手栈，按需写入和独立写时限，提供只读正文定向投递、分段编码与释放回调 | [0338](../0338-connector-density.md) 控制空闲栈、广播副本及早到确认与断开时的资源归还 |
+| 订阅树按需建表，单订阅按值读取。为只需包标识符的发布钩子提供 `OnPublishID`，缩减定向投递时的整包复制。固定头校验通过、正文长度为零且所有读钩子同意时直接处理 PINGREQ | [0340](../0340-connector-hotpath.md) 减少堆与读循环栈开销。保留发布钩子顺序、编码和发送钩子、写时限、断开保护及心跳后的暂存投递。每次响应后按最新列表通知处理完成 |
 
 - #575（Keep Alive 溢出）不需要补丁：Keep Alive 截断到 1200 秒以内后，溢出路径不可达。
 

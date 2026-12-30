@@ -57,18 +57,18 @@ func (p *peer) Deliver(m *biz.Outbound, admit func(qos byte) biz.Receipt) biz.Re
 
 func deliveryReceipt(qos byte, err error) biz.Receipt {
 	switch {
+	case err == nil && qos == 0:
+		return biz.Receipt{Result: biz.Written, Detail: "qos0_or_downgraded"}
+	case err == nil:
+		return biz.Receipt{Result: biz.Written}
 	case errors.Is(err, packets.ErrQuotaExceeded):
 		return biz.Receipt{Result: biz.DeliveryError, Detail: "send_quota_exhausted"}
 	case errors.Is(err, packets.CodeDisconnect):
 		return biz.Receipt{Result: biz.NoSession}
 	case errors.Is(err, packets.ErrNotAuthorized):
 		return biz.Receipt{Result: biz.DeliveryError, Detail: "topic_not_allowed"}
-	case err != nil:
-		return biz.Receipt{Result: biz.DeliveryError, Detail: "publish_failed"}
-	case qos == 0:
-		return biz.Receipt{Result: biz.Written, Detail: "qos0_or_downgraded"}
 	default:
-		return biz.Receipt{Result: biz.Written}
+		return biz.Receipt{Result: biz.DeliveryError, Detail: "publish_failed"}
 	}
 }
 
@@ -83,10 +83,22 @@ func propertyBytes(props *packets.Properties) int {
 }
 
 func (p *peer) match(name string) (packets.Subscription, bool) {
+	subs := p.client.State.Subscriptions
+	if filter, sub, ok := subs.GetOnly(); ok {
+		if !topic.MatchFilter(filter, name) {
+			return packets.Subscription{}, false
+		}
+		// 与从空集合 Merge 的结果一致。无订阅标识符时也无需建立标识符表。
+		one := packets.Subscription{Qos: sub.Qos, NoLocal: sub.NoLocal}
+		if sub.Identifier > 0 {
+			one.Identifiers = map[string]int{sub.Filter: sub.Identifier}
+		}
+		return one, true
+	}
 	// 避免 Merge 把空订阅的标识符 0 带入报文。
 	merged := packets.Subscription{Identifiers: make(map[string]int)}
 	found := false
-	for filter, sub := range p.client.State.Subscriptions.GetAll() {
+	for filter, sub := range subs.GetAll() {
 		if topic.MatchFilter(filter, name) {
 			found = true
 			merged = merged.Merge(sub)

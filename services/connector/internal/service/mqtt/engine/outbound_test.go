@@ -5,12 +5,60 @@ import (
 	"testing"
 	"testing/synctest"
 
+	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/packets"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
 	"github.com/linxin2429/Starling/services/connector/internal/biz"
 )
+
+func TestSubscriptionMatchSnapshot(t *testing.T) {
+	p := &peer{client: &mqtt.Client{}}
+	subs := mqtt.NewSubscriptions()
+	p.client.State.Subscriptions = subs
+	name := own + "alarm"
+	_, found := p.match(name)
+	require.False(t, found)
+	first := packets.Subscription{Filter: own + "+", Qos: 1, NoLocal: true, RetainAsPublished: true}
+	subs.Add(first.Filter, first)
+	got, found := p.match(name)
+	require.True(t, found)
+	require.True(t, got.NoLocal)
+	require.Equal(t, byte(1), got.Qos)
+	require.False(t, got.RetainAsPublished)
+	require.Empty(t, got.Identifiers)
+	_, found = p.match(name + "/other")
+	require.False(t, found)
+	first.Identifier = 17
+	subs.Add(first.Filter, first)
+	got, found = p.match(name)
+	require.True(t, found)
+	require.Equal(t, map[string]int{first.Filter: 17}, got.Identifiers)
+	second := packets.Subscription{Filter: name, Qos: 2, Identifier: 19}
+	subs.Add(name, second)
+	merged, found := p.match(name)
+	require.True(t, found)
+	require.Equal(t, byte(2), merged.Qos)
+	require.Equal(t, map[string]int{first.Filter: 17, name: 19}, merged.Identifiers)
+	subs.Delete(first.Filter)
+	gotAgain, found := p.match(name)
+	require.True(t, found)
+	require.Equal(t, map[string]int{name: 19}, gotAgain.Identifiers)
+	require.Equal(t, map[string]int{first.Filter: 17}, got.Identifiers)
+}
+
+func BenchmarkMatchOneSubscription(b *testing.B) {
+	p := &peer{client: &mqtt.Client{}}
+	p.client.State.Subscriptions = mqtt.NewSubscriptions()
+	p.client.State.Subscriptions.Add(own+"+", packets.Subscription{Filter: own + "+", Qos: 1})
+	b.ReportAllocs()
+	for b.Loop() {
+		if sub, ok := p.match(own + "alarm"); !ok || sub.Qos != 1 {
+			b.Fatal("单订阅匹配失败")
+		}
+	}
+}
 
 func TestOutboundPacketSize(t *testing.T) {
 	for _, n := range []int{127, 128, 1024, 1025, 16384, 64 << 10} {

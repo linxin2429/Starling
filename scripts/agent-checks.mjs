@@ -74,7 +74,7 @@ if (proto || has(/\/migrations\/|^(protocol|api\/gen|docs\/protocol|docs\/design
   console.log("独立审查提示：核对契约、迁移、设备协议或已有模型的变化。");
 console.log("人工核对权限、租户隔离、密钥、数据删除、提交点与幂等变更是否需要独立审查。");
 console.log("若改变跨服务链路或用户可见行为，核对运行环境后执行 make up、make seed 和 make load SCENARIO=smoke。");
-console.log("完成必要的独立审查和修改后，按顺序执行提交检查。");
+console.log("中间轮次验证受影响的路径。完成必要的独立审查和修改后，最后一轮按累计改动执行全量检查。");
 if (integration.length) console.log(`make test-integration  （${integration.join("、")}，全仓重跑并生成覆盖率）`);
 else if (has(/^services\/.*\.go$/))
   console.log("若间接改变了消息处理，也要在 make ci 前运行 make test-integration。");
@@ -82,4 +82,4 @@ if (has(/(^|\/)go\.(mod|sum|work|work\.sum)$|^third_party\//))
   console.log("make security  （依赖文件变动，确认是否新增或升级）");
 if (has(/^(deploy\/(compose|helm|observability)|test\/helm)\//))
   console.log("make lint-helm  （Compose 或 Helm）");
-console.log("make ci  （提交前单独执行一次完整检查）");
+console.log("make ci  （最后一轮单独执行一次完整检查）");

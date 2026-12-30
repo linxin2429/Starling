@@ -480,9 +480,9 @@ ci-unit:
 # 互不依赖的检查并行执行，每个目标的输出在其结束时整体打印；覆盖率门禁读取 test 的结果，最后执行。
 .PHONY: ci ci-incremental
 ci: ## 本地提交检查（模型检查单独运行 make tla）
-ci-incremental: ## 本地增量检查（允许 Go 测试缓存，不洗牌，提交前仍须 make ci）
+ci-incremental: ## 本地增量检查（允许 Go 测试缓存，不洗牌，最后一轮须 make ci）
 ci ci-incremental:
-	@if [[ $@ == ci-incremental ]]; then echo ">> 增量检查允许 Go 测试缓存，不洗牌。提交前仍须 make ci"; fi
+	@if [[ $@ == ci-incremental ]]; then echo ">> 增量检查允许 Go 测试缓存，不洗牌。最后一轮须 make ci"; fi
 	@$(MAKE) -j4 --output-sync=target CI_RUN=$@ ci-unit docs-lint lint test-third-party secrets test-scripts-local
 	@$(MAKE) CI_RUN=$@ cover-check cover-diff
 

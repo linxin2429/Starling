@@ -94,8 +94,8 @@ Codex 的命令规则按参数前缀匹配。设置 `approval_policy = "never"` 
 | `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`，含未提交改动） | 需先执行 `make test`。只合并[与源码一致的集成结果](docs/design/ci-cache.md#集成覆盖率的交接)，如提示结果过期且需合并，重新执行 `make test-integration` |
 | `make test-integration` | 全仓集成测试，同机依次运行。开发用 `make test-integration MODULES='services/data services/rule'`，也支持数字分片 `SHARD=1/3` | 依赖 Docker。每次仅保留[本轮集成覆盖率](docs/standards/testing.md#1-约定与门禁) |
 | `make test-scripts` | 完整脚本自测，可分别运行模型检查器自测 `make test-tla` 和其余自测 `make test-scripts-local` | GitHub test 作业运行完整自测 |
-| `make ci-incremental` | 开发中反复检查。Go 可复用成功测试，保留 `-race`，不洗牌。Markdown 与 Mermaid 可[按内容复用](docs/standards/documentation.md#101-make-docs-lint)。其余检查和两项覆盖率门禁照常执行 | 重新生成 `.cache/cover-incremental`，与完整检查隔离。跨模块文件和外部状态变化时用完整检查，见[缓存限制](docs/standards/testing.md#1-约定与门禁) |
-| `make ci` | 并行执行 lint、docs-lint、test、test-third-party、test-scripts-local、secrets，全部通过后执行 cover-check、cover-diff，**提交前必跑** | 保留设计依据与模型审查记录检查。模型行为单独用 `make tla` 验证，GitHub docs 作业运行全部模型 |
+| `make ci-incremental` | 开发中反复检查。Go 可复用成功测试，保留 `-race`，不洗牌。Markdown 与 Mermaid 可[按内容复用](docs/standards/documentation.md#101-make-docs-lint)。其余检查和两项覆盖率门禁照常执行 | 重新生成 `.cache/cover-incremental`，与完整检查隔离。跨模块文件和外部状态变化时，对受影响的用例禁用缓存复测，见[缓存限制](docs/standards/testing.md#1-约定与门禁) |
+| `make ci` | 并行执行 lint、docs-lint、test、test-third-party、test-scripts-local、secrets，全部通过后执行 cover-check、cover-diff，**[最后一轮](AGENTS.md#24-提交与分支)必跑** | 保留设计依据与模型审查记录检查。模型行为单独用 `make tla` 验证，GitHub docs 作业运行全部模型 |
 | `make lint-helm` | [服务模板和配置装载](deploy/helm/starling/README.md) | 需要 Helm 4.3.3 和 Docker Compose v2，离线验证，无需集群 |
 | `make ci-e2e` / `make ci-e2e-clean` | [P1 全栈验收与资源回收](docs/ops/p1-e2e.md) | 仅用于 GitHub 托管运行器，夜间与手动触发 |
 | `make build` | 构建全部服务与应用二进制到 `bin/` | 可用；目前产物为 `iotctl` |
@@ -117,8 +117,7 @@ Codex 的命令规则按参数前缀匹配。设置 `approval_policy = "never"` 
 
 - 每次修改**开始前**新建一份改动记录，**完成后**补写「实际改动」。规则见 [AGENTS.md](AGENTS.md) §2.1。
 - 文件名为 `docs/NNNN-<kebab-case 英文短名>.md`，编号取现有最大编号加 1，全局唯一、只增不减，不复用、不重排。
-- 一次修改只对应一份记录，不要把多次修改塞进同一份。
-- 提交钩子（`scripts/check-change-record.sh --staged`）要求每次提交都新增一份改动记录；只修改已有改动记录本身的提交除外。
+- 一个任务对应一份记录。短期分支分步提交时，首次提交新增记录，后续提交沿用并更新。只修改已有记录的提交无需新增记录。
 - 并行开发时如果出现编号冲突，后合并的一方改用下一个可用编号（同时修改文件名和标题中的编号）。
 - 提交与改动记录的对应关系详见 [Git 工作流](docs/standards/git-workflow.md)。
 

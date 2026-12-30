@@ -408,29 +408,55 @@ func (cl *Client) ClearExpiredInflights(now, maximumExpiry int64) []uint16 {
 // Read reads incoming packets from the connected client and transforms them into
 // packets to be handled by the packetHandler.
 func (cl *Client) Read(packetHandler ReadFn) error {
+	_, err := cl.read(nil, packetHandler)
+	return err
+}
+
+// 服务端直接分派，避免在读循环与处理函数之间再复制整包。返回值区分处理失败与读失败。
+func (cl *Client) read(s *Server, custom ReadFn) (handled bool, err error) {
 	for {
 		if cl.Closed() {
 			// 异步写失败可能发生在处理两帧之间，不能当成正常断开并丢失遗嘱。
 			if end := cl.State.writeEnd.Load(); end != nil && !end.disconnect {
-				return end.cause
+				return false, end.cause
 			}
-			return nil
+			return false, nil
 		}
 
 		deadline, err := cl.refreshDeadline(cl.State.Keepalive)
 		if err != nil {
-			return err
+			return false, err
 		}
 		fh := new(packets.FixedHeader)
 		err = cl.ReadFixedHeader(fh)
 		if err != nil {
-			return err
+			return false, err
 		}
 
-		if err := cl.readOne(fh, packetHandler, deadline); err != nil {
-			return err
+		if s != nil && fh.Type == packets.Pingreq && fh.Remaining == 0 && cl.skipPingReadHooks() {
+			atomic.AddInt64(&cl.ops.info.PacketsReceived, 1)
+			handled, err = true, s.replyPing(cl)
+		} else {
+			handled, err = cl.readOne(fh, s, custom, deadline)
+		}
+		if err != nil {
+			return handled, err
 		}
 	}
+}
+
+// 只有所有读钩子都同意时才省去空心跳的解码与读回调。
+// 编码、写时限、断开保护、发送和处理完成钩子与暂存投递仍走原路径。
+func (cl *Client) skipPingReadHooks() bool {
+	for _, hook := range cl.ops.hooks.GetAll() {
+		if hook.Provides(OnPacketRead) {
+			h, ok := hook.(interface{ SkipPingRead(*Client) bool })
+			if !ok || !h.SkipPingRead(cl) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // 接入适配器可在分配正文前施加背压。QoS0 沿用独立的非阻塞路径。
@@ -439,20 +465,23 @@ type publishAdmission interface {
 	AfterPublish()
 }
 
-func (cl *Client) readOne(fh *packets.FixedHeader, handle ReadFn, deadline time.Time) error {
+func (cl *Client) readOne(fh *packets.FixedHeader, s *Server, custom ReadFn, deadline time.Time) (bool, error) {
 	if fh.Type == packets.Publish && fh.Qos > 0 {
 		if guard, ok := cl.Net.Conn.(publishAdmission); ok {
 			if err := guard.BeforePublish(cl.State.open, fh.Remaining, deadline); err != nil {
-				return err
+				return false, err
 			}
 			defer guard.AfterPublish()
 		}
 	}
 	pk, err := cl.ReadPacket(fh)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return handle(cl, pk)
+	if s != nil {
+		return true, s.receivePacket(cl, pk)
+	}
+	return true, custom(cl, pk)
 }
 
 // Stop instructs the client to shut down all processing goroutines and disconnect.
@@ -664,6 +693,7 @@ func (cl *Client) WritePacket(pk packets.Packet) error {
 	case packets.Pingreq:
 		err = pk.PingreqEncode(buf)
 	case packets.Pingresp:
+		buf = bytes.NewBuffer(make([]byte, 0, 2))
 		err = pk.PingrespEncode(buf)
 	case packets.Disconnect:
 		err = pk.DisconnectEncode(buf)

@@ -5,6 +5,7 @@
 package mqtt
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -397,8 +398,15 @@ func (h *Hooks) OnPublish(cl *Client, pk packets.Packet) (pkx packets.Packet, er
 	pkx = pk
 	for _, hook := range h.GetAll() {
 		if hook.Provides(OnPublish) {
-			npk, err := hook.OnPublish(cl, pkx)
+			if byID, ok := hook.(interface{ OnPublishID(*Client, uint16) error }); ok {
+				err = byID.OnPublishID(cl, pkx.PacketID)
+			} else {
+				err = applyPublish(hook, cl, &pkx)
+			}
 			if err != nil {
+				if err == packets.ErrRejectPacket && !h.Log.Enabled(context.Background(), slog.LevelDebug) {
+					return pk, err
+				}
 				// 异步确认及 MQTT 拒绝是预期控制流，由接入层采样记录。日志中不展开报文内容。
 				var code packets.Code
 				switch {
@@ -410,11 +418,21 @@ func (h *Hooks) OnPublish(cl *Client, pk packets.Packet) (pkx packets.Packet, er
 				}
 				return pk, err
 			}
-			pkx = npk
 		}
 	}
 
 	return
+}
+
+// 只有需要改包的钩子才分配整包的参数和返回值栈槽。
+//
+//go:noinline
+func applyPublish(hook Hook, cl *Client, pk *packets.Packet) error {
+	next, err := hook.OnPublish(cl, *pk)
+	if err == nil {
+		*pk = next
+	}
+	return err
 }
 
 // OnPublished is called when a client has published a message to subscribers.

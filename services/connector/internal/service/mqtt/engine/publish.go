@@ -109,13 +109,17 @@ func releaseAfterBoth(release func()) func() {
 
 // OnPublish 不让设备上行进入 mochi 的本地订阅扇出路径。
 // QoS2 成功由引擎继续 PUBREC/PUBREL，失败则自行写否定 PUBREC。
-func (*Engine) OnPublish(cl *mqtt.Client, pk packets.Packet) (packets.Packet, error) {
+func (e *Engine) OnPublish(cl *mqtt.Client, pk packets.Packet) (packets.Packet, error) {
+	return pk, e.OnPublishID(cl, pk.PacketID)
+}
+
+// OnPublishID 只使用已解码的入站消息和包标识符，原包交给后续钩子。
+func (*Engine) OnPublishID(cl *mqtt.Client, id uint16) error {
 	p := state(cl)
 	m := p.inbound
 	p.inbound = nil
 	var done func(biz.Ack)
 	var release func()
-	id := pk.PacketID
 	if m.QoS == 1 {
 		// 回调可能早于 Publish 返回，不能访问下一帧的计时或额度字段。
 		start := p.publishStart
@@ -131,12 +135,12 @@ func (*Engine) OnPublish(cl *mqtt.Client, pk packets.Packet) (packets.Packet, er
 	}
 	p.finishPublish = ack.Finish
 	if m.QoS == 2 && success(ack.Result) && p.link.CanAcknowledge() {
-		return pk, packets.CodeSuccessIgnore
+		return packets.CodeSuccessIgnore
 	}
 	if m.QoS > 0 && ack.Result != biz.Queued {
 		p.ack(id, m.QoS, ack, p.publishStart)
 	}
-	return pk, packets.ErrRejectPacket
+	return packets.ErrRejectPacket
 }
 
 // OnPacketProcessed 在 processPublish 返回时触发，此时同步 PUBREC 已写出或处理失败。

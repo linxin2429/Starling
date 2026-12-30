@@ -15,6 +15,9 @@ import (
 	"github.com/linxin2429/Starling/services/connector/internal/biz"
 )
 
+// SkipPingRead 在已有连接状态时允许省去空 PINGREQ 的读回调。
+func (*Engine) SkipPingRead(cl *mqtt.Client) bool { return state(cl) != nil }
+
 // OnPacketRead 在 mochi 的内部 CONNECT 检查之前处理协议差异；入站主题别名必须在 ACL 之前还原。
 func (e *Engine) OnPacketRead(cl *mqtt.Client, pk packets.Packet) (packets.Packet, error) {
 	p := state(cl)

@@ -21,7 +21,7 @@ func (s *Server) PublishOwnedToClient(cl *Client, sub packets.Subscription, pk p
 		return 0, errors.New("PublishOwnedToClient requires on-demand writes")
 	}
 	pk.OutboundLease = packets.NewOutboundLease(done)
-	out, err := s.publishDirect(cl, sub, pk)
+	out, err := s.deliverToClient(cl, sub, &pk, true)
 	if err != nil {
 		pk.OutboundLease.Release()
 	}
@@ -29,15 +29,16 @@ func (s *Server) PublishOwnedToClient(cl *Client, sub packets.Subscription, pk p
 }
 
 // 只有托管载荷可按引用转交写者。其余字段仍通过原 Copy 隔离。
-func deliveryCopy(pk *packets.Packet, direct bool) packets.Packet {
+func deliveryCopy(pk *packets.Packet, direct bool) *packets.Packet {
 	if !direct || pk.OutboundLease == nil {
-		return pk.Copy(false)
+		out := pk.Copy(false)
+		return &out
 	}
 	payload := pk.Payload
 	pk.Payload = nil
 	out := pk.Copy(false)
 	pk.Payload, out.Payload, out.OutboundLease = payload, payload, pk.OutboundLease
-	return out
+	return &out
 }
 
 func releaseQueued(pk *packets.Packet) {
