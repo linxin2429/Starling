@@ -11,6 +11,7 @@ exec 3<>events 4<>release.api 5<>release.pkg 6<>release.data 8<>release.iam
 for tree in a b d; do
   mkdir -p "$tree"/{api,pkg,services/{data,iam},scripts}
   cp "$root/Makefile" "$tree/"
+  touch "$tree/scripts/integration-verified.txt"
   ln -s "$root/scripts/integration.py" "$tree/scripts/driver.py"
   cat >"$tree/scripts/integration.py" <<'EOF'
 import signal
@@ -24,7 +25,17 @@ done
 cat >go <<'EOF'
 #!/usr/bin/env bash
 set -eu
+if [[ $1 == env ]]; then echo '{"GOFLAGS":""}'; exit 0; fi
 if [[ $1 == list ]]; then
+  if [[ $* == *-test* ]]; then
+    for pattern in "$@"; do
+      [[ "$pattern" == ./*/... ]] || continue
+      module=${pattern#./}
+      module=${module%/...}
+      printf '{"ImportPath":"%s","Dir":"%s/%s","Match":["./%s/..."]}\n' "$module" "$PWD" "$module" "$module"
+    done
+    exit 0
+  fi
   printf '%s\n' "${LIST_ROOT:-$PWD}"/{api,pkg,services/data}
   if [[ $PWD == "$WORK/c" ]]; then printf '%s\n' "$PWD"/{apps/simulator,services/iam}; fi
   if [[ $PWD == "$WORK/d" ]]; then printf '%s\n' "$PWD/services/iam"; fi
@@ -81,6 +92,140 @@ idle() {
     exit 1
   fi
 }
+
+# 使用真实 Go 构建清单，执行测试时只记录各模块收到的包，避免自测本身启动容器。
+(
+  goroot=$(cd "$root" && go env GOROOT)
+  mkdir -p select/{scripts,dep/{bridge,shared},app/{pure,mixed,external,reader,bridge,client,variant},test/plain,solo}
+  cd select
+  cp "$root/scripts/integration.py" "$root/scripts/integration-compare.py" scripts/
+  printf 'go 1.25\nuse (\n ./app\n ./dep\n ./test\n ./solo\n)\n' >go.work
+  printf 'module example.org/app\ngo 1.25\n' >app/go.mod
+  printf 'module example.org/dep\ngo 1.25\n' >dep/go.mod
+  printf 'module example.org/test\ngo 1.25\n' >test/go.mod
+  echo 'package test' >test/p.go
+  printf 'package plain\nimport "testing"\nfunc TestPlain(t *testing.T) {}\n' >test/plain/p_test.go
+  printf 'module example.org/solo\ngo 1.25\n' >solo/go.mod
+  cp test/plain/p_test.go solo/
+  for pkg in pure mixed external reader bridge client variant; do
+    echo "package $pkg" >"app/$pkg/p.go"
+  done
+  echo 'package dep' >dep/plain.go
+  echo 'package shared' >dep/shared/shared.go
+  echo 'import _ "example.org/dep/shared"' >>app/external/p.go
+  printf '//go:build integration\n\npackage dep\n' >dep/extra.go
+  printf 'package bridge\nimport _ "example.org/dep"\n' >dep/bridge/use.go
+  for pkg in pure mixed client; do
+    printf 'package %s\nimport "testing"\nfunc TestPlain(t *testing.T) {}\n' "$pkg" >"app/$pkg/p_test.go"
+  done
+  printf '//go:build !local\n\npackage pure\nimport "testing"\nfunc TestTagged(t *testing.T) {}\n' >app/pure/tagged_test.go
+  printf '//go:build integration\n\npackage mixed_test\nimport "testing"\nfunc TestExtra(t *testing.T) {}\n' >app/mixed/i_test.go
+  printf 'package external_test\nimport ("testing"; _ "example.org/app/external")\nfunc TestExternal(t *testing.T) {}\n' >app/external/p_test.go
+  printf 'package reader_test\nimport ("testing"; _ "example.org/app/pure")\nfunc TestCross(t *testing.T) {}\n' >app/reader/r_test.go
+  printf 'package client\nimport _ "example.org/dep/bridge"\n' >app/client/use.go
+  for kind in unit integration; do
+    tag=integration
+    if [[ $kind == unit ]]; then tag='!integration'; fi
+    printf '//go:build %s\n\npackage variant\nimport "testing"\nfunc TestSameName(t *testing.T) {}\n' "$tag" >"app/variant/${kind}_test.go"
+  done
+  cat >probe <<'EOF'
+#!/usr/bin/env bash
+set -eu
+if [[ $1 == env ]]; then exec go "$@"; fi
+if [[ $1 == list ]]; then
+  go "$@"
+  if [[ $* == *-test* && -n ${BROKEN:-} ]]; then echo "包枚举中断" >&2; exit 1; fi
+  exit 0
+fi
+[[ $1 == test ]]
+for arg; do
+  if [[ $arg == -coverprofile=* ]]; then profile=${arg#*=}; echo "mode: atomic" >"$profile"; break; fi
+done
+if [[ $2 == -json ]]; then
+  for pkg; do
+    [[ $pkg == example.org/* ]] || continue
+    name=TestA action=pass hit=1
+    if [[ $pkg == example.org/app/pure && " $* " == *" -tags integration "* ]]; then
+      case "$DIFFERENCE" in
+        case) name=TestB ;;
+        skip) action=skip ;;
+        miss) hit=0 ;;
+        empty) continue ;;
+        fail) exit 1 ;;
+      esac
+    fi
+    printf '{"Action":"run","Package":"%s","Test":"%s"}\n' "$pkg" "$name"
+    printf '{"Action":"%s","Package":"%s","Test":"%s"}\n' "$action" "$pkg" "$name"
+    printf '{"Action":"pass","Package":"%s"}\n' "$pkg"
+    printf '%s/p.go:1.1,1.2 1 %s\n' "$pkg" "$hit" >>"$profile"
+  done
+  exit 0
+fi
+[[ $2 == "-p=$((GOMAXPROCS / IT_LANES))" && $9 == "-coverprofile=$profile" ]]
+shift 9
+printf '%s\n' "$@" >../"${PWD##*/}.args"
+EOF
+  chmod +x probe
+  select_env() {
+    env -i PATH="$goroot/bin:$PATH" HOME="$HOME" PWD="$PWD" GOTOOLCHAIN=local GOENV=off GOWORK="$PWD/go.work" \
+      GOMAXPROCS=4 IT_LANES="${LANES:-2}" \
+      GOCACHE="$work/cache" GO="$PWD/probe" TMPDIR="$work" BROKEN="${BROKEN:-}" GOFLAGS="${LOCAL_FLAGS:-}" \
+      DIFFERENCE="${DIFFERENCE:-}" CACHE_DIR="$PWD/.cache" COVER_DIR="$PWD/.cache/cover" COVER_IT_DIR="$PWD/profiles" \
+      PYTHONPATH="$PWD/scripts" python3 -B "$@"
+  }
+  run() {
+    select_env -c 'from pathlib import Path; from integration import run; run(Path("host"))'
+  }
+  select_env scripts/integration-compare.py >scripts/integration-verified.txt
+  diff -u <(printf '%s\n' app/external app/pure solo) <(awk '{print $2}' scripts/integration-verified.txt)
+  for mismatch in case skip miss empty fail; do
+    if DIFFERENCE=$mismatch select_env scripts/integration-compare.py >proposal 2>log || [[ -s proposal ]]; then
+      echo "✗ 候选包出现 $mismatch 仍输出对照清单" >&2
+      exit 1
+    fi
+  done
+  for lanes in 1 2; do
+    LANES=$lanes run
+    diff -u <(printf '%s\n' ./bridge ./client ./mixed ./reader ./variant) app.args
+    diff -u <(echo ./...) dep.args
+    diff -u <(echo ./...) test.args
+    # 模块只有一个纯测试包时仍需产生本轮覆盖率。
+    diff -u <(echo ./...) solo.args
+  done
+  # 本机标签会让普通单测排除 TestTagged，集成标签下仍须执行。
+  LOCAL_FLAGS=-tags=local run
+  diff -u <(echo ./...) app.args
+  rm app.args
+  if BROKEN=1 run >log 2>&1 || [[ -e app.args || -e profiles ]]; then exit 1; fi
+  grep -q 包枚举中断 log
+  ln -s select "$work/selected"
+  (cd "$work/selected" && run)
+  diff -u <(printf '%s\n' ./bridge ./client ./mixed ./reader ./variant) app.args
+  mkdir -p app/pure/testdata/fuzz/FuzzValue
+  printf 'go test fuzz v1\nint(1)\n' >app/pure/testdata/fuzz/FuzzValue/extra
+  run
+  diff -u <(printf '%s\n' ./bridge ./client ./mixed ./pure ./reader ./variant) app.args
+  mv app/pure/testdata saved-input
+  mkdir app/new
+  printf 'package fresh\nimport ("testing";"runtime";"path/filepath")\nfunc TestPath(t *testing.T) { _, p, _, _ := runtime.Caller(0); if filepath.IsAbs(p) { t.Fail() } }\n' >app/new/path_test.go
+  run
+  diff -u <(printf '%s\n' ./bridge ./client ./mixed ./new ./reader ./variant) app.args
+  echo 'func TestChanged(t *testing.T) {}' >>app/pure/p_test.go
+  run
+  diff -u <(printf '%s\n' ./bridge ./client ./mixed ./new ./pure ./reader ./variant) app.args
+  # 包内源码没变化，但传递依赖变了，未重新对照前不能移交。
+  echo 'const Updated = true' >>dep/shared/shared.go
+  run
+  diff -u <(echo ./...) app.args
+  echo 'package shared' >dep/shared/shared.go
+  # 真实的 pure.test 包与 pure 的测试主包共享导入路径，不可丢失集成文件。
+  mkdir app/pure.test
+  echo 'package collision' >app/pure.test/p.go
+  printf '//go:build integration\n\npackage collision\nimport "testing"\nfunc TestRequired(t *testing.T) { t.Fail() }\n' >app/pure.test/p_integration_test.go
+  run
+  diff -u <(echo ./...) app.args
+  echo "✓ 纯包及外部单测去重，保留混合包、跨包覆盖和无测试包，枚举失败不发布"
+)
 
 HOLD=api fixture a >a/log 2>&3 &
 first=$!
@@ -347,6 +492,7 @@ mkdir -p c/{apps/simulator/assets,services/iam/internal/data/catalog,api/gen/ope
 unset GITHUB_ACTIONS_FIXTURE
 cp "$root/Makefile" c/
 cp "$root/scripts/integration.py" c/scripts/
+touch c/scripts/integration-verified.txt
 touch c/tools/go.mod c/tools/go.sum
 cp "$root/.cache/tools/bin/diffcover" c/.cache/tools/bin/
 printf 'mode: atomic\nexample.org/repo/pkg/value.go:2.16,2.28 1 0\n' >c/.cache/cover/workspace.out

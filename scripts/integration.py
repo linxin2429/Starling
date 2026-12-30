@@ -1,5 +1,6 @@
 import fcntl
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -107,7 +108,7 @@ def source_files(modules):
     return sorted(files)
 
 
-def source_state(modules):
+def source_state(modules, inputs=None):
     source = hashlib.sha256()
     versions = []
     for path in source_files(modules):
@@ -116,7 +117,10 @@ def source_state(modules):
             sys.exit(f"源码必须是普通文件：{path}")
         # 内容摘要跨检出目录比较。执行期间再比对本机文件身份，识别改动后恢复原文。
         versions.append((info.st_dev, info.st_ino, info.st_ctime_ns))
-        source.update(os.fsencode(path) + b"\0" + digest(path))
+        record = os.fsencode(path) + b"\0" + digest(path)
+        source.update(record)
+        if inputs is not None:
+            inputs[path] = record
     return source.hexdigest(), versions
 
 
@@ -134,6 +138,125 @@ def integration_dir():
                 or (path.exists() and unit.exists() and path.samefile(unit))):
             sys.exit(f"集成与单元覆盖率须使用独立目录：{cover} 和 {unit}")
     return path
+
+
+INPUT_FILES = ("GoFiles", "EmbedFiles", "CgoFiles", "CFiles", "CXXFiles", "MFiles", "HFiles",
+               "FFiles", "SFiles", "SwigFiles", "SwigCXXFiles", "SysoFiles")
+
+
+def package_graph(go, patterns, flags, locks):
+    # -test 生成的 .test 主包引用包内及包外测试的实际构建版本，包括各自的传递依赖。
+    fields = ("ImportPath,Dir,Match,ForTest,Imports,ImportMap,CgoCFLAGS,CgoCPPFLAGS,CgoCXXFLAGS,"
+              "CgoFFLAGS,CgoLDFLAGS,CgoPkgConfig," + ",".join(INPUT_FILES))
+    result = subprocess.run(
+        [*go, "list", "-race", "-test", "-deps", *flags, "-json=" + fields, *patterns],
+        pass_fds=locks, stdout=subprocess.PIPE, text=True,
+    )
+    if result.returncode or not result.stdout.strip():
+        sys.exit("无法取得 Go 测试包及依赖清单")
+    # go list 输出的是连续的 JSON 对象。
+    packages = {}
+    decoder = json.JSONDecoder()
+    space = re.compile(r"\s*")
+    pos = 0
+    while pos < len(result.stdout):
+        entry, pos = decoder.raw_decode(result.stdout, pos)
+        pos = space.match(result.stdout, pos).end()
+        # 与工作区模块使用同一实际路径，不能只转换选中的包而遗漏依赖。
+        if "Dir" in entry:
+            entry["Dir"] = os.path.realpath(entry["Dir"])
+        if entry["ImportPath"] in packages:
+            # 真实的 foo.test 包可以和 foo 的测试主包同名，保留本轮原范围。
+            return None
+        packages[entry["ImportPath"]] = entry
+    return packages
+
+
+def test_fingerprint(root, module_dir, package, plain, tagged, inputs, build):
+    # 单测只统计本包。只要测试还会执行模块内其他包，就保留整包的跨包覆盖率。
+    main = package + ".test"
+    todo = [package, main]
+    seen = set()
+    files = set()
+    while todo:
+        name = todo.pop()
+        if name in seen or name == "C":
+            continue
+        seen.add(name)
+        entry = tagged.get(name)
+        if not entry or not entry.get("Dir") or plain.get(name) != entry:
+            return None
+        directory = entry["Dir"]
+        if directory != tagged[package]["Dir"] and (
+                directory == module_dir or directory.startswith(module_dir + os.sep)):
+            return None
+        # 测试主包由 Go 生成。其余工作区输入必须能在本轮已校验的源码中找到。
+        if name != main and directory.startswith(str(root) + os.sep):
+            base = Path(directory).relative_to(root)
+            for field in INPUT_FILES:
+                files.update(base / filename for filename in entry.get(field, []))
+        todo.extend(entry.get("Imports", []))
+    if not files or any(path not in inputs for path in files):
+        return None
+    result = build.copy()
+    for path in sorted(files):
+        result.update(inputs[path])
+    return result.hexdigest()
+
+
+def package_inputs(root, go, modules, locks, inputs):
+    # 实测这些模块的语句块命中随轮次变化，保留原执行范围。
+    retained = {"test", "services/script", "services/push", "sdk/device-go"}
+    patterns = {f"./{m}/...": m for m in modules if m not in retained}
+    if not patterns:
+        return
+    flags = subprocess.run([*go, "env", "-json", "GOFLAGS", "GOOS", "GOARCH", "GOAMD64",
+                            "CGO_ENABLED", "GOEXPERIMENT", "GOVERSION"], pass_fds=locks, stdout=subprocess.PIPE)
+    if flags.returncode:
+        sys.exit("无法核对 Go 测试参数")
+    if json.loads(flags.stdout)["GOFLAGS"]:
+        print(">> 检测到自定义 GOFLAGS，保留原有集成测试范围", file=sys.stderr)
+        return
+    build = hashlib.sha256(flags.stdout)
+    for path, record in inputs.items():
+        if path.name in ("go.work", "go.work.sum", "go.mod", "go.sum"):
+            build.update(record)
+    plain = package_graph(go, patterns, ["-trimpath"], locks)
+    tagged = package_graph(go, patterns, ["-tags", "integration"], locks)
+    if not plain or not tagged:
+        print(">> 测试包导入路径重名，保留原有集成测试范围", file=sys.stderr)
+        return
+    for name, entry in tagged.items():
+        if entry.get("ForTest") or not entry.get("Match"):
+            continue
+        for pattern in entry["Match"]:
+            module = patterns[pattern]
+            base = root / module
+            path = Path(entry["Dir"]).relative_to(base)
+            arg = "." if path == Path(".") else f"./{path}"
+            # 配置样例、运行时夹具和 Go 自动读取的 fuzz 语料不在构建清单中。
+            stamp = None
+            if path.name != "conf" and not (base / path / "testdata").exists():
+                stamp = test_fingerprint(root, str(base), name, plain, tagged, inputs, build)
+            yield module, arg, name, f"{stamp}  {Path(module) / path}" if stamp else None
+
+
+def integration_targets(root, go, modules, locks, inputs):
+    verified = set((root / "scripts/integration-verified.txt").read_text(encoding="utf-8").splitlines())
+    targets = {m: ["./..."] for m in modules}
+    keep = {m: [] for m in modules}
+    removed = {m: [] for m in modules}
+    for module, arg, _, record in package_inputs(root, go, modules, locks, inputs):
+        if record in verified:
+            removed[module].append(arg)
+        else:
+            keep[module].append(arg)
+    for module in modules:
+        # 不生成空命令，模块仍须由真实 go test 产出覆盖率。
+        if keep[module] and removed[module]:
+            targets[module] = sorted(keep[module])
+            print(f">> {module} 交由单测执行的包：{' '.join(sorted(removed[module]))}", flush=True)
+    return targets
 
 
 @contextmanager
@@ -241,14 +364,16 @@ def run(host_lock):
         # 参数无效时保留上一轮的覆盖率。
         groups = plan(selected)
         pending = stack.enter_context(profiles(integration_dir()))
-        state = source_state(modules)
+        inputs = {}
+        state = source_state(modules, inputs)
+        targets = integration_targets(root, go, selected, locks, inputs)
         output = threading.Lock()
 
         def execute(name, stop, lanes, packages):
             profile = pending / profile_name(name)
             # 模块间不能共用 -coverpkg=./...。测试结果依赖真实容器，始终重新执行。
             command = [*go, "test", f"-p={packages}", "-race", "-count=1", "-tags", "integration",
-                       "-covermode=atomic", "-coverpkg=./...", f"-coverprofile={profile}", "./..."]
+                       "-covermode=atomic", "-coverpkg=./...", f"-coverprofile={profile}", *targets[name]]
             with output:
                 # 等待其他模块显示日志期间可能已有失败。
                 if stop.is_set():

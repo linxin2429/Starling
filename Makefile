@@ -30,7 +30,7 @@ BIN_DIR     := $(ROOT)/bin
 export PATH := $(TOOLS_BIN):$(PATH)
 
 # 仅管理本地仓库。显式指定的缓存程序和远端作业沿用原配置。
-GO_CACHE_TARGETS := ci ci-incremental test test-focus test-third-party test-integration test-scripts test-scripts-local \
+GO_CACHE_TARGETS := ci ci-incremental test test-focus test-third-party test-integration compare-integration test-scripts test-scripts-local \
 	check-scripts/% lint lint-go build iotctl tools
 ifneq ($(and $(wildcard .git),$(filter $(GO_CACHE_TARGETS),$(MAKECMDGOALS))),)
 ifeq ($(GITHUB_ACTIONS)$(GOCACHEPROG),)
@@ -373,7 +373,7 @@ security: vuln secrets license-check ## 安全检查合集（CI security job 使
 # 测试类目标的临时文件（t.TempDir、testcontainers 等）写到仓库 ./tmp/gotest，不写系统 /tmp（AGENTS.md §2.5）。
 # private：不传给前置目标（例如 e2e → env → iotctl 构建时该目录尚未创建）
 TEST_TMPDIR := $(ROOT)/tmp/gotest
-TEST_TARGETS := test-workspace test-sdk-tools test-focus test-third-party test-integration e2e spike-tdengine spike-lwm2m spike-gb28181 spike-mqtt
+TEST_TARGETS := test-workspace test-sdk-tools test-focus test-third-party test-integration compare-integration e2e spike-tdengine spike-lwm2m spike-gb28181 spike-mqtt
 $(TEST_TARGETS): private export TMPDIR := $(TEST_TMPDIR)
 $(TEST_TARGETS): | $(TEST_TMPDIR)
 $(TEST_TMPDIR):
@@ -464,6 +464,11 @@ ifneq ($(filter environment,$(origin SHARD) $(origin MODULES)),)
 	@echo "请清除环境中的 SHARD 和 MODULES，在 make 命令行指定分片" >&2; exit 1
 endif
 	@python3 -B scripts/integration.py
+
+.PHONY: compare-integration
+compare-integration: private export GO := $(GO)
+compare-integration: ## 按需对照候选包的实际用例与语句块命中，全部相同才打印清单，不更新文件
+	@python3 -B scripts/integration-compare.py
 
 .PHONY: spike-tdengine
 spike-tdengine: ## 技术验证④：TDengine STMT2 吞吐与语义（-tags spike，依赖 Docker，约 6 分钟；结果见 ADR-0019）

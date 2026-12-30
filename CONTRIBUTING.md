@@ -93,7 +93,8 @@ Codex 的命令规则按参数前缀匹配。设置 `approval_policy = "never"` 
 | `make test` | 单元测试（`-race -shuffle=on`，工作区全部模块，另含 tools 模块中自研工具的测试），覆盖率输出到 `.cache/cover` | 可用 |
 | `make cover-check` | 覆盖率门禁：pkg / protocol ≥ 80%，`internal/biz` ≥ 70% | 可用；需先执行 `make test` |
 | `make cover-diff` | 变更行覆盖率门禁 ≥ 80%（相对 `BASE`，默认 `main`，含未提交改动） | 需先执行 `make test`。只合并[与源码一致的集成结果](docs/design/ci-cache.md#集成覆盖率的交接)，如提示结果过期且需合并，重新执行 `make test-integration` |
-| `make test-integration` | 全仓集成测试，同机一次一轮，模块按核数并行（`IT_LANES=1` 逐个执行）。开发用 `make test-integration MODULES='services/data services/rule'`，也支持数字分片 `SHARD=1/3` | 依赖 Docker。每次仅保留[本轮集成覆盖率](docs/standards/testing.md#1-约定与门禁) |
+| `make test-integration` | 全仓集成测试，同机一次一轮，模块按核数并行（`IT_LANES=1` 逐个执行）。开发用 `make test-integration MODULES='services/data services/rule'`，也支持数字分片 `SHARD=1/3` | 依赖 Docker。按 [TEST-24](docs/standards/testing.md#6-集成测试) 列出交给完整单测执行的重复包。每次仅保留[本轮集成覆盖率](docs/standards/testing.md#1-约定与门禁) |
+| `make compare-integration` | 复核可去重包的两套实际测试和语句块命中，全部一致才打印输入清单 | 仅在维护 [TEST-24](docs/standards/testing.md#6-集成测试) 的清单时运行，不写正式覆盖率或自动更新清单 |
 | `make test-scripts` | 完整脚本自测，可分别运行模型检查器自测 `make test-tla` 和其余自测 `make test-scripts-local` | GitHub test 作业运行完整自测 |
 | `make ci-incremental` | 开发中反复检查。Go 可复用成功测试，保留 `-race`，不洗牌。Markdown 与 Mermaid 可[按内容复用](docs/standards/documentation.md#101-make-docs-lint)。其余检查和两项覆盖率门禁照常执行 | 重新生成 `.cache/cover-incremental`，与完整检查隔离。跨模块文件和外部状态变化时，对受影响的用例禁用缓存复测，见[缓存限制](docs/standards/testing.md#1-约定与门禁) |
 | `make ci` | 并行执行 lint、docs-lint、test、test-third-party、test-scripts-local、secrets，全部通过后执行 cover-check、cover-diff，**[最后一轮](AGENTS.md#24-提交与分支)必跑** | 保留设计依据与模型审查记录检查。模型行为单独用 `make tla` 验证，GitHub docs 作业运行全部模型 |

@@ -23,7 +23,7 @@
 
 开发时可先用 `make test-focus` 跑直接改动包的单测。选取分支与工作区改动的 Go 文件，基线与 `make agent-checks` 相同。只看未提交改动用 `BASE=HEAD`。也可在命令行用 `PACKAGES='pkg/idgen tools/cmd/diffcover'` 代替自动选择，填写仓库根目录下的具体包目录。支持工作区和 tools 自研包，不展开子目录或反向依赖。
 
-该命令带 `-race -shuffle=on -count=1`，仅对本次枚举和测试设置 `GOFLAGS=-trimpath`，忽略本机的筛选、构建标签和输出参数，不写覆盖率。没有选中包、包已删除、改动文件受构建约束排除或任一包无实际通过的用例都会报错。父测试下的子测试全部跳过时，父测试不计为通过用例。集成专属改动按下文运行集成测试。共享库、夹具与配置的影响需另外核对调用方。提交前仍按范围运行完整检查。
+该命令带 `-race -shuffle=on -count=1`，仅对本次枚举和测试设置 `GOFLAGS=-trimpath`，忽略本机的筛选、构建标签和输出参数，不写覆盖率。没有选中包、包已删除、改动文件受构建约束排除或任一包无实际通过的用例都会报错。父测试下的子测试全部跳过时，父测试不计为通过用例。集成专属改动按下文运行集成测试。共享库、夹具与配置的影响需另外核对调用方。
 
 开发时可用 `make ci-incremental` 反复验证。仍枚举所有包，保留 `-race`，省去 `-count=1` 和 `-shuffle=on`。Go 按测试程序、参数和能追踪的输入决定是否复用成功结果，命中时输出 `(cached)`。覆盖率由本次 Go 命令写到 `.cache/cover-incremental`，门禁和集成覆盖率合并方式同第 11 节。完整检查使用独立的 `.cache/cover`。
 
@@ -126,7 +126,10 @@ type DeviceRepo interface {
 
 ## 6. 集成测试
 
-- **TEST-24 必须**：文件首行为 `//go:build integration`，文件名以 `_integration_test.go` 结尾；用 `make test-integration` 运行（每个模块执行一次 `go test -race -count=1 -tags integration -covermode=atomic -coverpkg=./... ./...`，覆盖率输出到 `.cache/cover-integration/<模块目录>.out`，供变更行覆盖率合并，见 TEST-57）。
+- **TEST-24 必须**：文件首行为 `//go:build integration`，文件名以 `_integration_test.go` 结尾。用 `make test-integration` 运行，每个选中的模块执行一次 `go test -p=N -race -count=1 -tags integration -covermode=atomic -coverpkg=./...`，再接本模块的包清单。调度器按并行通道分配包并行度 N，`IT_LANES=1` 时逐个执行模块。结果写到 `.cache/cover-integration/<模块目录>.out`，供变更行覆盖率合并，见 TEST-57。
+  - 单元测试仍执行全部普通用例。集成入口按包比较两种构建下的 Go 测试程序及传递依赖。只有选用的源文件、内嵌文件、编译依赖相同，测试程序不依赖本模块其他包，且本轮输入与[已核对的清单](../../scripts/integration-verified.txt)一致时，才把重复包交给单测执行。命令打印这些包的目录。
+  - 保留混合测试包、提供跨包覆盖的包和没有测试的包。`test`、`services/script`、`services/push` 和 `sdk/device-go` 实测有覆盖路径差异，保留全模块执行。保留使用外部样例的 `conf` 包和含 `testdata` 的包，包括 Go 自动读取的 fuzz 语料。自定义 `GOFLAGS`、包导入路径重名或不能判定重复时保留原执行。枚举报错时终止。运行集成测试后仍须单独执行完整单测和覆盖率门禁。
+  - 清单按包记录工具链、构建平台、工作区模块声明与校验和，以及程序及其依赖实际选用的工作区文件摘要。改动后不匹配的包自动恢复集成执行，开发时无需维护清单。需要恢复去重时执行 `make compare-integration`，它只重跑候选包，逐项核对两种构建下的包、用例和子用例名称与次数、覆盖率语句块及命中位置。跳过、失败或结果不一致时不输出清单。验证不同次序和负载下结果稳定后，随改动记录评审清单差异。依赖外部状态或存在时序差异的包保留原执行。
 - **TEST-25 必须**：真实依赖用 testcontainers-go 启动，镜像版本与生产一致：PostgreSQL 17、Valkey 8、NATS 2.15、`tdengine/tsdb:3.4.3.9`、SeaweedFS。镜像 tag 集中定义在 `testutil` 中，禁止使用 `latest`。
 - **TEST-26 必须**：每个测试包用 `TestMain` 启动一次容器并复用；每个测试使用独立的命名空间：PostgreSQL 独立 database、TDengine 独立库、NATS 独立的 stream 名与 subject 前缀、Valkey 独立的 key 前缀；用 `t.Cleanup` 清理。
   - PostgreSQL 用 `StartPostgres`，数据在内存盘。只有验证持久化提交的用例使用 `StartDurablePostgres`。测试库大量写磁盘会使整机启停容器排队。
