@@ -123,11 +123,14 @@ func TestHistoryReport(t *testing.T) {
 	p.Points = append(p.Points, point)
 	require.NoError(t, handle())
 	require.Len(t, c.in.ExtraSamples, 2)
+	values := make(map[string]re.Value)
 	for _, sample := range c.in.ExtraSamples {
+		values[sample.Path] = sample.Reading.Value
 		require.Equal(t, point.GetSampleTime().AsTime(), sample.Reading.SampleTime)
 		require.False(t, sample.Reading.Eligible)
 		require.True(t, sample.Reading.Proven)
 	}
+	require.Equal(t, map[string]re.Value{"sensor": {}, "sensor[0].temp": {Type: re.Int, Int: 3}}, values)
 	point.Value = &eventv1.PropertyValue{Value: &eventv1.PropertyValue_JsonValue{JsonValue: `[{"humidity":50}]`}}
 	require.NoError(t, handle())
 	require.Len(t, c.in.ExtraSamples, 1)
@@ -197,32 +200,55 @@ func TestHistoryFieldBudget(t *testing.T) {
 
 func FuzzHistoryReport(f *testing.F) {
 	f.Add([]byte{0, 128, 2, 1}, true)
+	f.Add([]byte{130, 1, 128, 2, 129, 0}, true)
 	f.Add([]byte{1, 2, 1}, true)
 	f.Add([]byte{2, 1}, false)
+	f.Add([]byte{0, 128}, false)
+	f.Add([]byte{1, 128}, false)
+	f.Add([]byte{0, 129}, false)
+	epoch := uid()
+	// 模拟 processor 按一分钟阈值冻结资格。偏移 0 毫秒已迟到，1 毫秒恰好合格。
+	earliest := now().Add(time.Millisecond)
 	f.Fuzz(func(t *testing.T, samples []byte, history bool) {
 		if len(samples) > wf.MaxHistoryPoints {
 			return
 		}
+		const version = 7
 		p := &eventv1.PropertyReport{
-			ThingModelVersion: 1, SourceEpoch: uid(), SourcePartition: new(uint32(0)), SourceSeq: 1,
+			ThingModelVersion: version, SourceEpoch: epoch, SourcePartition: new(uint32(0)), SourceSeq: 1,
 			Points: make([]*eventv1.PropertyPoint, len(samples)),
 		}
 		var seen [256]bool
-		var used [2]bool
+		first := make(map[string]re.Reading, 2)
+		extra := make(map[int64]wf.Sample)
 		invalid := len(samples) == 0
 		for i, b := range samples {
 			// 高位选择属性，低七位选择毫秒。相邻点附加不同纳秒，不能因此绕过同毫秒去重。
-			id := b >> 7
-			invalid = invalid || seen[b] || !history && used[id]
-			seen[b], used[id] = true, true
+			path := [2]string{"temp", "rpm"}[b>>7]
 			at := now().Add(time.Duration(b&127)*time.Millisecond + time.Duration(i)*time.Nanosecond)
+			eligible := !history && !at.Before(earliest)
 			p.Points[i] = &eventv1.PropertyPoint{
-				PropertyId: [2]string{"temp", "rpm"}[id], SampleTime: timestamppb.New(at),
-				RuleEligible: new(false),
+				PropertyId: path, SampleTime: timestamppb.New(at),
+				RuleEligible: new(eligible),
 				Value:        &eventv1.PropertyValue{Value: &eventv1.PropertyValue_IntValue{IntValue: int64(i)}},
 			}
+			_, repeated := first[path]
+			invalid = invalid || seen[b] || !history && repeated
+			if invalid {
+				continue
+			}
+			seen[b] = true
+			want := re.Reading{
+				Value: re.Value{Type: re.Int, Int: int64(i)}, SampleTime: at,
+				ModelVersion: version, Complete: true, Proven: true, Eligible: eligible,
+			}
+			if repeated {
+				extra[int64(i)] = wf.Sample{Path: path, Reading: want}
+			} else {
+				first[path] = want
+			}
 		}
-		in := wf.Input{Envelope: re.Envelope{Backfill: history}}
+		in := wf.Input{Envelope: re.Envelope{Backfill: history, ReceiveTime: earliest.Add(time.Minute)}}
 		err := properties(&in, p)
 		if invalid {
 			require.Error(t, err)
@@ -230,6 +256,14 @@ func FuzzHistoryReport(f *testing.F) {
 		}
 		require.NoError(t, err)
 		require.Equal(t, len(samples), len(in.Envelope.Fields)+len(in.ExtraSamples))
+		require.Equal(t, first, in.Envelope.Fields)
+		// 点值就是唯一的输入序号，按它核对其余采样，不约束输出顺序。
+		got := make(map[int64]wf.Sample, len(in.ExtraSamples))
+		for i := range in.ExtraSamples {
+			sample := &in.ExtraSamples[i]
+			got[sample.Reading.Value.Int] = *sample
+		}
+		require.Equal(t, extra, got)
 	})
 }
 
