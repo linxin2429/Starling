@@ -65,6 +65,9 @@ func dispatch(ctx context.Context, d downlink.Dispatcher, raw *eventv1.DownlinkM
 	if len(raw.GetProperties()) != len(m.Packet.Properties) {
 		logger.Failure(ctx, "unknown_downlink_property", errors.New("忽略未知下行属性"))
 	}
+	if m.DeviceID == uuid.Nil {
+		defer m.Packet.PrepareBroadcast()()
+	}
 	return d.Deliver(ctx, &m)
 }
 

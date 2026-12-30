@@ -142,6 +142,32 @@ func TestWebSocketMessageBound(t *testing.T) {
 	}
 }
 
+type frameDeadlines struct {
+	net.Conn
+	write time.Time
+}
+
+func (d *frameDeadlines) SetWriteDeadline(t time.Time) error {
+	d.write = t
+	return nil
+}
+
+func TestWebSocketControlWriteDeadline(t *testing.T) {
+	t.Parallel()
+	socket := &frameDeadlines{}
+	c := &wsConn{wsSocket: &wsSocket{Conn: socket}}
+	data, pong := time.Unix(10, 0), time.Unix(12, 0)
+	require.NoError(t, c.SetWriteDeadline(data))
+	require.NoError(t, c.wsSocket.SetWriteDeadline(pong))
+	require.Equal(t, data, socket.write)
+	require.NoError(t, c.SetWriteDeadline(time.Time{}))
+	require.Equal(t, pong, socket.write, "数据写完不能取消正在发送的 Pong 时限")
+	require.NoError(t, c.SetWriteDeadline(pong.Add(time.Second)))
+	require.Equal(t, pong, socket.write)
+	require.NoError(t, c.wsSocket.SetWriteDeadline(time.Time{}))
+	require.Equal(t, pong.Add(time.Second), socket.write)
+}
+
 func TestWebSocketDeadlinesAndConcurrentWrites(t *testing.T) {
 	t.Parallel()
 	cfg := config()

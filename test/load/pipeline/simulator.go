@@ -196,7 +196,7 @@ func (s simulator) presence(ctx context.Context, at time.Time) (int, error) {
 
 func verifyKinds(name string) []string {
 	switch name {
-	case smoke, baseline, singleBaseline, smallBaseline:
+	case smoke, baseline, singleBaseline, smallBaseline, density:
 		return []string{"uplink", "downlink"}
 	case redelivery:
 		return []string{"uplink", "latest", "downlink"}

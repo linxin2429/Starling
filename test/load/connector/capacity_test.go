@@ -42,9 +42,17 @@ func (l *lab) online(ctx context.Context, t *testing.T, want int, until time.Tim
 }
 
 func TestSingleNodeCapacity(t *testing.T) {
-	const size = 50000
+	singleNodeCapacity(t, 50000)
+}
+
+func singleNodeCapacity(t *testing.T, size int) {
+	t.Helper()
 	ctx := t.Context()
-	l := prepare(t, baseline, size)
+	name := baseline
+	if size == 100000 {
+		name = "p2-connector-density"
+	}
+	l := prepare(t, name, size)
 	l.online(ctx, t, 0, time.Now().Add(time.Minute))
 	node := l.nodes[0]
 	idle, err := node.Metrics(ctx)
@@ -80,7 +88,7 @@ func TestSingleNodeCapacity(t *testing.T) {
 		at := time.UnixMilli(int64(expiry))
 		require.Eventually(t, func() bool {
 			n, e := l.reaped(ctx)
-			return e == nil && n-reaped == size && offline.Check() == nil && errors.Is(l.rdb.ZScore(ctx, session.NodeIndexKey(), current.Node).Err(), redis.Nil)
+			return e == nil && n-reaped == float64(size) && offline.Check() == nil && errors.Is(l.rdb.ZScore(ctx, session.NodeIndexKey(), current.Node).Err(), redis.Nil)
 		}, time.Until(at.Add(35*time.Second)), 100*time.Millisecond)
 		elapsed := time.Since(at)
 		n, err := l.rdb.SCard(ctx, registry).Result()
@@ -141,8 +149,14 @@ func (l *lab) measureCapacity(t *testing.T, node Node, idle Metrics) {
 			before = m
 		}
 	}
-	t.Logf("节点 RSS 峰值 %.1f MiB，按空载增量计每连接 %.1f KiB", peak/(1<<20), (peak-idle.RSS)/float64(len(l.devices))/1024)
+	delta := (peak - idle.RSS) / float64(len(l.devices))
+	t.Logf("节点空载 RSS %.1f MiB，峰值 %.1f MiB，按空载增量计每连接 %.1f KiB", idle.RSS/(1<<20), peak/(1<<20), delta/1024)
 	require.LessOrEqual(t, peak, float64(3<<30))
+	if len(l.devices) == 100000 {
+		require.Positive(t, idle.RSS)
+		require.Positive(t, delta, "空载基线无效，请在全新启动的节点上执行容量专项")
+		require.LessOrEqual(t, delta, float64(30<<10), "按空载增量计每连接应不超过 30 KiB")
+	}
 }
 
 func TestReconnectBudgets(t *testing.T) {

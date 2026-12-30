@@ -24,6 +24,7 @@ const (
 	baseline       = "p2-baseline"
 	smallBaseline  = "p2-baseline-10k"
 	singleBaseline = "p2-baseline-single"
+	density        = "p2-connector-density"
 	reconnect      = "p2-reconnect-storm"
 	killConnector  = "p2-connector-kill"
 	debounce       = "p2-debounce-kill"
@@ -39,7 +40,7 @@ const (
 
 func supported(name string) bool {
 	switch name {
-	case "p2-command", smoke, baseline, singleBaseline, smallBaseline, columnSets,
+	case "p2-command", smoke, baseline, singleBaseline, smallBaseline, columnSets, density,
 		reconnect, killConnector, debounce, redelivery, outage,
 		scriptLoop, scriptAlloc, scriptDown, scriptSlow, scriptMedium, scriptTenant:
 		return true
@@ -207,7 +208,7 @@ func (l *layout) target(i int) (string, error) {
 // prepareScenario 确保每个运行目录持有其实际使用的场景副本。小规模验收只调整速率和数量。
 func (l *layout) prepareScenario() error {
 	source := l.Name
-	if source == singleBaseline || source == smallBaseline || source == columnSets {
+	if source == singleBaseline || source == smallBaseline || source == columnSets || source == density {
 		source = baseline
 	}
 	path := filepath.Join("configs", "simulator", source+".yaml")
@@ -254,6 +255,11 @@ func (l *layout) persistScenario(root *os.Root, doc map[string]any) error {
 	if err := l.rewriteTargets(doc); err != nil {
 		return err
 	}
+	if l.Name == density {
+		// 四节点均分建连额度，给正常上线与波动保留余量。模拟器按建连速率推算预热起点。
+		doc["name"] = density
+		doc["connect"] = map[string]int{"rate": 375}
+	}
 	b, err := yaml.Marshal(doc)
 	if err != nil {
 		return err
@@ -287,6 +293,9 @@ func (l *layout) rewriteTargets(doc map[string]any) error {
 			return err
 		}
 		targets[i] = target
+	}
+	if l.Name == density {
+		doc["targets"] = targets[:1]
 	}
 	return nil
 }

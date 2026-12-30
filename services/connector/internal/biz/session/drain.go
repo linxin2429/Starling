@@ -13,6 +13,7 @@ import (
 // 均须先核实离线信封及条目清理，调用方才可以撤销租约。
 func (h *Hub) Drain(ctx context.Context) error {
 	h.draining.Store(true)
+	h.Events.BeginDrain()
 	h.batch(ctx, h.table.all(), biz.NodeDrain)
 	for h.active.Load() != 0 {
 		select {

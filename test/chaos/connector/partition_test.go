@@ -73,7 +73,7 @@ func (v isolated) containerID(ctx context.Context) (string, error) {
 	return id, nil
 }
 
-func temporaryNode(t *testing.T, proxy string) isolated {
+func temporaryNode(t *testing.T, proxy string, density bool) isolated {
 	t.Helper()
 	ctx := t.Context()
 	project := os.Getenv("IOT_LOAD_PROJECT")
@@ -98,8 +98,14 @@ func temporaryNode(t *testing.T, proxy string) isolated {
 		}
 	})
 	dir := filepath.Join("deploy", "compose")
-	_, err = v.docker(ctx, "compose", "-p", project, "--project-directory", dir,
+	args := []string{
+		"compose", "-p", project, "--project-directory", dir,
 		"-f", filepath.Join(dir, "docker-compose.yaml"), "-f", filepath.Join(dir, "docker-compose.load.yaml"),
+	}
+	if density {
+		args = append(args, "-f", filepath.Join(dir, "docker-compose.density.yaml"))
+	}
+	args = append(args,
 		"--profile", "infra", "--profile", "observability", "--profile", "demo",
 		"run", "--rm", "--no-deps", "--detach", "--label", "starling.c11.run="+v.label,
 		"-e", "IOT_CONNECTOR_NODE__NAME="+node.Service,
@@ -107,6 +113,7 @@ func temporaryNode(t *testing.T, proxy string) isolated {
 		"-e", "IOT_CONNECTOR_APP__ADMIN__ADDR="+addresses[1],
 		"-e", "IOT_CONNECTOR_GRPC__ADDR="+addresses[2],
 		"-e", "IOT_CONNECTOR_CACHE__ADDRS="+proxy, "connector-load-1")
+	_, err = v.docker(ctx, args...)
 	require.NoError(t, err)
 	id, err := v.containerID(ctx)
 	require.NoError(t, err)
@@ -132,7 +139,7 @@ func TestValkeyPartition(t *testing.T) {
 			proxy, err := mqttspike.NewFaultProxy(ctx, "127.0.0.1:"+port)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, proxy.Close()) })
-			v := temporaryNode(t, proxy.Addr())
+			v := temporaryNode(t, proxy.Addr(), false)
 			_ = l.open(ctx, t, v.node, 40+i)
 			d := l.devices[40+i]
 			old := l.session(t, d)

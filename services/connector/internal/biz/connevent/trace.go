@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"math"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -103,9 +104,10 @@ func (t *Traces) Reject(ctx context.Context, s biz.Session, kind biz.TraceKind, 
 		t.mu.Unlock()
 		return
 	}
+	// 主题可能与载荷共用解码缓冲区，窗口只保留截断后的独立副本。
 	windows[key] = &biz.Trace{
 		ID: idgen.New(), Kind: kind, Session: s, Occurred: now,
-		Reason: string(reason), Detail: truncate(detail), Count: 1,
+		Reason: string(reason), Detail: strings.Clone(truncate(detail)), Count: 1,
 	}
 	t.mu.Unlock()
 	if old != nil {

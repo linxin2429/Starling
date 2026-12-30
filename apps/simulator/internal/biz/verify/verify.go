@@ -112,6 +112,7 @@ type RowCounts struct {
 
 // Result 是可机读的核对结论。退出码 4 表示该运行无效。
 type Result struct {
+	CommandMinutes   []CommandMinute      `json:"command_minutes,omitempty"`
 	Sampling         []SampleTotals       `json:"sampling,omitempty"`
 	RowsByKind       map[string]RowCounts `json:"rows_by_kind,omitempty"`
 	Kind             string               `json:"kind"`
@@ -177,6 +178,7 @@ func (r *Result) finish() {
 
 // Engine 保存一个运行的不可变索引。所有核对均按登记过的租户及设备进行。
 type Engine struct {
+	density                               bool
 	plan                                  *scenario.Sampling
 	phases                                []scenario.Period
 	Records                               Source
@@ -198,18 +200,20 @@ func New(runs []ledger.Run, db map[string]string, clk clock.Clock) (*Engine, err
 	if len(runs) == 0 {
 		return nil, errors.New("运行清单为空")
 	}
+	density := runs[0].Scenario == "p2-connector-density"
 	e := &Engine{
 		plan: runs[0].Sampling, phases: runs[0].Phases,
 		DB: db, Clock: clk, span: Span{runs[0].StartMS, runs[0].EndMS},
-		baseline:   slices.Contains([]string{"p2-baseline", "p2-baseline-single", "p2-baseline-10k"}, runs[0].Scenario),
+		density: density,
+		baseline: density || slices.Contains(
+			[]string{"p2-baseline", "p2-baseline-single", "p2-baseline-10k"}, runs[0].Scenario),
 		outage:     runs[0].Scenario == "p2-tdengine-outage",
 		columnSets: runs[0].Scenario == "p2-data-column-sets",
 		products:   map[string]*ledger.Product{}, devices: map[string]*ledger.Product{}, tenants: map[string][]string{},
 	}
 	for i := range runs {
 		run := &runs[i]
-		if run.Samples < 0 || run.Unassigned < 0 || run.StartMS != e.span.Start || run.EndMS != e.span.End ||
-			run.EndMS <= run.StartMS || run.Scenario != runs[0].Scenario {
+		if run.Samples < 0 || run.Unassigned < 0 || !e.sameRun(run, runs[0].Scenario) {
 			return nil, errors.New("运行清单中的场景、时间范围或计数不正确")
 		}
 		e.samples += run.Samples
@@ -233,6 +237,11 @@ func New(runs []ledger.Run, db map[string]string, clk clock.Clock) (*Engine, err
 		return nil, err
 	}
 	return e, nil
+}
+
+func (e *Engine) sameRun(run *ledger.Run, name string) bool {
+	return run.Scenario == name && run.StartMS == e.span.Start && run.EndMS == e.span.End &&
+		run.EndMS > run.StartMS && (!e.density || slices.Equal(run.Phases, e.phases))
 }
 
 func validID(s string) bool {

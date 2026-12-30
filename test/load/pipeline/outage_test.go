@@ -23,7 +23,7 @@ func TestMeasuredWindows(t *testing.T) {
 				if tc.name == columnSets {
 					phase = []string{"steady", "outage", "catch-up"}[i/30]
 				}
-				r.Minutes = append(r.Minutes, loadMinute{phase, 12345 + int64(i)*60000, 600000})
+				r.Minutes = append(r.Minutes, loadMinute{Phase: phase, At: 12345 + int64(i)*60000, Actual: 600000})
 			}
 			require.NoError(t, r.check(l, nil))
 			for _, i := range []int{0, 29, 30, tc.count - 1} {

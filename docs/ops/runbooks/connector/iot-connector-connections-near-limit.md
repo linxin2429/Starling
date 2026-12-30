@@ -57,6 +57,8 @@ sum by (instance, result) (rate(iot_connector_connects_total[5m]))
 
 核对 max_connections 实际配置、各节点分布、负载均衡和重连来源，评估失去一个节点时剩余容量。
 
+结合看板核对进程 RSS、容器内存和保留字节。遗嘱接近 64 MiB 时带遗嘱的连接可能收到 `overloaded`。下行接近 192 MiB 且 `iot_connector_downlink_budget_rejections_total` 增长时，按实例排查大广播、慢读和未确认的 QoS1。预算未包括 TLS、内核缓冲与全部对象开销，连接水位低也可能有内存压力。
+
 ## 6. 处置
 
 增加接入节点并平滑分流。按剩余节点数乘单节点上限的 85% 重新核算预算，避免一次摘流多个节点。

@@ -559,6 +559,7 @@ func TestEstablishConnectionAckFailure(t *testing.T) {
 	err := <-o
 	require.Error(t, err)
 	require.ErrorIs(t, err, io.ErrClosedPipe)
+	require.Zero(t, atomic.LoadInt64(&s.Info.ClientsConnected))
 
 	_ = r.Close()
 }
@@ -736,8 +737,10 @@ func TestEstablishConnectionInheritExistingTrueTakeover(t *testing.T) {
 	require.NoError(t, err)
 	expect(w1, packets.TPacketData[packets.Disconnect].Get(packets.TDisconnectTakeover).RawBytes)
 	expect(w2, packets.TPacketData[packets.Connack].Get(packets.TConnackAcceptedSessionExists).RawBytes)
+	require.Equal(t, int64(2), atomic.LoadInt64(&s.Info.ClientsConnected))
 	resume()
 	require.ErrorIs(t, <-o1, io.ErrClosedPipe)
+	require.Equal(t, int64(1), atomic.LoadInt64(&s.Info.ClientsConnected))
 	clp2, ok := s.Clients.Get("zen")
 	require.True(t, ok)
 	require.NotSame(t, clp1, clp2)
@@ -747,6 +750,7 @@ func TestEstablishConnectionInheritExistingTrueTakeover(t *testing.T) {
 	_, err = w2.Write(packets.TPacketData[packets.Disconnect].Get(packets.TDisconnect).RawBytes)
 	require.NoError(t, err)
 	require.NoError(t, <-o2)
+	require.Zero(t, atomic.LoadInt64(&s.Info.ClientsConnected))
 	require.True(t, clp1.IsTakenOver())
 	require.False(t, clp2.IsTakenOver())
 }
@@ -876,6 +880,7 @@ func TestEstablishConnectionBadAuthentication(t *testing.T) {
 	err := <-o
 	require.Error(t, err)
 	require.ErrorIs(t, err, packets.ErrBadUsernameOrPassword)
+	require.Zero(t, atomic.LoadInt64(&s.Info.ClientsConnected))
 	require.Equal(t, packets.TPacketData[packets.Connack].Get(packets.TConnackBadUsernamePasswordNoSession).RawBytes, <-recv)
 
 	_ = w.Close()

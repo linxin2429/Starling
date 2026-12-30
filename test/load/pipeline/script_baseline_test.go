@@ -67,7 +67,7 @@ func baselineCounters(start, end int64) []scriptSeries {
 
 func TestScriptBaseline(t *testing.T) {
 	p := period{"steady", 10000, 40000, true}
-	for _, name := range []string{baseline, singleBaseline} {
+	for _, name := range []string{baseline, singleBaseline, density} {
 		t.Run(name, func(t *testing.T) {
 			m := baselineMonitor(t, baselineCounters(p.Start, p.End), "0.1")
 			j := monitorJob(t, name, m)

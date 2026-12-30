@@ -26,6 +26,7 @@ type groupResult struct {
 	Phase     string        `json:"phase"`
 	Group     string        `json:"group"`
 	Sent      int64         `json:"sent"`
+	Acked     int64         `json:"acked"`
 	Expected  int64         `json:"reply_expected"`
 	OK        int64         `json:"ok"`
 	Code6801  int64         `json:"code_6801"`
@@ -39,9 +40,10 @@ type groupResult struct {
 }
 
 func (r report) group(phase, group string) (groupResult, error) {
-	for _, g := range r.Groups {
+	for i := range r.Groups {
+		g := &r.Groups[i]
 		if g.Group == group && g.Phase == phase && g.Expected > 0 {
-			return g, nil
+			return *g, nil
 		}
 	}
 	return groupResult{}, invalid("缺少 %s/%s 的有效应答样本", phase, group)
@@ -108,6 +110,8 @@ func (r report) check(l *layout, events map[string]int64) error {
 		return invalid("报告未通过模拟器有效性检查或与计划不符")
 	}
 	switch r.Scenario {
+	case density:
+		return r.checkDensity(l)
 	case baseline, singleBaseline, columnSets, outage:
 		return r.baselineLoad(10000, l.steady)
 	case redelivery:
@@ -282,7 +286,7 @@ func (j *job) tenant(ctx context.Context, p period) error {
 
 func (j *job) metrics(ctx context.Context, t timeline, r report, p period) error {
 	switch j.l.Name {
-	case baseline, singleBaseline:
+	case baseline, singleBaseline, density:
 		if p.Name == "steady" {
 			return errors.Join(j.p99(ctx, p), j.scriptBaseline(ctx, p))
 		}
@@ -329,6 +333,9 @@ func (j *job) checkScriptCost(ctx context.Context, t timeline, r report, p perio
 func (j *job) evaluate(ctx context.Context, t timeline, rows []backlog, r report) error {
 	var errs []error
 	errs = append(errs, r.check(j.l, j.r.Events))
+	if j.l.Name == density {
+		errs = append(errs, j.densityMetrics(ctx, t))
+	}
 	if j.l.Name == outage || j.l.Name == columnSets {
 		errs = append(errs, j.outageMetrics(ctx))
 	}
@@ -355,7 +362,7 @@ func (j *job) evaluate(ctx context.Context, t timeline, rows []backlog, r report
 
 func trackQueues(name string) bool {
 	switch name {
-	case baseline, singleBaseline, smallBaseline, reconnect, columnSets,
+	case baseline, singleBaseline, smallBaseline, density, reconnect, columnSets,
 		scriptLoop, scriptAlloc, scriptDown, scriptSlow, scriptMedium:
 		return true
 	}
@@ -363,9 +370,10 @@ func trackQueues(name string) bool {
 }
 
 type loadMinute struct {
-	Phase  string `json:"phase"`
-	At     int64  `json:"start_ms"`
-	Actual int    `json:"uplink_actual"`
+	Phase    string `json:"phase"`
+	At       int64  `json:"start_ms"`
+	Actual   int    `json:"uplink_actual"`
+	Commands int    `json:"commands"`
 }
 
 // 按模拟器起始时刻划分完整的相对分钟，不能用稳态均值或只统计其中一段代替。steady 为零时按场景文件的时长。

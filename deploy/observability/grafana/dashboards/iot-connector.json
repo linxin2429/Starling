@@ -714,6 +714,45 @@
       "targets": [
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le, instance) (rate(iot_connector_uplink_ack_duration_seconds_bucket[5m])))", "legendFormat": "{{instance}}"}
       ]
+    },
+    {"type": "row", "title": "遗嘱与下行内存", "id": 68, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 187}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "遗嘱保留字节",
+      "description": "每实例上限 64 MiB，统计主题、正文和属性键值。",
+      "id": 69,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 188},
+      "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "iot_connector_will_reserved_bytes", "legendFormat": "{{instance}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "下行保留字节",
+      "description": "每实例上限 192 MiB，含排队、正在写入和待确认的消息。广播正文只计一次。",
+      "id": 70,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 188},
+      "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "iot_connector_downlink_reserved_bytes", "legendFormat": "{{instance}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "下行预算不足的拒绝次数",
+      "id": 71,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 188},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (instance) (increase(iot_connector_downlink_budget_rejections_total[5m]))", "legendFormat": "{{instance}}"}
+      ]
     }
   ]
 }

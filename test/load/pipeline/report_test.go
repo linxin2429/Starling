@@ -96,6 +96,8 @@ func TestPartitionTrendAndDraining(t *testing.T) {
 	require.NoError(t, r.checkQueues(samples, p))
 	samples[0].Pending[1] = 10001
 	require.ErrorIs(t, r.checkQueues(samples, p), errFailed)
+	r.Scenario = density
+	require.ErrorIs(t, r.checkQueues(samples, p), errFailed)
 	r.Scenario = scriptSlow
 	p.Name = "large"
 	samples[0].RetryRatio = .5
@@ -124,7 +126,7 @@ func TestJointEvaluation(t *testing.T) {
 	j := monitorJob(t, baseline, m)
 	rpt := report{ID: j.l.runID, Scenario: j.l.Name, Valid: true, Devices: j.l.devices()}
 	for i := range 30 {
-		rpt.Minutes = append(rpt.Minutes, loadMinute{"steady", int64(i+1) * 60000, 600000})
+		rpt.Minutes = append(rpt.Minutes, loadMinute{Phase: "steady", At: int64(i+1) * 60000, Actual: 600000})
 	}
 	tl := timeline{Phases: []period{{Name: "steady", Start: 1000, End: 3000, Measure: true}, {Name: "drain", Start: 3000, End: 6000}}}
 	samples := []backlog{{MS: 1000}, {MS: 1500}, {MS: 2000}, {MS: 2500}}

@@ -10,6 +10,27 @@ import (
 	"github.com/linxin2429/Starling/services/connector/internal/biz"
 )
 
+const reconcileBatchSize = 500
+
+// 会话登记后不可变，接管会创建新连接。只记录重建索引时入选的位置，比较时仍取原连接的代次。
+type reconcileSnapshot struct {
+	links    []*link
+	selected []bool
+	count    int
+}
+
+func (s *reconcileSnapshot) next(batch []biz.Session) []biz.Session {
+	batch = batch[:0]
+	for len(batch) < cap(batch) && len(s.links) > 0 {
+		if s.selected[0] {
+			batch = append(batch, s.links[0].Session())
+		}
+		s.links = s.links[1:]
+		s.selected = s.selected[1:]
+	}
+	return batch
+}
+
 // RunReconcile 按节点租约保护会话核对，单批读取失败不会误断设备。
 func (h *Hub) RunReconcile(ctx context.Context) error {
 	ticker := h.Clock.NewTicker(h.opts.ReconcileInterval)
@@ -33,14 +54,13 @@ func (h *Hub) round(ctx context.Context) {
 	}
 	links := h.table.all()
 	slices.SortFunc(links, func(a, b *link) int { return cmp.Compare(a.serialIndex, b.serialIndex) })
-	local := make([]biz.Session, 0, len(links))
-	for batch := range slices.Chunk(links, 500) {
+	local := reconcileSnapshot{links: links, selected: make([]bool, 0, len(links))}
+	keys := make([]biz.Key, 0, min(len(links), reconcileBatchSize))
+	for batch := range slices.Chunk(links, reconcileBatchSize) {
 		if !h.ValidLease() {
 			return
 		}
-		var err error
-		local, err = h.reindex(ctx, batch, local)
-		if err != nil {
+		if err := h.reindex(ctx, batch, &local, keys); err != nil {
 			h.Log.Failure(ctx, "reindex", err)
 			return
 		}
@@ -66,15 +86,17 @@ func (h *Hub) round(ctx context.Context) {
 	}
 }
 
-func (h *Hub) compareBatches(ctx context.Context, local []biz.Session, reads *time.Duration) string {
+func (h *Hub) compareBatches(ctx context.Context, local reconcileSnapshot, reads *time.Duration) string {
 	result := "ok"
 	start := h.Clock.Now()
 	processed := 0
-	for batch := range slices.Chunk(local, 500) {
-		pause := h.opts.ReconcileInterval * 2 / 3 * time.Duration(processed) / time.Duration(len(local))
+	batch := make([]biz.Session, 0, min(local.count, reconcileBatchSize))
+	for processed < local.count {
+		pause := h.opts.ReconcileInterval * 2 / 3 * time.Duration(processed) / time.Duration(local.count)
 		if delay := h.Clock.Until(start.Add(pause)); delay > 0 && !biz.Delay(ctx, h.Clock, delay, h.Tasks.Done()) {
 			return "skipped"
 		}
+		batch = local.next(batch)
 		if !h.ValidLease() {
 			return "skipped"
 		}
@@ -101,7 +123,7 @@ func (h *Hub) compareBatches(ctx context.Context, local []biz.Session, reads *ti
 }
 
 // reindex 按固定顺序取得本批涉及的锁，再复核在线状态。避免离线完成后 SADD 把索引成员写回。
-func (h *Hub) reindex(ctx context.Context, links []*link, local []biz.Session) ([]biz.Session, error) {
+func (h *Hub) reindex(ctx context.Context, links []*link, local *reconcileSnapshot, keys []biz.Key) error {
 	t := h.table
 	for i, l := range links {
 		if i == 0 || links[i-1].serialIndex != l.serialIndex {
@@ -115,20 +137,22 @@ func (h *Hub) reindex(ctx context.Context, links []*link, local []biz.Session) (
 			}
 		}
 	}()
-	keys := make([]biz.Key, 0, len(links))
 	for _, l := range links {
 		s := l.Session()
+		selected := false
 		if l.Ready() && t.current(s.Key) == l {
 			keys = append(keys, s.Key)
 			if l.Closing() == "" {
-				local = append(local, s)
+				selected = true
+				local.count++
 			}
 		}
+		local.selected = append(local.selected, selected)
 	}
 	if !h.ValidLease() {
-		return nil, context.Canceled
+		return context.Canceled
 	}
-	return local, h.Registry.Index(ctx, h.opts.Node, keys)
+	return h.Registry.Index(ctx, h.opts.Node, keys)
 }
 
 func (h *Hub) reconcile(ctx context.Context, s biz.Session) error {

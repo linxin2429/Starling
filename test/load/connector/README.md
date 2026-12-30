@@ -14,6 +14,38 @@ make load-down
 
 两个包按顺序运行。可在命令中加入 `-run '^TestSingleNodeCapacity$'` 等单项筛选条件。预置使用 `p2-baseline` 或其一万设备子集，凭据只从压测工作目录读取。探针轮流取两个租户的设备，源地址分散在本机回环段，目标限定为本机接入端口。服务端的租户和设备限流配置保持不变。
 
+### 单节点十万 TCP 连接
+
+先按[压测手册](../../../docs/ops/load-test.md)检查文件描述符、磁盘和 conntrack，确认日常环境已停止。以下三项分别执行，每项结束后至少间隔 2 分钟，等上一轮连接释放。容量专项应当先在新启动的空载节点执行，已有堆和缓存会影响 RSS 差值。完成容量专项后确认节点已恢复。
+
+```sh
+export IOT_LOAD_CONNECTOR_DENSITY=1
+make load-up
+test/load/pipeline/environment.sh exec go test -tags e2e,density -count=1 -timeout 50m -v -run '^TestSingleNodeDensity$' ./test/load/connector
+```
+
+```sh
+test/load/pipeline/environment.sh exec go test -tags e2e,density -count=1 -timeout 50m -v -run '^TestGracefulDensityDrain$' ./test/chaos/connector
+```
+
+```sh
+make load SCENARIO=p2-connector-density
+make load-down
+unset IOT_LOAD_CONNECTOR_DENSITY
+```
+
+独立配置仅将 `connector-load-1` 的连接上限提高到十万。目标节点 CPU 限额为 4 核，内存和内存加交换空间的限额均为 4 GiB，`GOMEMLIMIT=2432MiB`，计划摘流时下线速率下限为每秒 1000 条。四个节点都可能当选回收者，回收速率均为每秒 4000 条。其余三个节点保持原连接上限与 Go 内存配置。入口检查项目内运行中的四个节点的标签，拒绝副本缺失、重复、配置不一致或与场景不匹配的环境。普通容量和摘流专项在默认压测环境执行。
+
+| 验证项 | 判定与证据 |
+|---|---|
+| `TestSingleNodeDensity` | 以每秒 375 条连接定向建连。对账稳态的每秒 RSS 采样峰值不超过 3 GiB，减去空载后平均每连接不超过 30 KiB。按五万用例的对账、强制终止、35 秒回收和 60 秒离线标准核对十万台设备 |
+| `TestGracefulDensityDrain` | 临时第五个节点使用同一份单节点配置，每秒建立 285 条连接。SIGTERM 后核对每秒 1% 的累计上限、续约、0x8B、逐设备下线信封、在途 QoS1 和租约移除，140 秒内完成 |
+| `p2-connector-density` | 沿用双租户基线的设备分组及流量，只连接第一个节点。每秒建立 375 条连接，预热 3 分钟，稳态 30 分钟，每分钟核对每秒 1 万上行和 100 条业务下行，逐组核对提交与系统应答。保留基线的队列、脚本、处理与写入时延及上下行对账。另核对单实例连接数采样均为十万、RSS 采样峰值不超过 3 GiB、接入提交 P99 低于 100 ms |
+
+业务报告写入 `tmp/load/<运行编号>/`。查看 `pipeline.json` 的 `steady.connector_*` 指标和 `report.json` 的逐分钟与分组结果。每分钟发起指令和实际成功指令分别核验，均需达到 6000 条的 ±1%。`verify-downlink.json` 中的 `command_minutes` 按平台创建时间统计成功指令，要求指令状态成功、应答码 200、设备执行一次且归档一致。已成功归档的指令应答按 SDK 入队时刻归属窗口，抵扣补发后只加回一次。稳态上行实际提交目标为 1800 万条，其中请求占比目标为 97%。各组请求数量和总体占比允许相对目标偏差 ±1%，所有请求均须收到成功的系统应答。
+
+RSS 是进程常驻内存，未计入内核套接字等额外内存。业务负载和空载增量分别记录，`invalid` 不能用作容量依据。此项使用 TCP，加密传输需另行验证。
+
 ### 容量与提交
 
 | 用例 | 负载与核对 |

@@ -21,7 +21,11 @@ import (
 
 type (
 	composeService struct {
-		GracePeriod string `json:"stop_grace_period"`
+		Labels      map[string]string `json:"labels"`
+		GracePeriod string            `json:"stop_grace_period"`
+		CPUs        float64           `json:"cpus"`
+		Memory      string            `json:"mem_limit"`
+		MemorySwap  string            `json:"memswap_limit"`
 		Deploy      struct {
 			Replicas int `json:"replicas"`
 		} `json:"deploy"`
@@ -80,7 +84,7 @@ func renderComposeFiles(t *testing.T, profiles []string, overrides ...string) co
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(project, 0o700))
 	require.NoError(t, os.Symlink(configs, filepath.Join(root, "configs")))
-	for _, name := range []string{".env.example", "docker-compose.yaml", "docker-compose.load.yaml"} {
+	for _, name := range []string{".env.example", "docker-compose.yaml", "docker-compose.load.yaml", "docker-compose.density.yaml"} {
 		source, err := os.ReadFile("../../deploy/compose/" + name)
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(project, name), source, 0o600))
@@ -106,10 +110,44 @@ func renderComposeFiles(t *testing.T, profiles []string, overrides ...string) co
 	return cfg
 }
 
+func TestComposeConnectorDensity(t *testing.T) {
+	t.Parallel()
+	cfg := renderComposeFiles(t, []string{
+		"-f", "docker-compose.load.yaml", "-f", "docker-compose.density.yaml",
+		"--profile", "infra", "--profile", "demo", "--profile", "observability",
+	}, "IOT_LOAD_GATEWAY=172.17.0.1")
+	for _, name := range []string{"connector-load-1", "connector-load-2", "connector-load-3", "connector-load-4"} {
+		svc := cfg.Services[name]
+		env := svc.Environment
+		require.Equal(t, "1", svc.Labels["starling.load.connector-density"])
+		require.Equal(t, "4000", env["IOT_CONNECTOR_REAPER__RATE"], name)
+		require.Equal(t, "4", env["GOMAXPROCS"], name)
+		require.Equal(t, "4294967296", svc.Memory, name)
+		if name == "connector-load-1" {
+			require.Equal(t, 4.0, svc.CPUs)
+			require.Equal(t, svc.Memory, svc.MemorySwap, "密度试验不能用交换空间扩充内存")
+			require.Equal(t, "2432MiB", env["GOMEMLIMIT"])
+			require.Equal(t, "100000", env["IOT_CONNECTOR_MQTT__MAX_CONNECTIONS"])
+			require.Equal(t, "1000", env["IOT_CONNECTOR_CONN_EVENTS__DRAIN_RATE"])
+		} else {
+			require.Equal(t, "2816MiB", env["GOMEMLIMIT"])
+			require.NotContains(t, env, "IOT_CONNECTOR_MQTT__MAX_CONNECTIONS")
+			require.NotContains(t, env, "IOT_CONNECTOR_CONN_EVENTS__DRAIN_RATE")
+		}
+	}
+}
+
 // TestComposeClusterConfig 只读取叠加配置，绝不启动容器或向服务发起请求。
 func TestComposeClusterConfig(t *testing.T) {
 	t.Parallel()
 	cfg := renderComposeFiles(t, []string{"-f", "docker-compose.load.yaml", "--profile", "infra", "--profile", "demo", "--profile", "observability"}, "IOT_LOAD_GATEWAY=172.17.0.1")
+	for _, name := range []string{"connector-load-1", "connector-load-2", "connector-load-3", "connector-load-4"} {
+		env := cfg.Services[name].Environment
+		require.NotContains(t, cfg.Services[name].Labels, "starling.load.connector-density")
+		require.NotContains(t, env, "IOT_CONNECTOR_MQTT__MAX_CONNECTIONS")
+		require.NotContains(t, env, "IOT_CONNECTOR_CONN_EVENTS__DRAIN_RATE")
+		require.NotContains(t, env, "IOT_CONNECTOR_REAPER__RATE")
+	}
 	require.Contains(t, cfg.Services["postgres"].Command, "max_connections=800")
 	init := cfg.Services["nats-init"]
 	require.Equal(t, []string{"nats", "init", "--replicas=3"}, init.Command)

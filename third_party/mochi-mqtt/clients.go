@@ -188,6 +188,11 @@ type ClientState struct {
 	outboundQty     int32                // number of messages currently in the outbound queue
 	Keepalive       uint16               // the number of seconds the connection can wait
 	ServerKeepalive bool                 // keepalive was set by the server
+
+	writing  bool
+	pending  []*packets.Packet // 按需写入的等待队列，与 writing 一同由 publishMu 保护
+	writers  sync.WaitGroup
+	writeEnd atomic.Pointer[writeEnd] // 在写锁内标记短写或最后一帧，防止后续报文续写
 }
 
 // newClient returns a new instance of Client. This is almost exclusively used by Server
@@ -203,12 +208,15 @@ func newClient(c net.Conn, o *ops) *Client {
 			open:          ctx,
 			cancelOpen:    cancel,
 			Keepalive:     defaultKeepalive,
-			outbound:      make(chan *packets.Packet, o.options.Capabilities.MaximumClientWritesPending),
 		},
 		Properties: ClientProperties{
 			ProtocolVersion: defaultClientProtocolVersion, // default protocol version
 		},
 		ops: o,
+	}
+
+	if o.options.OnDemandWriteTimeout <= 0 {
+		cl.State.outbound = make(chan *packets.Packet, o.options.Capabilities.MaximumClientWritesPending)
 	}
 
 	if c != nil {
@@ -231,6 +239,7 @@ func (cl *Client) WriteLoop() {
 				// TODO : Figure out what to do with error
 				cl.ops.log.Debug("failed publishing packet", "error", err, "client", cl.ID, "packet", pk)
 			}
+			releaseQueued(pk)
 			atomic.AddInt32(&cl.State.outboundQty, -1)
 		case <-cl.State.open.Done():
 			return
@@ -290,17 +299,20 @@ func (cl *Client) ParseConnect(lid string, pk packets.Packet) {
 	}
 }
 
-// refreshDeadline refreshes the read/write deadline for the net.Conn connection.
-func (cl *Client) refreshDeadline(keepalive uint16) time.Time {
+// 按需模式单独设置读期限，心跳不能延长正在进行的网络写。
+func (cl *Client) refreshDeadline(keepalive uint16) (time.Time, error) {
 	var expiry time.Time // nil time can be used to disable deadline if keepalive = 0
 	if keepalive > 0 {
 		expiry = time.Now().Add(time.Duration(keepalive+(keepalive/2)) * time.Second) // [MQTT-3.1.2-22]
 	}
 
 	if cl.Net.Conn != nil {
+		if cl.ops.options.OnDemandWriteTimeout > 0 {
+			return expiry, cl.Net.Conn.SetReadDeadline(expiry)
+		}
 		_ = cl.Net.Conn.SetDeadline(expiry) // [MQTT-3.1.2-22]
 	}
-	return expiry
+	return expiry, nil
 }
 
 // NextPacketID returns the next available (unused) packet id for the client.
@@ -396,14 +408,19 @@ func (cl *Client) ClearExpiredInflights(now, maximumExpiry int64) []uint16 {
 // Read reads incoming packets from the connected client and transforms them into
 // packets to be handled by the packetHandler.
 func (cl *Client) Read(packetHandler ReadFn) error {
-	var err error
-
 	for {
 		if cl.Closed() {
+			// 异步写失败可能发生在处理两帧之间，不能当成正常断开并丢失遗嘱。
+			if end := cl.State.writeEnd.Load(); end != nil && !end.disconnect {
+				return end.cause
+			}
 			return nil
 		}
 
-		deadline := cl.refreshDeadline(cl.State.Keepalive)
+		deadline, err := cl.refreshDeadline(cl.State.Keepalive)
+		if err != nil {
+			return err
+		}
 		fh := new(packets.FixedHeader)
 		err = cl.ReadFixedHeader(fh)
 		if err != nil {
@@ -441,6 +458,14 @@ func (cl *Client) readOne(fh *packets.FixedHeader, handle ReadFn, deadline time.
 // Stop instructs the client to shut down all processing goroutines and disconnect.
 func (cl *Client) Stop(err error) {
 	cl.State.endOnce.Do(func() {
+		demand := cl.ops != nil && cl.ops.options != nil && cl.ops.options.OnDemandWriteTimeout > 0
+		if demand {
+			// 断开计时器必须先中止网络写，不能等到投递者交还 publishMu。
+			cl.State.cancelOpen()
+			if end := cl.State.writeEnd.Load(); end != nil {
+				err = end.cause
+			}
+		}
 
 		if cl.Net.Conn != nil {
 			_ = cl.Net.Conn.Close() // omit close error
@@ -450,7 +475,9 @@ func (cl *Client) Stop(err error) {
 			cl.State.stopCause.Store(err)
 		}
 
-		if cl.State.cancelOpen != nil {
+		if demand {
+			cl.discardPending()
+		} else if cl.State.cancelOpen != nil {
 			cl.State.cancelOpen()
 		}
 
@@ -473,7 +500,7 @@ func (cl *Client) StopTime() int64 {
 
 // Closed returns true if client connection is closed.
 func (cl *Client) Closed() bool {
-	return cl.State.open == nil || cl.State.open.Err() != nil
+	return cl.State.open == nil || cl.State.open.Err() != nil || cl.State.writeEnd.Load() != nil
 }
 
 func (cl *Client) IsTakenOver() bool {
@@ -603,6 +630,7 @@ func (cl *Client) WritePacket(pk packets.Packet) error {
 	pk = cl.ops.hooks.OnPacketEncode(cl, pk)
 
 	var err error
+	var payload []byte
 	buf := new(bytes.Buffer)
 	switch pk.FixedHeader.Type {
 	case packets.Connect:
@@ -610,7 +638,13 @@ func (cl *Client) WritePacket(pk packets.Packet) error {
 	case packets.Connack:
 		err = pk.ConnackEncode(buf)
 	case packets.Publish:
-		err = pk.PublishEncode(buf)
+		// 小包一次写完。大包分开发送，慢连接只保留报文头和原只读正文。
+		if pk.OutboundLease != nil && len(pk.Payload) > 1024 && cl.ops.options.OnDemandWriteTimeout > 0 {
+			payload = pk.Payload
+			err = pk.PublishHeaderEncode(buf)
+		} else {
+			err = pk.PublishEncode(buf)
+		}
 	case packets.Puback:
 		err = pk.PubackEncode(buf)
 	case packets.Pubrec:
@@ -642,13 +676,26 @@ func (cl *Client) WritePacket(pk packets.Packet) error {
 		return err
 	}
 
-	if pk.Mods.MaxSize > 0 && uint32(buf.Len()) > pk.Mods.MaxSize {
+	if pk.Mods.MaxSize > 0 && uint64(buf.Len()+len(payload)) > uint64(pk.Mods.MaxSize) {
 		return packets.ErrPacketTooLarge // [MQTT-3.1.2-24] [MQTT-3.1.2-25]
 	}
 
 	n, err := func() (int64, error) {
 		cl.Lock()
 		defer cl.Unlock()
+		if timeout := cl.ops.options.OnDemandWriteTimeout; timeout > 0 {
+			if cl.Closed() {
+				return 0, ErrConnectionClosed
+			}
+			keepDeadline := pk.FixedHeader.Type == packets.Disconnect || pk.FixedHeader.Type == packets.Connack && pk.ReasonCode == 0
+			n, err := cl.writeTimed(buf, payload, timeout, keepDeadline)
+			if err != nil {
+				cl.failWrite(err)
+			} else if pk.FixedHeader.Type == packets.Disconnect {
+				cl.finishDisconnect(&pk)
+			}
+			return n, err
+		}
 		// 即将关闭连接的 DISCONNECT 不能留在写缓冲区。
 		if pk.FixedHeader.Type == packets.Disconnect || len(cl.State.outbound) == 0 {
 			if cl.Net.outbuf == nil {
@@ -678,6 +725,9 @@ func (cl *Client) WritePacket(pk packets.Packet) error {
 		return int64(n), err
 	}()
 	if err != nil {
+		if end := cl.State.writeEnd.Load(); end != nil && !end.disconnect {
+			cl.Stop(err)
+		}
 		return err
 	}
 

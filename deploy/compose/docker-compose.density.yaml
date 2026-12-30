@@ -1,0 +1,22 @@
+# 仅在独立压测栈显式启用。其余节点不接入流量，但任意一个都可能当选回收者。
+services:
+  connector-load-1:
+    cpus: 4
+    memswap_limit: 4g
+    labels: &density
+      starling.load.connector-density: "1"
+    environment:
+      GOMEMLIMIT: 2432MiB
+      IOT_CONNECTOR_MQTT__MAX_CONNECTIONS: "100000"
+      IOT_CONNECTOR_CONN_EVENTS__DRAIN_RATE: "1000"
+      IOT_CONNECTOR_REAPER__RATE: "4000"
+  connector-load-2:
+    labels: *density
+    environment: &reaper
+      IOT_CONNECTOR_REAPER__RATE: "4000"
+  connector-load-3:
+    labels: *density
+    environment: *reaper
+  connector-load-4:
+    labels: *density
+    environment: *reaper

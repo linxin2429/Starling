@@ -30,6 +30,9 @@ type Metrics struct {
 	AdmissionDuration prometheus.Histogram
 	ByteWaitDuration  prometheus.Histogram
 	PublishBytes      prometheus.Gauge
+	WillBytes         prometheus.Gauge
+	OutboundBytes     prometheus.Gauge
+	OutboundRejected  prometheus.Counter
 	AckDuration       prometheus.Histogram
 	Inflight          prometheus.Gauge
 	Stalled           *prometheus.GaugeVec
@@ -89,6 +92,9 @@ func New(reg prometheus.Registerer) *Metrics {
 		AdmissionDuration: wait("uplink_admission", "上行等待连接、分区和节点名额的时延"),
 		ByteWaitDuration:  wait("uplink_byte_wait", "QoS1/2 读取正文前等待字节额度的时延"),
 		PublishBytes:      gauge("uplink_reserved_bytes", "QoS1/2 已保留的 MQTT 剩余报文长度合计"),
+		WillBytes:         gauge("will_reserved_bytes", "遗嘱占用的节点字节额度"),
+		OutboundBytes:     gauge("downlink_reserved_bytes", "已保留的下行数据和投递状态字节额度"),
+		OutboundRejected:  counter("downlink_budget_rejections", "因节点下行字节额度不足而拒绝的投递数"),
 		AckDuration:       wait("uplink_ack", "读完固定头至写出 PUBACK 或 PUBREC 的时延"),
 		Inflight:          gauge("uplink_inflight", "占用的上行在途名额"),
 		Stalled: f.NewGaugeVec(prometheus.GaugeOpts{

@@ -58,6 +58,76 @@ type loadService struct {
 	DependsOn yaml.Node `yaml:"depends_on"`
 }
 
+func TestConnectorDensityOverlay(t *testing.T) {
+	services := loadServices(t, filepath.Join("..", "..", "..", "deploy", "compose", "docker-compose.density.yaml"))
+	require.Len(t, services, 4)
+	for _, name := range []string{"connector-load-1", "connector-load-2", "connector-load-3", "connector-load-4"} {
+		env := services[name].Environment
+		require.Equal(t, "4000", env["IOT_CONNECTOR_REAPER__RATE"])
+		if name == "connector-load-1" {
+			require.Equal(t, "100000", env["IOT_CONNECTOR_MQTT__MAX_CONNECTIONS"])
+			require.Equal(t, "1000", env["IOT_CONNECTOR_CONN_EVENTS__DRAIN_RATE"])
+		} else {
+			require.Len(t, env, 1)
+		}
+	}
+}
+
+func TestEnvironmentConnectorProfile(t *testing.T) {
+	const plain = "connector-load-2|\nconnector-load-1|\nconnector-load-4|\nconnector-load-3|"
+	dense := strings.ReplaceAll(plain, "|", "|1")
+	for _, tc := range []struct {
+		name, scenario, nodes string
+		ok                    bool
+	}{
+		{"plain", baseline, plain, true},
+		{"dense", density, dense, true},
+		{"wrong-plain", density, plain, false},
+		{"wrong-dense", baseline, dense, false},
+		{"mixed", density, strings.Replace(dense, "|1", "|", 1), false},
+		{"duplicate", density, strings.Replace(dense, "-3", "-1", 1), false},
+		{"missing", baseline, "connector-load-1|", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			script := installEnvironment(t, dir)
+			require.NoError(t, privateWrite(filepath.Join(dir, "deploy", "compose", ".env"), []byte("COMPOSE_PROJECT_NAME=daily\n")))
+			const docker = `#!/bin/sh
+set -eu
+case "$1 $2" in
+ "ps -a"|"volume ls") ;;
+ "ps -q") if [ "$4" = "label=com.docker.compose.project=starling-load" ]; then echo started; fi ;;
+ "ps --filter")
+    test "$3" = "label=com.docker.compose.project=starling-load"
+    case "$*" in *'com.docker.compose.service'*'starling.load.connector-density'*) echo "$NODES" ;; *) exit 7 ;; esac ;;
+ *) exit 8 ;;
+esac
+`
+			const goStub = "#!/bin/sh\nset -eu\necho \"$IOT_LOAD_ACTIVE_DENSITY\" >../ran\n"
+			for name, content := range map[string]string{"docker": docker, "go": goStub} {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700))
+			}
+			cmd := exec.CommandContext(t.Context(), "bash", script, "run")
+			cmd.Dir = dir
+			cmd.Env = []string{
+				"PATH=" + dir + ":/usr/bin:/bin", "DOCKER_HOST=unix:///nonexistent",
+				"IOT_LOAD_GATEWAY=127.0.0.1", "SCENARIO=" + tc.scenario, "NODES=" + tc.nodes,
+			}
+			out, err := cmd.CombinedOutput()
+			if !tc.ok {
+				require.Error(t, err)
+				require.Contains(t, string(out), "压测环境")
+				require.NoFileExists(t, filepath.Join(dir, "ran"))
+				return
+			}
+			require.NoError(t, err, string(out))
+			b, err := os.ReadFile(filepath.Join(dir, "ran"))
+			require.NoError(t, err)
+			require.Equal(t, tc.scenario == density, string(b) == "1\n")
+		})
+	}
+}
+
 func loadServices(t *testing.T, file string) map[string]loadService {
 	t.Helper()
 	data, err := os.ReadFile(file)
@@ -263,6 +333,7 @@ func TestEnvironmentStreamRecovery(t *testing.T) {
 		retry       bool
 	}{
 		{"empty", empty, false},
+		{"density", empty, false},
 		{"port-conflict", empty, false},
 		{"recovered", existing, false},
 		{"metadata", strings.Replace(empty, `"nats"`, `""`, 1), true},
@@ -280,7 +351,11 @@ func TestEnvironmentStreamRecovery(t *testing.T) {
 set -eu
 case "$1 $2" in
  "ps -a"|"volume ls"|"ps -q") exit 0 ;;
- "compose -p") test "$3" = starling-load-check ;;
+ "compose -p") test "$3" = starling-load-check
+    case "$*" in
+      *"docker-compose.density.yaml"*) test "${IOT_LOAD_CONNECTOR_DENSITY:-0}" = 1 ;;
+      *) test "${IOT_LOAD_CONNECTOR_DENSITY:-0}" = 0 ;;
+    esac ;;
  *) exit 2 ;;
 esac
 case "$*" in
@@ -311,6 +386,9 @@ esac
 				"PATH=" + dir + ":/usr/bin:/bin", "IOT_LOAD_PROJECT=starling-load-check",
 				"IOT_LOAD_GATEWAY=127.0.0.1", "DOCKER_HOST=unix:///nonexistent",
 				"IOT_LOAD_TIMEOUT=60", "IOT_LOAD_INIT_SERVICES=", "FIRST=" + tc.first, "READY=" + existing, "PORT=" + port,
+			}
+			if tc.name == "density" {
+				cmd.Env = append(cmd.Env, "IOT_LOAD_CONNECTOR_DENSITY=1")
 			}
 			out, err := cmd.CombinedOutput()
 			if tc.name == "port-conflict" {

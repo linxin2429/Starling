@@ -3,6 +3,9 @@ package engine
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"strings"
+	"time"
 
 	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/packets"
@@ -61,9 +64,14 @@ func (p *peer) first(cl *mqtt.Client, pk packets.Packet) (packets.Packet, error)
 		return pk, p.reject(biz.BadProtocol, false)
 	}
 	p.expiry = pk.Properties.SessionExpiryInterval > 0
-	pk.Properties.SessionExpiryInterval = 0
-	pk.Properties.SessionExpiryIntervalFlag = false
-	pk.Properties.TopicAliasMaximum = 0
+	// mochi 会把属性保留到断连。只传递协商需要的值，避免保存指向 CONNECT 帧的字符串。
+	pk.Properties = packets.Properties{
+		ReceiveMaximum:         pk.Properties.ReceiveMaximum,
+		MaximumPacketSize:      pk.Properties.MaximumPacketSize,
+		RequestProblemInfo:     pk.Properties.RequestProblemInfo,
+		RequestProblemInfoFlag: pk.Properties.RequestProblemInfoFlag,
+		RequestResponseInfo:    pk.Properties.RequestResponseInfo,
+	}
 	if pk.Properties.ReceiveMaximum == 0 {
 		pk.Properties.ReceiveMaximum = p.engine.broker.Options.Capabilities.MaximumInflight
 	}
@@ -90,7 +98,8 @@ func (p *peer) identity(pk *packets.Packet) biz.Result {
 	if pk.ProtocolVersion != 4 && pk.ProtocolVersion != 5 {
 		return biz.BadProtocol
 	}
-	id := pk.Connect.ClientIdentifier
+	// ParseKey 切分出的两段字符串会随会话存活。
+	id := strings.Clone(pk.Connect.ClientIdentifier)
 	k, err := biz.ParseKey(id)
 	if err != nil || string(pk.Connect.Username) != id {
 		return biz.BadClientID
@@ -203,6 +212,7 @@ func (e *Engine) OnConnect(cl *mqtt.Client, pk packets.Packet) error {
 		return packets.ErrRejectPacket
 	}
 	cl.ID = handshake.Session.ConnectionID()
+	cl.Properties.Username = nil
 	return nil
 }
 
@@ -233,10 +243,19 @@ func (e *Engine) OnPacketEncode(cl *mqtt.Client, pk packets.Packet) packets.Pack
 // OnSessionEstablished 只在 CONNACK 实际写出后触发上线事件与登记复核。
 func (e *Engine) OnSessionEstablished(cl *mqtt.Client, _ packets.Packet) {
 	p := state(cl)
-	p.online.Store(true)
+	// 在开放并发下行前解除握手写时限，避免 WebSocket 控制帧继承已过期的时间。
+	err := p.Conn.SetWriteDeadline(time.Time{})
+	if err == nil {
+		p.online.Store(true)
+	}
 	p.record(biz.Accepted)
 	e.metrics.Connections.Inc()
 	p.link.Connected()
+	if err != nil {
+		// 先登记已写出的成功应答，再允许对账观察关闭。异常断开仍需触发遗嘱。
+		cl.StopWriteFailure(fmt.Errorf("mqtt: 解除握手写时限: %w", err))
+		p.online.Store(true)
+	}
 }
 
 func connack(result biz.Result, version byte, retain bool) byte {

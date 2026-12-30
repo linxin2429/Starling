@@ -62,6 +62,11 @@ func (e *Engine) downlink() (checker, error) {
 		records[row.ID] = row
 	}
 	return func(ctx context.Context, r *Result) error {
+		if e.density {
+			if err := e.commandWindows(r); err != nil {
+				return err
+			}
+		}
 		seen := map[string]bool{}
 		for tenant := range e.tenants {
 			if err := e.checkCommands(ctx, tenant, r, records, seen); err != nil {
@@ -71,6 +76,7 @@ func (e *Engine) downlink() (checker, error) {
 		if e.baseline || e.outage {
 			r.requireRows("cmd_log")
 		}
+		r.checkCommandMinutes()
 		return e.checkReceived(ctx, r, records, seen)
 	}, nil
 }
@@ -238,8 +244,11 @@ func (e *Engine) compareArchive(r *Result, c Command, v *Command, d ledger.Downl
 		return
 	}
 	if c.State == "succeeded" && c.ReplyCode == 200 && d.Code == c.ReplyCode && d.DeviceID == c.Device &&
-		d.Executed == 1 && e.span.includesRepeat(d) {
-		r.RepeatedExecuted++
+		d.Executed == 1 {
+		if e.span.includesRepeat(d) {
+			r.RepeatedExecuted++
+		}
+		r.countCommand(c.CreatedMS, d.RepliedMS)
 	}
 }
 

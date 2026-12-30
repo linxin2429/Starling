@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/semaphore"
 	"golang.org/x/time/rate"
 
 	"github.com/linxin2429/Starling/pkg/clock"
@@ -66,6 +67,7 @@ type Hub struct {
 	Dependencies
 	opts                 Options
 	table                *table
+	wills                *semaphore.Weighted
 	lease, lastReconcile atomic.Pointer[time.Time]
 	draining, reaped     atomic.Bool
 	active               atomic.Int64
@@ -80,6 +82,7 @@ type Hub struct {
 func New(opts Options, d Dependencies) *Hub {
 	h := &Hub{
 		Dependencies: d, opts: opts, table: newTable(), changed: make(chan struct{}, 1),
+		wills:      semaphore.NewWeighted(willBudget),
 		reviews:    make(chan *link, 2048),
 		reviewRate: rate.NewLimiter(rate.Limit(opts.RecheckRate), 1),
 	}
@@ -91,7 +94,11 @@ func New(opts Options, d Dependencies) *Hub {
 func (h *Hub) Renewed(t time.Time) { h.lease.Store(&t); h.Metrics.LeaseAge.Set(0) }
 
 // Reaped 禁止被回收的旧进程再次登记或对账。
-func (h *Hub) Reaped() { h.reaped.Store(true); h.draining.Store(true) }
+func (h *Hub) Reaped() {
+	h.reaped.Store(true)
+	h.draining.Store(true)
+	h.Events.Reaped()
+}
 
 // ValidLease 判断是否仍有权写入会话注册表。
 func (h *Hub) ValidLease() bool {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"hash/maphash"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -114,18 +115,89 @@ func TestReindexHoldsSerialAndRejectsOldSnapshot(t *testing.T) {
 				t.Fatal("写入期间释放了串行锁")
 			}
 		}
-		local, err := f.reindex(t.Context(), batch, nil)
-		require.NoError(t, err)
-		require.Len(t, local, 1)
+		local := reconcileSnapshot{links: batch}
+		require.NoError(t, f.reindex(t.Context(), batch, &local, nil))
+		require.Equal(t, 1, local.count)
+		require.Equal(t, []bool{true}, local.selected)
 		w.Disconnect(biz.Kicked)
 		synctest.Wait()
 		require.Len(t, f.releases, 1)
 		n := f.indexed.Load()
-		local, err = f.reindex(t.Context(), batch, nil)
-		require.NoError(t, err)
-		require.Empty(t, local)
+		local = reconcileSnapshot{links: batch}
+		require.NoError(t, f.reindex(t.Context(), batch, &local, nil))
+		require.Zero(t, local.count)
+		require.Equal(t, []bool{false}, local.selected)
 		require.Equal(t, n, f.indexed.Load())
 	})
+}
+
+type comparisonProbe struct {
+	*repository
+	keys     []biz.Key
+	read     func([]biz.Session)
+	repaired []biz.Key
+}
+
+func (p *comparisonProbe) Index(_ context.Context, _ string, keys []biz.Key) error {
+	p.keys = append(p.keys, keys...)
+	return nil
+}
+
+func (p *comparisonProbe) Mismatches(_ context.Context, batch []biz.Session) ([]biz.Session, error) {
+	p.read(batch)
+	return batch, nil
+}
+
+func (p *comparisonProbe) Reconcile(_ context.Context, s biz.Session) (biz.Status, error) {
+	p.repaired = append(p.repaired, s.Key)
+	return biz.Registered, nil
+}
+
+func TestReconcileReusesBatchAndKeepsIndexedGeneration(t *testing.T) {
+	f := setup(t)
+	f.opts.ReconcileInterval = 0
+	const n = 1001
+	for i := range n {
+		s := biz.Session{Device: f.device, Epoch: 1, Node: f.opts.Node}
+		s.DeviceName = fmt.Sprintf("dev-%08d", i)
+		f.table.registered(s.Key, &link{state: online, hub: f.Hub, wire: &socket{}, session: s})
+	}
+	// 已登记且未写出 CONNACK 的连接需要补索引，但不能参与会话比较。
+	waiting := biz.Session{Device: f.device, Epoch: 1, Node: f.opts.Node}
+	f.table.registered(waiting.Key, &link{state: registered, hub: f.Hub, wire: &socket{}, session: waiting})
+	p := &comparisonProbe{repository: f.repository}
+	f.Registry = p
+	var first *biz.Session
+	var expected []biz.Key
+	var sizes []int
+	read := 0
+	p.read = func(batch []biz.Session) {
+		require.Len(t, p.keys, n+1)
+		sizes = append(sizes, len(batch))
+		if first == nil {
+			first = &batch[0]
+			expected = slices.DeleteFunc(slices.Clone(p.keys), func(k biz.Key) bool { return k == waiting.Key })
+			require.Len(t, expected, n)
+			// 第一批读取期间，下一批的两个旧连接分别断开、被接管。
+			old := f.table.current(expected[500])
+			f.table.remove(old, &old.session)
+			next := f.table.current(expected[501]).Session()
+			next.Epoch++
+			f.table.registered(next.Key, &link{state: online, hub: f.Hub, wire: &socket{}, session: next})
+		} else {
+			require.True(t, first == &batch[0], "同一轮应复用会话批次缓冲")
+		}
+		for i := range batch {
+			require.Equal(t, expected[read], batch[i].Key)
+			require.EqualValues(t, 1, batch[i].Epoch)
+			read++
+		}
+	}
+	f.round(t.Context())
+	require.Equal(t, []int{500, 500, 1}, sizes)
+	require.Len(t, p.repaired, n-2)
+	require.Equal(t, expected[:500], p.repaired[:500])
+	require.Equal(t, expected[502:], p.repaired[500:])
 }
 
 type indexSample struct {

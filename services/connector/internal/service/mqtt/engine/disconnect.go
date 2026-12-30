@@ -89,7 +89,7 @@ func closeReason(err error) (biz.Reason, bool) {
 	case errors.Is(err, packets.ErrKeepAliveTimeout):
 		return biz.KeepaliveTimeout, true
 	}
-	// 同一截止时间既限制读也限制写。响应写超时不能归为设备心跳缺失。
+	// 响应写超时不能归为设备心跳缺失。
 	if op, ok := errors.AsType[*net.OpError](err); ok && op.Op == "write" {
 		return biz.ConnectionLost, true
 	}

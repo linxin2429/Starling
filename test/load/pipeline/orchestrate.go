@@ -110,7 +110,12 @@ func (e *experiment) check(ctx context.Context) error {
 		return err
 	}
 	var errs []error
-	errs = append(errs, e.scriptEvidence(ctx), e.evaluate(ctx, e.t, e.rows, rpt), e.verifyResults(ctx))
+	errs = append(errs, e.scriptEvidence(ctx), e.evaluate(ctx, e.t, e.rows, rpt))
+	if err := e.verifyResults(ctx); err != nil {
+		errs = append(errs, err)
+	} else if e.l.Name == density {
+		errs = append(errs, e.densityThroughput(rpt))
+	}
 	if e.l.Name == redelivery {
 		e.r.observe("replayed", float64(rpt.Replayed))
 		errs = append(errs, e.repeats())

@@ -10,7 +10,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/linxin2429/Starling/services/connector/conf"
 	"github.com/linxin2429/Starling/services/connector/internal/biz"
+	"github.com/linxin2429/Starling/services/connector/internal/biz/connevent"
+	"github.com/linxin2429/Starling/services/connector/internal/biz/uplink"
 )
 
 func TestTakeoverDuringAndAfterClaim(t *testing.T) {
@@ -149,6 +152,34 @@ func TestConcurrentDrainPacing(t *testing.T) {
 		require.NoError(t, <-drained)
 		require.Zero(t, f.active.Load())
 		require.Len(t, f.releases, 23)
+	})
+}
+
+func TestDrainRateDuringRenewal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := setup(t)
+		cfg := conf.DefaultConfig()
+		cfg.ConnEvents.TotalRate, cfg.ConnEvents.DrainRate = 4, 4
+		parts := uplink.NewPartitions(4, cfg.ConnEvents, cfg.Uplink.StallAfter, f.clk, f.Metrics)
+		f.Events = connevent.New(cfg.ConnEvents, 4, cfg.Uplink.CommitTimeout, parts, f.bus, f.clk, f.Tasks, f.Log)
+		for i := range 3 {
+			k := f.device.Key
+			k.DeviceName = fmt.Sprintf("dev-%04d", i)
+			f.identity(t, k)
+			f.online(t)
+		}
+		// 模拟四个存活节点，正常额度每秒一次，摘流时每秒四次。切换本身不能补充令牌。
+		f.Events.SetNodes(4)
+		drained := make(chan error, 1)
+		go func() { drained <- f.Drain(t.Context()) }()
+		synctest.Wait()
+		require.Len(t, f.releases, 1)
+		require.Empty(t, drained)
+		f.Events.SetNodes(4)
+		f.clk.Advance(500 * time.Millisecond)
+		synctest.Wait()
+		require.Len(t, f.releases, 3)
+		require.NoError(t, <-drained)
 	})
 }
 

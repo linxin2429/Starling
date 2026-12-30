@@ -109,6 +109,9 @@ type Options struct {
 	// ClientNetWriteBufferSize specifies the size of the client *bufio.Writer write buffer.
 	ClientNetWriteBufferSize int `yaml:"client_net_write_buffer_size" json:"client_net_write_buffer_size"`
 
+	// OnDemandWriteTimeout 为正时使用按需写协程，逐包限时写出，读心跳不延长写时限。
+	OnDemandWriteTimeout time.Duration `yaml:"-" json:"-"`
+
 	// ClientNetReadBufferSize specifies the size of the client *bufio.Reader read buffer.
 	ClientNetReadBufferSize int `yaml:"client_net_read_buffer_size" json:"client_net_read_buffer_size"`
 
@@ -418,9 +421,48 @@ func (s *Server) attachClient(cl *Client, listener string) error {
 	defer s.Listeners.ClientsWg.Done()
 	s.Listeners.ClientsWg.Add(1)
 
-	go cl.WriteLoop()
+	if s.Options.OnDemandWriteTimeout > 0 {
+		// 先 Stop 封闭入队入口，再等待最后一名写者归还正在写的报文。
+		defer cl.State.writers.Wait()
+	} else {
+		go cl.WriteLoop()
+	}
 	defer cl.Stop(nil)
 
+	var counted bool
+	defer func() {
+		if counted {
+			atomic.AddInt64(&s.Info.ClientsConnected, -1)
+		}
+	}()
+	if err := s.handshake(cl, listener, &counted); err != nil {
+		return err
+	}
+
+	err := s.readClient(cl)
+	if err != nil {
+		s.sendLWT(cl)
+		cl.Stop(err)
+	} else {
+		cl.Properties.Will = Will{} // [MQTT-3.14.4-3] [MQTT-3.1.2-10]
+	}
+	s.Log.Debug("client disconnected", "error", err, "client", cl.ID, "remote", cl.Net.Remote, "listener", listener)
+
+	expire := (cl.Properties.ProtocolVersion == 5 && cl.Properties.Props.SessionExpiryInterval == 0) || (cl.Properties.ProtocolVersion < 5 && cl.Properties.Clean)
+	s.hooks.OnDisconnect(cl, err, expire)
+
+	if expire && !cl.IsTakenOver() {
+		cl.ClearInflights()
+		s.UnsubscribeClient(cl)
+		s.Clients.Delete(cl.ID) // [MQTT-4.1.0-2] ![MQTT-3.1.2-23]
+	}
+
+	return err
+}
+
+// 让 CONNECT 报文所在的栈帧在进入读循环前退出。认证通过即开始计数，
+// 此后握手失败和正常断开都由 attachClient 归还计数。
+func (s *Server) handshake(cl *Client, listener string, counted *bool) error {
 	pk, err := s.readConnectionPacket(cl)
 	if err != nil {
 		return fmt.Errorf("read connection: %w", err)
@@ -450,7 +492,9 @@ func (s *Server) attachClient(cl *Client, listener string) error {
 		return err
 	}
 
-	cl.refreshDeadline(cl.State.Keepalive)
+	if _, err := cl.refreshDeadline(cl.State.Keepalive); err != nil {
+		return err
+	}
 	if !s.hooks.OnConnectAuthenticate(cl, pk) { // [MQTT-3.1.4-2]
 		err := s.SendConnack(cl, packets.ErrBadUsernameOrPassword, false, nil)
 		if err != nil {
@@ -461,7 +505,7 @@ func (s *Server) attachClient(cl *Client, listener string) error {
 	}
 
 	atomic.AddInt64(&s.Info.ClientsConnected, 1)
-	defer atomic.AddInt64(&s.Info.ClientsConnected, -1)
+	*counted = true
 
 	s.hooks.OnSessionEstablish(cl, pk)
 
@@ -483,26 +527,7 @@ func (s *Server) attachClient(cl *Client, listener string) error {
 	}
 
 	s.hooks.OnSessionEstablished(cl, pk)
-
-	err = s.readClient(cl)
-	if err != nil {
-		s.sendLWT(cl)
-		cl.Stop(err)
-	} else {
-		cl.Properties.Will = Will{} // [MQTT-3.14.4-3] [MQTT-3.1.2-10]
-	}
-	s.Log.Debug("client disconnected", "error", err, "client", cl.ID, "remote", cl.Net.Remote, "listener", listener)
-
-	expire := (cl.Properties.ProtocolVersion == 5 && cl.Properties.Props.SessionExpiryInterval == 0) || (cl.Properties.ProtocolVersion < 5 && cl.Properties.Clean)
-	s.hooks.OnDisconnect(cl, err, expire)
-
-	if expire && !cl.IsTakenOver() {
-		cl.ClearInflights()
-		s.UnsubscribeClient(cl)
-		s.Clients.Delete(cl.ID) // [MQTT-4.1.0-2] ![MQTT-3.1.2-23]
-	}
-
-	return err
+	return nil
 }
 
 // readClient 只在 CONNECT 完成后的读循环中发送协议原因。处理报文时已断开的连接不再写入。
@@ -1057,8 +1082,13 @@ func (s *Server) publishToSubscribers(pk packets.Packet) {
 // PublishToClient 将 PUBLISH 仅投递到指定的连接。调用方负责匹配和合并该连接上的订阅。
 // 直接投递不暂存，配额或写队列不足时分别返回 ErrQuotaExceeded 或 ErrPendingClientWritesExceeded。
 // OnQosPublish 在加入写队列前同步触发，钩子可用 SourceID 关联本次投递。
-// 入队钩子不得在同一调用栈中再次向该连接投递。
+// 入队钩子不得在同一调用栈中再次向该连接投递，按需写模式下也不能同步调用 Stop。
 func (s *Server) PublishToClient(cl *Client, sub packets.Subscription, pk packets.Packet) (packets.Packet, error) {
+	pk.OutboundLease = nil
+	return s.publishDirect(cl, sub, pk)
+}
+
+func (s *Server) publishDirect(cl *Client, sub packets.Subscription, pk packets.Packet) (packets.Packet, error) {
 	if cl == nil || cl.Closed() || cl.Net.Conn == nil {
 		return packets.Packet{}, packets.CodeDisconnect
 	}
@@ -1085,7 +1115,7 @@ func (s *Server) deliverToClient(cl *Client, sub packets.Subscription, pk packet
 		return pk, nil // [MQTT-3.8.3-3]
 	}
 
-	out := pk.Copy(false)
+	out := deliveryCopy(&pk, direct)
 	if !s.hooks.OnACLCheck(cl, pk.TopicName, false) {
 		return out, packets.ErrNotAuthorized
 	}
@@ -1117,7 +1147,7 @@ func (s *Server) deliverToClient(cl *Client, sub packets.Subscription, pk packet
 		if cl.Closed() {
 			return out, packets.CodeDisconnect
 		}
-		if len(cl.State.outbound) == cap(cl.State.outbound) {
+		if cl.writeQueueFull() {
 			atomic.AddInt64(&s.Info.MessagesDropped, 1)
 			cl.ops.hooks.OnPublishDropped(cl, pk)
 			return out, packets.ErrPendingClientWritesExceeded
@@ -1176,10 +1206,7 @@ func (s *Server) deliverToClient(cl *Client, sub packets.Subscription, pk packet
 		return out, packets.CodeDisconnect
 	}
 
-	select {
-	case cl.State.outbound <- &out:
-		atomic.AddInt32(&cl.State.outboundQty, 1)
-	default:
+	if !cl.enqueue(&out) {
 		atomic.AddInt64(&s.Info.MessagesDropped, 1)
 		cl.ops.hooks.OnPublishDropped(cl, pk)
 		if out.FixedHeader.Qos > 0 {
@@ -1511,7 +1538,7 @@ func (s *Server) DisconnectClient(cl *Client, code packets.Code) error {
 	// 写锁可能正被另一笔阻塞的写操作占有。计时器须在尝试获取锁前启动。
 	timer := time.AfterFunc(time.Second, func() { cl.Stop(code) })
 	defer timer.Stop()
-	if code == packets.ErrKeepAliveTimeout && cl.Net.Conn != nil {
+	if code == packets.ErrKeepAliveTimeout && cl.Net.Conn != nil && s.Options.OnDemandWriteTimeout <= 0 {
 		// refreshDeadline 同时设置了读写期限。心跳超时后先恢复写窗口，才有机会送达 0x8D。
 		if err := cl.Net.Conn.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
 			s.Log.Debug("reset disconnect write deadline", "error", err, "client", cl.ID)

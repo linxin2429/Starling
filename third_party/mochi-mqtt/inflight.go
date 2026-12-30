@@ -32,10 +32,11 @@ func NewInflights() *Inflight {
 // Set adds or updates an inflight packet by packet id.
 func (i *Inflight) Set(m packets.Packet) bool {
 	i.Lock()
-	defer i.Unlock()
-
-	_, ok := i.internal[m.PacketID]
+	old, ok := i.internal[m.PacketID]
+	m.OutboundLease.Retain()
 	i.internal[m.PacketID] = m
+	i.Unlock()
+	old.OutboundLease.Release()
 	return !ok
 }
 
@@ -65,6 +66,7 @@ func (i *Inflight) Clone() *Inflight {
 	i.RLock()
 	defer i.RUnlock()
 	for k, v := range i.internal {
+		v.OutboundLease.Retain()
 		c.internal[k] = v
 	}
 	return c
@@ -133,23 +135,24 @@ func (i *Inflight) claimPending() (packets.Packet, bool) {
 // WithdrawPending 仅撤回尚未开始写出的暂存报文。已取走的报文必须继续等待设备确认。
 func (i *Inflight) WithdrawPending(id uint16) bool {
 	i.Lock()
-	defer i.Unlock()
 	pk, ok := i.internal[id]
 	if !ok || pk.Expiry >= 0 {
+		i.Unlock()
 		return false
 	}
 	delete(i.internal, id)
+	i.Unlock()
+	pk.OutboundLease.Release()
 	return true
 }
 
 // Delete removes an in-flight message from the map. Returns true if the message existed.
 func (i *Inflight) Delete(id uint16) bool {
 	i.Lock()
-	defer i.Unlock()
-
-	_, ok := i.internal[id]
+	pk, ok := i.internal[id]
 	delete(i.internal, id)
-
+	i.Unlock()
+	pk.OutboundLease.Release()
 	return ok
 }
 

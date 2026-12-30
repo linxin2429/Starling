@@ -117,7 +117,7 @@ func (e *Engine) checkSent(r *Result) {
 		if !e.columnSets {
 			r.requireRows("event")
 		}
-		if e.outage {
+		if _, needsExt := r.RowsByKind["ext"]; e.outage || e.density && needsExt {
 			r.requireRows("ext")
 		}
 	}

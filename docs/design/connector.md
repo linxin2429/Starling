@@ -477,6 +477,8 @@ sequenceDiagram
 
 **遗嘱**：由适配层从 CONNECT 中取出，mochi 不再持有（第 16.2 节），Topic 按发布 ACL 校验（第 6.1 节第 7 步）；只在 `keepalive_timeout`、`connection_lost`、`protocol_error` 时发布，MQTT 5 设备以 0x04 断开时同样发布。忽略 Will Delay。网关以 `combine/*` 作遗嘱时接受连接，断开时丢弃该遗嘱并计数。遗嘱提交失败只计数，不阻塞 `DISCONNECT`。
 
+每节点最多保留 64 MiB 遗嘱内容，按主题、正文和属性键值计量。认证通过后在登记前申请，额度不足按 `overloaded` 拒绝。登记失败、正常断开或遗嘱发布结束时归还。握手原帧、对象头和 map 开销另计。密集连接应控制遗嘱大小和使用比例，例如 10 万条 48 KiB 遗嘱仅正文就需要 4.58 GiB。
+
 **ConnectionTrace**：
 
 | 种类 | 记录规则 |
@@ -492,6 +494,7 @@ sequenceDiagram
 每节点每 30 s 一轮。每批 `SADD` 与每次执行对账 Lua 之前，本地检查距最后一次成功续约的发送时刻不超过 15 s。不满足时停止本轮（记为 `skipped`），续约成功后的下一轮再继续。现有检查能阻止新发起的操作，已发出的操作仍可能晚于回收生效（第 6.10 节）。步骤为：
 
 1. 会话快照按设备串行锁编号排序，分批（每批 500 个成员）`SADD` 到节点会话索引。按编号递增取得本批涉及的锁，同一锁只取一次。锁内重新确认当前连接和登记状态，持锁至 `SADD` 返回，避免把已离线的旧会话写回。任一批失败则跳过本轮。
+   索引阶段为每个连接记录是否参与比较，按批复用 500 条键与会话的缓冲区。比较使用原连接的不可变快照，修复前再次核对当前代次。
 2. 把「在线」会话均匀分布在本轮的前 20 s 内，用 pipeline 读取条目的 `epoch` 与 `node`。读取出错的批次跳过，不断开任何连接。
 3. 与本地不一致的会话按第 5 节的串行规则逐个执行对账 Lua（第 8.2 节）：返回 `superseded` 的断开（`session_taken_over`）；返回 `revoked` 的断开并在下次上线时回源（条目丢失期间到达的吊销找不到会话，由这一比较补上，原因按回源结果取 `disabled`、`credential_reset` 或 `deleted`，回源失败时取 `kicked`）；返回 `restored` 的已由本会话重新登记。脚本超时按读取出错处理，留给下一轮。
 4. 读取核对表中的条目（第 6.1 节「登记结果未知」），并清理连接已关闭但仍在本地会话表的会话，两者都走第 6.8 节的下线流程。
@@ -556,6 +559,11 @@ sequenceDiagram
 | [Review](tla/connector-pressure/Review.tla) | 单连接、调度者和工作者，关闭后不再入堆，复核中的通知不丢且最终重查或关闭 | 8，假设工作最终完成、紧急项最终有队列空位，省略具体退避时间 |
 | [ReviewOrder](tla/connector-pressure/ReviewOrder.tla) | 三个同时到期的连接争用一个空位，复核期间不断收到通知，第二个连接仍可获得复核 | 5，假设每轮都有一个空位，省略回源过程 |
 | [Reindex](tla/connector-pressure/Reindex.tla) | 补索引、同设备接管与离线清理，旧快照不能重建已释放的成员 | 10，仅抽取一个键，网络超时后晚到的写仍受第 6.10 节所述限制 |
+| [Writer](tla/connector-density/Writer.tla) | 三次投递、两格队列，单写者、顺序、持有额度和退出交接 | 58，假设已开始的写最终返回或超时 |
+| [Disconnect](tla/connector-density/Disconnect.tla) | 同步确认、下行和 DISCONNECT 竞争写锁，断开报文最后写出，随后释放等待者 | 20，假设最终调用 Stop，省略编码和传输 |
+| [Payload](tla/connector-density/Payload.tla) | 两个连接争用一份额度，写入和确认都结束后才释放，短写后不再写 | 56，假设独立时限能中断写，省略广播共享和内核缓冲 |
+| [Will](tla/connector-density/Will.tla) | 两条遗嘱争用一个名额，登记失败和异步提交完成后归还 | 16，假设提交最终结束，省略报文长度和认证过程 |
+| [Drain](tla/connector-density/Drain.tla) | 两台设备在摘流、续约、接管、确认超时、崩溃中保持归属，确认且清理完成才主动撤租 | 565，退出可转交回收，未验证回收耗时与跨槽迟到写 |
 
 ### 6.11 下行与回执
 
@@ -571,12 +579,14 @@ sequenceDiagram
 | 6 | 没有匹配的订阅 | `NOT_SUBSCRIBED` |
 | 7 | 连同属性编码后超过设备通告的 Maximum Packet Size | `ERROR` / `request_invalid` |
 | 8 | 指令类超过 50 条/秒，或实际 QoS 为 1 且在途下行已满（第 5 节） | `RATE_LIMITED` |
-| 9 | 连接写队列已满 | `ERROR` / `publish_failed` |
+| 9 | 连接写队列已满或节点下行预算不足 | `ERROR` / `publish_failed` |
 | 10 | mochi 因发送配额不足暂存了报文（正常不会出现，第 8 步已预检）：立即撤回，不会在之后写出 | `ERROR` / `send_quota_exhausted` |
 | 11 | 已放入连接写队列 | `WRITTEN`；实际 QoS 为 0 时 `detail = qos0_or_downgraded` |
 
 - 一个连接的多个订阅同时匹配时只写一份报文：实际 QoS 为 min(消息 QoS, 匹配订阅中的最大 QoS)；MQTT 5 连接带上每个匹配订阅的 Subscription Identifier（订阅时没有设置的除外）。单播与系统应答匹配该连接的订阅表，广播使用主题树的结果。
 - 在途数的预检、放入写队列与标识符登记在同一把连接锁内完成。取得锁后发现连接已关闭、已取代或正在断开时，不写出也不登记，按第 3、4 步回执。因此凡是写出的 QoS1 指令都跟踪 PUBACK，connector 不产生 `written_without_receipt`。
+- 节点下行预算 192 MiB。每次投递计 2 KiB 固定开销、主题、属性和正文，广播仅在第一次获准时复制一次正文，分发者与各接收者共享只读副本。写完仍未收到 PUBACK 或收到 PUBACK 但写入尚未返回时均保留相应额度。关闭时中断写、清空排队与在途记录，最后一个使用者归还额度。编码缓冲和内核套接字另计。
+- 同一连接只在有排队下行时启动写者。按入队顺序写出，协议确认与下行共享写锁。每包写时限 5 秒，读循环只刷新读时限，主动断开仍由独立的 1 秒计时器限制。超过 1 KiB 的托管正文与报文头分段写出，共享写锁与绝对截止时间。短写后立即关闭，DISCONNECT 写出后禁止续写。WS/WSS 分别保存 MQTT 和控制帧时限，取最早的非零值。
 - `OnQosComplete` 按标识符释放在途名额，只对带 `device_id` 的指令类产生 `DELIVERED` 信封；重复 PUBACK 找不到登记，不再产生。`DELIVERED` 按普通上行提交（时限 5 s），失败只计数，command 按没有「已送达」回执处理（共享契约第 5.7 节）。
 - `SYSTEM_REPLY` 按 `connection_id` 投递，不受 50 条/秒限制，不回执；连接已变化时丢弃并计数。
 - 广播按本节点订阅该 Topic 的连接扇出，每个连接独立执行第 7～10 步（不受 50 条/秒限制），QoS1 广播同样占用在途名额。任一步不满足时跳过该连接，不写出，计 `iot_connector_broadcast_skipped_total`。回执 `WRITTEN`，`recipient_count` 为实际写出的连接数，可以为 0。
@@ -619,6 +629,8 @@ sequenceDiagram
 2. 每秒断开不超过连接数 1%（按开始时的连接数计算，至少 10 个）的连接：先停止读取新上行，等待该连接在途上行确认（不超过 5 s），再按第 6.3 节断开（MQTT 5 原因码 0x8B），`reason = node_drain`。期间照常续约、对账、处理节点控制与三个 durable，并发布连接事件。这一步约 100 s，远长于 15 s 的租约，续约一旦停止，其他节点就会把尚未断开的会话当作宕机回收。
 3. 全部断开后等待连接事件待发数归零，依次停止三个 durable 与 core 订阅、让出领导权、停止续约并删除节点租约，最后关闭 NATS 与 Valkey。
 4. 从关闭监听起的总时限为 `app.shutdown.timeout`（150 s）减 10 s，K8s `terminationGracePeriodSeconds` 不小于 180 s。超时未断开的连接直接关闭，保留租约键，由回收者补发离线信封。
+
+主动关停进入摘流（含内部故障触发的关停）后，下线速率取当前均分份额与 `conn_events.drain_rate` 的较大值。续约保留这一规则，不增加上线速率。节点被回收后永久恢复均分。默认 0。提高下限时要额外核算集群流量，隔离验证一次只摘一个节点。
 
 发现墓碑（第 6.10 节）时立即关闭监听并执行第 2、3 步，但不续约、不对账，也不删除租约键；完成或超时后进程以错误退出，它的条目已由或正由回收者处理。`DRAIN` 只由运维场景使用（P2 由 SIGTERM 触发），处理完后进程保持运行、不再接受连接。实现方式见第 16.1 节。
 
@@ -931,6 +943,7 @@ sequenceDiagram
 | `uplink.inflight_per_connection` / `inflight_per_node` / `qos0_inflight` | 256 / 2048 / 512 | 第一项不超过 `receive_maximum`；后两项为第 6.7.1 节的名额 |
 | `uplink.stall_after` | 5 s | 判为分区停顿的时长（第 7.2 节），不小于 `commit_timeout` |
 | `conn_events.total_rate` / `inflight` | 1700 / 512 | 前者为全部节点合计，上线、下线各一份，提高前先修订共享契约第 13 节 |
+| `conn_events.drain_rate` | 0 | 摘流时本节点下线速率下限，取值 0～`total_rate`，单位为条/秒。仅在单节点十万专项中设为 1000 |
 | `conn_events.pending_high` / `pending_low` | 7500 / 6000 | 第 7.2 节的积压阈值，按分区；`pending_low` < `pending_high` < `max_connections` × 2 ÷ 分区数 |
 | `downlink.inflight` / `downlink.rate` | 64 / 50 每秒 | 第 6.11 节 |
 | `downlink.workers` / `broadcast_workers` | 16 / 4 | 1～64 / 1～16 |
@@ -973,14 +986,22 @@ sequenceDiagram
 
 | 项 | 估算 | 依据 |
 |---|---|---|
-| 内存 | 每连接约 40 KB，5 万连接约 2 GB；计入 GC 余量约 2.5 GB | 2 个协程栈 16 KB、TLS 状态与缓冲 12 KB、读写缓冲 4 KB、会话与限流 3 KB、写队列与在途 2 KB、认证缓存与索引 3 KB。`GOMEMLIMIT` 2.75 GiB，加上可执行文件的映射仍低于 G7 的 3 GiB；容器内存 4 GiB，其余留给内核套接字缓冲（计入容器内存，不计入常驻内存） |
-| 写队列 | 每连接 64 项 | mochi 默认 8192 项会使每个连接多占 64 KB |
+| 内存 | 以五万连接 TCP 历史专项的 2642 MiB 为比较基线 | `GOMEMLIMIT` 2.75 GiB，进程 RSS 目标 3 GiB，容器内存 4 GiB，另核对 cgroup 内核套接字与缓存。TLS、WS/WSS 各自测量 |
+| 写队列 | 每连接最多排队 64 项，按需分配 | 空闲连接无需常驻写协程。读缓冲 1408 B，长包继续读取 |
 | 上行 | 2500 条/秒，在途约 13～25 条 | 1 万条/秒 ÷ 4 节点 × PubAck 5～10 ms；2048 的上限留给网关与抖动 |
 | 建会话 | 425 条/秒（4 个存活节点） | 1700 ÷ 4 |
 | 对账 | 5 万条目 pipeline 每批 500，100 批，读取累计约 1～2 s | 分布在 20 s 内 |
 | 主动复核 | 167 次/秒 | 5 万 ÷ 300 s，低于限速 500 |
 | 连接事件积压 | 最多 10 万条 × 约 600 B ≈ 60 MB | 连接数 × 2 |
 | QoS1/2 入站字节 | 每节点最多 256 MiB | 8 分区时各 32 MiB。按 5 万连接实测峰值 2642 MiB 与 3 GiB 目标间的 430 MiB 余量选取，仍需验证大包与下游停顿同时发生时的总内存 |
+
+**单节点十万 TCP 试验**（[运行步骤](../../test/load/connector/README.md#单节点十万-tcp-连接)）
+
+四台节点全部运行，流量定向到一台。每秒 375 台爬坡，连接稳态减空载 RSS 的增量目标为每连接 30 KiB 以内，总 RSS 峰值不超过 3 GiB。十万连接每连接 30 KiB 已占约 2.86 GiB，无法再同时容纳全部上下行与遗嘱额度。预算只限制各自的保留量，过载时须检查 cgroup、GC、写超时与拒绝。每秒一万上行包含需要系统应答的请求，另计每秒一百条业务指令。单独记录 30 分钟稳态的真实应答量和处理延迟，禁止把 TCP 结果套用到 TLS。
+
+默认四节点均分为 425 条/秒，十万条下线仅按速率算就需约 235 秒。隔离场景给摘流节点每秒 1000 条下线，回收者每秒 4000 条，后者按连续速率处理十万条约需 25 秒，另计扫描、选主及存储抖动。保守相加，业务上行 10000、正常上下线各 1700、摘流 1000 与回收 4000 合计每秒 18400 条，另计送达回执与重试。需同时验证 UPLINK、TIMERS、scheduler 和 device-status 积压及恢复。试验保留原连接事件分区水位，十万连接集中掉线时可能先触发积压拒绝。未通过完整业务、故障和长稳验收前，生产仍按原上限、水位和故障余量部署。
+
+[0338 回环专项](../0338-connector-density.md)使用独立设备进程和外部依赖替身。五万 TCP 连接上报并主动回收后，每连接 RSS 增量从 37.27 降至 22.76 KiB。十万 TCP 连续三轮上报，30 万次确认与应答齐全。默认 Go 内存软限制下实测速率为每秒 8269～8485 条，后续集中心跳时进程峰值达到 3252.5 MiB。仅在试验节点使用 `GOMEMLIMIT=2432MiB`，同负载峰值降至 2714.5 MiB，实测速率为每秒 8700～8915 条，CPU 用量和客户端 P99 增大。吞吐与 RSS 未达联合目标。该结果不作为生产容量依据。
 
 **节点宕机后的回收实测**（[0155](../0155-p2-connector.md)，2026-12-24）
 
@@ -1144,6 +1165,9 @@ flowchart LR
 | `iot_connector_subscribe_rejections_total` | counter | `reason`（第 6.7.3 节） | 被拒绝的订阅 filter 数 |
 | `iot_connector_uplink_byte_wait_duration_seconds` | histogram | — | QoS1/2 正文读取前的字节额度等待，含取消 |
 | `iot_connector_uplink_reserved_bytes` | gauge | — | QoS1/2 已预留的剩余报文长度之和 |
+| `iot_connector_will_reserved_bytes` | gauge | — | 遗嘱主题、正文和属性键值的保留量 |
+| `iot_connector_downlink_reserved_bytes` | gauge | — | 排队、写入和等待确认的下行计费字节，广播正文共享 |
+| `iot_connector_downlink_budget_rejections_total` | counter | — | 因节点下行预算不足拒绝的投递次数 |
 | `iot_connector_uplink_admission_duration_seconds` | histogram | — | 常规提交等待连接、分区及节点名额，含遗嘱和送达回执 |
 | `iot_connector_uplink_commit_duration_seconds` | histogram | — | 取得在途名额后到提交结果确定，含重试 |
 | `iot_connector_uplink_ack_duration_seconds` | histogram | — | 固定头读完至写出 PUBACK 或 PUBREC，含否定确认和重复 PUBREC，不含设备收包时间 |
@@ -1279,6 +1303,7 @@ services/connector/
 | 导出按连接投递的方法，`Packet` 携带不透明的来源标识并传到 `OnQosPublish` | 直接投递（D6）与「标识符 → mid」关联，去掉原型的节点级锁 |
 | `$SYS` 发布可关闭 | v2.7.9 只能把间隔设为极大值 |
 | 在固定头与正文之间增加可选准入接口，解码使用本次读取独占的缓冲。过期清理仅复制已断开的条目或连接指针，空在途表跳过排序 | [0307](../0307-connector-pressure.md) 控制大包排队时的内存及空闲连接的周期分配 |
+| 分离握手栈，按需写入和独立写时限，提供只读正文定向投递、分段编码与释放回调 | [0338](../0338-connector-density.md) 控制空闲栈、广播副本及早到确认与断开时的资源归还 |
 
 - #575（Keep Alive 溢出）不需要补丁：Keep Alive 截断到 1200 秒以内后，溢出路径不可达。
 

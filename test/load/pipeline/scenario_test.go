@@ -25,7 +25,7 @@ func testLayout(t *testing.T, name string) *layout {
 	require.NoError(t, err)
 	source := name
 	switch name {
-	case smallBaseline, singleBaseline, columnSets:
+	case smallBaseline, singleBaseline, columnSets, density:
 		source = baseline
 	case "":
 		source = smoke
@@ -274,7 +274,7 @@ func TestShortSteady(t *testing.T) {
 	require.Regexp(t, `duration: 10m0s\n\s+measure: true\n\s+name: steady`, string(content))
 	r := report{ID: l.runID, Valid: true, Scenario: baseline, Devices: l.devices()}
 	for i := range 10 {
-		r.Minutes = append(r.Minutes, loadMinute{"steady", 12345 + int64(i)*60000, 600000})
+		r.Minutes = append(r.Minutes, loadMinute{Phase: "steady", At: 12345 + int64(i)*60000, Actual: 600000})
 	}
 	require.NoError(t, r.check(l, nil))
 	r.Minutes = r.Minutes[:9]

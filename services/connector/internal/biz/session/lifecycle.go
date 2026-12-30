@@ -2,7 +2,6 @@ package session
 
 import (
 	"context"
-	"maps"
 	"strings"
 
 	"github.com/linxin2429/Starling/services/connector/internal/biz"
@@ -153,6 +152,7 @@ func (l *link) end(ctx context.Context, reason biz.Reason, publishWill bool, cod
 	h.Metrics.Disconnects.WithLabelValues(string(reason)).Inc()
 	h.Traces.Connection(ctx, event, "", code)
 	enqueue := func() {
+		l.releaseWill()
 		l.events.Disconnected(ctx, event, h.release(s))
 		h.finished()
 	}
@@ -160,10 +160,13 @@ func (l *link) end(ctx context.Context, reason biz.Reason, publishWill bool, cod
 		enqueue()
 		return
 	}
-	h.Tasks.Go(func() {
+	if !h.Tasks.Go(func() {
 		l.publishWill(context.WithoutCancel(ctx), event)
 		enqueue()
-	})
+	}) {
+		h.Uplink.Record(l.will.QoS, biz.Unavailable)
+		enqueue()
+	}
 }
 
 func (l *link) publishWill(ctx context.Context, disconnect *biz.Envelope) {
@@ -172,7 +175,6 @@ func (l *link) publishWill(ctx context.Context, disconnect *biz.Envelope) {
 		l.hub.Uplink.Record(m.QoS, biz.Unsupported)
 		return
 	}
-	m.Properties = maps.Clone(m.Properties)
 	if m.Properties == nil {
 		m.Properties = make(map[string]string)
 	}

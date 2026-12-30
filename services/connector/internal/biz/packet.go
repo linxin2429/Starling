@@ -128,6 +128,7 @@ type Outbound struct {
 	Properties  map[string]string
 	Correlation []byte
 	Expires     time.Time
+	shared      *broadcastPayload
 }
 
 // Receipt 表示投递结果，由传输层决定实际降级后的 QoS。

@@ -29,7 +29,7 @@ type link struct {
 	wire                   biz.Wire
 	chain                  []*x509.Certificate
 	will                   *biz.Message
-	ignoredRetain          bool
+	willBytes              int64
 	mu                     sync.RWMutex
 	down                   sync.Mutex
 	session                biz.Session
@@ -37,6 +37,7 @@ type link struct {
 	reviewPosition         int // 由复核队列锁保护，0 表示不在堆中。
 	reviewOrder            uint64
 	state                  phase
+	ignoredRetain          bool
 	kickedBelow            int64
 	reason                 biz.Reason
 	cancelDrain            context.CancelFunc
@@ -64,6 +65,7 @@ func (h *Hub) Connect(ctx context.Context, spec *biz.SessionSpec, wire biz.Wire)
 		current := l.Session()
 		h.table.remove(l, &current)
 		l.probeDone()
+		l.releaseWill()
 		if h.Draining() {
 			hs.Result = biz.Draining
 		}
@@ -100,11 +102,14 @@ func (l *link) Update(s biz.Session) bool {
 	return true
 }
 
-// Reserve 申请分区探测资格与建立会话的令牌。
+// Reserve 在认证和遗嘱 ACL 通过后申请分区探测资格、建连令牌和遗嘱额度。
 func (l *link) Reserve(ctx context.Context, d biz.Device) biz.Result {
 	l.probeDone()
 	release, result := l.hub.Events.Admit(ctx, d)
 	l.releaseProbe = release
+	if result == biz.Accepted && !l.reserveWill() {
+		return biz.Overloaded
+	}
 	return result
 }
 

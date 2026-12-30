@@ -36,6 +36,16 @@ func loadConfig(t *testing.T, extra ...string) (conf.Config, error) {
 	return conf.LoadConfig("../../../configs/connector.yaml", baseconf.WithEnviron(func() []string { return append(env, extra...) }))
 }
 
+func TestDrainRate(t *testing.T) {
+	_, err := loadConfig(t, "IOT_CONNECTOR_CONN_EVENTS__DRAIN_RATE=-1")
+	require.ErrorContains(t, err, "drain_rate")
+	_, err = loadConfig(t, "IOT_CONNECTOR_CONN_EVENTS__DRAIN_RATE=1701")
+	require.ErrorContains(t, err, "drain_rate")
+	cfg, err := loadConfig(t, "IOT_CONNECTOR_CONN_EVENTS__DRAIN_RATE=1000")
+	require.NoError(t, err)
+	require.Equal(t, 1000, cfg.ConnEvents.DrainRate)
+}
+
 func TestLocalConfig(t *testing.T) {
 	cfg, err := loadConfig(t)
 	require.NoError(t, err)
@@ -49,6 +59,7 @@ func TestLocalConfig(t *testing.T) {
 	require.Equal(t, 2<<20, cfg.Admission.GatewayUplinkBytes.Rate)
 	require.Equal(t, 4096, cfg.NATS.AsyncMaxPending)
 	require.Equal(t, 50000, cfg.MQTT.MaxConnections)
+	require.Zero(t, cfg.ConnEvents.DrainRate)
 	require.Equal(t, 250*time.Millisecond, cfg.Registry.OpTimeout)
 	require.Equal(t, time.Second, cfg.NATS.AsyncPublishTimeout)
 	require.Equal(t, 8, cfg.NATS.Partitions)

@@ -45,7 +45,17 @@ func (p *peer) Deliver(m *biz.Outbound, admit func(qos byte) biz.Receipt) biz.Re
 	if pk.FixedHeader.Qos > 0 && p.client.State.Inflight.Len() >= maxInFlight {
 		return biz.Receipt{Result: biz.Limited}
 	}
-	sent, err := p.engine.broker.PublishToClient(p.client, sub, pk)
+	cost := propertyBytes(&pk.Properties)
+	payload, release, ok := p.engine.outbound.Retain(m, cost, p.engine.metrics.OutboundBytes.Add)
+	if !ok {
+		p.engine.metrics.OutboundRejected.Inc()
+		return biz.Receipt{Result: biz.DeliveryError, Detail: "publish_failed"}
+	}
+	pk.Payload = payload
+	return deliveryReceipt(p.engine.broker.PublishOwnedToClient(p.client, sub, pk, release))
+}
+
+func deliveryReceipt(qos byte, err error) biz.Receipt {
 	switch {
 	case errors.Is(err, packets.ErrQuotaExceeded):
 		return biz.Receipt{Result: biz.DeliveryError, Detail: "send_quota_exhausted"}
@@ -55,11 +65,21 @@ func (p *peer) Deliver(m *biz.Outbound, admit func(qos byte) biz.Receipt) biz.Re
 		return biz.Receipt{Result: biz.DeliveryError, Detail: "topic_not_allowed"}
 	case err != nil:
 		return biz.Receipt{Result: biz.DeliveryError, Detail: "publish_failed"}
-	case sent.FixedHeader.Qos == 0:
+	case qos == 0:
 		return biz.Receipt{Result: biz.Written, Detail: "qos0_or_downgraded"}
 	default:
 		return biz.Receipt{Result: biz.Written}
 	}
+}
+
+func propertyBytes(props *packets.Properties) int {
+	n := len(props.ContentType) + len(props.ResponseTopic) + len(props.CorrelationData)
+	// 按 64 位的标识符和两份字符串头计费，去掉前缀后的键仍引用原字符串。
+	n += 8 * len(props.SubscriptionIdentifier)
+	for _, p := range props.User {
+		n += 32 + len(propertyPrefix) + len(p.Key) + len(p.Val)
+	}
+	return n
 }
 
 func (p *peer) match(name string) (packets.Subscription, bool) {
@@ -119,7 +139,7 @@ func fits(pk *packets.Packet, limit uint32) bool {
 		copyPacket.PacketID = 1
 	}
 	var buf bytes.Buffer
-	return copyPacket.PublishEncode(&buf) == nil && buf.Len() <= int(limit)
+	return copyPacket.PublishHeaderEncode(&buf) == nil && buf.Len()+len(pk.Payload) <= int(limit)
 }
 
 // OnQosPublish 在投递入队之前同步记录应答关联，设备上行与广播不占用关联表。

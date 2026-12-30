@@ -300,7 +300,7 @@ func (r *record) checkQueues(rows []backlog, p period) error {
 		paused = paused || row.Paused
 	}
 	r.observe(p.Name+".uplink_pending_max", float64(high))
-	if high > 10000 && slices.Contains([]string{baseline, singleBaseline, smallBaseline}, r.Scenario) {
+	if high > 10000 && slices.Contains([]string{baseline, singleBaseline, smallBaseline, density}, r.Scenario) {
 		return failed("稳态 processor-uplink 最大积压 %d > 10000", high)
 	}
 	if r.Scenario == scriptSlow && p.Name == "large" {

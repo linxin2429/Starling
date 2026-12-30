@@ -57,7 +57,13 @@ type fixture struct {
 
 func setup(t *testing.T) *fixture {
 	t.Helper()
+	return setupWithRate(t, 0)
+}
+
+func setupWithRate(t *testing.T, drainRate int) *fixture {
+	t.Helper()
 	cfg := conf.DefaultConfig()
+	cfg.ConnEvents.DrainRate = drainRate
 	cfg.Trace.Inflight = 8
 	clk := clock.NewFake(time.Unix(100, 0))
 	log := telemetry.NewLogger(slog.New(slog.DiscardHandler), clk)
@@ -71,6 +77,37 @@ func setup(t *testing.T) *fixture {
 		traces: NewTraces(cfg.Trace, pub, clk, tasks, m), clk: clk, recorder: pub,
 		session: biz.Session{Device: biz.Device{Key: biz.Key{ProductKey: "product", DeviceName: "device"}, DeviceID: idgen.New()}, Epoch: 1},
 	}
+}
+
+func TestDrainRateSurvivesRenewal(t *testing.T) {
+	f := setupWithRate(t, 1000)
+	check := func(normal, disconnect int) {
+		t.Helper()
+		for gate, want := range map[*limiter]int{f.reserve: normal, f.connect: normal, f.disconnect: disconnect} {
+			require.Equal(t, want, gate.bucket.Burst())
+			require.EqualValues(t, want, gate.bucket.Limit())
+		}
+	}
+	f.SetNodes(4)
+	check(425, 425)
+	f.BeginDrain()
+	check(425, 1000)
+	f.SetNodes(5)
+	check(340, 1000)
+	f.SetNodes(1)
+	check(1700, 1700)
+	f.SetNodes(2)
+	check(850, 1000)
+	f.Reaped()
+	check(850, 850)
+	f.BeginDrain()
+	f.SetNodes(4)
+	check(425, 425)
+
+	f = setup(t)
+	f.SetNodes(4)
+	f.BeginDrain()
+	check(425, 425)
 }
 
 func (f *fixture) advance(d time.Duration) {

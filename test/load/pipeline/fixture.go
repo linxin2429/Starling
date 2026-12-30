@@ -45,6 +45,9 @@ func localLayout(name, fault string) (*layout, error) {
 	if err != nil {
 		return nil, err
 	}
+	if l.Name != smoke && (l.Name == density) != (os.Getenv("IOT_LOAD_ACTIVE_DENSITY") == "1") {
+		return nil, invalid("压测环境与场景 %s 的接入节点配置不匹配", l.Name)
+	}
 	marker, err := os.ReadFile(filepath.Clean(filepath.Join(l.work, "project")))
 	if err != nil {
 		return nil, err

@@ -18,7 +18,8 @@ type Events struct {
 	mu                           sync.Mutex
 	tails                        map[biz.Key]*Pair
 	reserve, connect, disconnect *limiter
-	total                        int
+	total, drainRate             int
+	draining                     bool
 	count                        atomic.Int64
 	changed                      chan struct{}
 	budget                       *uplink.Budget
@@ -39,17 +40,38 @@ func New(cfg conf.ConnEvents, partitions int, timeout time.Duration, commits *up
 	return &Events{
 		tails:   make(map[biz.Key]*Pair),
 		reserve: limit(func(int) bool { return true }), connect: limit(budget.Try), disconnect: limit(budget.Try),
-		total: cfg.TotalRate, changed: make(chan struct{}, 1), budget: budget,
+		total: cfg.TotalRate, drainRate: cfg.DrainRate, changed: make(chan struct{}, 1), budget: budget,
 		commits: commits, pub: pub, clock: clk, timeout: timeout, tasks: tasks, log: log,
 	}
 }
 
 // SetNodes 在续约后按当前存活节点数重算每节点份额。
 func (e *Events) SetNodes(live int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	n := max(1, e.total/max(1, live))
 	e.reserve.setRate(n)
 	e.connect.setRate(n)
+	if e.draining {
+		n = max(n, e.drainRate)
+	}
 	e.disconnect.setRate(n)
+}
+
+// BeginDrain 只提升计划摘流时的离线额度。续约与摘流共用锁，不能覆盖对方的更新。
+func (e *Events) BeginDrain() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.draining = true
+	e.disconnect.setRate(max(e.connect.bucket.Burst(), e.drainRate))
+}
+
+// Reaped 永久取消旧进程的摘流额度，即使它稍后才开始关闭本地连接。
+func (e *Events) Reaped() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.drainRate = 0
+	e.disconnect.setRate(e.connect.bucket.Burst())
 }
 
 // Admit 在登记前等待本节点建立会话的令牌，停顿或积压分区拒绝新连接。

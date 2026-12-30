@@ -220,7 +220,7 @@ func TestValidateMinuteLoad(t *testing.T) {
 	r := report{Valid: true, ID: l.runID, Scenario: l.Name, Devices: l.devices()}
 	require.ErrorIs(t, r.check(l, nil), errInvalid)
 	for i := range 30 {
-		r.Minutes = append(r.Minutes, loadMinute{"steady", int64(i+1) * 60000, 600000})
+		r.Minutes = append(r.Minutes, loadMinute{Phase: "steady", At: int64(i+1) * 60000, Actual: 600000})
 	}
 	require.NoError(t, r.check(l, nil))
 	r.Minutes[21].Actual = 594000

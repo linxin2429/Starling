@@ -90,8 +90,9 @@ func (w *upgradeWriter) Write(p []byte) (int, error) {
 // 这里把协议库的时限限制在引擎指定的范围内，即使并发断开也不能延长写时限。
 type wsSocket struct {
 	net.Conn
-	mu    sync.Mutex
-	limit time.Time
+	mu         sync.Mutex
+	limit      time.Time
+	frameLimit time.Time
 }
 
 func (s *wsSocket) clamp(t time.Time) time.Time {
@@ -112,6 +113,7 @@ func (s *wsSocket) SetDeadline(t time.Time) error {
 func (s *wsSocket) SetWriteDeadline(t time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.frameLimit = t
 	return s.Conn.SetWriteDeadline(s.clamp(t))
 }
 
@@ -122,7 +124,7 @@ type wsConn struct {
 	message     io.Reader
 }
 
-// SetDeadline 由 MQTT 引擎设置，允许上线后切换到 Keep Alive 时限。
+// SetDeadline 由 MQTT 引擎在握手前设置。上线后单独续读时限。
 func (c *wsConn) SetDeadline(t time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -135,7 +137,8 @@ func (c *wsConn) SetWriteDeadline(t time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.limit = t
-	return c.Conn.SetWriteDeadline(t)
+	// 数据帧写完时，读协程可能已开始回复 Ping，保留控制帧自己的写时限。
+	return c.Conn.SetWriteDeadline(c.clamp(c.frameLimit))
 }
 
 // Read 将二进制消息串为字节流。一个 MQTT 包可以跨消息，单个消息也可包含多个包。

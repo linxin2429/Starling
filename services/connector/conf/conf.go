@@ -110,6 +110,7 @@ type Uplink struct {
 // ConnEvents 为连接事件总速率和各分区准入的高低水位。
 type ConnEvents struct {
 	TotalRate   int `koanf:"total_rate"`
+	DrainRate   int `koanf:"drain_rate"` // 计划摘流时本节点的离线速率下限，0 表示沿用均分。
 	Inflight    int `koanf:"inflight"`
 	PendingHigh int `koanf:"pending_high"`
 	PendingLow  int `koanf:"pending_low"`

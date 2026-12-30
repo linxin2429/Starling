@@ -5,10 +5,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/packets"
 
+	"github.com/linxin2429/Starling/protocol/topic"
 	"github.com/linxin2429/Starling/services/connector/internal/biz"
 )
 
@@ -31,10 +33,31 @@ func (p *peer) AfterPublish() {
 	}
 }
 
+func (p *peer) resolveAlias(id uint16, name string) string {
+	aliases := p.client.State.TopicAliases.Inbound
+	if len(name) <= topic.MaxTopicBytes {
+		// 别名不能让零拷贝解码的主题保留整帧。
+		return aliases.Set(id, strings.Clone(name))
+	}
+	// 超长主题也要覆盖旧别名。保留日志前缀及越界的完整字符，复用时仍判为 0x90。
+	end := topic.MaxTopicBytes + 1
+	for end < len(name) && !utf8.RuneStart(name[end]) {
+		end++
+	}
+	if strings.Contains(name[end:], "/") {
+		// mochi 按 $share 组名之后是否有分隔符决定是否丢弃报文。
+		aliases.Set(id, name[:end]+"/")
+	} else {
+		aliases.Set(id, strings.Clone(name[:end]))
+	}
+	// 首次出现时仍须检查完整主题，包括末尾的非法通配符。
+	return name
+}
+
 func (p *peer) readPublish(pk packets.Packet) (packets.Packet, error) {
 	props := &pk.Properties
 	if props.TopicAliasFlag && props.TopicAlias > 0 && props.TopicAlias <= aliasMaximum {
-		pk.TopicName = p.client.State.TopicAliases.Inbound.Set(props.TopicAlias, pk.TopicName)
+		pk.TopicName = p.resolveAlias(props.TopicAlias, pk.TopicName)
 		props.TopicAlias, props.TopicAliasFlag = 0, false
 	}
 	m := message(pk.TopicName, pk.FixedHeader.Qos, pk.Payload, props)
@@ -119,10 +142,15 @@ func (*Engine) OnPublish(cl *mqtt.Client, pk packets.Packet) (packets.Packet, er
 // OnPacketProcessed 在 processPublish 返回时触发，此时同步 PUBREC 已写出或处理失败。
 // 单连接的读循环串行处理报文。未进入业务层的重复报文没有对应的完成回调。
 func (*Engine) OnPacketProcessed(cl *mqtt.Client, pk packets.Packet, _ error) {
-	if pk.FixedHeader.Type != packets.Publish || pk.FixedHeader.Qos != 2 {
+	if pk.FixedHeader.Type != packets.Publish {
 		return
 	}
 	p := state(cl)
+	// mochi 可在 ACL 之前丢弃报文，QoS0 没有 AfterPublish 负责清理。
+	p.inbound = nil
+	if pk.FixedHeader.Qos != 2 {
+		return
+	}
 	if finish := p.finishPublish; finish != nil {
 		p.finishPublish = nil
 		finish()

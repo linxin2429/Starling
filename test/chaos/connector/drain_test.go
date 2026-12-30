@@ -22,12 +22,10 @@ import (
 	"github.com/linxin2429/Starling/test/load/connector"
 )
 
-const drainSize = 25000
-
 func (l *lab) drainClients(t *testing.T, n connector.Node) []*connector.Client {
 	t.Helper()
 	ctx := t.Context()
-	clients := make([]*connector.Client, drainSize)
+	clients := make([]*connector.Client, len(l.devices))
 	t.Cleanup(func() {
 		for _, c := range clients {
 			if c != nil {
@@ -51,7 +49,7 @@ func (l *lab) drainClients(t *testing.T, n connector.Node) []*connector.Client {
 	require.NoError(t, g.Wait())
 	require.Eventually(t, func() bool {
 		m, err := n.Metrics(ctx)
-		return err == nil && m.Connections == drainSize && m.Pending == 0
+		return err == nil && m.Connections == float64(len(clients)) && m.Pending == 0
 	}, 30*time.Second, 250*time.Millisecond)
 	return clients
 }
@@ -60,7 +58,7 @@ func (l *lab) drainClients(t *testing.T, n connector.Node) []*connector.Client {
 // 在 PUBACK 之前收到 0x8B 时由设备到健康节点以相同业务 ID 重发。
 func (l *lab) drainOne(ctx context.Context, c *connector.Client, i int, start time.Time, retried *atomic.Int32) error {
 	if i%10 == 0 {
-		at := start.Add(4*time.Second + time.Duration(i)*39*time.Microsecond)
+		at := start.Add(4*time.Second + time.Duration(i)*975*time.Millisecond/time.Duration(len(l.devices)))
 		if err := wait(ctx, time.Until(at)); err != nil {
 			return err
 		}
@@ -96,10 +94,11 @@ func (l *lab) drainOne(ctx context.Context, c *connector.Client, i int, start ti
 }
 
 // 比对每秒续约状态直到最后一批，最后一批关闭后服务应主动移除租约。
-func (l *lab) checkLease(ctx context.Context, node string, left *atomic.Int32) error {
-	for left.Load() > drainSize/100 {
+func (l *lab) checkLease(ctx context.Context, node string, left *atomic.Int64) error {
+	last := int64(len(l.devices) / 100)
+	for left.Load() > last {
 		expiry, err := l.db.ZScore(ctx, session.NodeIndexKey(), node).Result()
-		if left.Load() <= drainSize/100 {
+		if left.Load() <= last {
 			break
 		}
 		if err != nil {
@@ -116,10 +115,19 @@ func (l *lab) checkLease(ctx context.Context, node string, left *atomic.Int32) e
 }
 
 func TestGracefulDrain(t *testing.T) {
-	l := prepareRange(t, "p2-baseline", 0, drainSize)
+	gracefulDrain(t, 25000)
+}
+
+func gracefulDrain(t *testing.T, drainSize int) {
+	t.Helper()
+	name := "p2-baseline"
+	if drainSize == 100000 {
+		name = "p2-connector-density"
+	}
+	l := prepareRange(t, name, 0, drainSize)
 	port, err := connector.Port("IOT_VALKEY_PORT", 6379)
 	require.NoError(t, err)
-	v := temporaryNode(t, "127.0.0.1:"+port)
+	v := temporaryNode(t, "127.0.0.1:"+port, drainSize == 100000)
 	cs := l.drainClients(t, v.node)
 	node := l.session(t, l.devices[0]).Node
 	ctx, cancel := context.WithTimeout(t.Context(), 160*time.Second)
@@ -134,8 +142,9 @@ func TestGracefulDrain(t *testing.T) {
 	defer nc.Close()
 	offline, err := connector.WatchDisconnects(ctx, nc, node, "node_drain", l.devices)
 	require.NoError(t, err)
-	var left, retried atomic.Int32
-	left.Store(drainSize)
+	var left atomic.Int64
+	var retried atomic.Int32
+	left.Store(int64(drainSize))
 	at := make([]time.Duration, drainSize)
 	start := time.Now()
 	_, err = v.docker(ctx, "kill", "--signal=TERM", id)
@@ -170,5 +179,8 @@ func TestGracefulDrain(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, startReaped, endReaped)
 	require.EventuallyWithT(t, func(c *assert.CollectT) { require.NoError(c, offline.Check()) }, 5*time.Second, 20*time.Millisecond)
+	if drainSize == 100000 {
+		require.LessOrEqual(t, time.Since(start), 140*time.Second, "十万会话摘流、撤销租约和离线对账超时")
+	}
 	t.Logf("%d 个会话摘流，首批 %v，末批 %v，QoS1 已确认 %d 条，其中重发 %d 条", len(cs), at[0], at[len(at)-1], len(cs)/10, retried.Load())
 }

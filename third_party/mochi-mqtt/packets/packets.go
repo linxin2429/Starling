@@ -138,6 +138,7 @@ type Packet struct {
 	ReasonCode      byte          // reason code for a packet response (acks, etc)
 	ReservedBit     byte          // reserved, do not use (except in testing)
 	SourceID        string        `json:"-" yaml:"-"` // 本地投递来源，仅传递给钩子，不编码进报文
+	OutboundLease   *OutboundLease `json:"-" yaml:"-"` // 定向投递的只读载荷，普通 Copy 不继承
 	InboundPublish  bool          `json:"-" yaml:"-"` // 本地钩子用，标记设备发起的 PUBLISH 流程中的确认
 	Ignore          bool          // if true, do not perform any message forwarding operations
 }
@@ -612,6 +613,15 @@ func (pk *Packet) PingrespDecode(buf []byte) error {
 
 // PublishEncode encodes a Publish packet.
 func (pk *Packet) PublishEncode(buf *bytes.Buffer) error {
+	if err := pk.PublishHeaderEncode(buf); err != nil {
+		return err
+	}
+	buf.Write(pk.Payload)
+	return nil
+}
+
+// PublishHeaderEncode 只编码 PUBLISH 的固定头和可变头，剩余长度仍包括完整正文。
+func (pk *Packet) PublishHeaderEncode(buf *bytes.Buffer) error {
 	nb := mempool.GetBuffer()
 	defer mempool.PutBuffer(nb)
 
@@ -634,7 +644,6 @@ func (pk *Packet) PublishEncode(buf *bytes.Buffer) error {
 	pk.FixedHeader.Remaining = nb.Len() + len(pk.Payload)
 	pk.FixedHeader.Encode(buf)
 	buf.Write(nb.Bytes())
-	buf.Write(pk.Payload)
 
 	return nil
 }

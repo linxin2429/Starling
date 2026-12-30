@@ -35,6 +35,7 @@ type Engine struct {
 	metrics           *telemetry.Metrics
 	clock             clock.Clock
 	reserved, pending atomic.Int64
+	outbound          biz.OutboundBudget
 }
 
 // New 初始化服务端，不自行打开设备监听端口。
@@ -62,8 +63,11 @@ func New(cfg conf.MQTT, maxDownlink int, h biz.Handler, clk clock.Clock, logger 
 	caps.Compatibilities.NoInheritedPropertiesOnAck = true
 	broker := mqtt.New(&mqtt.Options{
 		Capabilities: caps, DisableSysTopics: true,
+		// 容纳 1 KiB 载荷、256 B Topic 和常用 MQTT 头。更大的报文按需继续读取。
+		ClientNetReadBufferSize: 1408,
 		// 即使下行队列非空也要同步写出确认，摘流依赖 OnPacketProcessed 时已完成这次写入。
 		ClientNetWriteBufferSize: 1,
+		OnDemandWriteTimeout:     5 * time.Second,
 		Logger:                   slog.New(safeLog{next: logger.Handler()}),
 	})
 	engine := &Engine{broker: broker, cfg: cfg, handler: h, metrics: m, clock: clk}
@@ -126,13 +130,19 @@ type peer struct {
 	receipts                            map[uint16]receipt
 }
 
-// SetDeadline 在成功写出 CONNACK 前不允许引擎以 Keep Alive 延长握手的总时限。
-func (p *peer) SetDeadline(t time.Time) error {
+// 写出 CONNACK 之前，读心跳和单包写时限都不能延长握手总时限。
+func (p *peer) bound(t time.Time) time.Time {
 	if !p.online.Load() && (t.IsZero() || p.deadline.Before(t)) {
-		t = p.deadline
+		return p.deadline
 	}
-	return p.Conn.SetDeadline(t)
+	return t
 }
+
+func (p *peer) SetDeadline(t time.Time) error { return p.Conn.SetDeadline(p.bound(t)) }
+
+func (p *peer) SetReadDeadline(t time.Time) error { return p.Conn.SetReadDeadline(p.bound(t)) }
+
+func (p *peer) SetWriteDeadline(t time.Time) error { return p.Conn.SetWriteDeadline(p.bound(t)) }
 
 func state(cl *mqtt.Client) *peer { p, _ := cl.Net.Conn.(*peer); return p }
 

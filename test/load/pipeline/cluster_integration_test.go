@@ -425,7 +425,7 @@ func sessionObservation(t *testing.T) {
 	require.ErrorIs(t, s.ValidateBaseline(ctx), errInvalid)
 	r := report{ID: s.RunID, Scenario: l.Name, Devices: l.devices(), Valid: true}
 	for i := range 30 {
-		r.Minutes = append(r.Minutes, loadMinute{"steady", int64(i+1) * 60000, 60000})
+		r.Minutes = append(r.Minutes, loadMinute{Phase: "steady", At: int64(i+1) * 60000, Actual: 60000})
 	}
 	require.NoError(t, writeJSON(filepath.Join(s.RunDir, "report.json"), r))
 	require.NoError(t, s.ValidateBaseline(ctx))
@@ -456,7 +456,7 @@ func inspectBaseline(t *testing.T, b bus) {
 	require.Equal(t, e.rows, rows)
 	r := report{ID: e.l.runID, Scenario: e.l.Name, Valid: true, Devices: e.l.devices()}
 	for i := range 30 {
-		r.Minutes = append(r.Minutes, loadMinute{"steady", start.Add(time.Duration(i) * time.Minute).UnixMilli(), 60000})
+		r.Minutes = append(r.Minutes, loadMinute{Phase: "steady", At: start.Add(time.Duration(i) * time.Minute).UnixMilli(), Actual: 60000})
 	}
 	require.NoError(t, writeJSON(filepath.Join(e.l.runDir, "report.json"), r))
 	require.NoError(t, e.check(ctx))

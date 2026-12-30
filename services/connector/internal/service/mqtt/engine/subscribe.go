@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"strings"
+
 	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/packets"
 
@@ -18,6 +20,8 @@ func (e *Engine) OnSubscribe(cl *mqtt.Client, pk packets.Packet) packets.Packet 
 		_, exists := seen[f.Filter]
 		reason, code := checkFilter(p.link, f.Filter, exists || len(seen) < e.cfg.MaxSubscriptions)
 		if code == 0 {
+			// 客户端和订阅树只需保存过滤器，不应持有完整 SUBSCRIBE 帧。
+			f.Filter = strings.Clone(f.Filter)
 			seen[f.Filter] = *f
 			continue
 		}

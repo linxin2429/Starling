@@ -94,6 +94,29 @@ check_daily_stopped() {
   fi
 }
 
+# 核对全部四个运行中的节点，避免滚动变更中只有部分节点启用了试验参数。
+check_connector_profile() {
+  local nodes service marker mode="" seen=" " count=0
+  nodes=$(docker ps --filter "label=com.docker.compose.project=$project" \
+    --format '{{.Label "com.docker.compose.service"}}|{{.Label "starling.load.connector-density"}}')
+  while IFS='|' read -r service marker; do
+    [[ "$service" == connector-load-[1-4] ]] || continue
+    marker=${marker:-0}
+    if [[ "$seen" == *" $service "* || ! "$marker" =~ ^[01]$ || ( -n "$mode" && "$mode" != "$marker" ) ]]; then
+      echo "压测环境中接入节点重复或配置不一致。" >&2
+      exit 2
+    fi
+    mode=$marker
+    seen+="$service "
+    count=$((count+1))
+  done <<<"$nodes"
+  if [[ "$count" != 4 || "$mode" != "$1" ]]; then
+    echo "压测环境与场景不匹配，请核对四个接入节点和启动时的 IOT_LOAD_CONNECTOR_DENSITY。" >&2
+    exit 2
+  fi
+  export IOT_LOAD_ACTIVE_DENSITY=$mode
+}
+
 host_gateway() {
   local gateway=${IOT_LOAD_GATEWAY:-}
   if [[ -z "$gateway" ]]; then
@@ -140,8 +163,13 @@ prepare_cluster() {
 }
 
 compose() {
+  local -a overlays=()
+  if [[ ${IOT_LOAD_CONNECTOR_DENSITY:-0} == 1 ]]; then
+    overlays+=(-f "$compose_dir/docker-compose.density.yaml")
+  fi
   COMPOSE_PROJECT_NAME="$project" docker compose -p "$project" --project-directory "$compose_dir" \
     -f "$compose_dir/docker-compose.yaml" -f "$compose_dir/docker-compose.load.yaml" \
+    "${overlays[@]}" \
     --profile infra --profile observability --profile demo "$@"
 }
 
@@ -217,13 +245,14 @@ case "${1:-}" in
     compose down --remove-orphans
     ;;
   exec)
-    prepare_work
     host_gateway
     check_daily_stopped
     if ! has_running "$project"; then
       echo "请先执行 make load-up。" >&2
       exit 2
     fi
+    check_connector_profile "${IOT_LOAD_CONNECTOR_DENSITY:-0}"
+    prepare_work
     shift
     export IOT_TEST_SUITE=load IOT_LOAD_PROJECT="$project" IOT_DAILY_PROJECT="$daily" IOT_LOAD_ROOT="$load_root"
     mkdir -p bin
@@ -231,7 +260,6 @@ case "${1:-}" in
     "$@"
     ;;
   run)
-    prepare_work
     host_gateway
     if [[ "${SCENARIO:-smoke}" == smoke ]]; then
       if ! has_running "$daily"; then
@@ -244,7 +272,13 @@ case "${1:-}" in
         echo "请先执行 make load-up。" >&2
         exit 2
       fi
+      if [[ "$SCENARIO" == p2-connector-density ]]; then
+        check_connector_profile 1
+      else
+        check_connector_profile 0
+      fi
     fi
+    prepare_work
     run_suite run
     ;;
   clean)
