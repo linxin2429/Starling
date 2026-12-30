@@ -1,34 +1,16 @@
-// 分开取差异，避免工作区的反向修改掩盖暂存内容。
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { changedFiles } from "./changed-files.mjs";
 
-const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
 const base = process.env.BASE;
-const paths = new Set();
-let fork;
-try {
-  fork = git("merge-base", "HEAD", "--", base).trim();
-  const diff = ["diff", "--no-renames", "--name-only", "-z"];
-  for (const args of [
-    [...diff, fork, "HEAD", "--"],
-    [...diff, "--cached", "--"],
-    [...diff, "--"],
-    ["ls-files", "-z", "--others", "--exclude-standard"],
-  ]) {
-    for (const path of git(...args).split("\0")) if (path) paths.add(path);
-  }
-} catch (error) {
-  console.error(`无法读取 Git 差异，请检查 BASE 与本地历史。\n${error.message}`);
-  process.exit(1);
-}
-if (!paths.size) {
+const { fork, files } = changedFiles(base);
+if (!files.length) {
   console.log("没有待检查的改动");
   process.exit(0);
 }
 
-const files = [...paths].sort();
 const has = pattern => files.some(path => pattern.test(path));
 const proto = has(/\.proto$/);
 const models = /^docs\/design\/tla\/([^/]+)\//;
@@ -52,6 +34,8 @@ function developmentModules() {
 }
 
 console.log(`相对 ${base} 涉及 ${files.length} 个路径。按路径和消息依赖提示，未执行检查。`);
+if (files.some(path => path.endsWith(".go") && !path.startsWith("third_party/") && !path.endsWith("_integration_test.go")))
+  console.log("开发时可用 make test-focus 先跑直接改动包的单测，调用方与其他包按需用 PACKAGES 指定。");
 if (tlaTool) {
   console.log("make tla  （TLC 工具变更，验证全部模型）");
 } else if (design || topics.size) {

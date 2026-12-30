@@ -21,6 +21,10 @@
 | e2e、互通、压测、混沌 | `test` 模块，`-tags e2e`。e2e 由 `make e2e` 运行（需先 `make up` 与 `make seed`） | 已提供 [P1 全栈 CI](../ops/p1-e2e.md)，其余按阶段交付 |
 | 测试代码质量 | golangci-lint（`make lint`），`_test.go` 豁免 cyclop、errcheck、funlen、gocognit、gosec、lll、unparam | 已启用 |
 
+开发时可先用 `make test-focus` 跑直接改动包的单测。选取分支与工作区改动的 Go 文件，基线与 `make agent-checks` 相同。只看未提交改动用 `BASE=HEAD`。也可在命令行用 `PACKAGES='pkg/idgen tools/cmd/diffcover'` 代替自动选择，填写仓库根目录下的具体包目录。支持工作区和 tools 自研包，不展开子目录或反向依赖。
+
+该命令带 `-race -shuffle=on -count=1`，仅对本次枚举和测试设置 `GOFLAGS=-trimpath`，忽略本机的筛选、构建标签和输出参数，不写覆盖率。没有选中包、包已删除、改动文件受构建约束排除或任一包无实际通过的用例都会报错。父测试下的子测试全部跳过时，父测试不计为通过用例。集成专属改动按下文运行集成测试。共享库、夹具与配置的影响需另外核对调用方。提交前仍按范围运行完整检查。
+
 开发时可用 `make ci-incremental` 反复验证。仍枚举所有包，保留 `-race`，省去 `-count=1` 和 `-shuffle=on`。Go 按测试程序、参数和能追踪的输入决定是否复用成功结果，命中时输出 `(cached)`。覆盖率由本次 Go 命令写到 `.cache/cover-incremental`，门禁和集成覆盖率合并方式同第 11 节。完整检查使用独立的 `.cache/cover`。
 
 单元测试和第三方 fork 测试都加 `-trimpath`，使不同工作树能复用同一 `GOCACHE` 中的编译结果。堆栈里的源码路径会变成模块路径。集成和端到端测试保留原路径。首次运行可能没有缓存。Go 无法感知所有运行时输入，例如从其他模块直接读取的文件、时间及外部进程状态。修改此类输入、排查竞态或顺序问题时，对受影响的用例禁用缓存复测。全量测试只在[最后一轮](../../AGENTS.md#24-提交与分支)按累计改动执行。

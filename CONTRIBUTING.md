@@ -74,6 +74,7 @@ Codex 的命令规则按参数前缀匹配。设置 `approval_policy = "never"` 
 | `make hooks` | 安装 lefthook 提交钩子 | 可用 |
 | `make modules` | 列出工作区内全部模块 | 可用 |
 | `make agent-checks` | 按差异列出检查顺序与独立审查提示 | 只读，不执行检查 |
+| `make test-focus` | 按相同的 Git 差异运行直接改动包的单测。也可指定 `PACKAGES='pkg/idgen protocol/tag'` | 每次重跑，不写覆盖率。仅供[开发验证](docs/standards/testing.md#1-约定与门禁) |
 | `make tidy` | 逐模块 `GOWORK=off go mod tidy`，再执行 `go work sync` | 可用 |
 | `make generate` | 生成全部代码（`proto` + `gogen`） | 可用 |
 | `make check-generated` | 重新生成 proto 代码并检查与工作区一致（漂移检查，CI 使用） | 可用 |

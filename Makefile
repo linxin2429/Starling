@@ -30,7 +30,7 @@ BIN_DIR     := $(ROOT)/bin
 export PATH := $(TOOLS_BIN):$(PATH)
 
 # 仅管理本地仓库。显式指定的缓存程序和远端作业沿用原配置。
-GO_CACHE_TARGETS := ci ci-incremental test test-third-party test-integration test-scripts test-scripts-local \
+GO_CACHE_TARGETS := ci ci-incremental test test-focus test-third-party test-integration test-scripts test-scripts-local \
 	check-scripts/% lint lint-go build iotctl tools
 ifneq ($(and $(wildcard .git),$(filter $(GO_CACHE_TARGETS),$(MAKECMDGOALS))),)
 ifeq ($(GITHUB_ACTIONS)$(GOCACHEPROG),)
@@ -373,11 +373,19 @@ security: vuln secrets license-check ## 安全检查合集（CI security job 使
 # 测试类目标的临时文件（t.TempDir、testcontainers 等）写到仓库 ./tmp/gotest，不写系统 /tmp（AGENTS.md §2.5）。
 # private：不传给前置目标（例如 e2e → env → iotctl 构建时该目录尚未创建）
 TEST_TMPDIR := $(ROOT)/tmp/gotest
-TEST_TARGETS := test-workspace test-sdk-tools test-third-party test-integration e2e spike-tdengine spike-lwm2m spike-gb28181 spike-mqtt
+TEST_TARGETS := test-workspace test-sdk-tools test-focus test-third-party test-integration e2e spike-tdengine spike-lwm2m spike-gb28181 spike-mqtt
 $(TEST_TARGETS): private export TMPDIR := $(TEST_TMPDIR)
 $(TEST_TARGETS): | $(TEST_TMPDIR)
 $(TEST_TMPDIR):
 	@mkdir -p $@
+
+.PHONY: test-focus
+test-focus: private export BASE := $(BASE)
+test-focus: ## 开发时只跑改动包的单测，可用 PACKAGES='pkg/idgen protocol/tag' 指定包
+ifneq ($(filter environment,$(origin PACKAGES)),)
+	@echo "请清除环境中的 PACKAGES，在 make 命令行指定包" >&2; exit 1
+endif
+	@node scripts/test-focus.mjs $(GO)
 
 # 两组测试必须共用同一份模块清单和覆盖率目录，不能单独清空并只生成一部分结果。
 ifneq ($(filter test-cover-init test-workspace test-sdk-tools,$(MAKECMDGOALS)),)

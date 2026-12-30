@@ -99,6 +99,7 @@ git commit -qm tools
 mkdir -p services/{data,device}/internal/data
 touch services/{data,device}/internal/data/store.go
 result=$(BASE=HEAD check)
+[[ "$result" == *"make test-focus"* ]]
 [[ "$result" == *"开发时先运行 make test-integration MODULES='services/data services/device'"* ]] || {
   echo "✗ 缺少改动模块的开发分片建议" >&2
   exit 1
