@@ -35,7 +35,7 @@ flowchart LR
 | git | 近期版本 | 提交钩子由 lefthook 管理 |
 | GNU make | ≥ 4.0 | `make ci` 使用 `--output-sync`；macOS 自带的 make 3.81 不满足，请安装新版 GNU make |
 | bash | ≥ 4 | Makefile 与 `scripts/` 使用 `mapfile`、`compgen` 等特性；macOS 自带的 bash 3.2 不满足 |
-| Python | ≥ 3.7，命令为 `python3` | 集成测试与调度自测使用标准库 `fcntl.flock`，无需安装包 |
+| Python | ≥ 3.7，命令为 `python3` | 本地 Go 编译缓存、集成调度与自测使用标准库 `sqlite3`、`fcntl.flock` 等，无需安装包 |
 | jq | ≥ 1.6 | `make test-scripts` 校验全栈 CI 的测试结果，`make verify-obs` 解析观测数据 |
 | Java | ≥ 8 | `make tla` 检查设计模型，`make test-tla` 和 `make test-scripts` 运行真实 TLC 自测。日常 `make ci` 无需 Java |
 
@@ -54,7 +54,9 @@ make ci              # 跑一遍本地提交检查，确认环境可用
 
 开发工具（buf、golangci-lint、gofumpt、goimports、goose、mockgen、gitleaks、govulncheck、go-licenses、api-linter、lefthook、commitlint、protoc 插件、actionlint，以及自研的 archcheck、covercheck、diffcover、protoc-gen-go-errors）统一在独立的 `tools` 模块中固定版本（actionlint 与 lefthook 因依赖冲突，分别放在子模块 `tools/actionlint`、`tools/lefthook`）；非 Go 工具 git-cliff、tla2tools 分别由 `scripts/install-git-cliff.sh`、`scripts/install-tla.sh` 按固定版本与 SHA-256 下载。Makefile 会自动把 `.cache/tools/bin` 加入 `PATH`，无需全局安装。
 
-关联工作树无需额外配置。单元测试通过 `-trimpath` 复用 Go 编译缓存。CI 用的 Go 工具、Squawk、Hadolint 以及增量文档检查的成功记录保存在 `$(git rev-parse --git-common-dir)/starling-cache/`。每棵工作树仍使用自己的 `.cache/tools/bin/` 和覆盖率目录。完整 `make ci` 重跑测试并全检文档。详见[跨工作树缓存](docs/design/ci-cache.md)。
+同仓库的工作树使用同一 `go env GOCACHE` 时，本地 `make ci` 自动复用编译产物。首次启用会冷构建。删除工作树后，后续构建自动回收独占条目。共享对象与引用索引位于 `$GOCACHE/starling-v1/`，独立于原生 Go 缓存。不同终端的缓存路径不同时，可在调用 make 时显式指定相同的 `GOCACHE`。已配置其他 `GOCACHEPROG` 的环境沿用该程序。
+
+CI 用的 Go 工具、Squawk、Hadolint 以及增量文档检查的成功记录保存在 `$(git rev-parse --git-common-dir)/starling-cache/`。每棵工作树仍使用自己的 `.cache/tools/bin/` 和覆盖率目录。完整 `make ci` 重跑测试并全检文档。详见[跨工作树缓存](docs/design/ci-cache.md)。
 
 使用 AI 编码代理时，Claude Code 的审批规则（`.claude/settings.json`）自动生效。Codex 只在信任本项目后加载 `.codex/` 中的审批规则与 hook，其中 hook 还要在 `/hooks` 中审核后才会运行。
 

@@ -29,6 +29,21 @@ COVER_IT_DIR := $(CACHE_DIR)/cover-integration
 BIN_DIR     := $(ROOT)/bin
 export PATH := $(TOOLS_BIN):$(PATH)
 
+# 仅管理本地仓库。显式指定的缓存程序和远端作业沿用原配置。
+GO_CACHE_TARGETS := ci ci-incremental test test-third-party test-integration test-scripts test-scripts-local \
+	check-scripts/% lint lint-go build iotctl tools
+ifneq ($(and $(wildcard .git),$(filter $(GO_CACHE_TARGETS),$(MAKECMDGOALS))),)
+ifeq ($(GITHUB_ACTIONS)$(GOCACHEPROG),)
+ifeq ($(shell $(GO) env GOCACHEPROG | grep -q . && echo configured),)
+export GOCACHE := $(shell $(GO) env GOCACHE)
+export GOCACHEPROG := python3 -B '$(ROOT)/scripts/go_cache.py'
+# Go 的目录索引包含工作树路径和检出时间，不能跨工作树复用。
+comma := ,
+export GODEBUG := $(if $(GODEBUG),$(GODEBUG)$(comma))goindex=0
+endif
+endif
+endif
+
 # 工作区内全部模块的目录（绝对路径），以及匹配各模块全部包的模式。lint 与单元测试一次传入全部模式，
 # 由工具在所有包之间调度并只加载一次共同依赖
 # go list 可能先输出部分模块再报错。命令成功后才能把清单交给调用方。
@@ -164,7 +179,7 @@ help: ## 显示全部目标
 
 ##@ 工具
 
-$(TOOLS_BIN)/.stamp: scripts/install-go-tools.sh scripts/install-cache.sh tools/go.mod tools/go.sum $(shell find tools/cmd tools/internal -name '*.go' 2>/dev/null) \
+$(TOOLS_BIN)/.stamp: scripts/install-go-tools.sh scripts/install-cache.sh $(wildcard scripts/go_cache.py) tools/go.mod tools/go.sum $(shell find tools/cmd tools/internal -name '*.go' 2>/dev/null) \
 		$(foreach d,$(ISOLATED_TOOL_DIRS),tools/$(d)/go.mod tools/$(d)/go.sum)
 	@echo ">> 安装开发工具 -> $(TOOLS_BIN)"
 	@GO="$(GO)" ISOLATED_TOOL_DIRS="$(ISOLATED_TOOL_DIRS)" ./scripts/install-go-tools.sh "$(TOOLS_BIN)" $(TOOL_PKGS) $(OWN_TOOL_PKGS)
@@ -264,8 +279,9 @@ tidy-diff/%: force-tidy
 .PHONY: lint-go
 lint-go: $(TOOLS_BIN)/.stamp ## golangci-lint（全部模块，含 tools 模块中的自研工具）
 	@# 默认的全局文件锁会让其他 worktree 中同时执行的 lint 直接失败；缓存按内容寻址，可以并发使用
-	@echo ">> golangci-lint 工作区全部模块"; golangci-lint run --allow-parallel-runners $(MODULE_PKGS)
-	@echo ">> golangci-lint tools"; cd tools && GOWORK=off golangci-lint run --allow-parallel-runners ./cmd/... ./internal/...
+	@flags=$$($(GO) env GOFLAGS); export GOFLAGS="$$flags -trimpath"; \
+	echo ">> golangci-lint 工作区全部模块"; golangci-lint run --allow-parallel-runners $(MODULE_PKGS); \
+	echo ">> golangci-lint tools"; cd tools && GOWORK=off golangci-lint run --allow-parallel-runners ./cmd/... ./internal/...
 
 .PHONY: lint-proto
 lint-proto: $(TOOLS_BIN)/.stamp ## buf lint / format / api-linter（Google AIP）/ reason 全局唯一与错误码文档一致性检查

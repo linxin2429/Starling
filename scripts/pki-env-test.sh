@@ -7,7 +7,7 @@ mkdir -p ./tmp
 work=$(mktemp -d ./tmp/pki-env-test.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 export GOTMPDIR="$PWD/tmp" TMPDIR="$PWD/tmp"
-go build -o "$work/iotctl" ./apps/iotctl/cmd/iotctl
+go build -trimpath -buildvcs=false -o "$work/iotctl" ./apps/iotctl/cmd/iotctl
 init_local_pki() {
   deploy/compose/init-pki.sh "$work/iotctl" "$work/pki" >"$work/out" 2>&1
 }
