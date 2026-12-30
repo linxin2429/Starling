@@ -2,6 +2,7 @@ package data
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"testing"
 	"time"
@@ -102,6 +103,11 @@ func TestInvalidCandidateNeverSelected(t *testing.T) {
 		require.ErrorIs(t, err, biz.ErrEventInvalid)
 		require.Empty(t, h.mem.selected)
 	}
+}
+
+func (s *planSession) encode(ctx context.Context, phase string, d *biz.Decision) ([]byte, error) {
+	p, _, err := s.prepare(ctx, phase, d)
+	return p.Data, err
 }
 
 func planFor(t testing.TB, s *planSession, d *biz.Decision) ingest.Plan {

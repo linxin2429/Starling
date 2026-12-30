@@ -16,32 +16,33 @@ import (
 	"github.com/linxin2429/Starling/services/processor/internal/biz"
 )
 
-// output 只构造头、估算精确长度。主体和摘要稍后逐条写入唯一的预留缓冲。
-func (s *planSession) output(ctx context.Context, e *biz.Event) (*eventv1.ProcessingPlan_Output, error) {
+// output 只构造头、估算精确长度。单输出可在预留之后复用已构造的消息。
+func (s *planSession) output(ctx context.Context, e *biz.Event) (*eventv1.ProcessingPlan_Output, proto.Message, error) {
 	cfg := s.owner.cfg
 	ev, err := eventPayload(e, mq.Partition(e.DeviceID, cfg.Partitions))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	n := proto.Size(ev.Payload)
+	body := ev.Payload
+	n := proto.Size(body)
 	if n < 1 || n > len(s.owner.placeholder) {
-		return nil, biz.ErrEventInvalid
+		return nil, nil, biz.ErrEventInvalid
 	}
 	ev.Payload, ev.Data = nil, s.owner.placeholder[:n]
 	msg, err := s.owner.builder.Build(messageContext(ctx, e.TraceParent), &ev)
 	if err != nil || msg.Size() > maxEventBytes {
-		return nil, biz.ErrEventInvalid
+		return nil, nil, biz.ErrEventInvalid
 	}
 	headers := make(map[string]string, len(msg.Header))
 	for k, v := range msg.Header {
 		if len(v) != 1 {
-			return nil, biz.ErrEventInvalid
+			return nil, nil, biz.ErrEventInvalid
 		}
 		headers[k] = v[0]
 	}
 	return &eventv1.ProcessingPlan_Output{
 		Subject: msg.Subject, Body: msg.Data, Digest: s.owner.placeholder[:sha256.Size], Headers: headers,
-	}, nil
+	}, body, nil
 }
 
 func (s *planSession) readEvent(out *eventv1.ProcessingPlan_Output, index int,

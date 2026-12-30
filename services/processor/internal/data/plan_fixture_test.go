@@ -93,7 +93,12 @@ type ingestFixture struct {
 
 func newPlanFixture(t testing.TB) *ingestFixture {
 	t.Helper()
-	src := ingest.ReceiptConfig{Epoch: idgen.NewString(), Partitions: 2, ScriptPools: []string{"p0", "p1"}}
+	return partitionFixture(t, 2)
+}
+
+func partitionFixture(t testing.TB, partitions int) *ingestFixture {
+	t.Helper()
+	src := ingest.ReceiptConfig{Epoch: idgen.NewString(), Partitions: partitions, ScriptPools: []string{"p0", "p1"}}
 	pos := func(name string) ingest.Position {
 		return ingest.Position{Name: name, CreatedAt: time.Unix(1710000000, 0)}
 	}
@@ -101,7 +106,7 @@ func newPlanFixture(t testing.TB) *ingestFixture {
 		Epoch: src.Epoch, BlockSize: 4096, CapturedAt: time.Unix(1710000010, 0),
 		ScriptRetry: pos(mq.StreamScriptRetry), GuardStream: pos(mq.StreamProcGuard),
 	}
-	b.GuardStream.LastSeq = 2
+	b.GuardStream.LastSeq = int64(partitions)
 	b.Receipts = pos(mq.StreamIngestReceipts)
 	for p := range src.Partitions {
 		b.Uplink = append(b.Uplink, pos(mq.PartitionStreamName(mq.StreamUplink, p)))
@@ -118,10 +123,14 @@ func newPlanFixture(t testing.TB) *ingestFixture {
 	clk := clock.Real()
 	c := breaker(t, clk, "events", CircuitPolicy{Failures: 1})
 	trace := new(traceProbe)
-	streams := NewStreams(nil, c, mq.EventsStreamNames(2), time.Second, .05)
+	streams := NewStreams(nil, c, mq.EventsStreamNames(partitions), time.Second, .05)
 	pub := NewPublisher(trace, trace, clk, streams, streams, c.metrics)
+	gates := make([]*biz.Gate, partitions+len(src.ScriptPools))
+	for p := range gates {
+		gates[p] = new(biz.Gate)
+	}
 	i, err := newIngest(mem, pub, IngestOptions{
-		Sources: src, BlockSize: 4096, Slot: 7, Gates: []*biz.Gate{{}, {}, {}, {}}, Baseline: b,
+		Sources: src, BlockSize: 4096, Slot: 7, Gates: gates, Baseline: b,
 	})
 	require.NoError(t, err)
 	require.NoError(t, i.check(t.Context()))
@@ -148,6 +157,13 @@ func newPlanFixture(t testing.TB) *ingestFixture {
 			Revision: 2, ModelVersion: 4, ScriptVersion: 5,
 		},
 	}}
+}
+
+func (i *Ingest) Open(ctx context.Context, e biz.Envelope) (biz.PlanSession, *biz.Decision, error) {
+	if e.Delivery == nil {
+		return nil, nil, biz.ErrEnvelopeInvalid
+	}
+	return i.OpenPartition(ctx, e.Delivery.Partition)(e)
 }
 
 func (h *ingestFixture) open(t testing.TB, e biz.Envelope) (*planSession, *biz.Decision) {

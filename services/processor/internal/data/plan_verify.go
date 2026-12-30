@@ -15,7 +15,8 @@ import (
 )
 
 const (
-	verifyLimit   = 512
+	// 主消费窗口已满时，新一批要等当前校验完成才能进入。
+	verifyLimit   = min(512, biz.UplinkBatchSize*biz.UplinkConcurrency)
 	verifyWait    = 10 * time.Millisecond
 	verifyTimeout = 50 * time.Millisecond
 )

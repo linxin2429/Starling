@@ -110,10 +110,13 @@ type Published struct {
 	Err         error
 }
 
+// OpenPlan 按原位置独立恢复。已有决定时不允许再次读取产品、脚本或设备重发窗口。
+type OpenPlan func(Envelope) (PlanSession, *Decision, error)
+
 // Ingest 在首次业务发布前选择不可变决定，在确认源消息前提交有实序号的完成凭证。
-// Open 按原上行位置恢复。已有决定时不允许再次读取产品、脚本或设备重发窗口。
 type Ingest interface {
-	Open(ctx context.Context, e Envelope) (PlanSession, *Decision, error)
+	// OpenPartition 返回本批同分区并发使用的入口。下一批及重投必须重新取得。
+	OpenPartition(ctx context.Context, partition int) OpenPlan
 	Confirm(ctx context.Context, batch []Completion) []error
 }
 

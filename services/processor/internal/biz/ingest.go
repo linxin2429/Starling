@@ -7,10 +7,12 @@ import (
 	"github.com/linxin2429/Starling/protocol/alink"
 )
 
-// UplinkDurable 和 UplinkPending 同时约束消费与暂停后的补全范围。
+// 主消费的每分区窗口也限定了正常上行可同时等候校验的数量。
 const (
-	UplinkDurable = "processor-uplink"
-	UplinkPending = 1024
+	UplinkDurable     = "processor-uplink"
+	UplinkPending     = 1024
+	UplinkBatchSize   = 64
+	UplinkConcurrency = 2
 )
 
 // Disposition 表示选择后本轮唯一允许执行的操作。
@@ -89,9 +91,10 @@ func releaseBatch(jobs []work) {
 	}
 }
 
-// openBatch 对每个实际位置单独查证。坏信封不污染同一批其他租户的凭证。
+// openBatch 仅在本轮共用分区边界。脚本重试可能来自不同的原分区。
 func (p *Pipeline) openBatch(ctx context.Context, jobs []work) {
 	var group sync.WaitGroup
+	partitions := make(map[int]OpenPlan)
 	for i := range jobs {
 		w := &jobs[i]
 		if w.e.Delivery == nil {
@@ -99,10 +102,16 @@ func (p *Pipeline) openBatch(ctx context.Context, jobs []work) {
 			continue
 		}
 		w.progress.Position = *w.e.Delivery
+		part := w.e.Delivery.Partition
+		open := partitions[part]
+		if open == nil {
+			open = p.Ingest.OpenPartition(ctx, part)
+			partitions[part] = open
+		}
 		group.Go(func() {
 			defer w.recoverMessage()
 			var chosen *Decision
-			w.session, chosen, w.err = p.Ingest.Open(ctx, w.e)
+			w.session, chosen, w.err = open(w.e)
 			if w.err == nil && w.session == nil && w.e.Kind == Publish {
 				w.err = ErrProcessing
 			}

@@ -18,10 +18,30 @@ const (
 	subjectsField = 34
 )
 
+// 单输出没有多份正文同时驻留的问题，可以直接使用确定性编码。
+func marshalSingle(ctx context.Context, p *eventv1.ProcessingPlan, payload proto.Message, n int) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	enc := proto.MarshalOptions{Deterministic: true}
+	out := p.Outputs[0]
+	body, err := enc.Marshal(payload)
+	if err != nil || len(body) != len(out.Body) {
+		return nil, biz.ErrEventInvalid
+	}
+	sum := sha256.Sum256(body)
+	out.Body, out.Digest = body, sum[:]
+	data, err := enc.Marshal(p)
+	if err != nil || len(data) != n {
+		return nil, biz.ErrEventInvalid
+	}
+	return data, nil
+}
+
 // marshalPlan 输出与确定性 protobuf 一致的字段顺序。先写清单前部，逐条编码正文后
 // 立即放进已计入预算的最终缓冲，最后写清单后部，不同时保留两份完整批量主体。
 func (s *planSession) marshalPlan(ctx context.Context, p *eventv1.ProcessingPlan,
-	d *biz.Decision, n int, check *planCheck,
+	d *biz.Decision, n int,
 ) ([]byte, error) {
 	enc := proto.MarshalOptions{Deterministic: true}
 	outputs := p.Outputs
@@ -50,7 +70,7 @@ func (s *planSession) marshalPlan(ctx context.Context, p *eventv1.ProcessingPlan
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if err := s.fillOutput(out, index, &d.Events[index], check); err != nil {
+		if err := s.fillOutput(out, &d.Events[index]); err != nil {
 			return nil, err
 		}
 		buf = protowire.AppendTag(buf, outputsField, protowire.BytesType)
@@ -71,17 +91,14 @@ func (s *planSession) marshalPlan(ctx context.Context, p *eventv1.ProcessingPlan
 	return append(buf, tail...), nil
 }
 
-func (s *planSession) fillOutput(
-	out *eventv1.ProcessingPlan_Output, index int, e *biz.Event, check *planCheck,
-) error {
+func (s *planSession) fillOutput(out *eventv1.ProcessingPlan_Output, e *biz.Event) error {
 	ev, err := encodeDeviceEvent(e, mq.Partition(e.DeviceID, s.owner.cfg.Partitions))
 	if err != nil || len(ev.Data) != len(out.Body) {
 		return biz.ErrEventInvalid
 	}
 	sum := sha256.Sum256(ev.Data)
 	out.Body, out.Digest = ev.Data, sum[:]
-	_, err = s.readEvent(out, index, check)
-	return err
+	return nil
 }
 
 // decodePlan 只让输出正文引用已核验的原字节。其余字段交给 protobuf 处理，

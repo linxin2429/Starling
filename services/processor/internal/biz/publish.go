@@ -37,12 +37,16 @@ func (p *Pipeline) publish(ctx context.Context, jobs []*work) {
 
 func (p *Pipeline) publishEvents(ctx context.Context, jobs []*work) {
 	defer recoverJobs(jobs)
-	var events []Event
+	count := 0
+	for _, w := range jobs {
+		count += len(w.out.events)
+	}
+	if count == 0 {
+		return
+	}
+	events := make([]Event, 0, count)
 	for _, w := range jobs {
 		events = append(events, w.out.events...)
-	}
-	if len(events) == 0 {
-		return
 	}
 	result := p.Publisher.PublishEvents(ctx, events)
 	start := 0

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"slices"
+	"sync"
 
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/ingest"
@@ -23,20 +24,47 @@ type planSession struct {
 	transferred            bool
 }
 
-// Open 在读任何业务依赖前核实来源、选择记录和清理边界。
+// OpenPartition 仅普通首次上报共享分区读结果，不共用头、候选或发布许可。
+func (i *Ingest) OpenPartition(ctx context.Context, partition int) biz.OpenPlan {
+	read := func() (ingest.Guard, error) {
+		g, err := i.guard(ctx, partition)
+		if err != nil {
+			return ingest.Guard{}, i.failure(err)
+		}
+		return g, nil
+	}
+	shared := sync.OnceValues(read)
+	return func(e biz.Envelope) (biz.PlanSession, *biz.Decision, error) {
+		if !i.validEnvelope(&e) || e.Delivery.Partition != partition {
+			return nil, nil, biz.ErrEnvelopeInvalid
+		}
+		if i.unavailable() {
+			return nil, nil, biz.ErrProcessing
+		}
+		// 重放的物理位置可能刚被下一块覆盖。恢复与状态信号都用自己的读取。
+		load := read
+		if e.Kind == biz.Publish && !e.Retry && !e.Delivery.Replay && e.NumDelivered <= 1 {
+			load = shared
+		}
+		g, err := load()
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, nil, errors.Join(biz.ErrProcessing, err)
+		}
+		if i.unavailable() {
+			return nil, nil, biz.ErrProcessing
+		}
+		return i.openPosition(ctx, e, g)
+	}
+}
+
 // 缺首个决定的受控重放不得产生新资格。已关闭位置不再尝试重建其计划。
-func (i *Ingest) Open(ctx context.Context, e biz.Envelope) (biz.PlanSession, *biz.Decision, error) {
-	if i.unavailable() {
-		return nil, nil, biz.ErrProcessing
-	}
+func (i *Ingest) openPosition(ctx context.Context, e biz.Envelope, g ingest.Guard) (
+	biz.PlanSession, *biz.Decision, error,
+) {
 	pos := e.Delivery
-	if !i.validEnvelope(&e) {
-		return nil, nil, biz.ErrEnvelopeInvalid
-	}
-	g, err := i.guard(ctx, pos.Partition)
-	if err != nil {
-		return nil, nil, i.failure(err)
-	}
 	closed := pos.Sequence <= g.RetiredThrough
 	if closed && !provenDuplicate(&e, g) {
 		return nil, nil, biz.ErrEnvelopeInvalid
@@ -122,6 +150,19 @@ func (s *planSession) trustedTransfer(p ingest.Plan, d *biz.Decision) bool {
 	return d != nil && d.Kind == biz.Transfer && d.Pool == pos.Pool && p.Digest == pos.Digest
 }
 
+// 查询必要前驱期间可能已完成清理。仅对已证关闭的重复项补凭证，开放位置仍拒绝。
+func (s *planSession) missingPredecessor(ctx context.Context) error {
+	g, err := s.owner.guard(ctx, s.guard.Partition)
+	if err != nil {
+		return err
+	}
+	if s.env.Delivery.Sequence > g.RetiredThrough || !provenDuplicate(&s.env, g) {
+		return biz.ErrEnvelopeInvalid
+	}
+	s.current = &biz.Decision{Kind: biz.Finished}
+	return nil
+}
+
 func (s *planSession) restore(ctx context.Context) error {
 	pos := s.env.Delivery
 	s.phase = phaseIngress
@@ -129,7 +170,14 @@ func (s *planSession) restore(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if pos.Phase == phaseDecode {
+	if d == nil {
+		if pos.Replay || s.env.Retry {
+			return s.missingPredecessor(ctx)
+		}
+		return nil
+	}
+	switch pos.Phase {
+	case phaseDecode:
 		if !s.trustedTransfer(p, d) {
 			return biz.ErrEnvelopeInvalid
 		}
@@ -138,15 +186,16 @@ func (s *planSession) restore(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-	}
-	if pos.Phase == phaseReply && (d == nil || d.Kind != biz.Decided || !d.EncodeReply) {
-		return biz.ErrEnvelopeInvalid
-	}
-	if d == nil {
-		if pos.Replay {
+		if d == nil {
+			if pos.Replay {
+				return biz.ErrEnvelopeInvalid
+			}
+			return nil
+		}
+	case phaseReply:
+		if d.Kind != biz.Decided || !d.EncodeReply {
 			return biz.ErrEnvelopeInvalid
 		}
-		return nil
 	}
 	return s.restoreReply(ctx, p, d)
 }
@@ -158,6 +207,9 @@ func (s *planSession) restoreReply(ctx context.Context, p ingest.Plan, d *biz.De
 		next, reply, err := s.read(ctx, phaseReply)
 		if err != nil {
 			return err
+		}
+		if reply == nil && pos.Phase == phaseReply {
+			return s.missingPredecessor(ctx)
 		}
 		if reply != nil {
 			if !s.validContinuation(d, reply) || pos.Phase == phaseDecode && reply.Kind == biz.Transfer {
@@ -233,18 +285,18 @@ func (s *planSession) Select(ctx context.Context, d biz.Decision, reply bool) (*
 	if err != nil {
 		return nil, err
 	}
-	data, err := s.encode(ctx, phase, &d)
+	candidate, chosen, err := s.prepare(ctx, phase, &d)
 	if errors.Is(err, ingest.ErrCorrupt) {
 		return nil, s.owner.failure(err)
 	}
 	if err != nil {
 		return nil, err
 	}
-	p, err := s.selectBytes(ctx, phase, data)
+	p, err := s.selectBytes(ctx, phase, candidate.Data)
 	if err != nil {
 		return nil, s.owner.failure(err)
 	}
-	chosen, err := s.decode(p, phase)
+	chosen, err = s.winner(p, candidate, chosen)
 	if err != nil {
 		return nil, s.owner.failure(err)
 	}
@@ -258,6 +310,18 @@ func (s *planSession) Select(ctx context.Context, d biz.Decision, reply bool) (*
 		return &d, nil
 	}
 	return chosen, nil
+}
+
+// 只有明确创建成功才原样交回候选缓冲。读回内容即便相同，也必须引用经校验的那一份。
+func (s *planSession) winner(p, candidate ingest.Plan, prepared *biz.Decision) (*biz.Decision, error) {
+	if len(p.Data) == 0 || p.Sequence != candidate.Sequence || p.Phase != candidate.Phase ||
+		sha256.Sum256(p.Data) != p.Digest {
+		return nil, ingest.ErrCorrupt
+	}
+	if p.Digest == candidate.Digest && len(p.Data) == len(candidate.Data) && &p.Data[0] == &candidate.Data[0] {
+		return prepared, nil
+	}
+	return s.decodeBytes(p.Data, candidate.Phase)
 }
 
 func (s *planSession) selectBytes(ctx context.Context, phase string, data []byte) (ingest.Plan, error) {

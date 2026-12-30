@@ -43,7 +43,9 @@ func (h *ingestDouble) at(e Envelope, n int64) Envelope {
 	return e
 }
 
-func (h *ingestDouble) Open(_ context.Context, e Envelope) (PlanSession, *Decision, error) {
+func (h *ingestDouble) OpenPartition(context.Context, int) OpenPlan { return h.open }
+
+func (h *ingestDouble) open(e Envelope) (PlanSession, *Decision, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.panicOpen {

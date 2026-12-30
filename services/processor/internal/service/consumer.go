@@ -108,7 +108,8 @@ func (c *Consumers) BatchSpec(pool string, gate *biz.Gate) mq.ConsumerSpec {
 	spec := mq.ConsumerSpec{
 		Service: "processor", Durable: biz.UplinkDurable, Streams: mq.UplinkStreamNames(c.decoder.partitions),
 		FilterSubjects: []string{"iot.up.>"}, AckWait: 30 * time.Second, HandlerTimeout: 10 * time.Second,
-		MaxDeliver: 8, MaxAckPending: biz.UplinkPending, BatchSize: 64, Concurrency: 2, MaxBatch: 64,
+		MaxDeliver: 8, MaxAckPending: biz.UplinkPending, BatchSize: biz.UplinkBatchSize,
+		Concurrency: biz.UplinkConcurrency, MaxBatch: biz.UplinkBatchSize,
 		MaxWait:      20 * time.Millisecond,
 		BatchHandler: func(ctx context.Context, ds []*mq.Delivery) []error { return c.batch(ctx, ds, pool, gate) },
 	}

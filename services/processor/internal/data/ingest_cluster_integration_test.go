@@ -25,7 +25,7 @@ import (
 	"github.com/linxin2429/Starling/services/processor/internal/biz"
 )
 
-func clusterConn(t *testing.T, url string, pending int) *mq.Conn {
+func clusterConn(t testing.TB, url string, pending int) *mq.Conn {
 	t.Helper()
 	cfg := mq.DefaultConfig()
 	cfg.Servers = []string{url}
@@ -42,18 +42,20 @@ func clusterConn(t *testing.T, url string, pending int) *mq.Conn {
 	return conn
 }
 
-func readyCluster(t *testing.T, conn *mq.Conn, h *ingestFixture, replicas int) jetstream.Consumer {
+func readyCluster(t testing.TB, conn *mq.Conn, h *ingestFixture, replicas int) jetstream.Consumer {
 	t.Helper()
 	ctx := t.Context()
 	id, err := idgen.Parse(h.cfg.Epoch)
 	require.NoError(t, err)
 	o := mq.StreamOptions{Replicas: replicas, MaxBytes: 16 << 20}
 	js := conn.JetStream()
+	streams := make([]jetstream.StreamConfig, 0, 3+3*h.cfg.Partitions)
+	streams = append(streams, mq.ProcGuardStream(id, o), mq.IngestReceiptsStream(o), mq.ScriptRetryStream(o))
+	for p := range h.cfg.Partitions {
+		streams = append(streams, mq.ProcPlanStream(id, p, o), mq.EventsStream(p, o), mq.UplinkStream(p, o))
+	}
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		assert.NoError(c, mq.EnsureStreams(ctx, js,
-			mq.ProcGuardStream(id, o), mq.IngestReceiptsStream(o), mq.ScriptRetryStream(o),
-			mq.ProcPlanStream(id, 0, o), mq.ProcPlanStream(id, 1, o),
-			mq.EventsStream(0, o), mq.EventsStream(1, o), mq.UplinkStream(0, o), mq.UplinkStream(1, o)))
+		assert.NoError(c, mq.EnsureStreams(ctx, js, streams...))
 	}, 45*time.Second, 250*time.Millisecond)
 	store := ingest.NewStore(conn)
 	for p := range h.baseline.Guards {
@@ -144,11 +146,15 @@ func (h *ingestFixture) expandedDecision(limit time.Duration) biz.Decision {
 	return d
 }
 
-func (h *ingestFixture) processorAt(t *testing.T, business *mq.Conn, url string, slot int) *Ingest {
+func (h *ingestFixture) processorAt(t testing.TB, business *mq.Conn, url string, slot int) *Ingest {
 	t.Helper()
 	tech := clusterConn(t, url, IngestPending)
+	gates := make([]*biz.Gate, h.cfg.Partitions)
+	for p := range gates {
+		gates[p] = new(biz.Gate)
+	}
 	i, err := NewIngest(t.Context(), tech, h.pub, IngestOptions{
-		Sources: h.cfg, BlockSize: h.block, Slot: slot, Gates: []*biz.Gate{{}, {}}, Baseline: h.baseline,
+		Sources: h.cfg, BlockSize: h.block, Slot: slot, Gates: gates, Baseline: h.baseline,
 		Replicas: 3, Business: business,
 	})
 	require.NoError(t, err)

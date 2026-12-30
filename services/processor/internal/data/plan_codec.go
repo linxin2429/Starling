@@ -61,7 +61,18 @@ func (s *planSession) metadata(phase string, d *biz.Decision) *eventv1.Processin
 	return p
 }
 
-func (s *planSession) encode(ctx context.Context, phase string, d *biz.Decision) ([]byte, error) {
+// prepare 从最终字节恢复一次，按与重投相同的规则校验后才允许竞争头。
+func (s *planSession) prepare(ctx context.Context, phase string, d *biz.Decision) (ingest.Plan, *biz.Decision, error) {
+	data, err := s.encodeBytes(ctx, phase, d)
+	if err != nil {
+		return ingest.Plan{}, nil, err
+	}
+	p := ingest.Plan{Data: data, Phase: phase, Sequence: s.env.Delivery.Sequence, Digest: sha256.Sum256(data)}
+	checked, err := s.decodeBytes(data, phase)
+	return p, checked, err
+}
+
+func (s *planSession) encodeBytes(ctx context.Context, phase string, d *biz.Decision) ([]byte, error) {
 	if len(d.Events) > maxOutputs || len(d.MaxEventSeq) > s.owner.cfg.Partitions {
 		return nil, ingest.ErrCorrupt
 	}
@@ -77,27 +88,40 @@ func (s *planSession) encode(ctx context.Context, phase string, d *biz.Decision)
 	} else if d.Kind == biz.Finished {
 		return nil, biz.ErrEventInvalid
 	}
+	return s.packOutputs(ctx, phase, d)
+}
+
+func (s *planSession) packOutputs(ctx context.Context, phase string, d *biz.Decision) ([]byte, error) {
 	p := s.metadata(phase, d)
 	p.Outputs = make([]*eventv1.ProcessingPlan_Output, len(d.Events))
+	var single proto.Message
 	for i := range d.Events {
-		out, err := s.output(ctx, &d.Events[i])
+		out, body, err := s.output(ctx, &d.Events[i])
 		if err != nil {
 			return nil, err
 		}
 		p.Outputs[i] = out
+		if len(d.Events) == 1 {
+			single = body
+		}
 	}
 	if err := indexSubjects(p, d); err != nil {
 		return nil, err
 	}
-	check, err := s.checkPlan(p, phase)
-	if err != nil {
-		return nil, err
-	}
 	n := proto.Size(p)
+	// 大计划仍须在独占预算和逐项编码前筛掉无效清单。
+	if n > planBatchBytes {
+		if _, err := s.checkPlan(p, phase); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.buffer.reserve(n); err != nil {
 		return nil, err
 	}
-	return s.marshalPlan(ctx, p, d, n, &check)
+	if single != nil {
+		return marshalSingle(ctx, p, single, n)
+	}
+	return s.marshalPlan(ctx, p, d, n)
 }
 
 func (s *planSession) validSimulation(d *biz.Decision) bool {
@@ -214,7 +238,11 @@ func (s *planSession) decode(selected ingest.Plan, phase string) (*biz.Decision,
 		sha256.Sum256(selected.Data) != selected.Digest {
 		return nil, ingest.ErrCorrupt
 	}
-	p, err := decodePlan(selected.Data)
+	return s.decodeBytes(selected.Data, phase)
+}
+
+func (s *planSession) decodeBytes(data []byte, phase string) (*biz.Decision, error) {
+	p, err := decodePlan(data)
 	if err != nil {
 		return nil, err
 	}
