@@ -6,7 +6,71 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
+
+func TestCompileFieldContracts(t *testing.T) {
+	celsius := Field{Type: Double, Unit: "℃"}
+	wholeCelsius := Field{Type: Int, Unit: "℃"}
+	fahrenheit := Field{Type: Double, Unit: "℉"}
+	mode := Field{Type: Enum, Members: []int64{1, 0}}
+	otherMode := Field{Type: Enum, Members: []int64{2, 0}}
+	badRead := Diagnostic{Path: "reads.setting", Reason: "UNKNOWN_OUTPUT"}
+	badInput := Diagnostic{NodeID: "set", Path: "inputs.value", Reason: "INCOMPATIBLE_RESULT"}
+	for _, tc := range []struct {
+		name                     string
+		output, declared, target Field
+		want                     Diagnostic
+	}{
+		{"match", celsius, celsius, celsius, Diagnostic{}},
+		{"outputType", wholeCelsius, celsius, celsius, badRead},
+		{"outputUnit", fahrenheit, celsius, celsius, badRead},
+		{"inputType", celsius, celsius, wholeCelsius, badInput},
+		{"inputUnit", celsius, celsius, fahrenheit, badInput},
+		{"enumOrder", mode, Field{Type: Enum, Members: []int64{0, 1}}, mode, Diagnostic{}},
+		{"outputMembers", otherMode, mode, mode, badRead},
+		{"inputMembers", mode, mode, otherMode, badInput},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 两个枚举范围都接受 0，不能靠字面量越界发现契约不兼容。
+			d := Definition{
+				FormatVersion: 1, Trigger: Trigger{Kind: Manual}, EntryID: "source",
+				Reads: []Read{{Alias: "setting", Kind: Output, Path: "source.value", Field: tc.declared}},
+				Nodes: []Node{
+					{ID: "source", Version: 1, Map: &Mapping{
+						Outputs: []Assignment{{Key: "value", Field: tc.output, Literal: &Value{Type: tc.output.Type}}},
+						Next:    "set",
+					}},
+					{ID: "set", Version: 1, Action: &Action{
+						Kind: SetProperty, Target: "current", Method: "value",
+						Inputs: []Assignment{{Key: "value", Field: tc.declared, Expression: "obs.setting"}},
+					}},
+				},
+			}
+			s := Schema{Targets: map[string]Target{NodeTarget("set"): {Inputs: map[string]Field{"value": tc.target}}}}
+			caps := Capabilities{RequireSchema: true}
+			check := func(p *Plan, ds []Diagnostic) {
+				t.Helper()
+				if tc.want.Reason == "" {
+					require.Empty(t, ds)
+					require.NotNil(t, p)
+					return
+				}
+				require.Len(t, ds, 1, "应拒绝 %s，原因 %s", tc.want.Path, tc.want.Reason)
+				require.Equal(t, tc.want.NodeID, ds[0].NodeID)
+				require.Equal(t, tc.want.Path, ds[0].Path)
+				require.Equal(t, tc.want.Reason, ds[0].Reason)
+				require.Nil(t, p)
+			}
+			// 两版都要求类型和单位一致。第二版还要求枚举成员相同。
+			if tc.declared.Type != Enum {
+				check(Compile(t.Context(), d, s, caps))
+			}
+			check(CompileAdvanced(t.Context(), advanced(d), s, caps, Runtime{Advanced: true}))
+		})
+	}
+}
 
 func TestNodeTargetIsolation(t *testing.T) {
 	d := Definition{FormatVersion: 1, Trigger: Trigger{Kind: Manual}, EntryID: "run", Nodes: []Node{
