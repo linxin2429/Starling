@@ -150,7 +150,7 @@ type accumulator struct {
 	env     Envelope
 	mode    mode
 	top     sampleTime
-	groups  map[time.Time]int
+	groups  map[int64]int
 	reports []Event
 }
 
@@ -219,20 +219,29 @@ func (a *accumulator) addProperty(pt Point, t sampleTime) {
 		key = t
 	}
 	if a.groups == nil {
-		a.groups = make(map[time.Time]int)
+		a.groups = make(map[int64]int)
 	}
-	i, ok := a.groups[key.at]
+	ms := key.at.UnixMilli()
+	i, ok := a.groups[ms]
 	if !ok {
 		i = len(a.events)
-		a.groups[key.at] = i
+		a.groups[ms] = i
 		ev := a.product.timedEvent(a.env, key)
 		ev.ModelVersion = a.product.Config.ModelVersion
 		a.events = append(a.events, ev)
 	}
 	group := &a.events[i]
+	// 设备时间只有毫秒精度。显式时间先到、同毫秒的校时点后到时，整组统一为原始接收时刻。
+	if a.mode.batch && t.corrected && !group.Corrected {
+		group.EventTime = t.at
+		for j := range group.Points {
+			group.Points[j].Time = t.at
+		}
+	}
 	group.Corrected = group.Corrected || t.corrected
 	// 只有批量上报能给出同名的多个点，其他报文的重复键在解析时已被拒绝。
 	if a.mode.batch {
+		pt.Time = group.EventTime
 		if j := slices.IndexFunc(group.Points, func(p Point) bool { return p.Identifier == pt.Identifier }); j >= 0 {
 			group.Points[j].Value = overlay(group.Points[j].Value, pt.Value)
 			return
@@ -254,13 +263,13 @@ func overlay(prev, next tsl.Value) tsl.Value {
 		later[id] = raw
 	}
 	merged := make(jsontext.Value, 0, len(prev.JSON)+len(next.JSON))
+	merged = append(merged, '{')
 	add := func(id string, raw jsontext.Value) {
-		sep := byte(',')
-		if len(merged) == 0 {
-			sep = '{'
+		if len(merged) > 1 {
+			merged = append(merged, ',')
 		}
 		// 字段名已通过物模型校验，只含字母、数字与下划线，不需要转义。
-		merged = append(append(append(merged, sep, '"'), id...), '"', ':')
+		merged = append(append(append(merged, '"'), id...), '"', ':')
 		merged = append(merged, raw...)
 	}
 	for id, raw := range members(prev.JSON) {
