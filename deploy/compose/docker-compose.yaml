@@ -370,7 +370,7 @@ services:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
 
   tdengine:
-    image: tdengine/tsdb:3.4.3.9
+    image: tdengine/tsdb:3.4.4.2
     profiles: [infra]
     restart: unless-stopped
     logging: *logging
@@ -405,7 +405,7 @@ services:
           tr -d '[:space:]' | grep -Eq '"code":0,.*"data":\[\[[1-9][0-9]*\]\]'
 
   tdengine-init:
-    image: tdengine/tsdb:3.4.3.9
+    image: tdengine/tsdb:3.4.4.2
     profiles: [infra]
     restart: "no"
     logging: *logging
@@ -423,7 +423,7 @@ services:
 
   # 仅启动查询适配器，仍连接同一个 taosd。CSV 单独交给 Collector 做写入审计。
   tdengine-reader-adapter:
-    image: tdengine/tsdb:3.4.3.9
+    image: tdengine/tsdb:3.4.4.2
     profiles: [infra]
     restart: unless-stopped
     logging: *logging
