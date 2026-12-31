@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/redis/go-redis/v9"
 	"github.com/spf13/cobra"
@@ -907,4 +908,47 @@ func TestResetEpochCommand(t *testing.T) {
 	// Valkey 不可用时失败
 	cfg.Cache.Addrs = []string{unreachableAddr}
 	require.Error(t, resetEpoch(ctx, io.Discard, &cfg))
+}
+
+// TestRevocationDuplicateDLQResetsEpoch 回归 0038 窗口：吊销事件写入 DLQ 后、执行 OnDeadLetter 与 Term 前
+// 进程退出，重投命中 DLQ 去重窗口（dup=true）时仍必须触发 OnDeadLetter 覆盖纪元，使旧访问令牌立即要求刷新。
+func TestRevocationDuplicateDLQResetsEpoch(t *testing.T) {
+	t.Parallel()
+	e := startT2(t, t2Options{})
+	ctx := t.Context()
+	home := idgen.New()
+	e.internal.set(home, iamv1.Tenant_STATE_ACTIVE, 1)
+	u := newIdent(home)
+	e.waitSettled(t, e.auth(t, u))
+
+	domain, err := e.js.Stream(ctx, mq.StreamDomain)
+	require.NoError(t, err)
+	info, err := domain.Info(ctx)
+	require.NoError(t, err)
+	nextSeq := info.State.LastSeq + 1
+
+	// 预写入相同 Nats-Msg-Id 的死信，模拟上一实例 publishDLQ 成功但在 OnDeadLetter 与 Term 前崩溃退出。
+	dlqMsg := &nats.Msg{
+		Subject: mq.DLQSubject(conf.Name, durableRevocations),
+		Header: nats.Header{
+			mq.HeaderMsgID: []string{"dlq-" + mq.StreamDomain + "-" + strconv.FormatUint(nextSeq, 10) + "-" + durableRevocations},
+		},
+		Data: []byte("prior-dlq"),
+	}
+	dlqAck, err := e.js.PublishMsg(ctx, dlqMsg)
+	require.NoError(t, err)
+	require.False(t, dlqAck.Duplicate)
+
+	before := e.epochMillis(t)
+	// 发布一条 Permanent 错误的吊销事件（tenant_id 与 ce-tenant 不一致），使其落入 nextSeq。
+	e.publish(t, "token", "revoked", home, idgen.New(), 0, time.Now(), &iamv1.TokenRevokedPayload{
+		UserId: u.user.String(), SessionIds: []string{u.session.String()},
+	})
+
+	// 消费者命中去重窗口并终止消息，不重复增加 DLQ 计数，但仍必须触发 OnDeadLetter 覆盖纪元。
+	e.waitMetric(t, 1, "iot_mq_messages_handled_total", `consumer="apigw-dom-token"`, `result="term"`)
+	e.waitMetric(t, 1, "iot_apigw_revocation_epoch_resets_total", `reason="dlq"`)
+	assert.GreaterOrEqual(t, e.epochMillis(t), before)
+	assert.Zero(t, e.metric(t, "iot_mq_dlq_messages_total", `consumer="apigw-dom-token"`, `reason="permanent"`))
+	e.eventually(t, usersPath, e.authWith(t, e.past, u), http.StatusUnauthorized, "TOKEN_REFRESH_REQUIRED")
 }

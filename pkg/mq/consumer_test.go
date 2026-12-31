@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -509,8 +510,8 @@ func TestConsumerMaxDeliveriesAdvisory(t *testing.T) {
 	assert.InDelta(t, 1, handled(env, spec.Durable, ResultDLQ), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(env.conn.metrics.dlq.WithLabelValues("svc", spec.Durable, DLQReasonAdvisory)), 0)
 	assert.Zero(t, testutil.ToFloat64(env.conn.metrics.dlq.WithLabelValues("svc", spec.Durable, DLQReasonMaxDeliver)))
-	assert.Equal(t, map[string]int{DLQReasonAdvisory: 1}, dead.counts(),
-		"通告补转调用一次 OnDeadLetter；重复的通告与 worker 的重复写入都不再调用")
+	assert.Equal(t, map[string]int{DLQReasonAdvisory: 2, DLQReasonMaxDeliver: 1}, dead.counts(),
+		"通告补转以及命中去重窗口的重复通告、worker 写入均调用 OnDeadLetter（至少一次）")
 
 	// 通告体非法或 stream 未知时忽略。
 	c.onAdvisory(&nats.Msg{Data: []byte("{")})
@@ -888,4 +889,92 @@ func TestConsumerDedupBusy(t *testing.T) {
 			assert.Equal(t, tt.wantAcquires, dedup.calls)
 		})
 	}
+}
+
+// TestConsumerDuplicateDLQStillCallsOnDeadLetter 回归 0038 窗口：消息首次写入 DLQ 后、
+// 回调执行或 Term 前进程退出，重投（deadLetter）或通告补转（onAdvisory）命中 DLQ 去重窗口时，
+// 仍必须触发 OnDeadLetter（至少一次），同时不重复写入 DLQ、不重复计入 DLQ 指标。
+func TestConsumerDuplicateDLQStillCallsOnDeadLetter(t *testing.T) {
+	t.Parallel()
+	prepublishDLQ := func(t *testing.T, env *testEnv, stream string, seq uint64, durable string) {
+		t.Helper()
+		msg := &nats.Msg{
+			Subject: DLQSubject("svc", durable),
+			Header: nats.Header{
+				HeaderMsgID: []string{"dlq-" + stream + "-" + strconv.FormatUint(seq, 10) + "-" + durable},
+			},
+			Data: []byte("prior-dlq"),
+		}
+		ack, err := env.conn.js.PublishMsg(t.Context(), msg)
+		require.NoError(t, err)
+		require.False(t, ack.Duplicate)
+	}
+
+	t.Run("deadLetter 命中去重窗口仍触发回调", func(t *testing.T) {
+		t.Parallel()
+		env := newEnv(t)
+		env.ensureStandard(t)
+		pub := NewPublisher(env.conn, PublisherOptions{Service: "svc"})
+		ack, err := pub.Publish(t.Context(), taskEvent("iot.svc.job.perm.v1"))
+		require.NoError(t, err)
+
+		spec := baseSpec(func(context.Context, *Delivery) error {
+			return Permanent(errorx.InvalidArgument("BAD_PAYLOAD", "消息体非法"))
+		})
+		var dead deadLetters
+		spec.OnDeadLetter = dead.record
+		// 模拟上一实例写入 DLQ 成功后、执行 OnDeadLetter 与 Term 前崩溃退出。
+		prepublishDLQ(t, env, StreamTasks, ack.Sequence, spec.Durable)
+
+		c, err := NewConsumer(env.conn, spec)
+		require.NoError(t, err)
+		runConsumer(t, c)
+
+		require.Eventually(t, func() bool {
+			return handled(env, spec.Durable, ResultTerm) == 1
+		}, 5*time.Second, 10*time.Millisecond)
+		eventuallyStreamCount(t, env.conn.js, StreamTasks, 0)
+		assert.Equal(t, map[string]int{DLQReasonPermanent: 1}, dead.counts(),
+			"重复写入 DLQ 时仍须至少调用一次 OnDeadLetter")
+		assert.Equal(t, uint64(1), streamCount(t, env.conn.js, StreamDLQ), "不重复写入 DLQ")
+		assert.Zero(t, handled(env, spec.Durable, ResultDLQ), "不重复计入 ResultDLQ")
+		assert.Zero(t, testutil.ToFloat64(env.conn.metrics.dlq.WithLabelValues("svc", spec.Durable, DLQReasonPermanent)),
+			"不重复计入 DLQ 指标")
+	})
+
+	t.Run("onAdvisory 命中去重窗口仍触发回调", func(t *testing.T) {
+		t.Parallel()
+		env := newEnv(t)
+		env.ensureStandard(t)
+		// 发布到不匹配 durable 过滤的 subject，避免消费者拉取该消息，只用于构造源流序号。
+		pub := NewPublisher(env.conn, PublisherOptions{Service: "svc"})
+		ack, err := pub.Publish(t.Context(), Event{
+			Subject: TaskSubject("svc", "other"), Type: "iot.svc.other.fail.v1",
+			Tenant: tenantA, Payload: payload("other"),
+		})
+		require.NoError(t, err)
+
+		spec := baseSpec(func(context.Context, *Delivery) error { return nil })
+		spec.FilterSubjects = []string{TaskSubject("svc", "job")}
+		var dead deadLetters
+		spec.OnDeadLetter = dead.record
+		// 模拟最后一次投递写入 DLQ 成功后、执行 OnDeadLetter 与 Term 前崩溃退出，随后服务端发出通告。
+		prepublishDLQ(t, env, StreamTasks, ack.Sequence, spec.Durable)
+
+		c, err := NewConsumer(env.conn, spec)
+		require.NoError(t, err)
+		runConsumer(t, c)
+		<-c.Ready()
+
+		adv := []byte(`{"stream":"TASKS","consumer":"` + spec.Durable + `","stream_seq":` +
+			strconv.FormatUint(ack.Sequence, 10) + `,"deliveries":3}`)
+		c.onAdvisory(&nats.Msg{Data: adv})
+
+		assert.Equal(t, map[string]int{DLQReasonAdvisory: 1}, dead.counts(),
+			"通告补转命中去重窗口时仍须至少调用一次 OnDeadLetter")
+		assert.Equal(t, uint64(1), streamCount(t, env.conn.js, StreamDLQ), "不重复写入 DLQ")
+		assert.Zero(t, handled(env, spec.Durable, ResultDLQ), "不重复计入 ResultDLQ")
+		assert.Zero(t, testutil.ToFloat64(env.conn.metrics.dlq.WithLabelValues("svc", spec.Durable, DLQReasonAdvisory)),
+			"不重复计入 DLQ 指标")
+	})
 }

@@ -187,9 +187,10 @@ type ConsumerSpec struct {
 	// 未配置时沿用 AckFloor.Stream + 1 < FirstSeq 判定。
 	CoveredUntil func(ctx context.Context) (time.Time, error)
 	// OnDeadLetter 为可选的 DLQ 回调：消息经 Permanent、超过 MaxDeliver、MAX_DELIVERIES 通告补转三条路径
-	// 写入 DLQ 成功且不是重复写入时同步调用，class 为 DLQReasonPermanent / DLQReasonMaxDeliver / DLQReasonAdvisory。
-	// 回调可能由不同分区、同一批的转存协程或通告并发调用。不得阻塞（只置标记，由后台组件处理），
-	// 也不得在返回后继续使用 ctx。
+	// 写入 DLQ 成功（含命中去重窗口的重复写入）时同步调用，至少调用一次，须幂等，class 为
+	// DLQReasonPermanent / DLQReasonMaxDeliver / DLQReasonAdvisory。首次写入 DLQ 后、回调或 Term
+	// 执行前进程退出时，重投或通告补转仍会触发该回调。回调可能由不同分区、同一批的转存协程或通告
+	// 并发调用。不得阻塞（只置标记，由后台组件处理），也不得在返回后继续使用 ctx。
 	OnDeadLetter func(ctx context.Context, class string)
 }
 
@@ -936,18 +937,18 @@ func (c *Consumer) deadLetter(ctx context.Context, d *Delivery, class string, ca
 		c.nak(ctx, d, c.spec.Retry.Delay(d.NumDelivered()))
 		return ResultNak
 	}
+	c.notifyDeadLetter(ctx, class)
 	if err := d.msg.TermWithReason(reason); err != nil {
 		c.logger.WarnContext(ctx, "已转入 DLQ 但 Term 失败，终止结果未知", "stream", d.Stream(),
 			"seq", d.Sequence(), "delivered", d.NumDelivered(), log.Err(err))
 	}
 	if dup {
-		// 已由通告补转或上一次投递转入 DLQ：本次只终止消息，不重复计数。
+		// 已由通告补转或上一次投递转入 DLQ：仍已触发回调（至少一次），本次只终止消息、不重复计数。
 		c.logger.InfoContext(ctx, "消息此前已转入 DLQ", "reason", reason, "delivered", d.NumDelivered())
 		return ResultTerm
 	}
 	c.logger.ErrorContext(ctx, "消息已转入 DLQ", "reason", reason, "delivered", d.NumDelivered(),
 		"type", d.Type(), log.Err(cause))
-	c.notifyDeadLetter(ctx, class)
 	return ResultDLQ
 }
 
@@ -958,7 +959,7 @@ func (c *Consumer) unconfirmedDLQ(ctx context.Context, stream string, seq, deliv
 		"svc", c.spec.Service, "stream", stream, "seq", seq, "delivered", delivered, "stage", stage, log.Err(err))
 }
 
-// notifyDeadLetter 在消息首次写入 DLQ 后调用 OnDeadLetter（未配置时无操作）。
+// notifyDeadLetter 在消息写入 DLQ 成功（含命中去重窗口）后调用 OnDeadLetter（未配置时无操作）。
 func (c *Consumer) notifyDeadLetter(ctx context.Context, class string) {
 	if c.spec.OnDeadLetter != nil {
 		c.spec.OnDeadLetter(ctx, class)
@@ -1061,12 +1062,12 @@ func (c *Consumer) onAdvisory(m *nats.Msg) {
 		c.unconfirmedDLQ(ctx, adv.Stream, adv.StreamSeq, adv.Deliveries, dlqStageAdvisoryPublish, err)
 		return
 	}
+	c.notifyDeadLetter(ctx, DLQReasonAdvisory)
 	if dup {
-		return // 处理协程已把该消息转入 DLQ
+		return // 处理协程或先前的通告已把该消息转入 DLQ：仍已触发回调（至少一次），不重复计数
 	}
 	c.conn.metrics.handled.WithLabelValues(c.spec.Durable, ResultDLQ).Inc()
 	c.logger.ErrorContext(ctx, "超过 MaxDeliver 的消息已补转 DLQ", "stream", adv.Stream, "seq", adv.StreamSeq)
-	c.notifyDeadLetter(ctx, DLQReasonAdvisory)
 }
 
 // refreshMetrics 定期刷新各 stream 上 durable 的积压与在途数（KEDA 扩缩与告警依据）。
