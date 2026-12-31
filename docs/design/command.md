@@ -1035,7 +1035,7 @@ stateDiagram-v2
 
 | 故障 | 影响 | 处理与恢复 |
 |---|---|---|
-| PostgreSQL 不可用 | 不能创建指令，状态不推进 | 创建事务确定没有提交时返回 `UNAVAILABLE`，没有下发；提交结果未知时返回 `TIMEOUT`；提交之后出错，异步返回 `STATE_CREATED` 的记录，同步在写出之后返回 TIMEOUT 并计 `iot_command_rrpc_timeout_write_failures_total`（第 5.5 节）。消费者 NAK 退避，约 15 秒后进 DLQ，恢复后重放；丢失的重试由周期核对补登记 |
+| PostgreSQL 不可用 | 不能创建指令，状态不推进 | 创建事务确定没有提交时返回 `UNAVAILABLE`，没有下发；提交结果未知时返回 `TIMEOUT`；提交之后出错，异步返回 `STATE_CREATED` 的记录，同步在写出之后返回 TIMEOUT 并计 `iot_command_rrpc_timeout_write_failures_total`（第 5.5 节）。消费者 MaxDeliver 为 8，按 MQ-49 默认退避最短约 63.5 秒、名义约 127 秒，覆盖约 17 秒的停顿与常规主从切换；超出后进 DLQ，恢复后重放；丢失的重试由周期核对补登记 |
 | Valkey 不可用 | 查不到会话，不能入队 | 同步返回 `UNAVAILABLE`；异步保持 CREATED，恢复后由终结扫描重新投递，不消耗 `attempts`；数字 ID 产品无法分配 ID，直接返回 `UNAVAILABLE` 且不创建指令；广播返回 `UNAVAILABLE`；查询、取消与应答处理不受影响，期间没有出队的成员在补发或队列已满时清理 |
 | Valkey 数据丢失 | 队列与数字 ID 计数器丢失 | 队列见第 6.7 节；计数器从当前秒数继续（第 8.3 节），应答不依赖 Valkey |
 | NATS 不可用 | 不能下发，事件积压在 outbox | 同步在订阅阶段发现，不下发并返回 `UNAVAILABLE`，下发之后才中断时返回 TIMEOUT；异步按结果未知处理：入队并登记 `retry`。超过 10 分钟后不再补发，置 `COMMAND_DELIVERY_UNKNOWN` |
