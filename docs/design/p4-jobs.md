@@ -507,7 +507,7 @@ sequenceDiagram
 
 #### TLA+ 模型
 
-[UpgradeStage](tla/ota/UpgradeStage.tla) 的[名额保留场景](tla/ota/UpgradeStage.charged.cfg)以两台设备、一个名额、一次租约接管、至多两次尝试探索 1704 个不同状态。阶段计数、已取得参数的设备数均不超过一，可查询的占用始终计入阶段。覆盖准备晚到、应答丢失、通知未写出、主动查询和取消，不含跨阶段、计时精度与实际下载。反例见[验证附录](tla/ota/README.md#灰度阶段内可取得升级的设备数)。JB-3、JB-6、JB-8 尚待实施。
+[UpgradeStage](tla/ota/UpgradeStage.tla) 的[名额保留场景](tla/ota/UpgradeStage.charged.cfg)以两台设备、一个名额、一次租约接管、至多两次尝试探索 1704 个不同状态。阶段计数、已取得参数的设备数均不超过一，可查询的占用始终计入阶段。覆盖准备晚到、应答丢失、通知未写出、主动查询和取消，不含跨阶段、计时精度与实际下载。反例见[验证附录](tla/ota/README.md#灰度阶段内可取得升级的设备数)。[JB-3](../0361-job-state.md) 已按提议实现内部状态迁移，尚未接入 JB-6、JB-8。上线条件见第 1.2 节。
 
 ### 5.9 授权快照与复核
 
