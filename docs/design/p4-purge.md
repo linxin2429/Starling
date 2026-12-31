@@ -118,7 +118,7 @@ flowchart LR
 
 ### TLA+ 模型
 
-以下两项按 ADR-0069 的提议检查。现有 [purge.proto](../../api/proto/iot/common/v1/purge.proto) 只含删除数下限和剩余数，尚无零删除证明位。`pkg/purge` 执行器和 data 墓碑登记均待实施。其余状态机和原协议反例见[验证附录](tla/purge/README.md)。
+以下两项按 ADR-0069 的提议检查。[purge.proto](../../api/proto/iot/common/v1/purge.proto) 分别传递删除数下限、剩余数与零删除证明。其余状态机和原协议反例见[验证附录](tla/purge/README.md)。
 
 | 模型 | 范围与性质 | TLC 不同状态数 | 未覆盖 |
 |---|---|---:|---|
@@ -907,7 +907,7 @@ erDiagram
 
 ### 10.2 内部方法
 
-三个编排方各自在 `InternalService` 实现两个方法，消息共用 [purge.proto](../../api/proto/iot/common/v1/purge.proto)。下面省略了部分字段注释，`ReportPurgeRequest` 第 8 字段是 ADR-0069 的提议，待 PG4-02、PG4-03 实施前补齐契约。嵌套枚举的值按 `buf lint` 的要求带枚举名前缀，正文以省略前缀的名称书写，例如 `RUNNING` 即 `STATE_RUNNING`。
+三个编排方各自在 `InternalService` 实现两个方法，消息共用 [purge.proto](../../api/proto/iot/common/v1/purge.proto)。下面省略了部分字段注释，`ReportPurgeRequest` 第 8 字段见[零删除证明](../0367-purge-evidence.md)。嵌套枚举的值按 `buf lint` 的要求带枚举名前缀，正文以省略前缀的名称书写，例如 `RUNNING` 即 `STATE_RUNNING`。
 
 ```protobuf
 // PurgeScope 是一次清理的范围。
@@ -1001,7 +1001,7 @@ message ReportPurgeRequest {
   string error_reason = 6;
   // 可选的幂等请求 ID，重试同一次上报时沿用（API-80、API-83）。
   string request_id = 7;
-  // 提议。租户阶段 1、2 的完整零删除回执才置真，未提供时为假。
+  // 租户阶段 1、2 的完整零删除回执才置真，未提供时为假。
   bool zero_deletion_verified = 8;
 }
 

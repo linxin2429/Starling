@@ -193,6 +193,11 @@ message ReportPurgeRequest {
     message: "报告完成时所有删除项的剩余数量必须为零"
     expression: "this.state != 4 || this.items.all(i, i.disposition != 1 || i.remaining_count == 0)"
   };
+  option (buf.validate.message).cel = {
+    id: "report_purge.zero_deletion"
+    message: "只有已完成且所有删除数量均为零的回执可声明零删除"
+    expression: "!this.zero_deletion_verified || (this.state == 4 && this.items.all(i, i.deleted_count == 0))"
+  };
 
   // State 是参与方向编排方上报的执行状态。
   enum State {
@@ -260,6 +265,8 @@ message ReportPurgeRequest {
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
+  // 租户清理阶段 1、2 完整扫描、核零且本轮未尝试删除时才为真。旧回执缺失此字段视为未证明。
+  bool zero_deletion_verified = 8 [(google.api.field_behavior) = OPTIONAL];
 }
 
 // ReportPurgeResponse 表示编排方已接收回执，重复上报已完成的同一轮次也返回成功。

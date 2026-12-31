@@ -184,7 +184,7 @@
 | data、command | `device.ListTenantDeviceIds`，`device:deviceTarget:list` | 分页返回租户设备 ID，含已软删除的行，供按键删除 |
 | 清理参与方 | `<编排者>.ResolvePurge`、`ReportPurge`，`<svc>:purge:resolve`、`<svc>:purge:report` | 编排者为 device、product、iam。device 同时参与产品级与租户级清理，product 同时参与租户级清理。消息与错误 `PURGE_NOT_FOUND`、`PURGE_ROUND_MISMATCH` 定义在 `iot.common.v1`，字段见[清理与注销](p4-purge.md) |
 
-[ADR-0069 提议](../adr/0069-purge-completion-evidence.md)在 `ReportPurgeRequest` 追加字段 8 `bool zero_deletion_verified`。现有 [proto](../../api/proto/iot/common/v1/purge.proto) 尚无此字段。缺失或为假均表示本轮未证明零删除，不能从删除计数下限推导。旧编排方会忽略该字段，升级与回退条件见[运维设计 §5](p4-operations.md)。
+[回执契约](../../api/proto/iot/common/v1/purge.proto)按 [ADR-0069 提议](../adr/0069-purge-completion-evidence.md)在 `ReportPurgeRequest` 追加字段 8 `bool zero_deletion_verified`。缺失或为假均表示本轮未证明零删除，不能从删除计数下限推导。旧编排方会忽略该字段，升级与回退条件见[运维设计 §5](p4-operations.md)。
 
 iam 为调用 iam-egress 持有一把 SERVICE 主体的内部令牌密钥，受众只限 iam-egress。这是 [ADR-0027](../adr/0027-internal-principal-token-keys.md)「iam 不持有内部主体密钥」的唯一例外，见 [ADR-0063](../adr/0063-mfa-and-external-identity.md)。
 

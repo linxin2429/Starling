@@ -135,6 +135,16 @@ func TestPurgeReceiptValidation(t *testing.T) {
 		change func(*report)
 		valid  bool
 	}{
+		{"已核实零删除", func(r *report) {
+			r.Items[0].DeletedCount = 0
+			r.ZeroDeletionVerified = true
+		}, true},
+		{"有删除不能证明零删除", func(r *report) { r.ZeroDeletionVerified = true }, false},
+		{"复查中不能证明零删除", func(r *report) {
+			r.State = commonv1.ReportPurgeRequest_STATE_VERIFYING
+			r.Items[0].DeletedCount = 0
+			r.ZeroDeletionVerified = true
+		}, false},
 		{"轮次缺失", func(r *report) { r.Round = 0 }, false},
 		{"重复条目", func(r *report) { r.Items[1].Store = pg }, false},
 		{"200 项", func(r *report) { r.Items = items[:200] }, true},

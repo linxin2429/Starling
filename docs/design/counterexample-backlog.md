@@ -80,7 +80,7 @@
 
 | 编号 | 功能及任务 | 待实施与验收证据 |
 |---|---|---|
-| [11](tla/purge/TenantProof.current.violation.cfg) | 注销证明 [PG4-02、PG4-03、PG4-09、PG4-12](p4-purge.md) | 评审 [ADR-0069](../adr/0069-purge-completion-evidence.md)，在 [purge.proto](../../api/proto/iot/common/v1/purge.proto) 补 `zero_deletion_verified`。逐批登记删除许可，结清后才能跨轮。E24 覆盖删除已提交但计数丢失、旧回执缺证明位。只有第二轮或第三轮阶段 1、2 全部参与方在同轮证明零删除才能推进，第三轮仍缺证则挂起。另验未到期的定时器回执和在途登记 |
+| [11](tla/purge/TenantProof.current.violation.cfg) | 注销证明 [PG4-02、PG4-03、PG4-09、PG4-12](p4-purge.md) | 评审 [ADR-0069](../adr/0069-purge-completion-evidence.md)，核对 [purge.proto](../../api/proto/iot/common/v1/purge.proto) 的 `zero_deletion_verified`。逐批登记删除许可，结清后才能跨轮。E24 覆盖删除已提交但计数丢失、旧回执缺证明位。只有第二轮或第三轮阶段 1、2 全部参与方在同轮证明零删除才能推进，第三轮仍缺证则挂起。另验未到期的定时器回执和在途登记 |
 | [12](tla/purge/PurgeFence.current.violation.cfg) | 清理后重建 [PG4-07、PG4-08、PG4-16](p4-purge.md) | E24 让一个副本持续漏读墓碑直到复查，分别延迟旧快照和旧写。全部写入者确认墓碑版本或被可靠隔离、存储结清旧写后才可删表。验证已确认的版本不回退，完成后重放不重建。失联后无法自动结清旧删除或旧写时，G5 不通过 |
 | [13](tla/ota/UpgradeStage.current.violation.cfg) | OTA 灰度 [JB-3、JB-6、JB-8、JB-13](p4-jobs.md) 和 [OT-6～OT-8、OT-13](ota.md) | 评审 [ADR-0071](../adr/0071-ota-stage-admission.md)、J5 掉线与未订阅后退避 30 秒的规则。通知和主动查询覆盖的设备按并集占名额，准备结果未知时不提前退还。E15 仅给一个名额，让 A 准备后掉线、B 在线查询，核对两台设备、阶段占用、熔断与超时失败率 |
 | [14](tla/edge/ReplayPage.deploy.violation.cfg) | 历史重算 [DP-8](p4-dataplane.md) | 写前核对结果摘要，变化即停。E08 更换脚本、写后退出、阻塞旧写直到修复开始，逐个核对实际影响的小时和日窗口，证明最终汇总修复晚于最后一次落盘 |

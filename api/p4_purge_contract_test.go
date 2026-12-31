@@ -48,6 +48,26 @@ func TestPurgeInformationBoundary(t *testing.T) {
 	}
 }
 
+// TestPurgeEvidenceWire 保留旧回执的未证明语义，即使删除计数下限为零。
+func TestPurgeEvidenceWire(t *testing.T) {
+	t.Parallel()
+	var report commonv1.ReportPurgeRequest
+	// 旧消息仅设置轮次 2 和完成状态。新消息追加字段 8。
+	wire := []byte{0x18, 2, 0x20, 4, 0x40, 1}
+	if err := proto.Unmarshal(wire[:4], &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.GetState() != commonv1.ReportPurgeRequest_STATE_COMPLETED || report.GetZeroDeletionVerified() {
+		t.Fatal("旧完成回执不能视为零删除证明")
+	}
+	if err := proto.Unmarshal(wire, &report); err != nil {
+		t.Fatal(err)
+	}
+	if !report.GetZeroDeletionVerified() {
+		t.Fatal("未读取字段 8 的显式证明")
+	}
+}
+
 // TestPurgeInternalMethods 确保三个编排方共用同一对消息，仅服务主体可访问，均无北向映射。
 func TestPurgeInternalMethods(t *testing.T) {
 	t.Parallel()

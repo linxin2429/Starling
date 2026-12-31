@@ -654,9 +654,11 @@ type ReportPurgeRequest struct {
 	// 受阻原因，大写蛇形，3～63 字节。
 	ErrorReason string `protobuf:"bytes,6,opt,name=error_reason,json=errorReason,proto3" json:"error_reason,omitempty"`
 	// 本次上报的幂等请求 ID，重试沿用同一 UUIDv4。
-	RequestId     string `protobuf:"bytes,7,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	RequestId string `protobuf:"bytes,7,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// 租户清理阶段 1、2 完整扫描、核零且本轮未尝试删除时才为真。旧回执缺失此字段视为未证明。
+	ZeroDeletionVerified bool `protobuf:"varint,8,opt,name=zero_deletion_verified,json=zeroDeletionVerified,proto3" json:"zero_deletion_verified,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *ReportPurgeRequest) Reset() {
@@ -736,6 +738,13 @@ func (x *ReportPurgeRequest) GetRequestId() string {
 		return x.RequestId
 	}
 	return ""
+}
+
+func (x *ReportPurgeRequest) GetZeroDeletionVerified() bool {
+	if x != nil {
+		return x.ZeroDeletionVerified
+	}
+	return false
 }
 
 // ReportPurgeResponse 表示编排方已接收回执，重复上报已完成的同一轮次也返回成功。
@@ -829,7 +838,7 @@ const file_iot_common_v1_purge_proto_rawDesc = "" +
 	"\x14DISPOSITION_RETAINED\x10\x03\x12\x17\n" +
 	"\x13DISPOSITION_EXPIRES\x10\x04:\xa4\x03\xbaH\xa0\x03\x1a\x87\x01\n" +
 	"\x15purge_item.expiration\x126保留或自然过期的数据必须给出到期时间\x1a6!(this.disposition in [3, 4]) || has(this.expire_time)\x1a\x93\x02\n" +
-	"\x19purge_item.object_pattern\x12A清理对象须使用模式，不得传入租户或设备的 UUID\x1a\xb2\x01!this.object.matches('(?i)[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}') || (this.store == 2 && this.object.matches('^(iot_d[0-9]+[.])?r?prop_[a-f0-9]{32}$'))\"\xaf\a\n" +
+	"\x19purge_item.object_pattern\x12A清理对象须使用模式，不得传入租户或设备的 UUID\x1a\xb2\x01!this.object.matches('(?i)[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}') || (this.store == 2 && this.object.matches('^(iot_d[0-9]+[.])?r?prop_[a-f0-9]{32}$'))\"\xb2\t\n" +
 	"\x12ReportPurgeRequest\x12'\n" +
 	"\bpurge_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\apurgeId\x12)\n" +
 	"\ttenant_id\x18\x02 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\btenantId\x12!\n" +
@@ -839,15 +848,17 @@ const file_iot_common_v1_purge_proto_rawDesc = "" +
 	"\x18report_purge.unique_item\x12-同一存储系统的处置对象不得重复\x1a6this.map(i, string(i.store) + ':' + i.object).unique()\x92\x01\x03\x10\xc8\x01R\x05items\x12R\n" +
 	"\ferror_reason\x18\x06 \x01(\tB/\xe2A\x01\x01\xbaH(\xd8\x01\x01r# \x03(?2\x1d^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$R\verrorReason\x126\n" +
 	"\n" +
-	"request_id\x18\a \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\"n\n" +
+	"request_id\x18\a \x01(\tB\x17\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\xe2\x8c\xcf\xd7\b\x02\b\x01R\trequestId\x12:\n" +
+	"\x16zero_deletion_verified\x18\b \x01(\bB\x04\xe2A\x01\x01R\x14zeroDeletionVerified\"n\n" +
 	"\x05State\x12\x15\n" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rSTATE_RUNNING\x10\x01\x12\x13\n" +
 	"\x0fSTATE_VERIFYING\x10\x02\x12\x11\n" +
 	"\rSTATE_BLOCKED\x10\x03\x12\x13\n" +
-	"\x0fSTATE_COMPLETED\x10\x04:\x8f\x02\xbaH\x8b\x02\x1a_\n" +
+	"\x0fSTATE_COMPLETED\x10\x04:\xd6\x03\xbaH\xd2\x03\x1a_\n" +
 	"\x14report_purge.blocked\x12\x1b受阻时必须上报原因\x1a*this.state != 3 || this.error_reason != ''\x1a\xa7\x01\n" +
-	"\x16report_purge.completed\x129报告完成时所有删除项的剩余数量必须为零\x1aRthis.state != 4 || this.items.all(i, i.disposition != 1 || i.remaining_count == 0)\"\x15\n" +
+	"\x16report_purge.completed\x129报告完成时所有删除项的剩余数量必须为零\x1aRthis.state != 4 || this.items.all(i, i.disposition != 1 || i.remaining_count == 0)\x1a\xc4\x01\n" +
+	"\x1areport_purge.zero_deletion\x12H只有已完成且所有删除数量均为零的回执可声明零删除\x1a\\!this.zero_deletion_verified || (this.state == 4 && this.items.all(i, i.deleted_count == 0))\"\x15\n" +
 	"\x13ReportPurgeResponse*x\n" +
 	"\n" +
 	"PurgeScope\x12\x1b\n" +
