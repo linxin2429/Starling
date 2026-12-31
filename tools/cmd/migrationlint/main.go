@@ -1,4 +1,5 @@
-// Command migrationlint 按 PostgreSQL 17 和 goose 的前滚方式执行 Squawk（PG-48 至 PG-57）。
+// Command migrationlint 按 PostgreSQL 17 和 goose 的前滚方式执行 Squawk（PG-48 至 PG-57），
+// 并核对敏感字段的命名与类型（SEC-04）。
 package main
 
 import (
@@ -10,9 +11,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -48,6 +51,7 @@ func run(ctx context.Context, out io.Writer, pending map[string]historicalFile) 
 		return errors.New("未找到服务 SQL 迁移")
 	}
 	var failures []error
+	schemas := map[string]schema{}
 	reported := 0
 	for _, path := range files {
 		sql, err := root.ReadFile(path)
@@ -56,7 +60,19 @@ func run(ctx context.Context, out io.Writer, pending map[string]historicalFile) 
 		}
 		old := pending[path]
 		delete(pending, path)
-		diags, err := squawk(ctx, sql)
+		up, tx, err := forwardSQL(sql)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", path, err))
+			continue
+		}
+		service := strings.Split(path, "/")[1]
+		if schemas[service] == nil {
+			schemas[service] = schema{}
+		}
+		if err := schemas[service].apply(path, up); err != nil {
+			failures = append(failures, err)
+		}
+		diags, err := squawk(ctx, up, tx)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", path, err))
 			continue
@@ -65,6 +81,9 @@ func run(ctx context.Context, out io.Writer, pending map[string]historicalFile) 
 		if err := compare(out, path, sql, diags, old); err != nil {
 			failures = append(failures, err)
 		}
+	}
+	for _, service := range slices.Sorted(maps.Keys(schemas)) {
+		failures = append(failures, schemas[service].check(service)...)
 	}
 	for path := range pending {
 		failures = append(failures, fmt.Errorf("%s: 历史迁移缺失（PG-52）", path))
@@ -96,11 +115,7 @@ func compare(out io.Writer, path string, sql []byte, diags []diagnostic, old his
 	return errors.Join(failures...)
 }
 
-func squawk(ctx context.Context, sql []byte) ([]diagnostic, error) {
-	up, tx, err := forwardSQL(sql)
-	if err != nil {
-		return nil, err
-	}
+func squawk(ctx context.Context, up string, tx bool) ([]diagnostic, error) {
 	const emptyConfig = os.DevNull // 避免读入用户目录下的规则豁免。
 	cmd := exec.CommandContext(ctx, ".cache/tools/bin/squawk", "check", "--config", emptyConfig,
 		"--pg-version", "17", "--reporter", "json", "--stdin-filepath", "migration.sql")

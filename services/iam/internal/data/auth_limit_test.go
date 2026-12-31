@@ -21,6 +21,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/ratelimit"
+	"github.com/linxin2429/Starling/pkg/testutil/redistest"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -140,7 +141,7 @@ func TestAuthLimiterDegraded(t *testing.T) {
 	limits.LoginIP = ratelimit.PerMinute(30)
 	e := newAuthLimitEnv(t, limits, 5)
 	ctx := t.Context()
-	e.mr.Close()
+	redistest.Disconnect(e.mr)
 
 	ip := netip.MustParseAddr("192.0.2.10")
 	for i := range 6 {
@@ -156,12 +157,12 @@ func TestAuthLimiterDegraded(t *testing.T) {
 	requireAuthRateLimited(t, e.limiter.AllowRefresh(ctx, testTenant), "10 ÷ 5 → 第 3 次被拒")
 
 	tiny := newAuthLimitEnv(t, authTestLimits(3), 5)
-	tiny.mr.Close()
+	redistest.Disconnect(tiny.mr)
 	require.NoError(t, tiny.limiter.AllowCaptcha(ctx, ip))
 	requireAuthRateLimited(t, tiny.limiter.AllowCaptcha(ctx, ip), "3 ÷ 5 取 1")
 
 	one := newAuthLimitEnv(t, authTestLimits(2), 1)
-	one.mr.Close()
+	redistest.Disconnect(one.mr)
 	require.NoError(t, one.limiter.AllowCaptcha(ctx, ip))
 	require.NoError(t, one.limiter.AllowCaptcha(ctx, ip))
 	requireAuthRateLimited(t, one.limiter.AllowCaptcha(ctx, ip), "除数 1 时限额不变")
@@ -179,7 +180,7 @@ func TestAuthLimiterArgumentErrors(t *testing.T) {
 	assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err), "规则非法")
 	assert.Zero(t, e.fallbacks.Load(), "参数错误不降级")
 
-	e.mr.Close()
+	redistest.Disconnect(e.mr)
 	err = e.limiter.AllowRefresh(ctx, testTenant)
 	assert.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err), "Valkey 不可用时参数错误同样不降级")
 	assert.Zero(t, e.fallbacks.Load())

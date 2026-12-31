@@ -253,10 +253,10 @@ fmt: tools ## 格式化（gofumpt + goimports）
 	@for d in $(MODULE_DIRS); do (cd $$d && golangci-lint fmt ./...); done
 
 .PHONY: lint
-lint: lint-go lint-proto lint-arch lint-ci lint-tidy lint-sql lint-docker ## 全部静态检查
+lint: lint-go lint-proto lint-arch lint-test lint-ci lint-tidy lint-sql lint-docker ## 全部静态检查
 
 .PHONY: lint-sql
-lint-sql: $(TOOLS_BIN)/.stamp tools-squawk ## Squawk 校验 PostgreSQL 服务迁移（goose Up）
+lint-sql: $(TOOLS_BIN)/.stamp tools-squawk ## Squawk 校验 PostgreSQL 服务迁移（goose Up），并核对敏感字段的列
 	@$(TOOLS_BIN)/migrationlint
 
 .PHONY: lint-docker
@@ -333,6 +333,10 @@ lint-commits: $(TOOLS_BIN)/commitlint ## 校验 BASE..HEAD 区间内每个提交
 .PHONY: lint-arch
 lint-arch: $(TOOLS_BIN)/.stamp ## 模块依赖与分层规则检查
 	@archcheck -root $(ROOT)
+
+.PHONY: lint-test
+lint-test: $(TOOLS_BIN)/.stamp ## 检查会造成偶发失败的测试写法
+	@testcheck -root $(ROOT)
 
 .PHONY: docs-lint
 docs-lint: ## 文档检查（TLA+ 设计与审查依据、markdownlint、Mermaid、改动记录命名、代理规则引用）

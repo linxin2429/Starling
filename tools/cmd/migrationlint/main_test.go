@@ -173,6 +173,23 @@ func TestRun(t *testing.T) {
 			}
 		})
 	}
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\necho '[]'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// 回退段中的明文列不计入，同一服务的迁移按次序累计。
+	for name, sql := range map[string]string{
+		"001": "-- +goose Up\nCREATE TABLE t (id uuid);\n-- +goose Down\nCREATE TABLE d (secret text);\n",
+		"002": "-- +goose Up\nALTER TABLE t ADD COLUMN secret text;\n",
+		"003": "-- +goose Up\nCREATE TABLE u AS SELECT 1;\n",
+	} {
+		if err := os.WriteFile(strings.Replace(file, "001", name, 1), []byte(sql), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := run(t.Context(), &out, nil); err == nil || strings.Contains(err.Error(), "d.secret") ||
+		!strings.Contains(err.Error(), "002.sql: example.t.secret") || !strings.Contains(err.Error(), "003.sql: 无法核对 u") {
+		t.Fatalf("明文凭据列的检查结果 %v", err)
+	}
 	if err := run(t.Context(), &out, history()); err == nil || !strings.Contains(err.Error(), "历史迁移缺失") {
 		t.Fatalf("未发现缺失的迁移 %v", err)
 	}

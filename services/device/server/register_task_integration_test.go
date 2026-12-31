@@ -143,11 +143,11 @@ func (e *taskEnv) startImport(t *testing.T, ctx context.Context, product uuid.UU
 func (e *taskEnv) waitImport(t *testing.T, ctx context.Context, name string) *devicev1.DeviceImportTask {
 	t.Helper()
 	var out *devicev1.DeviceImportTask
-	require.Eventually(t, func() bool {
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		task, err := e.imports.GetDeviceImportTask(ctx, &devicev1.GetDeviceImportTaskRequest{Name: name})
-		require.NoError(t, err)
+		require.NoError(c, err)
+		require.NotNil(c, task.GetEndTime())
 		out = task
-		return task.GetEndTime() != nil
 	}, 2*time.Minute, 50*time.Millisecond, "导入任务未结束")
 	return out
 }
@@ -158,11 +158,11 @@ func (e *taskEnv) waitImport(t *testing.T, ctx context.Context, name string) *de
 func (e *taskEnv) waitExport(t *testing.T, ctx context.Context, name string) *devicev1.DeviceExportTask {
 	t.Helper()
 	var out *devicev1.DeviceExportTask
-	require.Eventually(t, func() bool {
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		task, err := e.exports.GetDeviceExportTask(ctx, &devicev1.GetDeviceExportTaskRequest{Name: name})
-		require.NoError(t, err)
+		require.NoError(c, err)
+		require.NotNil(c, task.GetEndTime())
 		out = task
-		return task.GetEndTime() != nil
 	}, 2*time.Minute, 50*time.Millisecond, "导出任务未结束")
 	return out
 }

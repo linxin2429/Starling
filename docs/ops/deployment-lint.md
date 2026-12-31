@@ -4,7 +4,7 @@
 
 | 命令 | 输入 | 失败条件 |
 |---|---|---|
-| `make lint-sql` | `services/*/internal/data/migrations/*.sql` 的 goose Up | 新发现、历史发现范围或文件摘要变化、工具异常、没有迁移 |
+| `make lint-sql` | `services/*/internal/data/migrations/*.sql` 的 goose Up | 新发现、历史发现范围或文件摘要变化、敏感字段的列不合规、工具异常、没有迁移 |
 | `make lint-docker` | Git 已跟踪和未忽略的新 `Dockerfile`、`Dockerfile.*`、`*.Dockerfile`，排除 `*.dockerignore` | 任意 style 及以上发现、缺少共享 Dockerfile、工具异常 |
 
 ## 工具来源与升级
@@ -20,6 +20,20 @@
 检查器用两条 `SET` 替换内存中的 Up 标记，模拟 `lock_timeout=5s`、`statement_timeout=15min`，保留源文件行号。来源包括[迁移连接](../../pkg/db/migrate.go#L84-L88)、[迁移角色](../../apps/iotctl/internal/pginit/config.go#L49)和[本地初始化](../../deploy/postgres/initdb/10-iot-databases.sh#L68)。[脚本自测](../../scripts/deploy-lint-test.sh)会核对这三处默认值。迁移执行前仍须由部署方按 PG-42 核实环境中的实际值。检查器只读取文件，不连接数据库。
 
 新增脚本按照 [PG-48 至 PG-57](../standards/database-postgresql.md#L286-L295) 处理。优先修正告警。确有需要时，按 [Squawk 的单条语句注释格式](https://squawkhq.com/docs/cli)显式列出规则名，并在迁移中用注释解释理由，交由评审确认。检查器拒绝整文件和未指名规则的豁免，显式使用空的 Squawk 配置以免读入环境中的全局豁免。
+
+### 敏感字段的列
+
+检查器按次序应用同一服务的静态 DDL，对最终的列核对 [SEC-04](../standards/security.md#1-安全红线) 和 [PG-63、PG-64](../standards/database-postgresql.md#10-敏感数据)：
+
+- 名称含 `secret`、`password`、`credential`、`token`、`private_key`、`ca_key` 等词，且类型可能存放凭据的列，须命名为 `*_cipher`，或是 `*_hash`、`*_hmac`、`*_digest`。数值、时间和 UUID 列不受限制。
+- `*_cipher` 列须为 `bytea`，同表须有名称以 `key_version` 结尾的列。
+- 列必须能从语句中确定。`CREATE TABLE AS`、`LIKE`、带标签的美元引用和不成对的引号会直接报错，不会跳过。
+
+名称命中而内容不是凭据的列，按「服务.表.列」在[检查器](../../tools/cmd/migrationlint/secrets.go)的 `notSecret` 中登记并写明内容。以下情况检查不到，由评审确认：
+
+- 列名看不出的敏感内容，以及 JSON 内的字段。
+- 写入前是否已加密。
+- `DO` 块和函数体中的语句、`SELECT INTO` 建立的表，以及 `pkg/dekstore`、`pkg/lro`、`pkg/mq/outbox` 在代码中内嵌的建表语句。
 
 ### 历史发现待评审
 

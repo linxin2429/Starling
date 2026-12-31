@@ -343,7 +343,7 @@ sequenceDiagram
 
   | job | 内容 | PR 上额外执行 |
   |---|---|---|
-  | lint | `make lint check-generated`、[`make lint-helm`](../../deploy/helm/starling/README.md)（工具经 `.github/actions/setup-tools` 缓存后 `make tools`）（golangci-lint、buf lint / format、api-linter、archcheck、actionlint、[Squawk、Hadolint](../ops/deployment-lint.md)、生成代码漂移） | `make lint-breaking BREAKING_BRANCH=<目标分支>` |
+  | lint | `make lint check-generated`、[`make lint-helm`](../../deploy/helm/starling/README.md)（工具经 `.github/actions/setup-tools` 缓存后 `make tools`）（golangci-lint、buf lint / format、api-linter、archcheck、testcheck、actionlint、[Squawk、Hadolint](../ops/deployment-lint.md)、生成代码漂移） | `make lint-breaking BREAKING_BRANCH=<目标分支>` |
   | docs | `make docs-lint`、`make tla` | `scripts/check-change-record.sh --range origin/<目标分支>...HEAD`；`make lint-commits BASE=origin/<目标分支>` |
   | test | `make test cover-check`，上传覆盖率产物 `coverage` | — |
   | integration | 分三个 job 并行执行 `make test-integration SHARD=<序号>/3`，各自上传覆盖率产物 `coverage-integration-<序号>` | — |

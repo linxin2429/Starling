@@ -806,11 +806,11 @@ func TestIntegrationLRO(t *testing.T) {
 			}
 			cancelResult <- changed
 		}()
-		require.Eventually(t, func() bool {
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
 			var waiting int
-			require.NoError(t, e.admin.QueryRow(t.Context(), `SELECT count(*) FROM pg_stat_activity
+			require.NoError(c, e.admin.QueryRow(t.Context(), `SELECT count(*) FROM pg_stat_activity
 				WHERE datname = $1 AND wait_event_type = 'Lock'`, e.d.Name).Scan(&waiting))
-			return waiting > 0
+			assert.Positive(c, waiting)
 		}, waitLong, 10*time.Millisecond, "取消请求等待步骤事务释放任务行")
 		close(release)
 		assert.True(t, <-cancelResult)

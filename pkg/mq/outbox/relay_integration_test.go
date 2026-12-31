@@ -164,14 +164,11 @@ func TestIntegrationRelayPriorityBacklog(t *testing.T) {
 	go func() { rdone <- r.Run(rctx) }()
 	defer func() { rcancel(); <-rdone }()
 	var publishedAt time.Time
-	require.Eventually(t, func() bool {
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		var at *time.Time
-		require.NoError(t, env.pool.QueryRow(ctx, `SELECT published_at FROM mq_outbox WHERE id = $1`, revoked).Scan(&at))
-		if at == nil {
-			return false
-		}
+		require.NoError(c, env.pool.QueryRow(ctx, `SELECT published_at FROM mq_outbox WHERE id = $1`, revoked).Scan(&at))
+		require.NotNil(c, at)
 		publishedAt = time.Now()
-		return true
 	}, 30*time.Second, 5*time.Millisecond)
 	assert.Equal(t, uint64(1), streamSeqOf(t, env, revoked), "优先记录在第一批的第一条发布")
 	t.Logf("优先记录发布延迟：自写入 %s，自 relay 启动 %s", publishedAt.Sub(written), publishedAt.Sub(started))

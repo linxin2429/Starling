@@ -137,6 +137,9 @@ linters:
         - pattern: ^http\.(Client|Transport)$
           pkg: ^net/http$
           msg: "[SEC-02] 请持有 *egress.Client 并通过 HTTPClient() 获取标准客户端，不要自建 http.Client / http.Transport；受控例外请逐行 //nolint:forbidigo // 写明理由"
+        - pattern: ^miniredis\.Miniredis\.Close$
+          pkg: ^github\.com/alicebob/miniredis/v2$
+          msg: 关闭后端口会被并行的用例复用，命令可能反而成功。模拟连接中断请用 redistest.Disconnect，RunT 会自动清理（TEST-02）
     depguard:
       rules:
         biz-layer:
@@ -277,12 +280,13 @@ linters:
           - gosec
           - lll
           - unparam
-      # 命令行工具可以向标准输出打印；test 与 tools 模块不受 forbidigo 约束
+      # 命令行工具可以向标准输出打印；test 与 tools 模块不受下列针对服务代码的规则约束，测试写法的规则仍然有效
       - path: ^apps/(iotctl|simulator)/
         text: (fmt\.Print|print)
         linters:
           - forbidigo
       - path: ^(test|tools)/
+        text: (pkg/log|print/println|GORM 自动迁移|\[(GO-47|GO-80|SEC-02)\])
         linters:
           - forbidigo
       # [GO-47] 只约束 services 的 biz 层非测试代码

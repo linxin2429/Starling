@@ -20,6 +20,7 @@ import (
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	"github.com/linxin2429/Starling/pkg/cache"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/testutil/redistest"
 )
 
 func testClient(t *testing.T, addr, user, password string) *cache.Client {
@@ -92,7 +93,7 @@ func TestApplyBatch(t *testing.T) {
 		require.Equal(t, "其他租户", isolated.Values["A"].Value.GetStringValue())
 		require.NoError(t, c.ScriptFlush(ctx).Err())
 	}
-	server.Close()
+	redistest.Disconnect(server)
 	for i, result := range w.Apply(ctx, updates) {
 		require.Error(t, result.Err)
 		require.Equal(t, i != 1 && i != 7, errors.Is(result.Err, ErrUnavailable), i)

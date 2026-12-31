@@ -20,6 +20,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/testutil/redistest"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -125,7 +126,7 @@ func TestLoginStateFailuresAndLock(t *testing.T) {
 func TestLoginStateUnavailable(t *testing.T) {
 	t.Parallel()
 	s, mr, clk := newLoginState(t)
-	mr.Close()
+	redistest.Disconnect(mr)
 	ctx := t.Context()
 	sub := biz.LoginSubject{TenantID: testTenant, Username: "a"}
 	checks := make([]error, 0, 9)

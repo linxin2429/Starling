@@ -12,6 +12,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/cache"
 	"github.com/linxin2429/Starling/pkg/latest"
+	"github.com/linxin2429/Starling/pkg/testutil/redistest"
 	"github.com/linxin2429/Starling/services/data/internal/biz/ingest"
 	backfill "github.com/linxin2429/Starling/services/data/internal/biz/latest"
 )
@@ -59,7 +60,7 @@ func TestValkeyPoints(t *testing.T) {
 	require.ErrorIs(t, merged[0].Err, ingest.ErrInvalid)
 	require.Equal(t, []backfill.Merged{{}, {Complete: true}}, merged[1:])
 	require.False(t, server.Exists(latest.Key(reports[0].TenantID, reports[0].DeviceID)))
-	server.Close()
+	redistest.Disconnect(server)
 	merged = s.Apply(t.Context(), reports)
 	require.NotErrorIs(t, merged[0].Err, backfill.ErrUnavailable)
 	require.ErrorIs(t, merged[1].Err, backfill.ErrUnavailable)

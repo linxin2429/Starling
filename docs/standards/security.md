@@ -16,7 +16,7 @@
 | SEC-01 | 不得提交任何密钥、口令、令牌、证书私钥、`.env` | gitleaks（pre-commit、`make secrets`）、`.gitignore` |
 | SEC-02 | 出站 HTTP / TCP 请求（webhook、sink、外部拉流、OIDC 发现等访问租户或外部地址的请求）必须经过 `pkg/egress` | forbidigo（`services/**` 非测试代码，标签 `[SEC-02]`，见第 8 节）+ 代码评审 |
 | SEC-03 | 租户上传的脚本只能在 script-runner 中执行，其他服务禁止内嵌脚本引擎执行用户脚本 | depguard `script-engine`：只有 `services/script/**`、`apps/edge-agent/**` 可以引用 `github.com/dop251/goja`；`script-sandbox`：在 `services/script` 内只有执行子进程的 `internal/data/sandbox` 可以引用 |
-| SEC-04 | 敏感字段（设备密钥、AK secret、渠道凭据、CA 私钥）必须经 `pkg/crypto` 信封加密后落库 | 代码评审、迁移评审（`*_cipher` + `key_version` 列） |
+| SEC-04 | 敏感字段（设备密钥、AK secret、渠道凭据、CA 私钥）必须经 `pkg/crypto` 信封加密后落库 | `make lint-sql` 核对服务迁移中列的名称、类型和 `key_version`，[检查范围](../ops/deployment-lint.md#敏感字段的列)以外的情况和写入前是否已加密由代码评审确认 |
 | SEC-05 | 预发布和生产环境检测到默认密钥或口令，服务必须拒绝启动 | `conf.Load` 在 `staging` 和 `prod` 检查全部 `secret` 标签字段（见 [配置规范](configuration.md) 第 6 节） |
 | SEC-06 | 所有数据访问都携带并校验 `tenant_id`；对象级权限在服务内校验 | RLS 兜底、越权矩阵测试、代码评审 |
 

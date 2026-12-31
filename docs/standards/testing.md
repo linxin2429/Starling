@@ -19,7 +19,7 @@
 | 集成测试 | `make test-integration`（`-tags integration`，依赖 Docker；覆盖率输出到 `.cache/cover-integration`） | 目标已提供 |
 | 契约测试 | `make lint-proto`、`make lint-breaking` | 目标已提供，有 proto 后生效 |
 | e2e、互通、压测、混沌 | `test` 模块，`-tags e2e`。e2e 由 `make e2e` 运行（需先 `make up` 与 `make seed`） | 已提供 [P1 全栈 CI](../ops/p1-e2e.md)，其余按阶段交付 |
-| 测试代码质量 | golangci-lint（`make lint`），`_test.go` 豁免 cyclop、errcheck、funlen、gocognit、gosec、lll、unparam | 已启用 |
+| 测试代码质量 | testcheck（`make lint-test`）与 golangci-lint（`make lint`），`_test.go` 豁免 cyclop、errcheck、funlen、gocognit、gosec、lll、unparam | 已启用 |
 
 开发时可先用 `make test-focus` 跑直接改动包的单测。选取分支与工作区改动的 Go 文件，基线与 `make agent-checks` 相同。只看未提交改动用 `BASE=HEAD`。也可在命令行用 `PACKAGES='pkg/idgen tools/cmd/diffcover'` 代替自动选择，填写仓库根目录下的具体包目录。支持工作区和 tools 自研包，不展开子目录或反向依赖。
 
@@ -67,7 +67,7 @@ flowchart LR
 ## 3. 通用规则
 
 - **TEST-01 必须**：测试代码是正式代码，遵守同样的编码规范与 lint；`_test.go` 只豁免复杂度、行长等少数规则（见 `.golangci.yml`）。
-- **TEST-02 必须**：所有测试在 `go test -race -shuffle=on -count=1` 下稳定通过：不依赖执行顺序、墙上时钟、本地时区、语言环境、外部网络和共享的全局状态。构造时间一律显式指定 `time.UTC`。
+- **TEST-02 必须**：所有测试在 `go test -race -shuffle=on -count=1` 下稳定通过：不依赖执行顺序、墙上时钟、本地时区、语言环境、外部网络和共享的全局状态。模拟依赖不可用时连接 `127.0.0.1:1`，或用 `redistest.Disconnect` 断开 miniredis。关闭 miniredis 会释放端口，已由 forbidigo 禁止。构造时间一律显式指定 `time.UTC`。
 - **TEST-03 必须**：发现不稳定（flaky）的测试当天修复；当天无法修复时用 `t.Skip("flaky: <改动记录编号与原因>")` 隔离，并登记到改动记录的「遗留问题」。禁止反复重跑碰运气。
 - **TEST-04 必须**：每个缺陷修复都附带能复现该缺陷的回归测试。
 - **TEST-05 必须**：单元测试不访问网络和真实的外部依赖；需要真实依赖的测试归入集成测试并加 build tag。
@@ -79,7 +79,7 @@ flowchart LR
 
 - **TEST-09 必须**：多场景测试用表驱动：用例切片加 `t.Run(tt.name, …)` 子测试。用例名用简短的英文描述（便于 `-run` 过滤），不含 `/`。
 - **TEST-10 必须**：子测试可以 `t.Parallel()`，前提是用例之间没有共享的可变状态；使用 `t.Setenv`、`t.Chdir` 的测试不能并行（Go 会直接报错）。Go 1.22 起循环变量按迭代绑定，不要再写 `tt := tt`（copyloopvar 会报告）。
-- **TEST-11 禁止**：用 `time.Sleep` 等待异步结果或推进时间。等待异步结果用 eventually（testify 的 `require.Eventually`、`require.EventuallyWithT`，或 `testutil` 中的封装）；推进时间用 `pkg/clock` 的 Fake 时钟；测试 goroutine 与定时器交互的并发代码可以用 `testing/synctest`（Go 1.25 起正式提供），气泡内的 `time.Sleep` 推进的是虚拟时间，不在本条禁止之列。
+- **TEST-11 禁止**：用 `time.Sleep` 等待异步结果或推进时间。等待异步结果用 eventually（testify 的 `require.Eventually`、`require.EventuallyWithT`，或 `testutil` 中的封装）；推进时间用 `pkg/clock` 的 Fake 时钟；测试 goroutine 与定时器交互的并发代码可以用 `testing/synctest`（Go 1.25 起正式提供），气泡内的 `time.Sleep` 推进的是虚拟时间，不在本条禁止之列。`Eventually` 的条件在另一个协程中运行，其中不得用外层用例的 `require` 或 `Fatal`，否则失败后仍会等到超时。需要断言时用 `EventuallyWithT`，断言传入 `CollectT`，传入外层用例会被当作本轮通过。`make lint-test` 检查条件中的直接调用，辅助函数内的断言由评审确认。
 - **TEST-12 必须**：被测代码中依赖当前时间、定时器、随机数、ID 的地方都通过注入获得（`pkg/clock`、`pkg/idgen`），测试中使用确定的实现。定时逻辑优先设计成「由时钟驱动、按需拉取」的形式，避免在内部起定时 goroutine。
 - **TEST-13 必须**：断言用 testify：前置条件和致命检查用 `require`，普通检查用 `assert`；结构体比较用 go-cmp 的 `cmp.Diff` 输出差异。protobuf 消息必须用 `protocmp.Transform()` 或 `proto.Equal` 比较，禁止用 `reflect.DeepEqual` 或 `assert.Equal` 直接比较。
 - **TEST-14 必须**：断言错误时按语义判断：`errors.Is(err, biz.ErrXxx)`（errorx 按 reason 判等）、`errors.As`、`errorx.IsReasonOf` 或 `errorx.IsCode`（见 [错误码规范](error-codes.md)），禁止比较错误文本。
@@ -137,7 +137,7 @@ type DeviceRepo interface {
 - **TEST-27 必须**：PostgreSQL 相关的集成测试覆盖：全部迁移能在空库上执行成功；注释完整性检查（[PostgreSQL 规范](database-postgresql.md) 12.3 节的查询结果为空）；每张租户表的 RLS 隔离（PG-29）；仓储的增删改查，以及乐观锁冲突、唯一约束冲突到领域错误的翻译。
 - **TEST-28 必须**：消息相关的集成测试覆盖：重复发布被去重、重复投递时消费端幂等、永久错误转入 DLQ、优雅 drain 不丢消息（[NATS 消息规范](messaging-nats.md)）。
 - **TEST-29 必须**：TDengine 相关的集成测试覆盖：STMT2 批量写入与自动建子表、加列后继续写入、`(ts, mid)` 覆盖写的幂等、查询三要素的强制（[TDengine 规范](database-tdengine.md)）。
-- **TEST-30 必须**：等待容器就绪用 testcontainers 的等待策略（端口、日志、HTTP 探针），等待异步结果用 eventually，禁止 sleep。
+- **TEST-30 必须**：等待容器就绪用 testcontainers 的等待策略（端口、日志、HTTP 探针），等待异步结果用 eventually，禁止 sleep。NATS 镜像不含 shell，只等端口会早于服务监听，必须加 `testutil.NATSReady()`。`make lint-test` 检查以 `NATSImage` 调用的 `Run`。
 - **TEST-31 推荐**：单个模块的集成测试总时长控制在 5 分钟以内，超出时拆分或并行化。
 
 ## 7. Fuzz 测试

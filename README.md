@@ -129,7 +129,7 @@ Starling/
 │   └── internal/        service（传输层）/ biz（领域层）/ data（数据层，含 migrations）
 ├── apps/<app>/          [模块] iotctl（运维命令行）、simulator（设备模拟器），后续计划加入 edge-agent 和 allinone
 ├── test/                [模块] e2e / integration / load / interop / chaos / spike
-├── tools/               [独立模块，不加入工作区] 第三方开发工具 + 自研 archcheck / covercheck / diffcover / errcodes / migrationlint / protoc-gen-go-errors
+├── tools/               [独立模块，不加入工作区] 第三方开发工具 + 自研 archcheck / covercheck / diffcover / errcodes / migrationlint / protoc-gen-go-errors / testcheck
 ├── deploy/              docker 统一镜像构建、compose 本地全栈、Helm 服务模板、组件与可观测性配置
 ├── third_party/         上游 fork，mochi-mqtt 通过相对路径 replace 引入
 ├── configs/             服务本地配置与模拟器场景

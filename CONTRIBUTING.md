@@ -52,7 +52,7 @@ make hooks           # 安装 lefthook 提交钩子（pre-commit 与 commit-msg�
 make ci              # 跑一遍本地提交检查，确认环境可用
 ```
 
-开发工具（buf、golangci-lint、gofumpt、goimports、goose、mockgen、gitleaks、govulncheck、go-licenses、api-linter、lefthook、commitlint、protoc 插件、actionlint，以及自研的 archcheck、covercheck、diffcover、protoc-gen-go-errors）统一在独立的 `tools` 模块中固定版本（actionlint 与 lefthook 因依赖冲突，分别放在子模块 `tools/actionlint`、`tools/lefthook`）；非 Go 工具 git-cliff、tla2tools 分别由 `scripts/install-git-cliff.sh`、`scripts/install-tla.sh` 按固定版本与 SHA-256 下载。Makefile 会自动把 `.cache/tools/bin` 加入 `PATH`，无需全局安装。
+开发工具（buf、golangci-lint、gofumpt、goimports、goose、mockgen、gitleaks、govulncheck、go-licenses、api-linter、lefthook、commitlint、protoc 插件、actionlint，以及自研的 archcheck、covercheck、diffcover、protoc-gen-go-errors、testcheck）统一在独立的 `tools` 模块中固定版本（actionlint 与 lefthook 因依赖冲突，分别放在子模块 `tools/actionlint`、`tools/lefthook`）；非 Go 工具 git-cliff、tla2tools 分别由 `scripts/install-git-cliff.sh`、`scripts/install-tla.sh` 按固定版本与 SHA-256 下载。Makefile 会自动把 `.cache/tools/bin` 加入 `PATH`，无需全局安装。
 
 同仓库的工作树使用同一 `go env GOCACHE` 时，本地 `make ci` 自动复用编译产物。首次启用会冷构建。删除工作树后，后续构建自动回收独占条目。共享对象与引用索引位于 `$GOCACHE/starling-v1/`，独立于原生 Go 缓存。不同终端的缓存路径不同时，可在调用 make 时显式指定相同的 `GOCACHE`。已配置其他 `GOCACHEPROG` 的环境沿用该程序。
 
@@ -80,7 +80,7 @@ Codex 的命令规则按参数前缀匹配。设置 `approval_policy = "never"` 
 | `make generate` | 生成全部代码（`proto` + `gogen`） | 可用 |
 | `make check-generated` | 重新生成 proto 代码并检查与工作区一致（漂移检查，CI 使用） | 可用 |
 | `make fmt` | gofumpt + goimports 格式化（逐模块） | 可用 |
-| `make lint` | `lint-go`（golangci-lint）+ `lint-proto`（buf lint / format / api-linter）+ `lint-arch`（archcheck）+ `lint-ci`（actionlint）+ `lint-tidy`（go mod tidy -diff） | 可用 |
+| `make lint` | `lint-go`（golangci-lint）+ `lint-proto`（buf lint / format / api-linter）+ `lint-arch`（archcheck）+ `lint-test`（testcheck）+ `lint-ci`（actionlint）+ `lint-tidy`（go mod tidy -diff） | 可用 |
 | `make lint-ci` | actionlint 检查 `.github/workflows`（安装了 shellcheck 时同时检查 `run` 脚本） | 可用 |
 | `make lint-breaking` | `buf breaking`，与本地分支 `BREAKING_BRANCH`（默认 `main`）对比 | 可用；没有基线或 proto 时跳过 |
 | `make lint-commits` | 逐个校验 `BASE..HEAD`（默认 `main..HEAD`）区间内的提交信息 | 可用 |

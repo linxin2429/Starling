@@ -30,7 +30,7 @@ flowchart LR
 ## 2. 修改级（每次提交）
 
 - [ ] 开工前新建了改动记录并写完「计划」；完成后补全「实际改动」（变更文件、偏差、验证结果、遗留问题），状态为「已完成」
-- [ ] `make ci` 通过：lint（golangci-lint、buf、archcheck、actionlint）、docs-lint、单测（`-race -shuffle=on`）、覆盖率门禁、变更行覆盖率 ≥ 80%（`make cover-diff`）、密钥扫描
+- [ ] `make ci` 通过：lint（golangci-lint、buf、archcheck、testcheck、actionlint）、docs-lint、单测（`-race -shuffle=on`）、覆盖率门禁、变更行覆盖率 ≥ 80%（`make cover-diff`）、密钥扫描
 - [ ] 改动了数据访问代码、`pkg` 基础设施包或消息处理时，`make test-integration` 通过
 - [ ] 改动了 proto 时，`make lint-breaking` 没有意料之外的破坏性变更；`make generate` 后的生成代码一并提交
 - [ ] 新增或修改的代码有测试；缺陷修复附带回归测试（TEST-04）

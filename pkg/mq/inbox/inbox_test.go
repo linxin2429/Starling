@@ -15,6 +15,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/db/dbtest"
+	"github.com/linxin2429/Starling/pkg/testutil/redistest"
 )
 
 // storeCase 是两种实现共用的语义测试。
@@ -100,7 +101,7 @@ func TestValkey(t *testing.T) {
 	assert.False(t, acquired)
 	assert.Zero(t, remaining)
 
-	mr.Close()
+	redistest.Disconnect(mr)
 	_, _, err = v.Acquire(t.Context(), "k", time.Second)
 	require.Error(t, err)
 	require.Error(t, v.Complete(t.Context(), "k", time.Second))
