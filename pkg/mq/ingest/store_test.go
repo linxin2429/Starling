@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/assert"
@@ -32,13 +33,16 @@ func storeAt(t *testing.T, url string, replicas int, planBytes int64) *Store {
 	t.Cleanup(func() { assert.NoError(t, c.Close(context.Background())) })
 	epoch, err := idgen.Parse(epochID)
 	require.NoError(t, err)
+	// 单副本的原子批次先落盘再确认，默认的 5 秒时限在磁盘繁忙时不够（0353）。
+	js, err := jetstream.New(c.JetStream().Conn(), jetstream.WithDefaultTimeout(2*time.Minute))
+	require.NoError(t, err)
 	planOpt := mq.StreamOptions{Replicas: replicas, MaxBytes: planBytes}
-	err = mq.EnsureStreams(t.Context(), c.JetStream(),
+	err = mq.EnsureStreams(t.Context(), js,
 		mq.ProcGuardStream(epoch, mq.StreamOptions{Replicas: replicas, MaxBytes: 1 << 20}),
 		mq.ProcPlanStream(epoch, 0, planOpt), mq.ProcPlanStream(epoch, 1, planOpt),
 		mq.IngestReceiptsStream(mq.StreamOptions{Replicas: replicas, MaxBytes: 1 << 20}))
 	require.NoError(t, err)
-	return NewStore(c)
+	return NewStoreFromJS(js)
 }
 
 func newStore(t *testing.T) *Store {
