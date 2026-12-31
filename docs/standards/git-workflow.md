@@ -260,6 +260,7 @@ flowchart TD
 | 钩子 | 命令名 | 触发条件 | 检查内容 | 失败时 |
 |---|---|---|---|---|
 | pre-commit | `gofumpt` | 暂存了 Go 文件（排除 `**/gen/**`） | `gofumpt -l -extra` 列出未格式化的文件 | 执行 `make fmt` 后重新暂存 |
+| pre-commit | `lint-staged` | 暂存了 Go 文件（排除 `third_party/**`） | `make lint-staged` 对暂存文件所在的包运行 golangci-lint，规则与 `make lint-go` 相同。检查读取工作区，同包或依赖中未暂存的内容也会影响结果 | 按提示修改后重新暂存。其他包由最后一轮的 `make ci` 检查 |
 | pre-commit | `buf-format` | 暂存了 `api/**/*.proto` | `buf format -d --exit-code` | 在 `api/` 目录执行 `buf format -w` 后重新暂存 |
 | pre-commit | `gitleaks` | 每次提交 | `gitleaks git --staged --no-banner --redact` 扫描暂存区 | 移除密钥；已经泄露的密钥立即轮换；确认是误报时登记到 `.gitleaksignore` 并在改动记录中说明 |
 | pre-commit | `change-record` | 每次提交 | `scripts/check-change-record.sh --staged` | 新增改动记录（见第 5 节） |
@@ -275,6 +276,8 @@ sequenceDiagram
   Git->>LH: pre-commit
   par 并行检查
     LH->>LH: gofumpt（暂存的 Go 文件）
+  and
+    LH->>LH: golangci-lint（暂存的 Go 包）
   and
     LH->>LH: buf format（暂存的 proto 文件）
   and

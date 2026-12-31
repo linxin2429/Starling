@@ -202,6 +202,7 @@ make e2e E2E_FLAGS='-p 1 -timeout 30m'
 | `make tla` | 用 TLC 检查全部设计模型和预期反例，`SPEC=<主题>` 可单独检查一个主题 |
 | `make agent-checks` | 按 Git 差异和消息依赖列出检查顺序，不执行检查。只看未提交改动用 `BASE=HEAD`。业务语义仍需人工核对 |
 | `make test-focus` | 开发时先跑直接改动包的单测，保留竞态检测。也可用 `PACKAGES='pkg/idgen protocol/tag'` 指定包目录 |
+| `make lint-focus` | 开发时只对直接改动的 Go 包运行 golangci-lint。提交钩子对暂存的包执行同样的检查 |
 | `make ci-incremental` | 开发时快速复查，允许 Go 复用成功测试和对应覆盖率，不随机打乱顺序。按内容复用 Markdown 和 Mermaid 校验结果。适用范围见[贡献指南](CONTRIBUTING.md) |
 | `make ci` | 本地完整检查（lint、docs-lint、test、test-third-party、test-scripts-local、cover-check、cover-diff、secrets），**[最后一轮](AGENTS.md#24-提交与分支)按累计改动执行**。设计模型单独用 `make tla` 验证 |
 | `make security` | 漏洞、密钥、许可证检查（CI security job 使用） |

@@ -35,7 +35,7 @@ function developmentModules() {
 
 console.log(`相对 ${base} 涉及 ${files.length} 个路径。按路径和消息依赖提示，未执行检查。`);
 if (files.some(path => path.endsWith(".go") && !path.startsWith("third_party/") && !path.endsWith("_integration_test.go")))
-  console.log("开发时可用 make test-focus 先跑直接改动包的单测，调用方与其他包按需用 PACKAGES 指定。");
+  console.log("开发时可用 make test-focus 先跑直接改动包的单测，make lint-focus 对这些包做静态检查。调用方与其他包的单测按需用 PACKAGES 指定。");
 if (tlaTool) {
   console.log("make tla  （TLC 工具变更，验证全部模型）");
 } else if (design || topics.size) {

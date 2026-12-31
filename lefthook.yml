@@ -12,6 +12,11 @@ pre-commit:
       run: |
         out=$(.cache/tools/bin/gofumpt -l -extra=group_params,clothe_returns {staged_files})
         if [ -n "$out" ]; then echo "以下文件未格式化，请执行 make fmt："; echo "$out"; exit 1; fi
+    lint-staged:
+      glob: "*.go"
+      exclude:
+        - "third_party/**"
+      run: make lint-staged
     buf-format:
       glob: "api/**/*.proto"
       run: cd api && ../.cache/tools/bin/buf format -d --exit-code

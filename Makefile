@@ -31,7 +31,7 @@ export PATH := $(TOOLS_BIN):$(PATH)
 
 # 仅管理本地仓库。显式指定的缓存程序和远端作业沿用原配置。
 GO_CACHE_TARGETS := ci ci-incremental test test-focus test-third-party test-integration compare-integration test-scripts test-scripts-local \
-	check-scripts/% lint lint-go build iotctl tools
+	check-scripts/% lint lint-go lint-focus lint-staged build iotctl tools
 ifneq ($(and $(wildcard .git),$(filter $(GO_CACHE_TARGETS),$(MAKECMDGOALS))),)
 ifeq ($(GITHUB_ACTIONS)$(GOCACHEPROG),)
 ifeq ($(shell $(GO) env GOCACHEPROG | grep -q . && echo configured),)
@@ -282,6 +282,14 @@ lint-go: $(TOOLS_BIN)/.stamp ## golangci-lint（全部模块，含 tools 模块�
 	@flags=$$($(GO) env GOFLAGS); export GOFLAGS="$$flags -trimpath"; \
 	echo ">> golangci-lint 工作区全部模块"; golangci-lint run --allow-parallel-runners $(MODULE_PKGS); \
 	echo ">> golangci-lint tools"; cd tools && GOWORK=off golangci-lint run --allow-parallel-runners ./cmd/... ./internal/...
+
+.PHONY: lint-focus lint-staged
+lint-focus: private export BASE := $(BASE)
+lint-focus: $(TOOLS_BIN)/.stamp ## 开发时只对改动的 Go 包运行 golangci-lint，可指定 BASE
+lint-staged: $(TOOLS_BIN)/.stamp ## 提交钩子对暂存的 Go 包运行 golangci-lint
+lint-focus lint-staged:
+	@flags=$$($(GO) env GOFLAGS); export GOFLAGS="$$flags -trimpath"; \
+	node scripts/lint-focus.mjs $(if $(filter lint-staged,$@),--staged)
 
 .PHONY: lint-proto
 lint-proto: $(TOOLS_BIN)/.stamp ## buf lint / format / api-linter（Google AIP）/ reason 全局唯一与错误码文档一致性检查

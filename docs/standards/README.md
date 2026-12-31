@@ -47,7 +47,7 @@
 
 ```mermaid
 flowchart LR
-  dev["编码"] --> hook["pre-commit<br/>gofumpt · buf format<br/>gitleaks · 改动记录检查"]
+  dev["编码"] --> hook["pre-commit<br/>gofumpt · 改动包 golangci-lint<br/>buf format · gitleaks · 改动记录检查"]
   hook --> msg["commit-msg<br/>提交信息检查"]
   dev -->|"最后一轮"| ci["make ci<br/>lint（含 actionlint）· docs-lint · test<br/>cover-check · cover-diff · secrets"]
   ci --> commit["本地提交"]
@@ -57,7 +57,7 @@ flowchart LR
 
 | 时机 | 内容 | 命令 |
 |---|---|---|
-| 提交时（自动） | gofumpt、buf format、gitleaks、改动记录检查、暂存的设计与模型审查依据、提交信息检查 | `make hooks` 安装 lefthook |
+| 提交时（自动） | gofumpt、暂存包的 golangci-lint、buf format、gitleaks、改动记录检查、暂存的设计与模型审查依据、提交信息检查 | `make hooks` 安装 lefthook |
 | [最后一轮](../../AGENTS.md#24-提交与分支)（必跑） | golangci-lint（含 biz 禁 panic、禁直接取系统时间、脚本引擎与出站请求的路径规则）、buf lint/format、api-linter、reason 唯一与错误码文档一致、archcheck、actionlint、[Squawk、Hadolint](../ops/deployment-lint.md)、markdownlint、Mermaid 渲染、单测（-race）、脚本自测、覆盖率（biz 按服务统计）、变更行覆盖率、密钥扫描 | `make ci` |
 | 按需 | 集成测试、契约破坏性检查、生成代码漂移检查、提交信息检查、漏洞扫描、许可证检查 | `make test-integration`、`make lint-breaking`、`make check-generated`、`make lint-commits`、`make security` |
 | 设计评审前 | [设计模型与反例检查](documentation.md#51-tla-模型) | 单独运行 `make tla`（需要 Java），GitHub docs 作业检查全部模型 |
