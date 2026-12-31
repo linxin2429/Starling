@@ -19,6 +19,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
 	"github.com/linxin2429/Starling/pkg/oss"
+	"github.com/linxin2429/Starling/pkg/purge"
 	"github.com/linxin2429/Starling/pkg/rollout"
 	"github.com/linxin2429/Starling/pkg/tdx"
 )
@@ -39,6 +40,7 @@ type Config struct {
 	Rollout        rollout.Config       `koanf:"rollout"`
 	GRPC           grpcx.ServerConfig   `koanf:"grpc"`
 	DB             db.Config            `koanf:"db"`
+	Purge          purge.Config         `koanf:"purge"` // 仅 writer 持有清理凭据，关闭清理时可省略。
 	DBPlatform     db.Config            `koanf:"db_platform"`
 	Migrate        MigrateConfig        `koanf:"migrate"`
 	NATS           mq.Config            `koanf:"nats"`
@@ -290,6 +292,9 @@ func (c *Config) validateUnits() error {
 	}
 	if writer && api && c.App.StrictSecrets() {
 		return errors.New("预发布和生产环境的 units 须单独部署")
+	}
+	if !writer && c.Purge.DB.Password != "" {
+		return errors.New("data-api 禁止加载清理口令")
 	}
 	if writer && api {
 		if c.TDReader.User != tdx.ReaderAccount || c.TDReader.Password == "" {

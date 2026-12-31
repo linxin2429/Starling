@@ -20,6 +20,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/leader"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
+	"github.com/linxin2429/Starling/pkg/purge"
 	"github.com/linxin2429/Starling/pkg/ratelimit"
 )
 
@@ -50,6 +51,8 @@ type Config struct {
 	HTTP httpx.ServerConfig `koanf:"http"`
 	// DB 为运行时连接（iam_app，经 PgBouncer）。
 	DB db.Config `koanf:"db"`
+	// Purge 为 IAM 清理专用凭据，关闭清理时可省略。
+	Purge purge.Config `koanf:"purge"`
 	// DBDEK 为 DEKStore 专用连接池（账号 iam_app，独立的小连接池，绝不加入业务事务，设计第 8.3 节）。
 	DBDEK db.Config `koanf:"db_dek"`
 	// DBPlatform 为平台任务连接池（iam_platform，allow_platform=true），只供 iam dek rewrap；dsn 为空表示未配置。

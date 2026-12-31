@@ -77,6 +77,7 @@
 例如 `p1-data-writer-config` 与 `p1-data-api-config` 各提供 `data.yaml`，`p1-script-p0-config` 与 `p1-script-p1-config` 各提供 `script.yaml`。Chart 对应注入 `IOT_DATA_UNITS` 或 `IOT_SCRIPT_POOL__NAME`。服务间 gRPC 地址和 JWKS 地址按应用 release 生成，依赖地址由外置配置提供，须与 `peers` 选择的 Pod 一致。
 
 - [ExternalSecret](https://external-secrets.io/latest/api/externalsecret/) 通过命名空间内的 `SecretStore` 逐项同步。远端属性名等于挂载文件名，例如 `DB__PASSWORD`。模板映射为 `IOT_<服务>_DB__PASSWORD_FILE`。使用只读卷、`defaultMode: 0400` 和非 root 身份 65532。按 [Kubernetes 卷权限说明](https://kubernetes.io/docs/tasks/configure-pod-container/security-context/) 核查 `fsGroup` 对实际属组和权限的影响。
+- 为[清理参与方](../../../docs/ops/iotctl.md#132-清理账号与-pgbouncer)分别在 `<prefix>/<工作负载>/serve` 增加 `PURGE__DB__PASSWORD`，每个服务单独生成。先准备数据库账号和 PgBouncer 用户，再部署 Chart。迁移、data-api、rule-sink 和外发单元不接收这些凭据。
 - 迁移只需 `APP__DEV_SECRET_SHA256` 与 `MIGRATE__PASSWORD`。配置包含 `app`、`migrate`。iam 另需 `audit.retention` 和 `login_log.retention`，command 另需 `retention`，均与常驻服务一致。迁移直连主库，角色独立。iam 与 command 分区维护器通过专用连接执行 DDL，运行期的迁移口令只对这两个服务同步。
 - 签发方持有私钥，验签方挂载对应公钥。将 `keyIDs` 与 `principal_token.keys`、`service_token.active` 及 IAM 的 `jwt.active`、`refresh.active` 对齐。按[开发材料策略](../../../docs/ops/development-secret-policy.md)挂载禁止清单。私钥、口令、Transit 令牌和明文清单都不写入 values、ConfigMap 或命令行。
 - iam、product、device、pki、rule-eval、alarm、notify-api 使用 `kms.provider=transit` 和 HTTPS 地址。生产要求 IAM 的 `platform.require_login_allowlist=true`、网关的 `state_store.durable_replicas>=1` 并关闭公开 API 调试入口。网关与后端使用本次 release 的 DNS 名，例如 `dns:///p1-iam:9000`。按[配置规范](../../../docs/standards/configuration.md)核对连接、TLS、令牌受众及可信代理。

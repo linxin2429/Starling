@@ -21,6 +21,7 @@ type Config struct {
 	AppPassword      string `koanf:"app_password" secret:"optional"`
 	PlatformPassword string `koanf:"platform_password" secret:"optional"`
 	ReadOnlyPassword string `koanf:"ro_password" secret:"optional"`
+	PurgePassword    string `koanf:"purge_password" secret:"optional"` // 首次创建清理账号时必填，已有账号保留原口令。
 	ImporterPassword string `koanf:"importer_password" secret:"optional"`
 	SinkGroup        string `koanf:"sink_group"`
 	SinkPassword     string `koanf:"sink_password" secret:"optional"`
@@ -35,6 +36,7 @@ func (c Config) ValidateFiles(fileSet func(string) bool) error {
 		{"APP_PASSWORD", c.AppPassword},
 		{"PLATFORM_PASSWORD", c.PlatformPassword},
 		{"RO_PASSWORD", c.ReadOnlyPassword},
+		{"PURGE_PASSWORD", c.PurgePassword},
 		{"IMPORTER_PASSWORD", c.ImporterPassword},
 		{"SINK_PASSWORD", c.SinkPassword},
 		{"WRITER_PASSWORD", c.WriterPassword},
@@ -49,6 +51,14 @@ func (c Config) ValidateFiles(fileSet func(string) bool) error {
 // role 对应 PG-03 的一类账号，三个超时按 PG-42 设置。
 type role struct {
 	suffix, password, statement, lock, idle string
+}
+
+func hasPurgeRole(service string) bool {
+	switch service {
+	case "iam", "product", "device", "pki", "command", "scheduler", "rule", "alarm", "notify", "ota", "data":
+		return true
+	}
+	return false
 }
 
 func (c Config) roles(service string) []role {
@@ -68,14 +78,14 @@ func (c Config) roles(service string) []role {
 	if service == "data" {
 		roles = append(roles, role{"writer_app", c.WriterPassword, "5s", "2s", "30s"})
 	}
+	if hasPurgeRole(service) {
+		roles = append(roles, role{"purge", c.PurgePassword, "10min", "5s", "60s"})
+	}
 	return roles
 }
 
 func (c Config) validate(service string, strict bool) (*url.URL, error) {
-	switch service {
-	case "iam", "product", "device", "pki", "command", "scheduler", "rule",
-		"alarm", "notify", "ota", "data", "asset", "edge", "video":
-	default:
+	if !hasPurgeRole(service) && service != "asset" && service != "edge" && service != "video" {
 		return nil, errors.New("pg: --service 必须指定拥有 PostgreSQL 库的服务")
 	}
 	u, err := parseURL(c.DSN, strict)
@@ -92,6 +102,9 @@ func (c Config) validate(service string, strict bool) (*url.URL, error) {
 }
 
 func (c Config) validateRoles(service string, strict bool) error {
+	if !hasPurgeRole(service) && c.PurgePassword != "" {
+		return errors.New("pg: 此服务没有清理账号")
+	}
 	if service != "pki" && c.ImporterPassword != "" {
 		return errors.New("pg: 只有 pki 使用 importer 角色")
 	}

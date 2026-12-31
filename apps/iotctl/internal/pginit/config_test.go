@@ -25,10 +25,15 @@ func TestPGConfig(t *testing.T) {
 		assert.Contains(t, c.DSN, "/iot_"+svc+"?")
 		assert.NotContains(t, c.DSN, pw)
 		n := 4
+		purge := svc != "asset" && svc != "edge" && svc != "video"
+		if purge {
+			n++
+		}
 		if svc == "pki" || svc == "data" {
 			n++
 		}
 		assert.Len(t, valid.roles(svc), n)
+		assert.Equal(t, purge, strings.Contains(grantees(svc), svc+"_purge"))
 		assert.Equal(t, svc == "pki", strings.Contains(grantees(svc), "pki_importer"))
 	}
 	for _, svc := range []string{"", "apigw", "all", "pki/iam", "pki;"} {
@@ -49,6 +54,7 @@ func TestPGConfig(t *testing.T) {
 	for _, tc := range []Config{
 		{DSN: dsn},
 		{DSN: dsn, Password: pw, AppPassword: pw},
+		{DSN: dsn, Password: pw, PurgePassword: pw},
 		{DSN: dsn, Password: pw, ImporterPassword: rand.Text()},
 		{DSN: dsn, Password: pw, ReadOnlyPassword: "SCRAM-SHA-256$" + pw},
 		{DSN: dsn, Password: pw, PlatformPassword: "md5" + strings.Repeat("0", 32)},
@@ -60,6 +66,9 @@ func TestPGConfig(t *testing.T) {
 	}
 	require.Error(t, valid.ValidateFiles(func(key string) bool { return key == "PASSWORD_FILE" }))
 	require.NoError(t, valid.ValidateFiles(func(key string) bool { return strings.HasSuffix(key, "_FILE") }))
+	valid.PurgePassword = rand.Text()
+	require.ErrorContains(t, valid.ValidateFiles(func(key string) bool { return key != "PURGE_PASSWORD_FILE" }), "PURGE_PASSWORD_FILE")
+	require.ErrorContains(t, valid.validateRoles("edge", true), "清理账号")
 	_, err := parseURL("postgres://operator@pg/postgres?sslmode=disable", false)
 	require.NoError(t, err)
 }

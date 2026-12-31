@@ -33,7 +33,7 @@ func newPGHarness(t *testing.T, pg *testutil.Postgres) (*harness, map[string]str
 	h := newHarness(t, "IOT_IOTCTL_PG__DSN="+u.String())
 	secrets := map[string]string{"": password}
 	dir := t.TempDir()
-	for _, suffix := range []string{"", "app", "migrator", "platform", "ro", "importer"} {
+	for _, suffix := range []string{"", "app", "migrator", "platform", "ro", "purge", "importer"} {
 		key := "PASSWORD"
 		if suffix != "" {
 			key = strings.ToUpper(suffix) + "_" + key
@@ -98,6 +98,7 @@ func TestPGInit(t *testing.T) {
 		{"app", "5s", true, true, true, false, false},
 		{"platform", "1min", false, false, true, false, true},
 		{"ro", "30s", true, false, false, false, false},
+		{"purge", "10min", false, false, false, false, false},
 		{"importer", "1min", false, false, false, false, false},
 	} {
 		t.Run(tc.suffix, func(t *testing.T) {
@@ -125,6 +126,7 @@ func TestPGInit(t *testing.T) {
 	// 重跑只需管理员凭据，旧口令仍可连接，现有数据不受影响。
 	existing := newHarness(t, h.env[:2]...)
 	existing.mustRun(args...)
+	checkPurgeUpgrade(t, pg, h, existing, secret["purge"])
 	app := connectPG(ctx, t, pg, "iot_pki", "pki_app", secret["app"])
 	require.NoError(t, app.QueryRow(ctx, "SELECT count(*) FROM acl_test").Scan(&count))
 	assert.Equal(t, 1, count)
@@ -181,6 +183,49 @@ func checkPGAccess(t *testing.T, admin *pgx.Conn) {
 	assert.False(t, cross)
 	assert.True(t, monitor)
 	assert.False(t, temporary)
+}
+
+func checkPurgeUpgrade(t *testing.T, pg *testutil.Postgres, h, existing *harness, password string) {
+	t.Helper()
+	ctx := t.Context()
+	admin := connectPG(ctx, t, pg, "postgres", "", "")
+	args := []string{"pg", "init", "--service", "pki"}
+	// 旧库只有通用账号和导入账号，升级时只给管理员和新增角色的口令。
+	_, err := admin.Exec(ctx, "ALTER ROLE pki_purge RENAME TO previous_purge")
+	require.NoError(t, err)
+	require.Contains(t, existing.mustFail(args...), "pki_purge")
+	upgrade := newHarness(t, h.env[0], h.env[1], h.env[len(h.env)-2])
+	upgrade.mustRun(args...)
+	existing.mustRun(args...)
+	other, _ := newPGHarness(t, pg)
+	other.mustRun(args...)
+	login := connectPG(ctx, t, pg, "iot_pki", "pki_purge", password)
+	var safe bool
+	require.NoError(t, login.QueryRow(ctx, `SELECT
+		current_setting('statement_timeout') = '10min' AND current_setting('lock_timeout') = '5s'
+		AND current_setting('idle_in_transaction_session_timeout') = '1min'
+		AND has_schema_privilege('public', 'USAGE') AND NOT has_database_privilege('iot_pki','TEMP')
+		AND NOT rolinherit AND NOT rolbypassrls FROM pg_roles WHERE rolname=current_user`).Scan(&safe))
+	require.True(t, safe)
+	for _, stmt := range []string{
+		"SET ROLE pki_platform", "DELETE FROM acl_test", "TRUNCATE acl_test", "SELECT id FROM acl_test",
+	} {
+		_, err = login.Exec(ctx, stmt)
+		require.Error(t, err, stmt)
+	}
+	for _, tc := range []struct{ change, repair string }{
+		{"ALTER ROLE pki_purge BYPASSRLS", "ALTER ROLE pki_purge NOBYPASSRLS"},
+		{"ALTER ROLE pki_purge INHERIT", "ALTER ROLE pki_purge NOINHERIT"},
+		{"GRANT previous_purge TO pki_purge", "REVOKE previous_purge FROM pki_purge"},
+		{"GRANT pki_purge TO previous_purge", "REVOKE pki_purge FROM previous_purge"},
+	} {
+		_, err = admin.Exec(ctx, tc.change)
+		require.NoError(t, err)
+		require.Contains(t, existing.mustFail(args...), "pki_purge")
+		_, err = admin.Exec(ctx, tc.repair)
+		require.NoError(t, err)
+		existing.mustRun(args...)
+	}
 }
 
 func additionalPGRole(t *testing.T, pg *testutil.Postgres, kind, group string) (*harness, map[string]string) {

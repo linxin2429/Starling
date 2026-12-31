@@ -171,13 +171,13 @@ NATS、Valkey、对象存储的授权，调用方向与验签公钥，以及 dur
 | 对象 | 内容 | 位置 | 任务 |
 |---|---|---|---|
 | 新库 `iot_ota` | 库与 `ota_migrator`、`ota_app`、`ota_platform`、`ota_ro` 已在初始化清单中，P4 起由 ota 使用 | `deploy/postgres/initdb/10-iot-databases.sh`、`apps/iotctl/internal/pginit` | OT-4 |
-| 11 个清理账号 | `iam_purge`、`product_purge`、`device_purge`、`pki_purge`、`command_purge`、`scheduler_purge`、`data_purge`、`rule_purge`、`alarm_purge`、`notify_purge`、`ota_purge`。可登录，`NOBYPASSRLS`，不继承其他角色。`statement_timeout` 10 分钟，`lock_timeout` 5 秒，事务空闲 60 秒 | 同上，`pginit.Config` 增加 `purge_password`，只接受 `IOT_IOTCTL_PG__PURGE_PASSWORD_FILE` | PG4-04 |
+| 11 个清理账号 | `iam_purge`、`product_purge`、`device_purge`、`pki_purge`、`command_purge`、`scheduler_purge`、`data_purge`、`rule_purge`、`alarm_purge`、`notify_purge`、`ota_purge`。可登录，`NOBYPASSRLS`，不继承其他角色。`statement_timeout` 10 分钟，`lock_timeout` 5 秒，事务空闲 60 秒 | 本地 `deploy/postgres/init-purge.sh`，集群 `pginit.Config` 的 `purge_password`，只接受 `IOT_IOTCTL_PG__PURGE_PASSWORD_FILE` | PG4-04 |
 | 清理口令 Secret | 每个服务一份，键名 `PURGE__DB__PASSWORD`，挂载后由 `IOT_<服务>_PURGE__DB__PASSWORD_FILE` 指向。预发布与生产要求 11 个口令互不相同，本地共用一个 | Chart 的 `starling.fields` 与 ExternalSecret、Compose secrets | PG4-04 |
 | PgBouncer | 用户清单增加 `ota_app`、`ota_platform` 与 11 个清理账号。每个实例的池大小见第 4.1 节 | 数据库命名空间的 Pooler 配置，不在应用 Chart 中 | OP-3 |
 | 迁移 | `ota` 加入迁移清单，直连主库。其余服务的表、列、索引与授权随各自迁移完成 | Compose 的 `ota-migrate`，Chart 的 `starling.migrations`、`migrate.yaml` | OT-4，Chart 部分 OT-14 |
 | 清理账号的表授权 | 由各服务清单 `manifest.yaml` 生成并在迁移时执行，不手工授予 | `services/<svc>/internal/data` | PG4-05 |
 
-- 初始化脚本只在空数据目录中自动执行。存量环境逐库运行 `iotctl pg init --service <svc>`，已有角色不需要再提供口令，重复执行结果相同。
+- 本地 Compose 在 PostgreSQL 就绪后运行 [purge-pg-init](../../deploy/postgres/init-purge.sh)，空库和存量卷共用。集群逐库运行 `iotctl pg init --service <svc>`，已有角色不需要再提供口令，重复执行结果相同。
 - pki 是例外：证书与样本的保留期清理也使用 `pki_purge`，因此 `purge.enabled` 关闭时 pki 仍须注入该口令。其他服务在开关关闭时可以缺少它。
 
 ### 3.2 NATS
@@ -644,6 +644,8 @@ kubectl -n "$ns" rollout resume "deployment/$release-connector"
 - 不急于升级固件时可以不重启，等设备自然重连。第 3 项之后仍缺少版本的设备，再执行一次 `kubectl rollout restart` 补齐。
 
 #### TLA+ 模型
+
+[PurgeRole](tla/purge-role/PurgeRole.tla) 检查一个服务在会话锁下重复初始化角色的 10 个不同状态。角色事务后中断再执行不能替换口令，有额外权限的已有角色不能获得授权。模型省略 SQL、其他账号与超时值，由数据库集成和本地冒烟核对。
 
 [PurgeFence](tla/purge/PurgeFence.tla) 对一台已删除设备、一个写入实例和一条可重放的消息检查排空。默认 86 个状态，混跑 92 个状态。旧实现未退出时不能启动屏障，写入超时不能作为排空确认。只有屏障持续满足且成功扫描持续发生才要求最终完成。模型未验证真实驱动能否提供终局证据，未覆盖备份回退，实施时须单独演练。
 

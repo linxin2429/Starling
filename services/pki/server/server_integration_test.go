@@ -385,6 +385,7 @@ func startServer(t *testing.T) *testEnv {
 	cfg.App.Admin.Addr, cfg.GRPC.Addr = "127.0.0.1:0", "127.0.0.1:0"
 	cfg.App.Shutdown.DrainDelay = 0
 	cfg.Pagination.Key = strings.Repeat("p", 40)
+	cfg.Purge.DB.Password = idgen.NewString()
 	cfg.RateLimit = ratelimit.PerSecond(100)
 	e := &testEnv{cfg: &cfg, tenant: idgen.NewString(), actor: idgen.NewString(), config: "../../../configs/pki.yaml"}
 	prepareDB(t, e)

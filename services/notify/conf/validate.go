@@ -77,6 +77,9 @@ func (c Config) validateSigner() error {
 }
 
 func (c Config) validateEgress() error {
+	if c.Purge.DB.Password != "" {
+		return errors.New("notify: 出站单元不能访问数据库")
+	}
 	for _, pool := range []*db.Config{&c.DB, &c.DEKDB, &c.DBPlatform, &c.Migrate.Config} {
 		if pool.DSN != "" || pool.Password != "" {
 			return errors.New("notify: 出站单元不能访问数据库")

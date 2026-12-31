@@ -152,6 +152,10 @@ func TestIsolatedUnitConfig(t *testing.T) {
 	require.Equal(t, "notify-egress", c.App.Name)
 	require.Empty(t, c.NATS.Servers)
 	require.Empty(t, c.Egress.Targets)
+	env["PURGE__DB__PASSWORD"] = rand.Text()
+	_, err = LoadConfig(egressYAML, environment(env))
+	require.ErrorContains(t, err, "出站单元不能访问数据库")
+	delete(env, "PURGE__DB__PASSWORD")
 	for _, change := range []func(*Config){
 		func(c *Config) { c.DB.Password = rand.Text() },
 		func(c *Config) { c.NATS.Token = rand.Text() },

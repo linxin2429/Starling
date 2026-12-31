@@ -16,6 +16,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/leader"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
+	"github.com/linxin2429/Starling/pkg/purge"
 	"github.com/linxin2429/Starling/pkg/rollout"
 )
 
@@ -32,6 +33,7 @@ type Config struct {
 	App                app.Config            `koanf:"app"`
 	GRPC               grpcx.ServerConfig    `koanf:"grpc"`
 	DB                 db.Config             `koanf:"db"`
+	Purge              purge.Config          `koanf:"purge"` // 仅 api 持有清理凭据，关闭清理时可省略。
 	DBPlatform         db.Config             `koanf:"db_platform"`
 	DEKDB              db.Config             `koanf:"dek_db"`
 	Migrate            MigrateConfig         `koanf:"migrate"`

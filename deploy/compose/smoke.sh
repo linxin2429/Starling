@@ -141,7 +141,7 @@ exit "$fails"
 SH
 }
 
-# check_pg_timeouts 校验 PG-42 账号级超时：56 个服务账号的 rolconfig 与建议值一致，并以 device_app 登录确认实际生效。
+# check_pg_timeouts 校验 PG-42 账号级超时与清理身份隔离，并以 device_app 登录确认实际生效。
 check_pg_timeouts() {
   "${compose[@]}" exec -T -e APP_PASSWORD="$IOT_PG_APP_PASSWORD" postgres bash -s <<'SH'
 set -euo pipefail
@@ -152,11 +152,21 @@ declare -A want=(
   [ro]="statement_timeout=30s,lock_timeout=2s,idle_in_transaction_session_timeout=30s"
   [platform]="statement_timeout=60s,lock_timeout=5s,idle_in_transaction_session_timeout=60s"
   [migrator]="statement_timeout=15min,lock_timeout=5s,idle_in_transaction_session_timeout=60s"
+  [purge]="statement_timeout=10min,lock_timeout=5s,idle_in_transaction_session_timeout=60s"
 )
+# 一次读取所有角色的默认值。服务和账号名单由下方循环给出，缺行也要失败。
+declare -A settings=()
+rows=$(q "SELECT rolname, array_to_string(ARRAY(SELECT unnest(rolconfig) ORDER BY 1 DESC), ',')
+            FROM pg_roles WHERE rolname ~ '^[a-z]+_(app|ro|platform|migrator|purge)$'")
+while IFS='|' read -r role value; do
+  if [[ -n $role ]]; then settings[$role]=$value; fi
+done <<<"$rows"
 for svc in iam product device pki command scheduler rule alarm notify ota data asset edge video; do
-  for kind in app ro platform migrator; do
+  kinds=(app ro platform migrator)
+  if [[ $svc != asset && $svc != edge && $svc != video ]]; then kinds+=(purge); fi
+  for kind in "${kinds[@]}"; do
     role="${svc}_${kind}"
-    got=$(q "SELECT array_to_string(ARRAY(SELECT unnest(rolconfig) ORDER BY 1 DESC), ',') FROM pg_roles WHERE rolname = '${role}'")
+    got=${settings[$role]:-}
     # 按 statement、lock、idle 的顺序比较（ORDER BY DESC 恰好得到该顺序）
     if [[ $got == "${want[$kind]}" ]]; then
       echo "ok   ${role} ${got}"
@@ -166,6 +176,16 @@ for svc in iam product device pki command scheduler rule alarm notify ota data a
     fi
   done
 done
+isolated=$(q "SELECT count(*) FROM pg_roles r
+ WHERE right(rolname, 6)='_purge' AND rolcanlogin AND NOT rolinherit AND NOT rolbypassrls
+   AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication)
+   AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE r.oid IN (member,roleid))
+   AND NOT EXISTS (SELECT 1 FROM pg_database d WHERE left(datname,4)='iot_'
+     AND has_database_privilege(r.oid,d.oid,'CONNECT') <> (rolname=substring(datname FROM 5)||'_purge'))")
+if [[ $isolated != 11 ]]; then
+  echo "FAIL 通过身份和连接范围核对的清理账号数 $isolated（期望 11）"
+  fails=$((fails + 1))
+fi
 eff=$(q "SELECT current_setting('statement_timeout') || ',' || current_setting('lock_timeout') || ',' || current_setting('idle_in_transaction_session_timeout')")
 if [[ $eff == "5s,2s,30s" ]]; then
   echo "ok   device_app 会话实际生效 ${eff}"

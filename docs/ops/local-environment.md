@@ -225,7 +225,8 @@ sequenceDiagram
 | `iot_monitor` | `IOT_PG_MONITOR_PASSWORD` | `pg_monitor` | postgres-exporter |
 
 - app 账号不是表的 owner，加上 `FORCE ROW LEVEL SECURITY`，RLS 才对它生效；`make smoke` 会在 `iot_device` 中建临时表验证跨租户读写被拒绝、未设置租户时报错（fail closed）。
-- 账号级超时按 PG-42 用 `ALTER ROLE … SET` 设置，与生产一致，本地集成测试同样会触发锁等待与长事务超时；`make smoke` 校验全部 56 个服务账号的 `rolconfig`：
+- PostgreSQL 就绪后，`purge-pg-init` 为 P4 的 11 个库补建清理账号，原有账号保留口令。`make env` 首次生成 `data/secrets/pg_purge_password`，该文件须与数据卷一起保存。挂载缺失或登录失败时按备份恢复口令，再运行 `make up`。本地各清理账号共用这个口令。
+- 账号级超时按 PG-42 用 `ALTER ROLE … SET` 设置，与生产一致，本地集成测试同样会触发锁等待与长事务超时；`make smoke` 校验 56 个通用账号和 11 个清理账号的 `rolconfig`：
 
   | 账号 | `statement_timeout` | `lock_timeout` | `idle_in_transaction_session_timeout` |
   |---|---|---|---|
@@ -233,6 +234,7 @@ sequenceDiagram
   | `<svc>_ro` | 30s | 2s | 30s |
   | `<svc>_platform` | 60s | 5s | 60s |
   | `<svc>_migrator` | 15min | 5s | 60s |
+  | `<svc>_purge` | 10min | 5s | 60s |
 
 - `PUBLIC` 对库和 `public` schema 的默认权限已收回；函数的 `EXECUTE` 只授予 app 与 platform。
 - 已预加载 `pg_stat_statements` 并在每个库中创建扩展。
@@ -390,10 +392,10 @@ product 的非 secret 配置只来自 `configs/product.yaml`（只读挂载为�
 
 | 作业或服务 | 以文件注入的凭据 | 权限范围 |
 |---|---|---|
-| `pki-pg-init` | `pg_superuser_password`、`pg_importer_password` | 仅该引导作业持有管理口令，调用 [iotctl pg init](iotctl.md#13-postgresql-分库初始化) 补建受限导入账号 |
+| `pki-pg-init` | `pg_superuser_password`、`pg_importer_password` | PKI 作业中只有该引导作业持有管理口令，调用 [iotctl pg init](iotctl.md#13-postgresql-分库初始化) 补建受限导入账号 |
 | `pki-migrate` | `pg_migrator_password` | 仅执行迁移 |
 | `pki-ca-init` | `pg_importer_password`、`pki_kek`、`pki_kek_primary` 和只读导入包 | 导入中间 CA 并写审计，无租户业务表权限 |
-| `pki` | `pg_app_password`、`pg_platform_password`、`nats_pki_password`、KEK 与主版本、分页密钥、`pkidev1` 私钥、`apigwdev1` 和 `connectordev1` 公钥 | 业务按租户访问。平台连接只供巡检和 CRL。运行时没有管理员、迁移或导入口令 |
+| `pki` | `pg_app_password`、`pg_platform_password`、`pg_purge_password`、`nats_pki_password`、KEK 与主版本、分页密钥、`pkidev1` 私钥、`apigwdev1` 和 `connectordev1` 公钥 | 业务按租户访问。平台连接只供巡检和 CRL。清理口令为必填项。运行时没有管理员、迁移或导入口令 |
 
 宿主机 `ca/` 保留完整开发材料。`import/` 仅允许 `pki.json`、`dek-store.json`、各代公开证书和密封的中间 CA 私钥。根私钥始终不进入容器。容器只读挂载单个 Secret 或导入子目录，宿主机父目录权限为 0700。所有本地材料均禁止用于预发布和生产。
 

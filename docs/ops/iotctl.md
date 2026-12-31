@@ -491,6 +491,7 @@ export IOT_IOTCTL_PG__MIGRATOR_PASSWORD_FILE=/run/secrets/pki_migrator
 export IOT_IOTCTL_PG__APP_PASSWORD_FILE=/run/secrets/pki_app
 export IOT_IOTCTL_PG__PLATFORM_PASSWORD_FILE=/run/secrets/pki_platform
 export IOT_IOTCTL_PG__RO_PASSWORD_FILE=/run/secrets/pki_ro
+export IOT_IOTCTL_PG__PURGE_PASSWORD_FILE=/run/secrets/pki_purge
 export IOT_IOTCTL_PG__IMPORTER_PASSWORD_FILE=/run/secrets/pki_importer
 iotctl pg init --service pki
 ```
@@ -505,6 +506,20 @@ iotctl pg init --service pki
 - `pg init --service data` 除通用账号外创建 `data_writer_app`。首次增加该角色时以 `IOT_IOTCTL_PG__WRITER_PASSWORD_FILE` 指定独立口令文件。它不能继承或切换至 `data_app` 或 `data_platform`。原账号已存在时可以只提供管理和新增角色所需的文件。
 - `pg init --service rule` 创建无登录权限的 `rule_sink_app`。每个转发组分别执行一次，设 `IOT_IOTCTL_PG__SINK_GROUP`，首次创建时另设 `IOT_IOTCTL_PG__SINK_PASSWORD_FILE`。组名以小写字母开始，由小写字母、数字和连字符组成，最长 31 个字符，不能以连字符结尾，禁用 `app` 和 `confirmed`。登录名由 `rule_sink_` 加上组名组成，连字符替换为下划线。成员可以继承列权限，禁止角色切换和转授。
 - 两类新增身份只预授 CONNECT 和 public schema USAGE。具体列授权与强制 RLS 由业务迁移完成。使用 PgBouncer 后复查 `session_user` 与组登录名一致。验证本组可用，跨组、跨租户、读取受限列及切换角色均被拒绝。
+
+### 13.2 清理账号与 PgBouncer
+
+按[部署顺序](../design/p4-operations.md#53-升级步骤)逐库初始化。预发布和生产为 11 个账号分别生成独立口令，创建前核对各文件内容互异。单次命令检查同一服务传入的口令没有复用。清理角色已有时可以省略 `IOT_IOTCTL_PG__PURGE_PASSWORD_FILE`。已有角色的属性或成员关系不符时须先核实来源。
+
+在数据库命名空间的 PgBouncer 用户列表加入以下身份。使用事务池，保留客户端登录名，每个池限制两个后端连接。由数据库运维同步认证材料，应用 Chart 不管理连接池。
+
+| 运行单元 | PgBouncer 登录名 |
+|---|---|
+| iam、product、device、pki | `iam_purge`、`product_purge`、`device_purge`、`pki_purge` |
+| command、scheduler、ota | `command_purge`、`scheduler_purge`、`ota_purge` |
+| data-writer、rule-eval、alarm、notify-api | `data_purge`、`rule_purge`、`alarm_purge`、`notify_purge` |
+
+逐个登录 `iot_<服务>`，用 `SELECT session_user, current_user, current_setting('statement_timeout')` 核对两个身份均为预期账号且语句超时为 10 分钟。不能连接其他服务库，不能切换为平台角色。清理账号只有 CONNECT 与 public USAGE，表与列由各服务迁移按清单授权。
 
 ## 14. 恢复已隔离的 outbox 事件
 

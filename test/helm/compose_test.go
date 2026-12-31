@@ -313,6 +313,14 @@ func TestComposeTenantRollout(t *testing.T) {
 	}
 }
 
+func purgeWorkload(name string) bool {
+	switch name {
+	case "iam", "product", "device", "pki", "command", "scheduler", "alarm", "rule-eval", "notify-api", "data-writer", "ota":
+		return true
+	}
+	return false
+}
+
 func TestComposeMigrationAccess(t *testing.T) {
 	t.Parallel()
 	cfg := renderCompose(t)
@@ -328,6 +336,20 @@ func TestComposeMigrationAccess(t *testing.T) {
 	}
 	for _, name := range []string{"alarm", "device", "data-writer", "data-api"} {
 		require.Equal(t, "service_completed_successfully", cfg.Services[name].DependsOn["s3-init"].Condition, name)
+	}
+	for name, svc := range cfg.Services {
+		if name == "purge-pg-init" {
+			require.ElementsMatch(t, []string{"pg_superuser_password", "pg_purge_password"}, names(svc))
+			continue
+		}
+		key := "IOT_" + strings.ToUpper(serviceName(name)) + "_PURGE__DB__PASSWORD_FILE"
+		if purgeWorkload(name) {
+			require.Contains(t, names(svc), "pg_purge_password", name)
+			require.Equal(t, "/run/secrets/pg_purge_password", svc.Environment[key], name)
+		} else {
+			require.NotContains(t, names(svc), "pg_purge_password", name)
+			require.NotContains(t, svc.Environment, key, name)
+		}
 	}
 	for _, name := range []string{"command", "processor", "apigw"} {
 		require.Equal(t, "service_completed_successfully", cfg.Services[name].DependsOn["p3-consumers-ready"].Condition, name)
@@ -399,7 +421,7 @@ func TestComposeMigrationAccess(t *testing.T) {
 		if role.unit == "api" {
 			mounts = append(mounts, "principal_apigwdev1_pub", "principal_ruledev1_pub", "pg_app_password", "pg_platform_password", "data_pagination_key")
 		} else {
-			mounts = append(mounts, "ingest_source_epoch", "latest_proof_epoch", "nats_ingest_plan_maintainer_password", "pg_data_writer_password")
+			mounts = append(mounts, "ingest_source_epoch", "latest_proof_epoch", "nats_ingest_plan_maintainer_password", "pg_data_writer_password", "pg_purge_password")
 		}
 		require.ElementsMatch(t, mounts, names(s), workload)
 	}
@@ -410,7 +432,7 @@ func TestComposeMigrationAccess(t *testing.T) {
 	require.Contains(t, base, "iam_jwt_iamdev1")
 	require.Contains(t, base, "pg_migrator_password")
 	require.Equal(t, "/run/secrets/pg_migrator_password", iam.Environment[migrateFile])
-	base = slices.DeleteFunc(base, func(key string) bool { return key == "pg_migrator_password" })
+	base = slices.DeleteFunc(base, func(key string) bool { return key == "pg_migrator_password" || key == "pg_purge_password" })
 	for job, extra := range map[string]string{
 		"iam-bootstrap":  "iam_bootstrap_password",
 		"iam-seed":       "iam_seed_password",
@@ -422,6 +444,7 @@ func TestComposeMigrationAccess(t *testing.T) {
 		require.NotContains(t, s.Environment, migrateFile, job)
 		want := maps.Clone(iam.Environment)
 		delete(want, migrateFile)
+		delete(want, "IOT_IAM_PURGE__DB__PASSWORD_FILE")
 		if job == "iam-dek-rewrap" {
 			want["IOT_IAM_DB_PLATFORM__DSN"] = "postgres://iam_platform@postgres:5432/iot_iam?sslmode=disable"
 			want["IOT_IAM_DB_PLATFORM__PASSWORD_FILE"] = "/run/secrets/pg_platform_password"

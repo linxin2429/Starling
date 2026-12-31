@@ -122,6 +122,9 @@ func TestInvalidSettings(t *testing.T) {
 	t.Parallel()
 	api, err := LoadConfig(configFile, env(settings(t, UnitAPI)...))
 	require.NoError(t, err)
+	api.Purge.DB.Password = rand.Text()
+	require.ErrorContains(t, api.Validate(), "data-api 禁止加载清理口令")
+	api.Purge.DB.Password = ""
 	api.Units = []string{UnitWriter, UnitAPI}
 	api.TDReader = api.TDengine.Config
 	api.TDengine.User = tdx.WriterAccount

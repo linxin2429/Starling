@@ -19,6 +19,7 @@ func TestPGInput(t *testing.T) {
 		{"IOT_IOTCTL_PG__PASSWORD=" + pw},
 		{"IOT_IOTCTL_PG__PASSWORD=" + pw, "IOT_IOTCTL_PG__PASSWORD_FILE=" + name},
 		{"IOT_IOTCTL_PG__APP_PASSWORD=" + pw},
+		{"IOT_IOTCTL_PG__PURGE_PASSWORD=" + pw},
 		{"IOT_IOTCTL_PG__PASSWORD_FILE=" + name + "-absent"},
 		{"IOT_IOTCTL_PG__DSN=postgres://op:" + pw + "@pg/postgres?sslmode=disable"},
 	} {

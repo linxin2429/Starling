@@ -63,6 +63,7 @@ x-iam: &iam
     IOT_IAM_PRINCIPAL_TOKEN__KEYS__NOTIFYDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_notifydev1_pub
     IOT_IAM_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
     IOT_IAM_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+    IOT_IAM_PURGE__DB__PASSWORD_FILE: /run/secrets/pg_purge_password
     IOT_IAM_DB_DEK__PASSWORD_FILE: /run/secrets/pg_app_password
     IOT_IAM_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
     IOT_IAM_CACHE__PASSWORD_FILE: /run/secrets/valkey_iam_password
@@ -89,6 +90,7 @@ x-iam: &iam
     - principal_notifydev1_pub
     - dev-secret.sha256
     - pg_app_password
+    - pg_purge_password
     - pg_migrator_password
     - valkey_iam_password
     - nats_iam_password
@@ -129,6 +131,7 @@ x-product: &product
     GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
     IOT_PRODUCT_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
     IOT_PRODUCT_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+    IOT_PRODUCT_PURGE__DB__PASSWORD_FILE: /run/secrets/pg_purge_password
     IOT_PRODUCT_NATS__PASSWORD_FILE: /run/secrets/nats_product_password
     IOT_PRODUCT_KMS__LOCAL__KEYS_FILE: /run/secrets/product_kek
     IOT_PRODUCT_PAGINATION__KEY_FILE: /run/secrets/product_pagination_key
@@ -147,6 +150,7 @@ x-product: &product
     - principal_alarmdev1_pub
     - dev-secret.sha256
     - pg_app_password
+    - pg_purge_password
     - nats_product_password
     - product_kek
     - product_pagination_key
@@ -175,6 +179,7 @@ x-device: &device
     GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
     IOT_DEVICE_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
     IOT_DEVICE_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+    IOT_DEVICE_PURGE__DB__PASSWORD_FILE: /run/secrets/pg_purge_password
     IOT_DEVICE_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
     IOT_DEVICE_NATS__PASSWORD_FILE: /run/secrets/nats_device_password
     IOT_DEVICE_KMS__LOCAL__KEYS_FILE: /run/secrets/device_kek
@@ -195,6 +200,7 @@ x-device: &device
     - principal_alarmdev1_pub
     - dev-secret.sha256
     - pg_app_password
+    - pg_purge_password
     - pg_platform_password
     - nats_device_password
     - device_kek
@@ -250,8 +256,8 @@ x-p2-migration: &p2-migration
   command: ["migrate", "up"]
   secrets: [dev-secret.sha256, pg_migrator_password]
   depends_on:
-    postgres:
-      condition: service_healthy
+    purge-pg-init:
+      condition: service_completed_successfully
 
 services:
   # ======================================================================
@@ -305,6 +311,24 @@ services:
       <<: *healthcheck-defaults
       # 走 TCP 并确认最后一个业务库已建好：初始化阶段临时实例只监听 unix socket，不会误判为就绪
       test: ["CMD-SHELL", "PGPASSWORD=\"$$POSTGRES_PASSWORD\" psql -h 127.0.0.1 -U postgres -d postgres -tAc \"SELECT 1 FROM pg_database WHERE datname = 'iot_video'\" | grep -q 1"]
+
+  # initdb 只处理空目录。清理账号单独建，同一入口也能升级已有数据卷。
+  purge-pg-init:
+    image: postgres:17.11
+    profiles: [infra]
+    restart: "no"
+    logging: *logging
+    read_only: true
+    user: postgres
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["bash", "/init-purge.sh"]
+    volumes:
+      - ../postgres/init-purge.sh:/init-purge.sh:ro
+    secrets: [pg_superuser_password, pg_purge_password]
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   valkey:
     image: valkey/valkey:8.1.11
@@ -824,8 +848,8 @@ services:
       - dev-secret.sha256
       - pg_migrator_password
     depends_on:
-      postgres:
-        condition: service_healthy
+      purge-pg-init:
+        condition: service_completed_successfully
 
   # 三个工具作业只打开应用和 DEK 连接，重包装另需平台连接。extends 会合并 secrets 序列，
   # 因此各自列出允许挂载的文件，并同时移除迁移口令的环境变量。TestComposeMigrationAccess 校验展开结果。
@@ -838,6 +862,7 @@ services:
     command: ["bootstrap", "--admin-password-file", "/run/secrets/iam_bootstrap_password"]
     environment:
       IOT_IAM_MIGRATE__PASSWORD_FILE: !reset null
+      IOT_IAM_PURGE__DB__PASSWORD_FILE: !reset null
     secrets: !override [
       dev-secret.sha256, pg_app_password, valkey_iam_password, nats_iam_password,
       iam_kek, iam_jwt_iamdev1, iam_refresh_key, iam_captcha_key, iam_pii_hmac_key, iam_key_hash_key, iam_pagination_key,
@@ -864,6 +889,7 @@ services:
     command: ["seed", "demo", "--password-file", "/run/secrets/iam_seed_password"]
     environment:
       IOT_IAM_MIGRATE__PASSWORD_FILE: !reset null
+      IOT_IAM_PURGE__DB__PASSWORD_FILE: !reset null
     secrets: !override [
       dev-secret.sha256, pg_app_password, valkey_iam_password, nats_iam_password,
       iam_kek, iam_jwt_iamdev1, iam_refresh_key, iam_captcha_key, iam_pii_hmac_key, iam_key_hash_key, iam_pagination_key,
@@ -889,6 +915,7 @@ services:
     command: ["dek", "rewrap"]
     environment:
       IOT_IAM_MIGRATE__PASSWORD_FILE: !reset null
+      IOT_IAM_PURGE__DB__PASSWORD_FILE: !reset null
       IOT_IAM_DB_PLATFORM__DSN: postgres://iam_platform@postgres:5432/iot_iam?sslmode=disable
       IOT_IAM_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
     secrets: !override [
@@ -945,8 +972,8 @@ services:
       - dev-secret.sha256
       - pg_migrator_password
     depends_on:
-      postgres:
-        condition: service_healthy
+      purge-pg-init:
+        condition: service_completed_successfully
 
   device:
     <<: *device
@@ -995,8 +1022,8 @@ services:
       - dev-secret.sha256
       - pg_migrator_password
     depends_on:
-      postgres:
-        condition: service_healthy
+      purge-pg-init:
+        condition: service_completed_successfully
 
   product:
     <<: *product
@@ -1050,8 +1077,8 @@ services:
       - pg_superuser_password
       - pg_importer_password
     depends_on:
-      postgres:
-        condition: service_healthy
+      purge-pg-init:
+        condition: service_completed_successfully
 
   pki-migrate:
     <<: *pki
@@ -1100,6 +1127,7 @@ services:
       IOT_PKI_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
       IOT_PKI_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+      IOT_PKI_PURGE__DB__PASSWORD_FILE: /run/secrets/pg_purge_password
       IOT_PKI_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
       IOT_PKI_NATS__PASSWORD_FILE: /run/secrets/nats_pki_password
       IOT_PKI_KMS__LOCAL__KEYS_FILE: /run/secrets/pki_kek
@@ -1111,6 +1139,7 @@ services:
     secrets:
       - dev-secret.sha256
       - pg_app_password
+      - pg_purge_password
       - pg_platform_password
       - nats_pki_password
       - pki_kek
@@ -1182,8 +1211,8 @@ services:
       - pg_superuser_password
       - pg_data_writer_password
     depends_on:
-      postgres:
-        condition: service_healthy
+      purge-pg-init:
+        condition: service_completed_successfully
 
   rule-pg-init:
     image: starling/iotctl:${COMPOSE_PROJECT_NAME:-starling}
@@ -1206,8 +1235,8 @@ services:
       - pg_superuser_password
       - pg_rule_sink_default_password
     depends_on:
-      postgres:
-        condition: service_healthy
+      purge-pg-init:
+        condition: service_completed_successfully
 
   rule-migrate:
     <<: *p2-migration
@@ -1302,6 +1331,7 @@ services:
       GRPC_ENABLE_TXT_SERVICE_CONFIG: "false"
       IOT_SCHEDULER_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_SCHEDULER_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+      IOT_SCHEDULER_PURGE__DB__PASSWORD_FILE: /run/secrets/pg_purge_password
       IOT_SCHEDULER_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
       IOT_SCHEDULER_NATS__PASSWORD_FILE: /run/secrets/nats_scheduler_password
       IOT_SCHEDULER_CACHE__PASSWORD_FILE: /run/secrets/valkey_scheduler_password
@@ -1314,6 +1344,7 @@ services:
       - principal_datadev1_pub
       - dev-secret.sha256
       - pg_app_password
+      - pg_purge_password
       - pg_platform_password
       - nats_scheduler_password
       - valkey_scheduler_password
@@ -1445,6 +1476,7 @@ services:
       IOT_RULE_ROLLOUT__EXTERNAL: "${IOT_P3_ROLLOUT_EXTERNAL-}"
       IOT_RULE_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_RULE_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+      IOT_RULE_PURGE__DB__PASSWORD_FILE: /run/secrets/pg_purge_password
       IOT_RULE_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
       IOT_RULE_DEK_DB__PASSWORD_FILE: /run/secrets/pg_app_password
       IOT_RULE_KMS__LOCAL__KEYS_FILE: /run/secrets/rule_kek
@@ -1470,6 +1502,7 @@ services:
     secrets:
       - dev-secret.sha256
       - pg_app_password
+      - pg_purge_password
       - pg_platform_password
       - rule_kek
       - rule_pagination_key
@@ -1573,6 +1606,7 @@ services:
       IOT_ALARM_ROLLOUT__EXTERNAL: "${IOT_P3_ROLLOUT_EXTERNAL-}"
       IOT_ALARM_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_ALARM_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+      IOT_ALARM_PURGE__DB__PASSWORD_FILE: /run/secrets/pg_purge_password
       IOT_ALARM_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
       IOT_ALARM_DEK_DB__PASSWORD_FILE: /run/secrets/pg_app_password
       IOT_ALARM_KMS__LOCAL__KEYS_FILE: /run/secrets/alarm_kek
@@ -1589,6 +1623,7 @@ services:
     secrets:
       - dev-secret.sha256
       - pg_app_password
+      - pg_purge_password
       - pg_platform_password
       - alarm_kek
       - alarm_pagination_key
@@ -1640,6 +1675,7 @@ services:
       IOT_NOTIFY_ROLLOUT__EXTERNAL: "${IOT_P3_ROLLOUT_EXTERNAL-}"
       IOT_NOTIFY_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_NOTIFY_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+      IOT_NOTIFY_PURGE__DB__PASSWORD_FILE: /run/secrets/pg_purge_password
       IOT_NOTIFY_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
       IOT_NOTIFY_DEK_DB__PASSWORD_FILE: /run/secrets/pg_app_password
       IOT_NOTIFY_KMS__LOCAL__KEYS_FILE: /run/secrets/notify_kek
@@ -1656,6 +1692,7 @@ services:
     secrets:
       - dev-secret.sha256
       - pg_app_password
+      - pg_purge_password
       - pg_platform_password
       - notify_kek
       - notify_pagination_key
@@ -1848,6 +1885,7 @@ services:
       IOT_COMMAND_ROLLOUT__EXTERNAL: "${IOT_P3_ROLLOUT_EXTERNAL-}"
       IOT_COMMAND_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_COMMAND_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+      IOT_COMMAND_PURGE__DB__PASSWORD_FILE: /run/secrets/pg_purge_password
       IOT_COMMAND_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
       IOT_COMMAND_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
       IOT_COMMAND_PAGINATION__KEY_FILE: /run/secrets/command_pagination_key
@@ -1859,6 +1897,7 @@ services:
       - principal_ruledev1_pub
       - dev-secret.sha256
       - pg_app_password
+      - pg_purge_password
       - pg_platform_password
       - pg_migrator_password
       - command_pagination_key
@@ -2007,6 +2046,7 @@ services:
       IOT_DATA_ROLLOUT__EXTERNAL: "${IOT_P3_ROLLOUT_EXTERNAL-}"
       IOT_DATA_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_DATA_DB__PASSWORD_FILE: /run/secrets/pg_data_writer_password
+      IOT_DATA_PURGE__DB__PASSWORD_FILE: /run/secrets/pg_purge_password
       IOT_DATA_NATS__PASSWORD_FILE: /run/secrets/nats_data_writer_password
       IOT_DATA_CACHE__PASSWORD_FILE: /run/secrets/valkey_data_writer_password
       IOT_DATA_TELEMETRY__ENABLED: "${IOT_TELEMETRY_LOG_ENABLED:-true}"
@@ -2024,6 +2064,7 @@ services:
       - s3_data_writer_secret_key
       - dev-secret.sha256
       - pg_data_writer_password
+      - pg_purge_password
       - nats_data_writer_password
       - valkey_data_writer_password
       - tdengine_writer_password
@@ -2391,6 +2432,8 @@ secrets:
     file: ./data/secrets/pg_app_password
   pg_platform_password:
     file: ./data/secrets/pg_platform_password
+  pg_purge_password:
+    file: ./data/secrets/pg_purge_password
   pg_migrator_password:
     file: ./data/secrets/pg_migrator_password
   valkey_iam_password:

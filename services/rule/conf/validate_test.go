@@ -95,6 +95,7 @@ func TestExternalValidation(t *testing.T) {
 	for name, breakConfig := range map[string]func(*Config){
 		"db":      func(c *Config) { c.DBPlatform.DSN = "postgres://platform@localhost/rule" },
 		"dek":     func(c *Config) { c.DEKDB.Password = rand.Text() },
+		"purge":   func(c *Config) { c.Purge.DB.Password = rand.Text() },
 		"transit": func(c *Config) { c.KMS.Transit.TokenFile = "./secret-file" },
 		"local":   func(c *Config) { c.KMS.Local.Keys = rand.Text() },
 		"page":    func(c *Config) { c.Pagination.PreviousKey = rand.Text() },

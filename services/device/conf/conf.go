@@ -23,6 +23,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
 	"github.com/linxin2429/Starling/pkg/oss"
 	"github.com/linxin2429/Starling/pkg/productclient"
+	"github.com/linxin2429/Starling/pkg/purge"
 	"github.com/linxin2429/Starling/pkg/ratelimit"
 )
 
@@ -103,6 +104,8 @@ type Config struct {
 	// DB 为业务池（device_app，经 PgBouncer 连主库）：消费者、北向点查询与写操作共用，默认 max_conns 24。
 	// 查询池、内部池与 DEKStore 池由它派生（同一账号）。
 	DB db.Config `koanf:"db"`
+	// Purge 为设备清理专用凭据，关闭清理时可省略。
+	Purge purge.Config `koanf:"purge"`
 	// DBPlatform 为平台池（device_platform，allow_platform=true），只供任务清理跨租户的只读列出（第 8.3 节）。
 	DBPlatform db.Config `koanf:"db_platform"`
 	// InternalDB 为内部点查询（计数、认证上下文、设备身份）的独立连接池。

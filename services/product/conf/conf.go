@@ -18,6 +18,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/leader"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
+	"github.com/linxin2429/Starling/pkg/purge"
 	"github.com/linxin2429/Starling/pkg/ratelimit"
 	"github.com/linxin2429/Starling/pkg/scriptclient"
 )
@@ -60,6 +61,8 @@ type Config struct {
 	GRPC grpcx.ServerConfig `koanf:"grpc"`
 	// DB 为运行时连接（product_app，经 PgBouncer 连主库；内部接口不读只读副本）。DEKStore 另开同账号的小连接池。
 	DB db.Config `koanf:"db"`
+	// Purge 为产品清理专用凭据，关闭清理时可省略。
+	Purge purge.Config `koanf:"purge"`
 	// Migrate 为迁移连接（product_migrator，直连主库）与迁移中引用的部署角色名。
 	Migrate MigrateConfig `koanf:"migrate"`
 	// NATS 为消息总线连接（用户 product）。

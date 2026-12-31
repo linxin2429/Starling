@@ -131,7 +131,7 @@ DEMO_IMAGES := obsdemo iam device product pki apigw iotctl scheduler script proc
 UP_TIMEOUT  ?= 300
 # 全栈由服务直接等待初始化成功。仅单独运行 infra 时，依赖服务没有启用，
 # 需在健康检查后通过 run 执行，否则 up --wait 会把退出的一次性作业视为故障。
-compose_jobs = $(if $(findstring --profile demo,$(1)),,s3-init tdengine-init)
+compose_jobs = $(if $(findstring --profile demo,$(1)),,s3-init tdengine-init purge-pg-init)
 
 # compose_up 启动指定 profile（$(1)）的常驻服务并等待 healthy，然后执行其中的初始化服务（失败即中止）
 define compose_up
@@ -603,6 +603,7 @@ env: $(COMPOSE_ENV) iotctl ## 生成 deploy/compose/.env（检查是否缺少 .e
 	done
 	@set -a; . ./$(COMPOSE_ENV); set +a; $(COMPOSE_DIR)/init-data-plane.sh "$(COMPOSE_SECRETS)"
 	@set -a; . ./$(COMPOSE_ENV); set +a; $(COMPOSE_DIR)/init-p3.sh "$(COMPOSE_SECRETS)/p3"
+	@$(COMPOSE_DIR)/init-purge.sh "$(COMPOSE_SECRETS)"
 	@$(COMPOSE_DIR)/init-mqtt.sh "$(COMPOSE_SECRETS)"
 	@umask 077; mkdir -p $(COMPOSE_SECRETS)/keys; \
 	for kid in $(COMPOSE_KEY_IDS); do \

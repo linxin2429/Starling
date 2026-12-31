@@ -70,6 +70,9 @@ helm.sh/chart: {{ printf "%s-%s" .root.Chart.Name .root.Chart.Version | quote }}
   {{- end -}}
   {{- if and (has $svc (include "starling.migrations" .root | fromJsonArray)) (ne .name "notify-egress") }}{{ $keys = append $keys "DB__PASSWORD" }}{{ end -}}
   {{- if has .name (list "pki" "device" "scheduler" "command" "data-api") }}{{ $keys = append $keys "DB_PLATFORM__PASSWORD" }}{{ end -}}
+  {{- if has .name (list "iam" "product" "device" "pki" "scheduler" "command" "rule-eval" "alarm" "notify-api" "data-writer" "ota") -}}
+    {{- $keys = append $keys "PURGE__DB__PASSWORD" -}}
+  {{- end -}}
   {{- if has .name (list "iam" "product" "device" "pki") }}{{ $keys = append $keys "KMS__TRANSIT__TOKEN" }}{{ end -}}
   {{- if has .name (list "iam" "product" "device" "pki" "command" "data-api") }}{{ $keys = append $keys "PAGINATION__KEY" }}{{ end -}}
   {{/* 仅有 iam、command 的常驻进程需要直连主库维护分区。 */}}

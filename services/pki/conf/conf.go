@@ -18,6 +18,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/leader"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
+	"github.com/linxin2429/Starling/pkg/purge"
 	"github.com/linxin2429/Starling/pkg/ratelimit"
 )
 
@@ -44,6 +45,8 @@ type Config struct {
 	GRPC grpcx.ServerConfig `koanf:"grpc"`
 	// DB 为运行时连接（pki_app，经 PgBouncer 连主库；内部接口不读只读副本）。
 	DB db.Config `koanf:"db"`
+	// Purge 为清理专用凭据。证书保留期任务也需此口令，关闭注销时仍必填。
+	Purge purge.Config `koanf:"purge"`
 	// DBPlatform 仅供受限的 CRL 与巡检任务使用。
 	DBPlatform db.Config `koanf:"db_platform"`
 	// NATS 为消息总线连接（用户 pki）。
@@ -174,6 +177,9 @@ func (c Config) Validate() error {
 	}
 	if c.DB.AllowPlatform || !c.DBPlatform.AllowPlatform {
 		errs = append(errs, errors.New("只有 db_platform 必须且允许使用平台模式"))
+	}
+	if c.Purge.DB.Password == "" {
+		errs = append(errs, errors.New("purge.db.password 不能为空"))
 	}
 	if c.GRPC.Addr == "" {
 		errs = append(errs, errors.New("grpc.addr 不能为空"))

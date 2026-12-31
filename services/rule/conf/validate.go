@@ -65,7 +65,7 @@ func (c Config) hasEvalSecrets() bool {
 }
 
 func (c Config) validateSink() error {
-	if c.hasEvalSecrets() {
+	if c.hasEvalSecrets() || c.Purge.DB.Password != "" {
 		return errors.New("rule: sink 不能加载 eval 的密钥或访问凭据")
 	}
 	if c.NATS.User != c.Identity() {

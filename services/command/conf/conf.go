@@ -16,6 +16,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
 	"github.com/linxin2429/Starling/pkg/productclient"
+	"github.com/linxin2429/Starling/pkg/purge"
 	"github.com/linxin2429/Starling/pkg/rollout"
 	"github.com/linxin2429/Starling/pkg/rulecommand"
 	"github.com/linxin2429/Starling/pkg/scriptclient"
@@ -33,6 +34,7 @@ type Config struct {
 	App                app.Config           `koanf:"app"`
 	GRPC               grpcx.ServerConfig   `koanf:"grpc"`
 	DB                 db.Config            `koanf:"db"`
+	Purge              purge.Config         `koanf:"purge"` // 指令清理专用凭据，关闭清理时可省略。
 	DBPlatform         db.Config            `koanf:"db_platform"`
 	QueryDB            PoolConfig           `koanf:"query_db"`
 	Query              QueryConfig          `koanf:"query"`

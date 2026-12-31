@@ -24,6 +24,7 @@ func validConfig(t *testing.T) Config {
 	c := DefaultConfig()
 	c.DB.DSN = "postgres://pki_app@localhost/iot_pki"
 	c.DBPlatform.DSN = "postgres://pki_platform@localhost/iot_pki"
+	c.Purge.DB.Password = rand.Text()
 	c.NATS.Servers = []string{"nats://localhost:4222"}
 	c.KMS.Local = crypto.LocalKMSConfig{Primary: 1, Keys: crypto.FormatKeyringEntry(1, crypto.GenerateKey())}
 	k, err := authn.GenerateSigningKey()
@@ -103,6 +104,7 @@ func TestConfigBoundaries(t *testing.T) {
 		mutate func(*Config)
 	}{
 		{"runtime platform", func(c *Config) { c.DB.AllowPlatform = true }},
+		{"缺少清理口令", func(c *Config) { c.Purge.DB.Password = "" }},
 		{"no platform", func(c *Config) { c.DBPlatform.AllowPlatform = false }},
 		{"address", func(c *Config) { c.GRPC.Addr = "" }},
 		{"iam", func(c *Config) { c.IAM.Target = "" }},
@@ -159,6 +161,7 @@ func TestIsolatedSecrets(t *testing.T) {
 	c := validConfig(t)
 	temp := t.TempDir()
 	values := map[string]string{
+		"PURGE__DB__PASSWORD":                              c.Purge.DB.Password,
 		"KMS__LOCAL__KEYS":                                 c.KMS.Local.Keys,
 		"SERVICE_TOKEN__KEYS__PKIDEV1__PRIVATE_KEY":        c.ServiceToken.Keys["pkidev1"].PrivateKey,
 		"PAGINATION__KEY":                                  crypto.RandomToken(32),

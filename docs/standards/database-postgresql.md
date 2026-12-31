@@ -38,6 +38,7 @@
 | 账号 | 属性 | 权限 | 使用方 |
 |---|---|---|---|
 | `<svc>_migrator` | 全部对象的 owner，`NOBYPASSRLS` | DDL | 仅 `<svc> migrate` 子命令（K8s Job / Helm hook） |
+| `<svc>_purge`（P4） | 独立 LOGIN，`NOBYPASSRLS`、`NOINHERIT`，无角色成员关系 | 初始化仅授本库 CONNECT 和 public USAGE。迁移按清单授予 DELETE 与租户、主键和筛选列 SELECT | 清理参与方与 PKI 保留期任务，经 PgBouncer 保留登录名，见 [ADR-0067](../adr/0067-cascading-purge.md) |
 | `<svc>_app` | 非 owner，`NOBYPASSRLS` | 业务表 `SELECT`、`INSERT`、`UPDATE`、`DELETE` | 服务运行时 |
 | `data_writer_app`（P3） | 独立 LOGIN，非 owner、`NOBYPASSRLS`，与 `data_app` 无相互角色成员关系 | 按列访问写入、合并进度与退役表，不授平台连接、导出或任意读取 | 仅 data-writer，PgBouncer 保留登录名。data-api 沿用 `data_app` 和已登记平台任务 |
 | `rule_sink_app` 与 `rule_sink_<组>`（P3） | 组角色 NOLOGIN，每组独立 LOGIN。全部非 owner、`NOBYPASSRLS` | 仅本组必要的投递、接管、尝试和结果列。RLS 同时检查租户和 `session_user`，禁止切换至其他组或 `rule_app` | 每个 rule-sink 分组，PgBouncer 后端保留登录名。组名禁用 app、confirmed，见[隔离设计](../design/rule-sink.md) §8.3 |
@@ -253,6 +254,7 @@ err := r.db.Conn(ctx).
 | `<svc>_ro` | 30s | 2s | 30s |
 | `<svc>_platform` | 60s | 5s | 60s |
 | `<svc>_migrator` | 15min | 5s | 60s |
+| `<svc>_purge` | 10min | 5s | 60s |
 
 - **PG-43 必须**：事务尽量短，事务内禁止调用外部服务（gRPC、HTTP、发布 NATS、写 Valkey、访问 S3）；需要对外发事件时写 outbox，与业务数据同事务提交（见 [NATS 消息规范](messaging-nats.md)）。
 - **PG-44 必须**：默认隔离级别 READ COMMITTED，并发更新用 `revision` 乐观锁；确需 SERIALIZABLE 的场景，必须对 `40001`（serialization_failure）和 `40P01`（deadlock_detected）做有限次重试（由 `pkg/db` 提供）。多行加锁按主键顺序进行；任务认领用 `FOR UPDATE SKIP LOCKED`。

@@ -13,6 +13,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/leader"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
+	"github.com/linxin2429/Starling/pkg/purge"
 	"github.com/linxin2429/Starling/pkg/rollout"
 	"github.com/linxin2429/Starling/pkg/rulecommand"
 	"github.com/linxin2429/Starling/pkg/scriptclient"
@@ -31,6 +32,7 @@ type Config struct {
 	Units              string               `koanf:"units"`
 	App                app.Config           `koanf:"app"`
 	DB                 db.Config            `koanf:"db"`
+	Purge              purge.Config         `koanf:"purge"` // 仅 eval 持有清理凭据，关闭清理时可省略。
 	DBPlatform         db.Config            `koanf:"db_platform"`
 	DEKDB              db.Config            `koanf:"dek_db"`
 	Migrate            MigrateConfig        `koanf:"migrate"`

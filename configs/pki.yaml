@@ -7,6 +7,7 @@
 #     db.password                                 IOT_PKI_DB__PASSWORD_FILE（IOT_PG_APP_PASSWORD）
 #     migrate.password                            IOT_PKI_MIGRATE__PASSWORD_FILE（IOT_PG_MIGRATOR_PASSWORD）
 #     db_platform.password                        IOT_PKI_DB_PLATFORM__PASSWORD_FILE
+#     purge.db.password                           IOT_PKI_PURGE__DB__PASSWORD_FILE（serve 必填）
 #     db_import.password                          IOT_PKI_DB_IMPORT__PASSWORD_FILE
 #     nats.password                               IOT_PKI_NATS__PASSWORD_FILE
 #     kms.local.keys                              IOT_PKI_KMS__LOCAL__KEYS_FILE

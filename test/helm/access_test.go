@@ -195,6 +195,9 @@ func checkCredentials(t *testing.T, name string, secret object) {
 		"data-writer":       {nats, cache, db, td, "OSS__SECRET_KEY"},
 	}
 	want := append([]string{"APP__DEV_SECRET_SHA256"}, grants[name]...)
+	if purgeWorkload(name) {
+		want = append(want, "PURGE__DB__PASSWORD")
+	}
 	if !slices.Contains([]string{"iam", "apigw", "scheduler"}, name) {
 		want = append(want, "SERVICE_TOKEN__KEYS__"+strings.ToUpper(strings.ReplaceAll(issuer(name), "-", ""))+"1__PRIVATE_KEY")
 	}

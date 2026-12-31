@@ -140,6 +140,9 @@ func grantConnections(conn *gorm.DB, service string, created bool) error {
 
 func grantees(service string) string {
 	users := service + "_app, " + service + "_platform, " + service + "_ro"
+	if hasPurgeRole(service) {
+		users += ", " + service + "_purge"
+	}
 	if service == "pki" {
 		users += ", pki_importer"
 	}
@@ -160,9 +163,12 @@ func ensureRole(tx *gorm.DB, name string, role role) error {
 		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid AND NOT
 			(? AND pg_catalog.pg_get_userbyid(m.roleid)='rule_sink_app' AND m.inherit_option
 				AND NOT m.admin_option AND NOT m.set_option))
-		AND (NOT ? OR (rolinherit AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.roleid=r.oid)))
+		AND (NOT ? OR rolinherit)
+		AND (NOT ? OR NOT rolinherit)
+		AND (NOT ? OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.roleid=r.oid))
 		FROM pg_catalog.pg_roles r WHERE rolname = ?`, role.suffix == "platform", isSink,
-		isSink || role.suffix == "writer_app", name).Scan(&valid)
+		isSink || role.suffix == "writer_app", role.suffix == "purge",
+		isSink || role.suffix == "writer_app" || role.suffix == "purge", name).Scan(&valid)
 	switch {
 	case res.Error != nil:
 		return res.Error
@@ -193,9 +199,12 @@ func ensureRole(tx *gorm.DB, name string, role role) error {
 // createRole 使用扩展协议的绑定参数传入口令。SQL 和客户端追踪均不拼入口令。
 // PostgreSQL 在事务内引用该值，异常只传播 SQLSTATE，提交或回滚后临时设置自动消失。
 func createRole(tx *gorm.DB, name string, role role) error {
-	bypass := "NOBYPASSRLS"
-	if role.suffix == "platform" {
-		bypass = "BYPASSRLS"
+	attributes := "NOBYPASSRLS"
+	switch role.suffix {
+	case "platform":
+		attributes = "BYPASSRLS"
+	case "purge":
+		attributes = "NOBYPASSRLS NOINHERIT"
 	}
 	if err := statements(tx,
 		"SET LOCAL password_encryption = 'scram-sha-256'",
@@ -211,7 +220,7 @@ func createRole(tx *gorm.DB, name string, role role) error {
 	return tx.Exec(`DO $init$
 	BEGIN
 		EXECUTE pg_catalog.format('CREATE ROLE ` + name + ` LOGIN NOSUPERUSER NOCREATEDB
-			NOCREATEROLE NOREPLICATION ` + bypass + ` PASSWORD %L',
+			NOCREATEROLE NOREPLICATION ` + attributes + ` PASSWORD %L',
 			pg_catalog.current_setting('iotctl.role_password'));
 	EXCEPTION WHEN OTHERS THEN
 		RAISE EXCEPTION 'cannot create service role' USING ERRCODE = SQLSTATE;
