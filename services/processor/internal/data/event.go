@@ -151,6 +151,15 @@ func encodeDeviceEvent(e *biz.Event, partition int) (mq.Event, error) {
 	return ev, nil
 }
 
+// EventCodec 用与 EVENTS 相同的规则编码写入遥测日志的事件。
+type EventCodec struct{}
+
+// Encode 返回确定性编码的 DeviceEvent。
+func (EventCodec) Encode(e *biz.Event) ([]byte, error) {
+	ev, err := encodeDeviceEvent(e, 0)
+	return ev.Data, err
+}
+
 func traceMessage(tr *biz.MessageTrace) *eventv1.MessageTrace {
 	return &eventv1.MessageTrace{
 		Mid: tr.MID.String(), TenantId: tr.TenantID.String(), ProductId: tr.ProductID.String(),

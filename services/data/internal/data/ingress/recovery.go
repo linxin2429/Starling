@@ -35,9 +35,10 @@ func (v RecoveryView) Digest() ([]byte, error) {
 }
 
 // Recovery 用离线只读身份直接读取保护记录。普通 writer 和计划清理身份不能借用本流程。
-func (i *Inspector) Recovery(ctx context.Context, action string, w *coverage.ReplayWitness) (RecoveryView, error) {
+func (i *Inspector) Recovery(ctx context.Context, action string, w *coverage.ReplayWitness, logs bool,
+) (RecoveryView, error) {
 	var view RecoveryView
-	sample, err := i.Sample(ctx)
+	sample, err := i.Sample(ctx, logs)
 	if err != nil {
 		return view, err
 	}

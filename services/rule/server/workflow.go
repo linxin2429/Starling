@@ -13,7 +13,7 @@ import (
 	ws "github.com/linxin2429/Starling/services/rule/internal/service/workflow"
 )
 
-func wireWorkflow(_ context.Context, w *wiring) error {
+func wireWorkflow(ctx context.Context, w *wiring) error {
 	clk := w.app.Clock()
 	cfg := w.cfg.Workflow
 	recorder, err := audit.NewRecorder("rule", w.outbox, audit.WithClock(clk))
@@ -34,6 +34,9 @@ func wireWorkflow(_ context.Context, w *wiring) error {
 	}
 	partitions := cmp.Or(w.cfg.NATS.Partitions, mq.DefaultPartitions)
 	sources := &wd.Sources{Store: store, Bus: w.nats, Partitions: partitions}
+	if err := w.openTelemetry(ctx, sources); err != nil {
+		return err
+	}
 	w.workflow = wf.New(wf.Dependencies{
 		Coverage: sources,
 		Internal: w.internal, External: w.external,
@@ -59,7 +62,7 @@ func wireWorkflow(_ context.Context, w *wiring) error {
 	intake := &ws.Intake{
 		Clock: clk, Journal: sources, Capacity: store.CheckArchiveIntake, Logger: w.app.Logger(), Metrics: w.metrics,
 	}
-	ingress := ws.Ingress{Engine: w.workflow, Partitions: partitions, Metrics: w.metrics, Intake: intake}
+	ingress := &ws.Ingress{Engine: w.workflow, Partitions: partitions, Metrics: w.metrics, Intake: intake}
 	specs := ingress.Specs()
 	for i := range specs {
 		spec := specs[i]
@@ -71,6 +74,9 @@ func wireWorkflow(_ context.Context, w *wiring) error {
 		w.app.Add(consumer)
 	}
 	w.app.Add(intake)
+	if err := w.wireTelemetry(sources, ingress); err != nil {
+		return err
+	}
 	w.app.Add(&ws.Workers{Engine: w.workflow, Queue: store, Clock: clk, Logger: w.app.Logger(), Config: cfg})
 	return nil
 }

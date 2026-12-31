@@ -1,0 +1,157 @@
+# 遥测日志（docs/design/telemetry-log.md 第 10 节，ADR-0080）。值班入口见 docs/ops/runbooks/telemetry/README.md。
+# 未启用时没有 iot_telemetry_* 指标和 TELEMETRY_* 流，全部规则没有输出。已建流但从未写入的分区也不告警，
+# 因为登记读者之前本来就没有副本持有它们。
+groups:
+  - name: iot-telemetry
+    interval: 15s
+    rules:
+      # 应当有副本处理的（读者, 分区）。原始日志由 processor 处理，标准化日志由三个必需读者各处理一遍。
+      # 取值是该日志累计写入的帧数，写过数据之后才算应当有人持有。
+      - record: reader_partition:iot_telemetry_written_frames:max
+        expr: |
+          max by (reader, partition) (
+            label_replace(
+              label_replace(
+                stream:iot_mq_last_sequence:max{stream_name=~"TELEMETRY_RAW_[0-9]+"} > 0,
+                "partition", "$1", "stream_name", "TELEMETRY_RAW_([0-9]+)"
+              ), "reader", "processor", "", ""
+            )
+            or label_replace(
+              label_replace(
+                stream:iot_mq_last_sequence:max{stream_name=~"TELEMETRY_[0-9]+"} > 0,
+                "partition", "$1", "stream_name", "TELEMETRY_([0-9]+)"
+              ), "reader", "data-writer-tdengine", "", ""
+            )
+            or label_replace(
+              label_replace(
+                stream:iot_mq_last_sequence:max{stream_name=~"TELEMETRY_[0-9]+"} > 0,
+                "partition", "$1", "stream_name", "TELEMETRY_([0-9]+)"
+              ), "reader", "data-writer-latest", "", ""
+            )
+            or label_replace(
+              label_replace(
+                stream:iot_mq_last_sequence:max{stream_name=~"TELEMETRY_[0-9]+"} > 0,
+                "partition", "$1", "stream_name", "TELEMETRY_([0-9]+)"
+              ), "reader", "rule-eval", "", ""
+            )
+          )
+
+      # 计数器在第一次缺口时才出现，increase 看不到它，因此另取 10 分钟前还不存在的序列。
+      - alert: IotTelemetryFrameLost
+        expr: |
+          sum by (reader) (
+            increase(iot_telemetry_gaps_total[10m]) > 0
+            or (iot_telemetry_gaps_total > 0 unless iot_telemetry_gaps_total offset 10m)
+          ) > 0
+        labels:
+          severity: critical
+          service: telemetry
+        annotations:
+          summary: "标准化日志缺少尚未处理的帧"
+          description: "{{ $labels.reader }} 近 10 分钟确认丢失约 {{ $value | humanize }} 帧，相交窗口已冻结，核对谁删除了日志"
+          runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-frame-lost.md"
+
+      - alert: IotTelemetryPartitionUnowned
+        expr: |
+          reader_partition:iot_telemetry_written_frames:max
+          unless on (reader, partition) (max by (reader, partition) (iot_telemetry_partition_held) == 1)
+        for: 30s
+        labels:
+          severity: critical
+          service: telemetry
+        annotations:
+          summary: "遥测日志分区没有副本处理"
+          description: "{{ $labels.reader }} 的分区 {{ $labels.partition }} 连续 30 秒无人持有，日志已写入 {{ $value | humanize }} 帧"
+          runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-partition-unowned.md"
+
+      - alert: IotTelemetryPartitionStalled
+        expr: |
+          max by (reader, partition) (iot_telemetry_partition_stalled) == 1
+        for: 2m
+        labels:
+          severity: critical
+          service: telemetry
+        annotations:
+          summary: "遥测日志分区停止前进"
+          description: "{{ $labels.reader }} 的分区 {{ $labels.partition }} 连续 2 分钟原地等待，停止标志为 {{ $value }}。区分依赖故障与日志身份矛盾"
+          runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-partition-stalled.md"
+
+      - alert: IotTelemetryReaderLagHigh
+        expr: |
+          max by (reader, partition) (iot_telemetry_reader_lag_seconds) > 60
+        for: 5m
+        labels:
+          severity: warning
+          service: telemetry
+        annotations:
+          summary: "读者落后遥测日志超过 1 分钟"
+          description: "{{ $labels.reader }} 的分区 {{ $labels.partition }} 正在处理 {{ $value | humanizeDuration }} 前写入的帧，已持续 5 分钟"
+          runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-reader-lag-high.md"
+
+      # 缓冲时长取自 NATS 导出器，不用裁剪器发布的 iot_telemetry_buffer_seconds：
+      # 裁剪停止是缓冲耗尽最常见的原因，那时它的指标也不再更新。
+      - alert: IotTelemetryBufferLow
+        expr: |
+          iot_mq_stream_buffer_seconds{stream=~"TELEMETRY_[0-9]+"} < 1800
+          or iot_mq_stream_buffer_seconds{stream=~"TELEMETRY_RAW_[0-9]+"} < 600
+        for: 2m
+        labels:
+          severity: warning
+          service: telemetry
+        annotations:
+          summary: "遥测日志预计缓冲低于安全窗口"
+          description: "{{ $labels.stream }} 仅余 {{ $value | humanizeDuration }}，标准化日志需要 30 分钟，原始日志需要 10 分钟，写满后设备收不到确认"
+          runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-buffer-low.md"
+
+      - alert: IotTelemetryRecordsUnresolved
+        expr: |
+          max by (reader) (iot_telemetry_open_oldest_seconds) > 600
+        for: 1m
+        labels:
+          severity: warning
+          service: telemetry
+        annotations:
+          summary: "转存的遥测记录超过 10 分钟没有结论"
+          description: "{{ $labels.reader }} 最早一条未决已等待 {{ $value | humanizeDuration }}，它覆盖的窗口不能完成"
+          runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-records-unresolved.md"
+
+      # 每个注册了指标的进程都输出这个时间，不负责裁剪的恒为 0，因此取最大值。不排除 0：
+      # 裁剪进程全部消失时只剩这些 0，排除后反而不告警。
+      - alert: IotTelemetryTrimStopped
+        expr: |
+          time() - max(iot_telemetry_last_trim_timestamp_seconds) > 300
+          and on () max(stream:iot_mq_last_sequence:max{stream_name=~"TELEMETRY(_RAW)?_[0-9]+"}) > 0
+        for: 1m
+        labels:
+          severity: critical
+          service: telemetry
+        annotations:
+          summary: "遥测日志裁剪停止"
+          description: "距最近一次完整裁剪已 {{ $value | humanizeDuration }}，日志只增不减，写满后设备收不到确认"
+          runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-trim-stopped.md"
+
+      # 交接分区时最多出现一两次冲突，持续出现说明多个副本都认为自己持有分区。
+      - alert: IotTelemetryCommitConflicts
+        expr: |
+          sum by (partition) (increase(iot_telemetry_commit_conflicts_total[5m])) >= 3
+        for: 10m
+        labels:
+          severity: warning
+          service: telemetry
+        annotations:
+          summary: "标准化日志提交冲突持续出现"
+          description: "分区 {{ $labels.partition }} 近 5 分钟冲突 {{ $value | humanize }} 次，已持续 10 分钟，归属反复切换"
+          runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-commit-conflicts.md"
+
+      # 读不到开关的节点沿用上次的结果，关闭或回退时它会继续写入日志。
+      - alert: IotTelemetrySwitchStale
+        expr: |
+          count(iot_connector_telemetry_switch_age_seconds > 60) > 0
+        for: 1m
+        labels:
+          severity: warning
+          service: telemetry
+        annotations:
+          summary: "接入节点读不到遥测日志开关"
+          description: "{{ $value }} 个 connector 节点超过 1 分钟没有读到开关，仍按上次的结果接入，此时关闭开关对它们不生效"
+          runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-switch-stale.md"

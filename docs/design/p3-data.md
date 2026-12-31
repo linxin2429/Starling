@@ -354,6 +354,18 @@ sequenceDiagram
 5. 初轮选择 `cut_at≥window_end` 的**第一份**已固定 U 的可信检查点，未完成时等该份，不能跳选较晚的结果。人工授权更正采用新 read_id，选择 `cut_at≥本轮首次受理时刻` 的第一份。先在 `rule_aggregate_read` 锁定检查点和 U，完成后才可查镜像。对每个镜像候选只接受同一来源代、`source_seq≤U[source_partition]` 的行。呼叫、翻页、跨设备、跨副本及整轮重试都不改变此条件。确认缺口或不可证丢失返回 `FAILED_PRECONDITION / DATA_COVERAGE_INCOMPLETE`。只是在处理的前缀用 `UNAVAILABLE / DATA_INGEST_PENDING`，rule 在原期限内重试，不能拿旧检查点结算。
 6. 已无足够历史采样证明第一切点、来源代重建或恢复旧备份后失去连续性时阻断该轮。rule 的初次决策最晚至原计划时刻加 24 h，更正每轮不超过 24 h 且不晚于原计划加 30 天，另受授权、业务期限及 KEEP 裁剪。data 自第一次受理起最多允许同一轮运行 24 h。禁止过期 read_id 被重用为另一轮。检查点的上行范围保证和各接口的数据保留完整性要分别成立。
 
+**遥测日志的分量。** 来源代登记[遥测日志](telemetry-log.md)后，同一份检查点还要覆盖常规遥测。`ingest_progress` 增加 `TELEMETRY_RAW_{p}` 与 `TELEMETRY_{p}` 共 2P 行，U、E 与产出上界的向量从 P 个分量增加到 2P 个，前一半仍对应 UPLINK 与 EVENTS，后一半对应两级日志。日志位置本身就是连续前缀，不使用处理凭证和位图。
+
+| 分量 | 目标 | 连续前缀的来源 |
+|---|---|---|
+| `U[P+p]` | 取样时 `TELEMETRY_RAW_{p}` 的流尾 | 处理器来源位置中最后一个完整处理的原始帧，先于流尾读取。只处理了一部分的帧不算 |
+| `E[P+p]` | U、R 达标后再次取样得到的 `TELEMETRY_{p}` 流尾 | `data-writer-tdengine` 的读者位置与最早未决前一帧两者的较小值，在一条语句中取得。分两次读取时，读者可能恰好在中间登记未决并推进位置，造成提前就绪 |
+
+- 每个阶段都要求全部分量达标，任一链路未完成时检查点不会就绪。
+- 登记前固定的检查点只有 P 个分量，登记时日志为空，因此只核对原有来源即可完成。取样后才登记的，下一轮按新布局重新取样，不算身份变化。行数与向量长度只接受这两种布局，其他组合按身份错误处理。
+- 登记由持有检查点租约的副本在一个事务中完成，包括 2P 行进度和 `data-writer-tdengine`、`data-writer-latest` 在每个分区的起点 0。条件是 KV `iot_telemetry` 的名单已包含这两个读者，而且两级日志都为空。日志已有内容而来源代没有登记时报错，不自动补登。
+- 日志的创建时间与登记值比较，同名重建按身份错误冻结。`MaxBytes` 可以在线调整，不计入身份摘要。启动时核对的写入链摘要不包含遥测日志，因此登记不会冻结运行中的副本。
+
 ## 6. 可恢复的异步导出
 
 ### 6.1 请求、结果和文件
@@ -784,9 +796,9 @@ erDiagram
 | `ingest_retired_epoch` | PG-27 平台级。按已封存的来源代唯一保存封存时刻、各分区健康快照、待启用的唯一新代及清单摘要、完成时刻。长期保留代次墓碑，禁止将旧代作为新部署启动。writer 只可读已封存的代号 |
 | `data_replay_witness` | 强制租户 RLS。按来源代、流与真实重放目标序号唯一，按原流、原位置检索。仅 data-api 写入经核验的死信序号、mid、原始头与正文摘要、首次规范化坐标和非重复 PubAck 的位置。凭据不能单独补位，事故及审计归档完成前保留 |
 | `data_retired_prefix` | 强制租户 RLS。按旧来源代和原表检索静止切换时完整转存的状态前缀与批次检查点。仅离线恢复作业写入，常规读取方不可见。保留至旧来源核销和租户保留期届满，随租户删除清单处理 |
-| `ingest_progress` | PG-27 平台级。唯一 `(source_epoch,stream)`，保存该代起始界、流及持久消费者创建时刻、拓扑摘要、近期流尾、连续已处理的 `contiguous_seq`、已确认的下游最大序号向量与冻结原因。每代 UPLINK、EVENTS 各 P 行，SCRIPT_RETRY 一行，记录所有池的配置与版本。已决水位保留到所有引用及受控退役完成。`data_app` 仅可读取 `source_epoch,stream,stream_created_at,base_seq,tail_seq,contiguous_seq,frozen_reason`，用于重放和检查点的交叉核实 |
+| `ingest_progress` | PG-27 平台级。唯一 `(source_epoch,stream)`，保存该代起始界、流及持久消费者创建时刻、拓扑摘要、近期流尾、连续已处理的 `contiguous_seq`、已确认的下游最大序号向量与冻结原因。每代 UPLINK、EVENTS 各 P 行，SCRIPT_RETRY 一行，记录所有池的配置与版本。登记遥测日志的来源代另有 `TELEMETRY_RAW_{p}`、`TELEMETRY_{p}` 各 P 行，合计 4P+1 行，见第 5.6 节。已决水位保留到所有引用及受控退役完成。`data_app` 仅可读取 `source_epoch,stream,stream_created_at,base_seq,tail_seq,contiguous_seq,frozen_reason`，用于重放和检查点的交叉核实 |
 | `ingest_bitmap` | PG-27 平台级。唯一 `(progress_id,block_no)`，bits 固定 1024 B。只持有未合并窗口中的已核实位，无原文或设备信息。不能对未折叠的页执行基于时间的清理 |
-| `ingest_checkpoint` | PG-27 平台级。唯一 `(source_epoch,cut_at)`，索引 `(state,cut_at)`。保存身份摘要、U/R/E 及产出上界、阶段、租约版本、首次观察与完成时刻。阶段 `uplink / retry / events / ready / gap`。至少保留 48 h。未完成、仍有读取或退役引用及未决缺口的点禁止清理。已提交前缀另存于 progress，不按 48 h 重置 |
+| `ingest_checkpoint` | PG-27 平台级。唯一 `(source_epoch,cut_at)`，索引 `(state,cut_at)`。保存身份摘要、U/R/E 及产出上界、阶段、租约版本、首次观察与完成时刻。阶段 `uplink / retry / events / ready / gap`。U、E 与产出上界的长度为 P，登记遥测日志后为 2P。至少保留 48 h。未完成、仍有读取或退役引用及未决缺口的点禁止清理。已提交前缀另存于 progress，不按 48 h 重置 |
 | `data_dlq_replay_fence` | 仅限平台租户。按尝试 ID 保存原代、分区、原上行序号、重放流名及条件发布的目标序号，不含载荷。data-api 只登记和撤回本次尝试，writer 依据 U/R 连续证明分批清理。按源代、原分区和上行序号检查未决重放，每日与退役位置一起巡检 |
 | `ingest_plan_gc` | PG-27 平台级。唯一 `(source_epoch,source_partition)`，存 `guard_seq,retired_through,intent`、计划流创建时间、块长、目标源序号上界、清理游标、依据的检查点与上行和重试水位、租约版本和最近核实时间。不存上行内容。每代每分区一行，整代退役并完成审计前不清理。`data_app` 仅可读取 `source_epoch,source_partition,guard_seq,block_size,retired_through,intent,plan_created_at`，用以排除已关闭和正在退役的位置 |
 | `status_prefix` | 唯一 `(device_id)`，索引 `(cut_at,device_id)`。保存截点、最大连接代次和秩、最后生效时间、空前缀标记、来源、覆盖与路由版本、状态并发修订 status_revision、静止证明修订 status_gap_revision 和候选折叠游标。每台只留当前状态基线与正在计算的下一基线，不存状态流水。静止批次的候选带 `bootstrap_batch_id`，仅同来源代、相同切点的完整批次可读。与设备寿命一致，删除走[清理与注销](p4-purge.md)附录 B.1 |
@@ -813,6 +825,7 @@ erDiagram
 
 - `data_app` 供 api 使用。对平台表只授 `ingest_health`、`ingest_checkpoint`、`ingest_progress`、`ingest_plan_gc` 判定可算、选取截点、核实重放来源和关闭边界所需列的 SELECT，不可修改前缀、位图或清理位置。`data_platform` 无权访问这七张表，清理 `data_task` 只可读取 `tenant_id, id, state, end_time, progress_time`。
 - `data_writer_app` 另可读 `ingest_retired_epoch.source_epoch` 以排除退役来源，按列获得五张常驻表的处理与核对权限，清理限可回收的位图与检查点。原有 writer 业务表和新增租户表按实际读写列逐项授权，巡检只读当日登记并更新平台表核对完成日、计数和审计列，照常应用租户策略，不授平台池或导出任务权限。计划维护循环在该进程内复用同一 PG 池与审计主体，只有 NATS 维护连接单独授权，见第 5.6 节。
+- `telemetry_reader`、`telemetry_open`、`telemetry_member` 保存遥测日志的读者位置、未决与在线副本，结构由 `pkg/mq/telemetry/journal` 定义。三张表跨租户，不启用 RLS（PG-21），只存标识和序号，不含业务内容。只有 `data_writer_app` 按列取得读写权限，其他账号都不能访问。
 
 所有枚举为小写有界 text 加 CHECK，时间 timestamptz，计数 bigint，过滤列独立建列。代次、游标、未完成或未发布的时间允许为空并在 COMMENT 写明含义。SQL 迁移与列注释同文件。涉及部署角色的授权另用 goose Go 迁移校验角色名。租户表 ENABLE 和 FORCE RLS，`pkg/db` 在事务内设置租户并显式带 `tenant_id`。后台主体为 `system:data`。服务身份使用 PG-24 的白名单及 `db.WithTenant`，不能以服务令牌缺少租户为由跳过过滤。
 
@@ -916,6 +929,7 @@ erDiagram
 - NATS ACL 为 writer 增加 RULE_EXEC 与 INGEST_RECEIPTS 的消费权，为 api 增加上述两个 durable 的消费权。连同流校验、拉取、确认、MAX_DELIVERIES 通告和按序号转 DLQ 的最小权限一起生成。只有 rule 可发 `rule.exec.*`。api 不持有 INGEST_RECEIPTS、RULE_EXEC、SINK、SUB、NOTIFY、TASKS 的发布权。按 [部署隔离设计](p3-operations.md) 对宽泛的 `dom.>`、`timer.>` 追加明确 deny。保留 P2 已登记的可信来源集合及对 data-api 被攻破后可伪造部分事件的风险告警。
 
 - writer 的共享检查点额外只需发布查询请求到 `$JS.API.STREAM.INFO.UPLINK_{p}`、`$JS.API.STREAM.INFO.SCRIPT_RETRY`、`$JS.API.CONSUMER.INFO.UPLINK_{p}.processor-uplink`、`$JS.API.CONSUMER.INFO.SCRIPT_RETRY.processor-script-{pool}`，按实际分区与池清单展开。复用 EVENTS 的 INFO、已有专用消费与收件箱。P2 的 `STREAM.MSG.GET.EVENTS_{p}` 和无过滤后缀的消费者创建授权已具备。禁止给 writer 新增 UPLINK、SCRIPT_RETRY 的 MSG.GET、直接读取、订阅、消费创建或修改权。首次切换的 device-status 静止复核由部署维护角色执行。
+- 启用遥测日志后，检查点另需 `$JS.API.STREAM.INFO.TELEMETRY_RAW_{p}`、`$JS.API.STREAM.INFO.TELEMETRY_{p}`，以及 `KV_iot_telemetry` 的 `STREAM.INFO` 与 `STREAM.MSG.GET`。离线恢复作业在来源代登记后需要同样的读取权。裁剪使用计划维护身份，普通 writer 连接没有清理权。
 - P2 交接时按 `pkg/mq.ConsumerSpec` 将 `data-writer-tdengine` 的三个过滤器原位变为 `iot.evt.*.>`。写入前置校验按 subject、ce-type、来源、租户和原消息校验结果判定需写或仅登记类型，避免把 COMMAND 交给原始属性解码器。扩宽增加 RAW、REPLY、DELIVERY、COMMAND 等的保留时间及网络流量，须同步 MQ-45、消费者白名单、负载脚本和 DLQ 过滤测试。不得删除旧 durable 来消除空洞。
 
 ## 9. 容量、配置与故障隔离
@@ -942,7 +956,7 @@ erDiagram
 
 - P2 processor 每个分区最多 64 条或 20 ms 成批。按 8 分区、2 副本均匀合批，M1 每批约 12.5 条、800 批/s，以 1000 批/s 规划。M10 按 64 条满批至少 1563 批/s，以 2000 批/s 规划。不能把这些值当成上限。脚本全量转存还要再发重试凭证。若平均批长减半或全部二次消费，缓冲按实测速率缩短。计入非目标 EVENTS 保留的增量为 `额外各类型流量 × 每条落盘字节 × 最慢确认时长`，增加领导者切换和补齐余量，与原有 Interest 消费者取最慢值，不能把 RAW、回复和命令占用记为零。
 - M1 的 2 个 writer 共 8 个凭证处理名额。达到每秒 1000 批且留 25% 吞吐余量时，平均处理时间须 ≤ 6.4 ms。M10 按 4 个 writer 共 16 个名额和相同时限验收。PG 在每副本 10 个连接内为凭证最多占 4 个，时序入库的位图按原写批提交而非逐点。先分租户批量推进 STATUS 前缀，再提交整批已成功项的流序号，禁止跨租户 RLS 合写。M1 按 8 分区、每副本每 100 ms 一批另计约 160 次/s 的 EVENTS 合并，动态重连时补测 P2 的 3400 个 STATUS/s。禁止按流体积估算 WAL 与行更新压力，预发实测热块冲突、检查点锁等待、复制延迟和膨胀。达到预算就背压，不能跳过凭证。每次 6 h 滚动基线按 100 台一组至少 1000 / 10000 组，遇高频设备另加分页。
-- 共享检查点健康时每轮约读 `2P+1` 个流和 `2P+脚本池数` 个消费信息，P=8、两池时合计 35 次 INFO。前后复核按两倍另加凭证流、拓扑和故障重试额度。按 1 Hz 在整个平台执行，不随规则、租户或 writer 副本重复。长期未决项不能靠 48 h 回收，按实际滞留天数和流量扩储。
+- 共享检查点健康时每轮约读 `2P+1` 个流和 `2P+脚本池数` 个消费信息，P=8、两池时合计 35 次 INFO。前后复核按两倍另加凭证流、拓扑和故障重试额度。按 1 Hz 在整个平台执行，不随规则、租户或 writer 副本重复。登记遥测日志后，每次核实另加 2P 个流的 INFO，每次取样另加 P 次 KV 读取，P=8 时每次核实合计 51 次 INFO。长期未决项不能靠 48 h 回收，按实际滞留天数和流量扩储。
 - 周期聚合正常专项 M1/M10 每秒 1 / 10 次，每次 36000 行，单库约 37 / 370 条 SQL 每秒。按每候选返回行 128 B 估算约 4.39 / 43.95 MiB/s。单调用最多持有 4 库各 1000 个原始候选和每设备一个当前最优值。大窗每租户同时 1 批，单副本全体最多 1 个续算调用，先满足普通批次。100 台 31 天单库约 26800 条键集读取、600 次分片提交，候选总载荷约 3.19 GiB，按每片 64 KiB 至多约 37.5 MiB 暂存写。预留每秒 1 片时约 10 min，另计首轮规划、授权和重试。每租户最多同时保留 2 份活动大窗计划，活跃对象按每计划 2 份 64 KiB 计，额外孤立暂存写入每天每租户 ≤ 1 GiB。超限停止准入，禁止隐式跳页或以省略设备满足时延。
 - 数值镜像单独占三副本含余量 22.07 / 220.65 TiB，实际按各档位行率、实际列宽和 KEEP 分别积分。档位变更可使同一设备在 4 个设备库都留下镜像子表，新增子表上界为 `6×历史设备数+R`，每个档位最多每产品 1 张镜像超级表。P3 权限证明缓存按 [运行时](rule-runtime.md) 另计单份 384 B/设备加每属性 192 B，M1、M10 分别约 73.24、732.42 MiB。
 - 按 [data](data.md) D11 和 TD-35 分别统计普通表及合格子集的真实列集合。M1 一档、100 产品、每表仅一种列集合时，每 writer 新增 100 条镜像缓存语句。M10 为 1000 条。按两个 writer、每千条 0.4 GB 另留 0.08 / 0.8 GB 对应的写端 taosAdapter 内存和 200 / 2000 个线程。按 4 个 writer 验证 M10 凭证吞吐时，相应镜像预算增至 1.6 GB 与 4000 个线程。仅在普通表和镜像都各一种集合时才接近两倍，混合资格可能拆出更多集合。每库 16 个写会话、每会话 256 条最多 4096 条，含原有语句总数预留一倍余量并复核哈希偏斜。超出先调整会话、线程和内存后放量。停写 30 min 且恢复 15 min 内追平，M1 原表及镜像分别至少 30000 行/s，同时达到 60000 行/s，P2 单写压测不能证明此值。
@@ -964,6 +978,7 @@ erDiagram
 | `rollup` | 每副本最多同时 4 个读批、2 个写批。读写租约均为 90 s，单批读工作截止 60 s，写工作截止 30 s，下一页重新领取，租约过期后才可接管。PG 故障以 1 s 起退避至 1 min。连续 12 次仍失败标 GAP，恢复后从原始数据按第 7 节重算 |
 | `rollup.dispatch` | api 按下一次尝试时间发现有待办的租户，每 5 s 一轮，批量至多 100，轮转游标。writer 从已知路由表每 10 s 轮询空闲租户，有任务则在本租户每次最多处理 4 批后让出。M10 空闲探测每个 writer 约 10 个短事务/s，超过此租户模型须重测 |
 | `ingest` | 每秒发起共享检查点，租约 10 s、每 3 s 续租，INFO 每次 ≤ 1 s。流代、实际脚本池和分区配置随发布清单核实。PG 状态位合并和 STATUS 前缀占原始写入批约 29.1 s 之外的 900 ms 余量，最多 800 ms，超时不确认并按故障范围暂停 |
+| `telemetry.enabled` | 默认关闭，只用于 writer。启用时 `writer.ingest.source_epoch` 必填，分区数不超过 512，见 [data 设计](data.md)第 6.1 节 |
 | `writer` | 维持属性、指令、最新值、追踪原限额。归档使用 `iot_ops`，降采样使用 `iot_rollup`，每库每副本另限 2 个写会话、固定列计划，避免挤占设备档位库 |
 | `iam/device/product/scheduler` | iam 1 s、device 5 s、product 1 s、scheduler 2 s，受更短父截止时间限制。仅幂等只读请求在预算内允许一次重试。登记按原持久请求号后台重做 |
 | `oss` | 只用平台固定自托管地址和 `pkg/oss`，聚合分片对象仅 api 可访问，单次请求 ≤ 10 s、最多 3 次尝试，仍受所属阶段总时间约束。api 与 writer 独立凭据，writer 仅读指定 rollup 暂存前缀。部署实际验证跨前缀拒绝，Secret 文件注入，生产拒绝开发凭据 |
@@ -1096,3 +1111,8 @@ data-api 与 data-writer 使用相同的 `rollout.internal` 租户名单（环�
 
 - 状态时长按有效证据分段，插值提供锚点，周期聚合只读合格数值镜像。执行归档消费独立流，告警历史由 alarm 保有。降采样以完整代次为发布单位，接受第 9 节的容量代价。未覆盖和已覆盖但证据缺失分别处理。
 - 本文承接 [data 设计](data.md) 的 P3 事项，没有待用户选择的产品分支。评审状态为待评审。需在实施时提交固定镜像算子对照、对象隔离与回收证据、授权和版本竞争测试、扩容实测及回退演练。TDengine 社区版只读风险继续受 ADR-0046 约束。长期容量、真实延迟与 DLQ 恢复结论以第 10 节的实际试验为准。
+
+## 12. TLA+ 模型
+
+- 第 5.6 节的连续处理检查点由两个模型验证：[WindowCoverage](tla/ingest/WindowCoverage.tla) 检查 UPLINK、脚本重试与 EVENTS 的截点，[Window](tla/telemetry-log/Window.tla) 检查遥测日志的截点、未决和两条链路并存。性质、反例与没有覆盖的故障分别见[上行设计](p3-ingest.md)和[遥测日志](telemetry-log.md#12-tla-模型)。
+- 最新值切换、规则周期聚合、异步导出和降采样早于建模要求，没有模型，修改时须补齐或写明理由。

@@ -35,6 +35,8 @@ type Dependencies struct {
 	Publisher Publisher
 	Notify    Notifier
 	Metrics   Metrics
+	// Codec 只由遥测日志使用，未启用时可以为空。
+	Codec EventCodec
 }
 
 // Pipeline 按批次解析配置，随后并行执行普通消息和每个脚本租户的全部阶段。
@@ -78,6 +80,7 @@ type work struct {
 	session                    PlanSession
 	selected                   *Decision
 	progress                   Completion
+	bodies                     [][]byte // 遥测日志中的事件字节，与 out.events 对应
 }
 
 func (w *work) active() bool {

@@ -15,9 +15,11 @@ import (
 	"github.com/linxin2429/Starling/pkg/audit"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 	proof "github.com/linxin2429/Starling/pkg/mq/ingest"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
+	"github.com/linxin2429/Starling/pkg/mq/telemetry"
 	"github.com/linxin2429/Starling/services/data/conf"
 	"github.com/linxin2429/Starling/services/data/internal/biz/coverage"
 	"github.com/linxin2429/Starling/services/data/internal/data/ingress"
@@ -242,7 +244,12 @@ func connectRecovery(ctx context.Context, c *conf.Recovery, clk clock.Clock) (*i
 	if err != nil {
 		return nil, err
 	}
+	epoch, err := idgen.Parse(b.Epoch)
+	if err != nil {
+		return nil, err
+	}
 	return &ingress.Inspector{
 		Conn: conn, Maintainer: conn, Clock: clk, Baseline: &b, Replicas: opts.Replicas, Pools: opts.ScriptPools,
+		State: telemetry.NewState(conn, epoch),
 	}, nil
 }

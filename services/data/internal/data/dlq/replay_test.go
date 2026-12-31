@@ -427,6 +427,8 @@ func (fixtureFence) CheckEvent(context.Context, uuid.UUID, string, int64, *mq.Me
 	return nil
 }
 
+func (fixtureFence) CheckPosition(context.Context, uuid.UUID, string, int64) error { return nil }
+
 func (fixtureFence) CheckReplay(_ context.Context, o coverage.ReplayOrigin) (coverage.ReplaySlot, error) {
 	return coverage.ReplaySlot{Origin: o, Target: o.Isolated + 1}, nil
 }

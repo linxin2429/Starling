@@ -8,7 +8,8 @@ import (
 	"github.com/linxin2429/Starling/pkg/ruleengine"
 )
 
-// SourcePosition 取自实际投递的 EVENTS 位置；同批连续成功的前序下界只在当前调用栈有效。
+// SourcePosition 取自实际投递的物理位置；同批连续成功的前序下界只在当前调用栈有效。
+// 来自遥测日志时 Sequence 是帧序号，读者按次序处理并让同设备的后续观测等待未决，First 与它相同。
 type SourcePosition struct {
 	Stream          string
 	First, Sequence uint64
@@ -22,15 +23,24 @@ type SourceReceipt struct {
 
 // SourceWindow 标识当前连续状态段，唤醒只核对第一次冻结的流尾，不追逐新增业务。
 type SourceWindow struct {
-	DeviceID  string
+	DeviceID string
+	// Source 决定需要核对的来源。属性与事件可能同时来自 EVENTS 和遥测日志，状态只来自 EVENTS。
+	Source    ruleengine.Source
 	ValidFrom time.Time
 	Input     SourcePosition
 	Wake      *Wake
 }
 
-// SourceCheck 为窗口结算提供可验证的原始覆盖位置。
+// LogCut 是遥测日志的截点。先固定原始日志的末尾，标准化日志越过它之后才能固定帧序号。
+// 空指针表示尚未固定，0 表示该来源在到期时没有数据。
+type LogCut struct {
+	Raw, Frame *uint64
+}
+
+// SourceCheck 为窗口结算提供可验证的原始覆盖位置。Target 属于 EVENTS，Log 属于遥测日志。
 type SourceCheck struct {
 	Target        uint64
+	Log           LogCut
 	Pending, Lost bool
 }
 
@@ -62,7 +72,8 @@ func (e *Engine) ready(ctx context.Context, in Input, st ruleengine.Stimulus, be
 		return true, nil
 	}
 	check, err := e.Coverage.VerifyWindow(ctx, SourceWindow{
-		DeviceID: st.Envelope.DeviceID, ValidFrom: before.Snapshot.ValidFrom, Input: in.Position, Wake: in.Wake,
+		DeviceID: st.Envelope.DeviceID, Source: st.Envelope.Source, ValidFrom: before.Snapshot.ValidFrom,
+		Input: in.Position, Wake: in.Wake,
 	})
 	if err != nil {
 		if in.Wake != nil {

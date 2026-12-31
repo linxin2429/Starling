@@ -62,7 +62,7 @@ func (r *recoveryRig) rejectInFlight(t *testing.T) {
 	t.Helper()
 	ctx, i := t.Context(), r.job.Inspector
 	for _, seq := range []int64{0, 1} {
-		_, err := i.Recovery(ctx, coverage.Repair, &coverage.ReplayWitness{RequirePlan: true, Uplink: seq})
+		_, err := i.Recovery(ctx, coverage.Repair, &coverage.ReplayWitness{RequirePlan: true, Uplink: seq}, false)
 		require.Error(t, err, "原计划缺失或序号非法")
 	}
 	raw, err := r.job.Inspect(ctx, coverage.Timeline, r.j.Epoch, nil)

@@ -87,7 +87,13 @@ type InputPosition struct {
 	Pool, Phase      string
 	Digest           [32]byte
 	Replay           bool
+	// Detached 表示这条上报从遥测日志隔离后重放。它没有原来的处理计划，按新到达的上行处理，
+	// 但原时段已登记缺口，规则资格固定为不合格。
+	Detached bool
 }
+
+// Detached 判断上报是否从遥测日志隔离后重放。
+func (e *Envelope) Detached() bool { return e.Delivery != nil && e.Delivery.Detached }
 
 // ProductConfig 是判定一条信封所需的配置快照。
 type ProductConfig struct {

@@ -160,6 +160,8 @@ func (c Config) validateUplink() error {
 	v.require(c.NATS.Partitions > 0 && e.PendingLow > 0 && e.PendingLow < e.PendingHigh &&
 		e.PendingHigh < c.MQTT.MaxConnections*2/c.NATS.Partitions,
 		"conn_events 水位须满足 0 < pending_low < pending_high < 2 × 连接上限 ÷ 分区数")
+	v.require(!c.Telemetry.Enabled || mq.CheckTelemetryPartitions(c.NATS.Partitions) == nil,
+		"telemetry.enabled 要求 nats.partitions 不超过 512")
 	v.require(e.TotalRate > 0 && c.Trace.Window > 0, "conn_events.total_rate 与 trace.window 须为正")
 	v.require(e.DrainRate >= 0 && e.DrainRate <= e.TotalRate, "conn_events.drain_rate 须在 0 和 total_rate 之间")
 	return errors.Join(v...)

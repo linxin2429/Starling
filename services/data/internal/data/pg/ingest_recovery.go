@@ -132,7 +132,18 @@ func (a *Recovery) live(ctx context.Context, r *coverage.RecoveryRequest, apply 
 		return v, coverage.ErrEvidence
 	}
 	b := a.Inspector.Baseline
-	v, err := a.Inspector.Recovery(ctx, r.Action, r.Witness)
+	// 换代时核实的是新一代，它在激活之后才登记遥测日志。
+	var logs bool
+	if r.Action != coverage.Activate {
+		err := a.transaction(ctx, uuid.Nil, func(tx *gorm.DB) (err error) {
+			logs, err = logged(tx, r.Epoch, len(b.Uplink))
+			return err
+		})
+		if err != nil {
+			return v, err
+		}
+	}
+	v, err := a.Inspector.Recovery(ctx, r.Action, r.Witness, logs)
 	if err != nil {
 		return v, err
 	}

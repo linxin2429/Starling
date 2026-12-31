@@ -41,10 +41,17 @@ func (d decoder) uplinkPosition(m *mq.Message, stream string, pos *biz.InputPosi
 	pos.Epoch, pos.Partition, pos.Sequence = d.sourceEpoch, p, pos.PhysicalSequence
 	if pos.Replay {
 		ref, parseErr := ingest.ParseReplaySource(m.Header)
-		if parseErr != nil || ref.Epoch != pos.Epoch || ref.Partition != p || ref.Sequence >= pos.PhysicalSequence {
+		switch {
+		case parseErr != nil || ref.Epoch != pos.Epoch:
 			return nil, biz.ErrEnvelopeInvalid
+		case ref.Partition == d.partitions+p:
+			// 来源是原始日志的分区，那里没有处理计划，按新到达的上行处理。
+			pos.Replay, pos.Detached = false, true
+		case ref.Partition != p || ref.Sequence >= pos.PhysicalSequence:
+			return nil, biz.ErrEnvelopeInvalid
+		default:
+			pos.Sequence = ref.Sequence
 		}
-		pos.Sequence = ref.Sequence
 	} else if ingest.HasSourceHeaders(m.Header) {
 		return nil, biz.ErrEnvelopeInvalid
 	}

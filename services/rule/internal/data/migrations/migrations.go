@@ -15,6 +15,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/dekstore"
 	"github.com/linxin2429/Starling/pkg/lro"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
+	"github.com/linxin2429/Starling/pkg/mq/telemetry/journal"
 )
 
 // FS 包含所有版本的 SQL 迁移。
@@ -53,7 +54,7 @@ func GoMigrations(r Roles) ([]*goose.Migration, error) {
 	migrations := []*goose.Migration{
 		goose.NewGoMigration(20261227050000, exec(outbox.SchemaUp), exec(outbox.SchemaDown)),
 		goose.NewGoMigration(20261227050010, exec(outbox.RuleArchiveSchemaUp), exec(outbox.RuleArchiveSchemaDown)),
-		task, dek, grants(r),
+		task, dek, grants(r), telemetryJournal(r),
 	}
 	if r.Sink != "" {
 		migrations = append(migrations, sinkGrants(r))
@@ -89,6 +90,29 @@ func grants(r Roles) *goose.Migration {
 		down = append(down, "DROP POLICY IF EXISTS "+policy)
 	}
 	return goose.NewGoMigration(20261227050800, exec(strings.Join(up, ";\n")), exec(strings.Join(down, ";\n")))
+}
+
+// telemetryJournal 建立遥测日志的读者位置与副本表。它们跨租户且不启用 RLS，因此只授予规则求值账号按列读写，
+// 平台、外发和只读账号都不能访问。位置记录不授予删除，丢失位置会使读者从头重读。
+func telemetryJournal(r Roles) *goose.Migration {
+	others := "PUBLIC," + r.App + "," + r.Platform
+	if r.Sink != "" {
+		others += "," + r.Sink
+	}
+	const up = `REVOKE ALL ON telemetry_reader,telemetry_member FROM %[1]s;
+DO $permissions$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='rule_ro') THEN
+        REVOKE ALL ON telemetry_reader,telemetry_member FROM rule_ro;
+    END IF;
+END $permissions$;
+GRANT SELECT (id,source_epoch,reader,log_partition,stream_since,start_seq,done_seq,holder,revision,renewed_at),
+    INSERT (id,source_epoch,reader,log_partition,stream_since,start_seq,done_seq),
+    UPDATE (done_seq,holder,revision,renewed_at,updated_at) ON telemetry_reader TO %[2]s;
+GRANT SELECT (id,reader,seen_at), INSERT (id,reader,seen_at), UPDATE (seen_at,updated_at), DELETE
+    ON telemetry_member TO %[2]s;`
+	return goose.NewGoMigration(20261231050000,
+		exec(journal.ReaderUp+fmt.Sprintf(up, others, r.App)), exec(journal.ReaderDown))
 }
 
 func exec(stmt string) *goose.GoFunc {

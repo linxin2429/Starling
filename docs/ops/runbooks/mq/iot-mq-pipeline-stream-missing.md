@@ -24,6 +24,9 @@
       or label_replace(vector(1), "stream_name", "PROC_GUARD", "", "")
       or label_replace(stream:iot_mq_limit_bytes:max{stream_name=~"UPLINK_[0-9]+"} * 0 + 1, "stream_name", "PROC_PLAN_$1", "stream_name", "UPLINK_([0-9]+)")
       or label_replace(0 * count by (service) (up{service=~"rule-sink-.+"}) + 1, "stream_name", "SINK_$1", "service", "rule-sink-(.+)")
+      or label_replace(stream:iot_mq_limit_bytes:max{stream_name=~"TELEMETRY_RAW_[0-9]+"} * 0 + 1, "stream_name", "TELEMETRY_$1", "stream_name", "TELEMETRY_RAW_([0-9]+)")
+      or label_replace(stream:iot_mq_limit_bytes:max{stream_name=~"TELEMETRY_[0-9]+"} * 0 + 1, "stream_name", "TELEMETRY_RAW_$1", "stream_name", "TELEMETRY_([0-9]+)")
+      or label_replace(0 * count(stream:iot_mq_limit_bytes:max{stream_name=~"TELEMETRY(_RAW)?_[0-9]+"}) + 1, "stream_name", "TELEMETRY_RETRY", "", "")
     )
     and on () count(up{service=~"rule-eval|alarm|notify-api"})
     unless on (stream_name) stream:iot_mq_limit_bytes:max

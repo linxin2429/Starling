@@ -62,6 +62,19 @@ func TestPropertyEligibility(t *testing.T) {
 	}
 }
 
+// 从遥测日志隔离的上报重放后，时间虽在范围内，原时段已登记缺口，不能再参与规则判断。
+func TestDetachedReportIsNeverEligible(t *testing.T) {
+	t.Parallel()
+	h := newIngestDouble(t)
+	e := h.at(sampleEnv(h.p, "thing/property/post", `{"id":7,"params":{"power":2}}`), 1)
+	e.Delivery.Detached = true
+	require.NoError(t, h.run(t, e)[0].Err)
+	require.Len(t, h.events, 1)
+	require.False(t, h.events[0].Backfill)
+	require.False(t, h.events[0].Points[0].RuleEligible)
+	require.Equal(t, 1, h.points["rule.late"])
+}
+
 func TestEligibilityIndependentPerFinalPoint(t *testing.T) {
 	t.Parallel()
 	h := newIngestDouble(t)

@@ -113,6 +113,14 @@ func (m *Intake) Bind(spec mq.ConsumerSpec, c PullControl) {
 // Name 标识规则来源恢复协程。
 func (m *Intake) Name() string { return "rule-intake" }
 
+// Full 返回归档预留区是否要求暂停该持久组的新输入。首次容量检查成功前视为已满。
+func (m *Intake) Full(durable string) bool {
+	g := m.gates[durable]
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.full
+}
+
 func (m *Intake) audit(ctx context.Context, name string, streams []string) error {
 	var errs []error
 	for _, stream := range streams {

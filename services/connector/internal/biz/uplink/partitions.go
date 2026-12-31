@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -79,12 +80,23 @@ type Partitions struct {
 	metrics    *telemetry.Metrics
 }
 
+// lane 区分两条提交路径。它们写入不同的流，一条的成功不能说明另一条已经恢复。
+type lane int
+
+const (
+	direct lane = iota // UPLINK
+	framed             // TELEMETRY_RAW
+	lanes
+)
+
 type state struct {
-	mu                sync.Mutex
-	failedAt          time.Time
-	inflight, pending int
-	blocked, probing  bool
-	stalled           prometheus.Gauge
+	mu               sync.Mutex
+	failedAt         [lanes]time.Time
+	inflight         [lanes]int
+	pending          int
+	blocked, probing bool
+	framing          atomic.Bool
+	stalled          prometheus.Gauge
 }
 
 // NewPartitions 建立与发布者哈希一致的分区状态。
@@ -113,8 +125,14 @@ func (p *Partitions) Reserve(partition int) (func(), bool) {
 	if !p.stalled(s) {
 		return func() {}, true
 	}
-	if s.probing || s.inflight > 0 || s.pending > 0 {
+	if s.probing || s.pending > 0 {
 		return nil, false
+	}
+	for l := range lanes {
+		// 只有停顿的那条路径上的在途提交才能证明它是否恢复。
+		if p.expired(s, l) && s.inflight[l] > 0 {
+			return nil, false
+		}
 	}
 	s.probing = true
 	return func() { s.mu.Lock(); s.probing = false; s.mu.Unlock() }, true
@@ -135,23 +153,46 @@ func (p *Partitions) Pending(partition, delta int) {
 }
 
 // Observe 根据一次异步尝试的结果更新停顿状态，本地校验错误和名额不足除外。
-func (p *Partitions) Observe(partition int, err error) {
+func (p *Partitions) Observe(partition int, err error) { p.observe(partition, direct, err) }
+
+func (p *Partitions) observe(partition int, l lane, err error) {
 	if errors.Is(err, biz.ErrPending) || errors.Is(err, biz.ErrInvalidEnvelope) {
 		return
 	}
 	s := &p.states[partition]
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err == nil {
-		s.failedAt = time.Time{}
-	} else if s.failedAt.IsZero() {
-		s.failedAt = p.clock.Now()
+	switch {
+	case err == nil:
+		s.failedAt[l] = time.Time{}
+	case l == framed && !s.framing.Load():
+		// 开关已关闭，之后不会再有帧来证明恢复，不能因此一直拒绝新连接。
+	case s.failedAt[l].IsZero():
+		s.failedAt[l] = p.clock.Now()
 	}
 	p.stalled(s)
 }
 
+// SetFraming 按分区切换常规遥测的提交路径。关闭后遥测日志的停顿不再影响准入。
+func (p *Partitions) SetFraming(partition int, on bool) {
+	s := &p.states[partition]
+	s.framing.Store(on)
+	if on {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failedAt[framed] = time.Time{}
+	p.stalled(s)
+}
+
+// expired 判断一条路径是否已停顿。
+func (p *Partitions) expired(s *state, l lane) bool {
+	return !s.failedAt[l].IsZero() && p.clock.Since(s.failedAt[l]) >= p.stallAfter
+}
+
 func (p *Partitions) stalled(s *state) bool {
-	if !s.failedAt.IsZero() && p.clock.Since(s.failedAt) >= p.stallAfter {
+	if p.expired(s, direct) || p.expired(s, framed) {
 		s.stalled.Set(1)
 		return true
 	}
@@ -169,11 +210,12 @@ func (p *Partitions) Tick() {
 	}
 }
 
-func (p *Partitions) begin(partition, delta int) bool {
+// begin 更新在途条数，返回该路径是否已停顿。
+func (p *Partitions) begin(partition int, l lane, delta int) bool {
 	s := &p.states[partition]
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.inflight += delta
+	s.inflight[l] += delta
 	p.metrics.Inflight.Add(float64(delta))
-	return p.stalled(s)
+	return p.expired(s, l)
 }

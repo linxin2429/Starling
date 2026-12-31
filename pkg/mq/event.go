@@ -37,6 +37,8 @@ const (
 	HeaderDLQDelivered = "Iot-Dlq-Delivered"
 	HeaderDLQReason    = "Iot-Dlq-Reason"
 	HeaderDLQTime      = "Iot-Dlq-Time"
+	// HeaderDLQIndex 是记录在遥测帧内的下标。同一帧可以有多条死信，流序号不足以区分。
+	HeaderDLQIndex = "Iot-Dlq-Index"
 )
 
 // 消息头取值。
@@ -65,6 +67,9 @@ const (
 	CETypeConnectionTraced      = "iot.device.connection.traced.v1"
 	CETypeTimerFired            = "iot.scheduler.timer.fired.v1"
 	CETypeIngestConfirmed       = "iot.processor.ingest.confirmed.v1"
+	CETypeUplinkFramed          = "iot.connector.uplink.framed.v1"
+	CETypeTelemetryFramed       = "iot.device.telemetry.framed.v1"
+	CETypeTelemetryDiverted     = "iot.device.telemetry.diverted.v1"
 	CETypeRuleExecutionRecorded = "iot.rule.execution.recorded.v1"
 	CETypeNotificationRequested = "iot.notify.notification.requested.v1"
 	CETypeSinkRequested         = "iot.rule.sink.requested.v1"

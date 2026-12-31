@@ -16,7 +16,7 @@
 ```yaml
 - alert: IotMqDeliveryCapacityExhausted
   expr: |
-    stream:iot_mq_remaining_bytes:min{stream_name=~"SINK_[a-z][a-z0-9-]*|NOTIFY|RULE_EXEC|INGEST_RECEIPTS|PROC_GUARD|PROC_PLAN_[0-9]+"} <= 0
+    stream:iot_mq_remaining_bytes:min{stream_name=~"SINK_[a-z][a-z0-9-]*|NOTIFY|RULE_EXEC|INGEST_RECEIPTS|PROC_GUARD|PROC_PLAN_[0-9]+|TELEMETRY_RETRY"} <= 0
   labels:
     severity: critical
     service: mq

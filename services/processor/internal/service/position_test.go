@@ -100,6 +100,34 @@ func TestPositionReplay(t *testing.T) {
 	require.ErrorIs(t, err, biz.ErrEnvelopeInvalid)
 }
 
+// 从遥测日志隔离的上报重放到 UPLINK 时，来源头写原始日志的位置，它与 UPLINK 的序号无关。
+func TestPositionDetached(t *testing.T) {
+	t.Parallel()
+	d, m, e, p := trustedMessage(t)
+	stream := mq.PartitionStreamName(mq.StreamUplink, p)
+	set := func(partition int, epoch string) {
+		h, err := ingest.RetrySource{Epoch: epoch, Partition: partition, Sequence: 90}.ReplayHeader()
+		require.NoError(t, err)
+		maps.Copy(m.Header, h)
+	}
+	m.Header.Set(mq.HeaderReplay, "1")
+	m.Header.Set(mq.HeaderMsgID, e.MID.String()+"-r1")
+	set(8+p, d.sourceEpoch)
+	pos, err := d.position(m, stream, 15, e, "")
+	require.NoError(t, err)
+	require.Equal(t, &biz.InputPosition{
+		SourcePosition:   biz.SourcePosition{Epoch: d.sourceEpoch, Partition: p, Sequence: 15},
+		PhysicalSequence: 15, Detached: true,
+	}, pos)
+
+	set(8+(p+1)%8, d.sourceEpoch) // 其他分区
+	_, err = d.position(m, stream, 15, e, "")
+	require.ErrorIs(t, err, biz.ErrEnvelopeInvalid)
+	set(8+p, idgen.NewString()) // 其他来源代
+	_, err = d.position(m, stream, 15, e, "")
+	require.ErrorIs(t, err, biz.ErrEnvelopeInvalid)
+}
+
 func TestPositionTransfer(t *testing.T) {
 	t.Parallel()
 	d, m, _, p := trustedMessage(t)

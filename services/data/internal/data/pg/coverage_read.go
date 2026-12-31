@@ -121,7 +121,8 @@ func selectCut(tx *gorm.DB, req *coverage.Read, r *readRecord, partitions int) (
 	if err := tx.Raw(query, r.SourceEpoch, threshold).Scan(&selected).Error; err != nil {
 		return out, "", err
 	}
-	if selected.ID != uuid.Nil && (!selected.Proven || len(selected.Uplink) != partitions) {
+	sources := len(selected.Uplink)
+	if selected.ID != uuid.Nil && (!selected.Proven || sources != partitions && sources != 2*partitions) {
 		return out, "gap", nil
 	}
 	if r.CheckpointID != uuid.Nil {

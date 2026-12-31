@@ -41,6 +41,7 @@ type Config struct {
 	Breaker        Breakers             `koanf:"breaker"`
 	ScriptOverride OverrideConfig       `koanf:"script_override"`
 	Ingest         IngestConfig         `koanf:"ingest"`
+	Telemetry      TelemetryConfig      `koanf:"telemetry"`
 }
 
 // VerifySlot 是每个 processor 副本单独分配的关闭检查槽。
@@ -68,6 +69,11 @@ type IngestConfig struct {
 	VerifySlot   VerifySlot `koanf:"verify_slot"`
 	Replicas     int        `koanf:"replicas"`
 	BaselinePath string     `koanf:"baseline_path"`
+}
+
+// TelemetryConfig 控制遥测日志处理器。启用前须由 iotctl 建流，来源代取自 ingest.source_epoch。
+type TelemetryConfig struct {
+	Enabled bool `koanf:"enabled"`
 }
 
 func (c IngestConfig) validate() error {
@@ -202,6 +208,12 @@ func (c Config) Validate() error {
 	}
 	if c.NATS.Partitions <= 0 {
 		errs = append(errs, errors.New("nats.partitions 必须为正"))
+	}
+	if c.Telemetry.Enabled {
+		if c.Ingest.SourceEpoch == "" {
+			errs = append(errs, errors.New("telemetry.enabled 需要同时设置 ingest.source_epoch"))
+		}
+		errs = append(errs, mq.CheckTelemetryPartitions(c.NATS.Partitions))
 	}
 	return errors.Join(errs...)
 }

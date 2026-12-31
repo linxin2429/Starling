@@ -58,6 +58,11 @@ func openInfra(ctx context.Context, a *app.App, cfg *conf.Config) (*infra, error
 	if err = mq.VerifyStreams(ctx, bus.JetStream(), streams(cfg.NATS.Partitions)...); err != nil {
 		return nil, fmt.Errorf("connector: 校验 UPLINK、TRACE、DOMAIN、DLQ 与 AUDIT: %w", err)
 	}
+	if cfg.Telemetry.Enabled {
+		if err = mq.VerifyStreams(ctx, bus.JetStream(), telemetryStreams(cfg.NATS.Partitions)...); err != nil {
+			return nil, fmt.Errorf("connector: 校验遥测日志与 iot_telemetry: %w", err)
+		}
+	}
 	in.pub = mq.NewPublisher(bus, mq.PublisherOptions{Service: conf.Name})
 	if err := in.openRegistry(a, cfg); err != nil {
 		return nil, err
@@ -74,6 +79,17 @@ func streams(partitions int) []jetstream.StreamConfig {
 	out = append(out, mq.DomainStream(opts), mq.DLQStream(opts), mq.AuditStream(opts))
 	for p := range partitions {
 		out = append(out, mq.UplinkStream(p, opts), mq.TraceStream(p, opts))
+	}
+	return out
+}
+
+// telemetryStreams 返回启用遥测日志后依赖的流。
+func telemetryStreams(partitions int) []jetstream.StreamConfig {
+	opts := mq.StreamOptions{}
+	out := make([]jetstream.StreamConfig, 0, 1+partitions)
+	out = append(out, mq.TelemetryStateStream(opts))
+	for p := range partitions {
+		out = append(out, mq.TelemetryRawStream(p, opts))
 	}
 	return out
 }

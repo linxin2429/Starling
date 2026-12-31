@@ -138,7 +138,7 @@ func TestIngestIdentity(t *testing.T) {
 	for unit, want := range map[string][]string{
 		"processor":   {"source_epoch", "baseline.json"},
 		"data-writer": {"source_epoch", "baseline.json", "proof_epoch"},
-		"rule-eval":   {"proof_epoch"},
+		"rule-eval":   {"source_epoch", "proof_epoch"},
 	} {
 		vol := field(t, all[workloadKey(unit)], "spec.template.spec.volumes.2.configMap")
 		require.Equal(t, "p1-ingest", field(t, vol, "name"))

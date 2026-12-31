@@ -166,11 +166,14 @@ func (j *Journal) verifyActivation(tx *gorm.DB) error {
         SELECT (SELECT count(source_partition) FROM ingest_health) AS partitions,
         (SELECT count(id) FROM ingest_progress p WHERE NOT EXISTS(
             SELECT 1 FROM ingest_retired_epoch r WHERE r.source_epoch=p.source_epoch)) AS streams,
+        (SELECT count(id) FROM ingest_progress p WHERE p.stream LIKE 'TELEMETRY%' AND NOT EXISTS(
+            SELECT 1 FROM ingest_retired_epoch r WHERE r.source_epoch=p.source_epoch)) AS logs,
         (SELECT count(id) FROM ingest_plan_gc g WHERE NOT EXISTS(
             SELECT 1 FROM ingest_retired_epoch r WHERE r.source_epoch=g.source_epoch)) AS guards
     ) SELECT (partitions=0 AND streams=0 AND guards=0 AND NOT EXISTS(SELECT id FROM ingest_bitmap)
         AND NOT EXISTS(SELECT id FROM ingest_checkpoint) AND NOT EXISTS(SELECT source_epoch FROM ingest_retired_epoch))
-        OR (partitions=? AND streams=2*partitions+1 AND guards=partitions) FROM init`
+        OR (partitions=? AND streams-logs=2*partitions+1 AND logs IN (0,2*partitions) AND guards=partitions)
+        FROM init`
 	if err := tx.Raw(query, j.Partitions).Scan(&valid).Error; err != nil {
 		return err
 	}

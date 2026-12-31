@@ -28,9 +28,11 @@ func (s *Store) ClaimTimers(ctx context.Context, tenant, op string, limit int) (
             ), leased AS (
                 UPDATE rule_timer_intent i SET lease=i.lease+1,lease_until=?,updated_at=?
                 FROM chosen c WHERE i.tenant_id=? AND i.id=c.id
-                RETURNING i.tenant_id,i.id,i.operation,i.wait_id,i.lease,i.next_attempt_at,i.source_cut
+                RETURNING i.tenant_id,i.id,i.operation,i.wait_id,i.lease,i.next_attempt_at,i.source_cut,
+                  i.source_raw_cut,i.source_log_cut
             ) SELECT `+waitColumns+`,w.tenant_id,w.rule_id,w.device_id,w.product_id,w.source,
-              i.operation,i.id AS intent_id,i.lease,w.payload,COALESCE(i.source_cut,0) AS source_cut FROM leased i
+              i.operation,i.id AS intent_id,i.lease,w.payload,COALESCE(i.source_cut,0) AS source_cut,
+              i.source_raw_cut,i.source_log_cut FROM leased i
             JOIN rule_wait w ON w.tenant_id=i.tenant_id AND w.id=i.wait_id
             ORDER BY i.next_attempt_at,i.id`, tenant, op, at, at, min(500, limit), at.Add(leaseDuration), at,
 			tenant).Scan(&rows).Error

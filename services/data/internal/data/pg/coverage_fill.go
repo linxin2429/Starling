@@ -10,6 +10,8 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/mq/telemetry"
 	"github.com/linxin2429/Starling/services/data/internal/biz"
 	"github.com/linxin2429/Starling/services/data/internal/biz/coverage"
 	"github.com/linxin2429/Starling/services/data/internal/biz/latest"
@@ -38,11 +40,8 @@ func (e Evidence) VerifyFill(ctx context.Context, t latest.Trigger, dbs []route.
 		if !slices.Equal(snapshot.Databases, dbs) {
 			return biz.ErrCoverageIncomplete
 		}
-		var progress bool
-		const complete = `SELECT EXISTS (SELECT 1 FROM ingest_progress WHERE source_epoch=?
- AND stream=? AND contiguous_seq>=? AND frozen_reason IS NULL)`
-		if err := tx.Raw(complete, snapshot.Epoch, t.Stream,
-			coverage.Sequence(t.Sequence)).Scan(&progress).Error; err != nil {
+		progress, err := stored(tx, snapshot.Epoch, t.Stream, coverage.Sequence(t.Sequence))
+		if err != nil {
 			return err
 		}
 		if !progress {
@@ -66,6 +65,22 @@ func (e Evidence) VerifyFill(ctx context.Context, t latest.Trigger, dbs []route.
 		return tx.Raw(checkpoint, snapshot.Epoch, t.FillTime, e.Clock.Now()).Scan(&verified.Accelerated).Error
 	})
 	return verified, err
+}
+
+// stored 判断来源位置及之前的事件是否已写入时序库。标准化日志直接查读者的位置与未决，
+// 登记行每轮检查点才结转一次，据它判断会把刚写完的事件当成未完成。
+func stored(tx *gorm.DB, epoch uuid.UUID, stream string, seq int64) (bool, error) {
+	var ok bool
+	if kind, p, log := mq.ParseTelemetryStream(stream); log && kind == mq.StreamTelemetry {
+		const settled = `SELECT EXISTS (SELECT 1 FROM ingest_progress p WHERE p.source_epoch=? AND p.stream=?
+ AND p.frozen_reason IS NULL AND (` + settledPosition + `)>=?)`
+		err := tx.Raw(settled, epoch, stream, telemetry.ReaderTimeseries, p, seq).Scan(&ok).Error
+		return ok, err
+	}
+	const complete = `SELECT EXISTS (SELECT 1 FROM ingest_progress WHERE source_epoch=?
+ AND stream=? AND contiguous_seq>=? AND frozen_reason IS NULL)`
+	err := tx.Raw(complete, epoch, stream, seq).Scan(&ok).Error
+	return ok, err
 }
 
 func verifyPaths(tx *gorm.DB, t *latest.Trigger, dir schema.Directory, out *latest.Verification) (bool, error) {

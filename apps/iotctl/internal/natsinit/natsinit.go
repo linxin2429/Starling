@@ -55,6 +55,7 @@ func ValidateReplicas(replicas int) error {
 type Plan struct {
 	Clock               clock.Clock
 	P3                  P3Plan
+	Telemetry           TelemetryPlan
 	Replicas            int
 	Partitions          int
 	BudgetBytes         int64
@@ -104,7 +105,7 @@ func (p Plan) Validate() error {
 		}
 		remaining -= limit.bytes * limit.count
 	}
-	extra, err := p.P3.streams(1, p.Partitions)
+	extra, err := p.optional(1)
 	if err != nil {
 		return err
 	}
@@ -115,6 +116,19 @@ func (p Plan) Validate() error {
 		remaining -= extra[i].MaxBytes
 	}
 	return nil
+}
+
+// optional 返回按部署清单启用的流：P3 与遥测日志。
+func (p Plan) optional(replicas int) ([]jetstream.StreamConfig, error) {
+	cfgs, err := p.P3.streams(replicas, p.Partitions)
+	if err != nil {
+		return nil, err
+	}
+	log, err := p.telemetryStreams(replicas)
+	if err != nil {
+		return nil, err
+	}
+	return append(cfgs, log...), nil
 }
 
 // Streams 返回需预建的标准 stream，容量和副本数以外的参数沿用 pkg/mq。
@@ -133,7 +147,7 @@ func Streams(replicas int, plan Plan) []jetstream.StreamConfig {
 			mq.EventsStream(p, options(plan.EventsMaxBytes)), mq.TraceStream(p, options(plan.TraceMaxBytes)))
 	}
 	// Validate 已核对所有容量与身份，非法清单不返回可误用的部分计划。
-	extra, err := plan.P3.streams(replicas, plan.Partitions)
+	extra, err := plan.optional(replicas)
 	if err != nil {
 		return nil
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/iamclient"
 	"github.com/linxin2429/Starling/pkg/leader"
 	"github.com/linxin2429/Starling/pkg/mq/broadcast"
+	framelog "github.com/linxin2429/Starling/pkg/mq/telemetry"
 	"github.com/linxin2429/Starling/pkg/productclient"
 	limit "github.com/linxin2429/Starling/pkg/ratelimit"
 	"github.com/linxin2429/Starling/services/connector/conf"
@@ -53,6 +54,7 @@ type node struct {
 	parts        *uplink.Partitions
 	reaper       *reaper.Reaper
 	security     *security.Collector
+	framing      *publisher.Switch // 未启用遥测日志时为空
 }
 
 func newNode(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*node, error) {
@@ -129,6 +131,7 @@ func (n *node) sessions() error {
 	count := c.NATS.Partitions
 	pub := publisher.New(in.pub, count, clk, l)
 	n.parts = uplink.NewPartitions(count, c.ConnEvents, c.Uplink.StallAfter, clk, m)
+	up := uplink.New(c.Uplink, n.parts, pub, clk, tasks, m, n.telemetryLog(count)...)
 	n.hub = session.New(session.Options{
 		Node: in.id, LeaseTTL: c.Node.LeaseTTL, KickTimeout: c.Registry.KickTimeout,
 		CommitTimeout:     c.Uplink.CommitTimeout,
@@ -141,11 +144,24 @@ func (n *node) sessions() error {
 		Tasks: tasks, Metrics: m, Log: l, Clock: clk,
 		Events:            connevent.New(c.ConnEvents, count, c.Uplink.CommitTimeout, n.parts, pub, clk, tasks, l),
 		Traces:            connevent.NewTraces(c.Trace, pub, clk, tasks, m),
-		Uplink:            uplink.New(c.Uplink, n.parts, pub, clk, tasks, m),
+		Uplink:            up,
 		InvalidateTenants: n.tenants.Invalidate, InvalidateCertificate: n.certificates.Invalidate,
 		RefreshCRL: n.certificates.Refresh, RequestDrain: n.requestDrain,
 	})
 	return nil
+}
+
+// telemetryLog 启用常规遥测的攒帧路径，开关在监听设备端口之前首次读取。
+func (n *node) telemetryLog(partitions int) []uplink.Option {
+	if !n.cfg.Telemetry.Enabled {
+		return nil
+	}
+	in, clk := n.in, n.app.Clock()
+	n.framing = publisher.NewSwitch(framelog.NewState(in.bus, uuid.Nil), partitions, n.parts.SetFraming,
+		clk, in.log, in.metrics)
+	return []uplink.Option{uplink.WithFrames(
+		publisher.NewFrames(in.pub, clk, in.log, framelog.NewMetrics(n.app.Metrics())),
+	)}
 }
 
 func (n *node) subscriptions() error {

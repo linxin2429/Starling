@@ -59,7 +59,8 @@
 | 其余服务 | 2～6 | CPU 70% |
 
 - 为 connector 和新增工作负载预留跨主机反亲和所需的节点数。通过 `custom.metrics.k8s.io` 按 Pod 暴露 `iot_connector_connections`。若使用独立优先级，预置 PriorityClass 再指定 `dataPlanePriorityClass`，只对 connector、processor 生效。
-- 按 [KEDA 的 JetStream 扩缩器](https://keda.sh/docs/2.21/scalers/nats-jetstream/) 配置 `keda.monitoringEndpoint`、`account`、`useHttps`。监控端口只向受控组件开放。部署方填写真实账号，核对能在监控端查到指定流与 durable。分区流每个消费者对应八个触发器，分别匹配 `UPLINK_0` 至 `UPLINK_7` 或 `EVENTS_0` 至 `EVENTS_7`。计时器使用单个 `TIMERS` 触发器。扩容取最大需求，KEDA 独占有队列触发器的工作负载。每个组分开计算。监控账号默认为 `IOT`。
+- 按 [KEDA 的 JetStream 扩缩器](https://keda.sh/docs/2.21/scalers/nats-jetstream/) 配置 `keda.monitoringEndpoint`、`account`、`useHttps`。监控端口只向受控组件开放。部署方填写真实账号，核对能在监控端查到指定流与 durable。分区流每个消费者对应八个触发器，分别匹配 `UPLINK_0` 至 `UPLINK_7` 或 `EVENTS_0` 至 `EVENTS_7`。计时器使用单个 `TIMERS` 触发器。扩容取最大需求，KEDA 独占有队列触发器的工作负载。
+- 启用遥测日志时，processor、data-writer 和 rule-eval 另有 Prometheus 触发器，按 `iot_telemetry_reader_lag_frames` 扩缩，阈值取自 `keda.telemetryLagFrames`。设置 `keda.prometheusAddress` 并确认 KEDA 能访问，指标须带 `namespace` 与 `release` 标签。每个分区同时只由一个副本处理，副本数超过 8 没有作用。每个组分开计算。监控账号默认为 `IOT`。
 - `workloadResources`、`goMemoryLimit`、`workloadScaling`、`keda.lagThreshold` 是按设计预算选的起始值，压测后校准。扩大消费者规模前按[数据面契约](../../../docs/design/data-plane.md)重新核算 MaxAckPending。带持久消费者的 Deployment 更新时最多一个副本不可用，额外副本为零。script-r0 和 notify-egress 先起新副本。核对退出中的副本、连接和内存占用，告警与投递待办超出预算时先限制准入，按[容量与可靠性](../../../docs/design/p3-operations.md#5-容量和可靠性)复核。
 
 容器的 `terminationGracePeriodSeconds` 按[入口放行检查](../../../docs/design/p3-operations.md#63-入口放行检查)为摘流、在途工作和连接关闭预留时间。alarm 与 data-api 的退出时限为 120 秒，容器宽限为 150 秒。data-writer、rule-eval、每个 rule-sink 和规则脚本池的退出时限为 45 秒，容器宽限为 60 秒。两个通知单元先摘流 5 秒，再用最多 30 秒关闭组件，容器宽限为 45 秒。connector 的容器宽限至少 180 秒，其他常驻进程为 60 秒。对照实际 ConfigMap 核实 `app.shutdown.drain_delay` 与 `app.shutdown.timeout` 之和小于容器宽限。
@@ -101,14 +102,22 @@ helm template p1-access deploy/helm/starling -f "$values" --set-string migration
 ### 2.2 上行来源、写入证明和维护账号
 
 - 在旧写入者和原上行已封存并排空后，以 iotctl 初始化或复核流，保存 `source_epoch`、`baseline.json` 和独立的 `proof_epoch`。按[切换流程](../../../docs/design/p3-operations.md#62-本地及集群引导)检查单调水位、过滤与验证槽。二者皆为 UUIDv7，常规重启或升级不得重新生成。`ingest.blockSize` 与 iotctl 的建流清单一致，预置 1048576，较小场景可用 262144。两个单元都核验三副本。
-- 创建只读 ConfigMap `p1-ingest`，键取以上三个文件名。processor 只取来源代与激活清单，rule-eval 只取证明代，data-writer 需要三项。data-api 与 data-writer 均接收活跃及排空中的产品脚本池名单。脚本重试池变更要同步复核授权与水位。
+- 创建只读 ConfigMap `p1-ingest`，键取以上三个文件名。processor 只取来源代与激活清单，rule-eval 只取证明代，启用遥测日志时再取来源代，data-writer 需要三项。data-api 与 data-writer 均接收活跃及排空中的产品脚本池名单。脚本重试池变更要同步复核授权与水位。
 - processor 使用 StatefulSet 与无头 Service `p1-processor-instances`。集群须启用 [PodIndexLabel](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#pod-index-label)。每个序号只挂自身账号 `processor-<序号>` 的口令，来自 `<prefix>/processor-<序号>/serve` 的 `NATS__PASSWORD`。按 `workloadScaling.processor.maxReplicas` 预置连续槽位，默认 0～3。NATS 只允许当前来源代每个分区的同序号验证槽。轮换后须递增 `configRevision` 并逐个重启，`subPathExpr` 不会热更新。
 - data-writer 以 `data_writer_app` 连接 PG。其维护口令由 `p1-ingest-plan-maintainer` 单独同步，远端路径为 `<prefix>/ingest-plan-maintainer/serve`，属性为 `NATS__PASSWORD`。配置 `writer.ingest.plan_maintainer_nats.servers` 指向同一总线。仅维护身份可推进 guard 并清理指定计划段，禁止读取正文。普通写入者不能清理计划。
 - [离线补证与换代](../../../docs/design/p3-ingest-recovery.md)使用独立的 `ingest-recovery` 身份。按[授权清单](../../../docs/ops/local-environment.md#8-nats-生产环境-subject-授权方案)逐分区、已登记脚本池签发短期 NATS 凭据，只查询元数据并读取 PROC_GUARD。常驻工作负载、迁移 hook 与各访问层均不包含此身份。独立短期作业使用[专用配置](../../../configs/data-recovery.yaml)的受控副本、审批公钥、相应基线和获准的主库访问材料。按集群设置三副本与实际分区数。使用 JWT 时单独只读挂载 `.creds` 至 `recovery.nats.creds_path` 指向的路径，移除本地用户名及口令。作业完成后撤销授权并清理挂载。
 - 配置 `objectIdentities` 为四个互不相同的访问标识。各自的 `OSS__SECRET_KEY` 来自所属工作负载。在 `iot-exports` 为 device、alarm 分别授予 `{tenant}/device/`、`{tenant}/alarm/` 的读写、列举权限。data-api 与 data-writer 在 `{tenant}/data/` 的权限相同，writer 用于清理导出和暂存对象。按[对象权限要求](../../../docs/design/p4-operations.md#34-对象存储)验证其他服务的前缀和整桶列举均被拒绝。
 - 给 `objectIdentities.device` 增加 `iot-files/{tenant}/device/*` 的读写和列举权限，撤销 `iot-app` 对该桶的全部权限。设备文件预签名入口需保留原请求的 `Host`、查询参数、长度、类型与 `x-amz-checksum-sha256`。在实际网关验证摘要不符的 PUT 返回 400、改头返回 403，已上传的内容保持不变。内部 HEAD 携带 `x-amz-checksum-mode: ENABLED` 时应返回上传的摘要。
 
-### 2.3 规则、告警、通知与外发
+### 2.3 遥测日志
+
+`telemetryLog.enabled` 默认为 `false`。设为 `true` 后，connector、processor、data-api、data-writer 和 rule-eval 同时启用新链路，此时上报仍走 UPLINK，要再用 iotctl 登记并按分区打开。按[启用手册](../../../docs/ops/telemetry-log.md)的顺序操作：
+
+1. 先为各账号增加授权并用 iotctl 建流，再更新本 Chart。服务启动时会核对这些流，缺少时拒绝启动。
+2. 登记之后不能改回 `false`，否则 data-writer 拒绝启动。暂停使用时执行 `iotctl nats telemetry close`。
+3. NATS 授权不由本 Chart 管理，以[权限模板](../../nats/nats-server.conf)为准。connector 的授权写入 scoped signing key 的权限模板。
+
+### 2.4 规则、告警、通知与外发
 
 - 三个控制面分别提供应用池、平台池和独立 DEK 池。`DB__PASSWORD` 与 `DEK_DB__PASSWORD` 对应同一应用账号的两个连接池。平台池使用 `DB_PLATFORM__PASSWORD`。notify-api 另持独立 `PII_HMAC_KEY`。scheduler、rule、alarm 和 notify-api 各有 `PAGINATION__KEY`。命令许可 `rule_command_targets` 由 rule、command 采用同一份已审核修订，缺证据时保持空。
 - 独立配置文件 `rule-sink.yaml`、`notify-egress.yaml`、`script-rule.yaml` 分别作为所在 ConfigMap 的 `rule.yaml`、`notify.yaml`、`script.yaml`。签发 kid 使用 `keyIDs.rule-sink-<组>`、`keyIDs.notify-egress` 和 `keyIDs.script-r0`。rule-eval 对脚本调用方只接受独立池公钥，令牌服务名仍为 `script`。对每个转发组配置独立的来访身份 `rule-sink-<组>`，限定单次投递授权。外发与脚本单元均不得挂入控制面 DEK、Transit、平台池、S3 或缓存材料。

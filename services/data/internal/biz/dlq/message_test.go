@@ -237,6 +237,16 @@ func TestSingleReplay(t *testing.T) {
 	}
 }
 
+// 只写回原消费者的重放不计入同一 subject 上的其他消费者。
+func TestDirectReplayCountsOwner(t *testing.T) {
+	uc, f := setup(1)
+	f.rows[1].Direct = true
+	f.rows[1].Consumer = "data.data-writer-tdengine"
+	_, _, err := uc.Replay(caller(t), 1)
+	require.NoError(t, err)
+	require.Equal(t, []string{"replay_requested", "data-writer-tdengine", "publish", "delete"}, f.calls)
+}
+
 func TestRequiredAudit(t *testing.T) {
 	ctx := caller(t)
 	for _, action := range []string{"view", "discard", "replay"} {

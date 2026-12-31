@@ -90,9 +90,10 @@ func initLabels(v *prometheus.CounterVec, labels ...string) {
 func (m *Metrics) init(pools []string) {
 	m.latency.WithLabelValues("uplink")
 	m.latency.WithLabelValues("script_retry")
+	m.latency.WithLabelValues("telemetry")
 	for _, name := range []string{
 		"admit", "open", "resolve", "script", "dedup", "recheck", "select",
-		"publish", "record", "encode", "defer", "receipt",
+		"publish", "record", "encode", "defer", "receipt", "decide",
 	} {
 		m.stage.WithLabelValues(name)
 	}

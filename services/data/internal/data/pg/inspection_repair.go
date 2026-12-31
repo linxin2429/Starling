@@ -18,14 +18,15 @@ type quietCut struct {
 	CutAt          time.Time
 	Uplink, Events seqs
 	RetrySeq       int64
+	Partitions     int
 }
 
 // 静止期间 U、R、E 各自的连续位置、已采样尾和选定截点必须逐一相等。
 func (cut quietCut) drained(tx *gorm.DB, epoch uuid.UUID) error {
 	required := map[string]int64{mq.StreamScriptRetry: cut.RetrySeq}
-	for p := range cut.Uplink {
-		required[mq.PartitionStreamName(mq.StreamUplink, p)] = cut.Uplink[p]
-		required[mq.PartitionStreamName(mq.StreamEvents, p)] = cut.Events[p]
+	for n := range cut.Uplink {
+		source, target := sourceStreams(n, cut.Partitions)
+		required[source], required[target] = cut.Uplink[n], cut.Events[n]
 	}
 	var rows []struct {
 		Stream                 string
@@ -50,11 +51,11 @@ func (cut quietCut) drained(tx *gorm.DB, epoch uuid.UUID) error {
 
 func verifyRepairCut(tx *gorm.DB, r inspection.PrefixRepair, now time.Time) (time.Time, error) {
 	var cut quietCut
-	const checkpoint = `SELECT c.cut_at,c.uplink,c.events,c.retry_seq FROM ingest_checkpoint c
+	const checkpoint = `SELECT c.cut_at,c.uplink,c.events,c.retry_seq,h.partition_count AS partitions
+ FROM ingest_checkpoint c
  JOIN ingest_health h ON h.source_epoch=c.source_epoch AND h.source_partition=0
  WHERE c.id=? AND c.source_epoch=? AND c.state='ready' AND ` + checkpointProof + `
- AND c.retry_seq IS NOT NULL AND cardinality(c.uplink)=h.partition_count
- AND cardinality(c.events)=h.partition_count AND c.cut_at BETWEEN ? AND ?
+ AND c.retry_seq IS NOT NULL AND c.cut_at BETWEEN ? AND ?
  AND c.cut_at>h.source_from AND c.observed_at<=h.checked_at`
 	res := tx.Raw(checkpoint, r.CheckpointID, r.SourceEpoch, now.Add(-15*time.Minute), now).Scan(&cut)
 	if res.Error != nil {

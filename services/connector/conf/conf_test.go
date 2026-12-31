@@ -145,6 +145,19 @@ func TestLocalConfig(t *testing.T) {
 	}
 }
 
+func TestTelemetryPartitions(t *testing.T) {
+	c, err := loadConfig(t)
+	require.NoError(t, err)
+	require.False(t, c.Telemetry.Enabled, "默认不接入遥测日志")
+	c, err = loadConfig(t, "IOT_CONNECTOR_TELEMETRY__ENABLED=true")
+	require.NoError(t, err)
+	require.True(t, c.Telemetry.Enabled)
+	c.NATS.Partitions, c.ConnEvents.PendingHigh, c.ConnEvents.PendingLow = 513, 100, 60
+	require.ErrorContains(t, c.Validate(), "telemetry.enabled")
+	c.Telemetry.Enabled = false
+	require.NoError(t, c.Validate())
+}
+
 func TestProduction(t *testing.T) {
 	c, err := loadConfig(t, "IOT_CONNECTOR_MQTT__TCP_ADDR=", "IOT_CONNECTOR_MQTT__WS_ADDR=")
 	require.NoError(t, err)

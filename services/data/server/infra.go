@@ -79,6 +79,13 @@ func requiredStreams(cfg *conf.Config) []jetstream.StreamConfig {
 	if cfg.Has(conf.UnitAPI) || ingestEnabled {
 		out = append(out, mq.ScriptRetryStream(o))
 	}
+	if cfg.Telemetry.Enabled {
+		if ingestEnabled {
+			out = append(out, mq.TelemetryStreams(cfg.NATS.Partitions, o, o, o, o)...)
+		} else if cfg.Has(conf.UnitAPI) {
+			out = append(out, mq.TelemetryRetryStream(o))
+		}
+	}
 	for p := range cfg.NATS.Partitions {
 		out = append(out, mq.EventsStream(p, o))
 		if cfg.Has(conf.UnitWriter) {

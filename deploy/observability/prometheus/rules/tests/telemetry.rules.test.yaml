@@ -1,0 +1,399 @@
+# 遥测日志规则。逐条核对触发、恢复，以及未启用、尚未登记和正常运行时不告警。
+rule_files:
+  - ../mq.rules.yaml
+  - ../telemetry.rules.yaml
+evaluation_interval: 15s
+fuzzy_compare: true
+
+tests:
+  - name: 未启用时没有遥测流和指标，全部规则没有输出
+    interval: 15s
+    input_series:
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="UPLINK_0"}'
+        values: '1000000000x60'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="UPLINK_0"}'
+        values: '1000000x60'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="UPLINK_0"}'
+        values: '100x60'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="UPLINK_0"}'
+        values: '0+100x60'
+      - series: 'iot_connector_telemetry_switch_age_seconds{instance="c1"}'
+        values: '0x60'
+    promql_expr_test:
+      - expr: 'ALERTS{service="telemetry"}'
+        eval_time: 15m
+        exp_samples: []
+      - expr: reader_partition:iot_telemetry_written_frames:max
+        eval_time: 15m
+        exp_samples: []
+
+  - name: 已建流但尚未登记时没有副本持有分区，也没有裁剪，不告警
+    interval: 15s
+    input_series:
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '1000000000x60'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '0x60'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '0x60'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '0x60'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '1000000000x60'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '0x60'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '0x60'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '0x60'
+      - series: 'iot_telemetry_last_trim_timestamp_seconds{instance="p"}'
+        values: '0x60'
+    promql_expr_test:
+      - expr: 'ALERTS{service="telemetry"}'
+        eval_time: 15m
+        exp_samples: []
+
+  - name: 正常运行。交接时短暂无人持有、一次冲突，以及不负责裁剪的进程恒为零都不告警
+    interval: 15s
+    input_series:
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '10000000000x60'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '1000000x60'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '100x60'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '1000+10x60'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '10000000000x60'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '1000000x60'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '100x60'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '1000+10x60'
+      - series: 'iot_telemetry_partition_held{instance="a",reader="processor",partition="0"}'
+        values: '1x20 0x40'
+      - series: 'iot_telemetry_partition_held{instance="b",reader="processor",partition="0"}'
+        values: '0x21 1x38'
+      - series: 'iot_telemetry_partition_held{instance="a",reader="data-writer-tdengine",partition="0"}'
+        values: '1x60'
+      - series: 'iot_telemetry_partition_held{instance="a",reader="data-writer-latest",partition="0"}'
+        values: '1x60'
+      - series: 'iot_telemetry_partition_held{instance="a",reader="rule-eval",partition="0"}'
+        values: '1x60'
+      - series: 'iot_telemetry_reader_lag_seconds{instance="a",reader="data-writer-tdengine",partition="0"}'
+        values: '0.2x60'
+      - series: 'iot_telemetry_reader_lag_seconds{instance="a",reader="data-writer-latest",partition="0"}'
+        values: '0.2x60'
+      - series: 'iot_telemetry_reader_lag_seconds{instance="a",reader="rule-eval",partition="0"}'
+        values: '0.2x60'
+      - series: 'iot_telemetry_partition_stalled{instance="a",reader="processor",partition="0"}'
+        values: '0x10 1x4 0x46'
+      - series: 'iot_telemetry_commit_conflicts_total{instance="b",partition="0"}'
+        values: '0x20 1x40'
+      - series: 'iot_telemetry_gaps_total{instance="a",reader="rule-eval"}'
+        values: '0x60'
+      - series: 'iot_telemetry_open_oldest_seconds{instance="a",reader="data-writer-tdengine"}'
+        values: '0+15x30 0x30'
+      - series: 'iot_telemetry_last_trim_timestamp_seconds{instance="p"}'
+        values: '0x60'
+      - series: 'iot_telemetry_last_trim_timestamp_seconds{instance="w"}'
+        values: '0+15x60'
+      - series: 'iot_connector_telemetry_switch_age_seconds{instance="c1"}'
+        values: '0x20 40x2 0x40'
+    promql_expr_test:
+      - expr: 'ALERTS{service="telemetry"}'
+        eval_time: 4m
+        exp_samples: []
+      - expr: 'ALERTS{service="telemetry"}'
+        eval_time: 5m30s
+        exp_samples: []
+      - expr: 'ALERTS{service="telemetry"}'
+        eval_time: 7m30s
+        exp_samples: []
+      - expr: 'ALERTS{service="telemetry"}'
+        eval_time: 10m
+        exp_samples: []
+      - expr: 'ALERTS{service="telemetry"}'
+        eval_time: 15m
+        exp_samples: []
+
+  - name: 缺口计数首次出现即告警，不依赖预先输出的零值，10 分钟后解除
+    interval: 15s
+    input_series:
+      - series: 'iot_telemetry_gaps_total{instance="a",reader="data-writer-latest"}'
+        values: '_x20 3x60'
+      - series: 'iot_telemetry_gaps_total{instance="a",reader="rule-eval"}'
+        values: '5x81'
+    alert_rule_test:
+      - eval_time: 10m15s
+        alertname: IotTelemetryFrameLost
+        exp_alerts:
+          - exp_labels: {service: telemetry, severity: critical, reader: data-writer-latest}
+            exp_annotations:
+              summary: "标准化日志缺少尚未处理的帧"
+              description: "data-writer-latest 近 10 分钟确认丢失约 3 帧，相交窗口已冻结，核对谁删除了日志"
+              runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-frame-lost.md"
+      - eval_time: 16m
+        alertname: IotTelemetryFrameLost
+        exp_alerts: []
+
+  - name: 逐个读者核对归属，读者停机不影响其他读者，处理器全部退出时单独告警
+    interval: 15s
+    input_series:
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '10000000000x60'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '1000000x60'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '100x60'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '1000x60'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '10000000000x60'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '1000000x60'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '100x60'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '1200x60'
+      - series: 'iot_telemetry_partition_held{instance="a",reader="processor",partition="0"}'
+        values: '1x10 stale _x48'
+      - series: 'iot_telemetry_partition_held{instance="a",reader="data-writer-tdengine",partition="0"}'
+        values: '1x60'
+      - series: 'iot_telemetry_partition_held{instance="a",reader="data-writer-latest",partition="0"}'
+        values: '1x60'
+      - series: 'iot_telemetry_partition_held{instance="a",reader="rule-eval",partition="0"}'
+        values: '1x20 0x40'
+    alert_rule_test:
+      - eval_time: 2m30s
+        alertname: IotTelemetryPartitionUnowned
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: IotTelemetryPartitionUnowned
+        exp_alerts:
+          - exp_labels: {service: telemetry, severity: critical, reader: processor, partition: "0"}
+            exp_annotations:
+              summary: "遥测日志分区没有副本处理"
+              description: "processor 的分区 0 连续 30 秒无人持有，日志已写入 1k 帧"
+              runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-partition-unowned.md"
+      - eval_time: 7m
+        alertname: IotTelemetryPartitionUnowned
+        exp_alerts:
+          - exp_labels: {service: telemetry, severity: critical, reader: processor, partition: "0"}
+            exp_annotations:
+              summary: "遥测日志分区没有副本处理"
+              description: "processor 的分区 0 连续 30 秒无人持有，日志已写入 1k 帧"
+              runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-partition-unowned.md"
+          - exp_labels: {service: telemetry, severity: critical, reader: rule-eval, partition: "0"}
+            exp_annotations:
+              summary: "遥测日志分区没有副本处理"
+              description: "rule-eval 的分区 0 连续 30 秒无人持有，日志已写入 1.2k 帧"
+              runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-partition-unowned.md"
+
+  - name: 停止前进、落后、未决、冲突与开关过期，依赖恢复后解除
+    interval: 15s
+    input_series:
+      - series: 'iot_telemetry_partition_stalled{instance="a",reader="data-writer-tdengine",partition="3"}'
+        values: '0x4 1x20 0x36'
+      - series: 'iot_telemetry_reader_lag_seconds{instance="a",reader="data-writer-tdengine",partition="3"}'
+        values: '0x4 90x30 0x26'
+      - series: 'iot_telemetry_open_oldest_seconds{instance="a",reader="data-writer-tdengine"}'
+        values: '0+15x60'
+      - series: 'iot_telemetry_open_oldest_seconds{instance="b",reader="data-writer-tdengine"}'
+        values: '0+15x60'
+      - series: 'iot_telemetry_commit_conflicts_total{instance="a",partition="3"}'
+        values: '0+1x60'
+      - series: 'iot_telemetry_commit_conflicts_total{instance="b",partition="5"}'
+        values: '0x20 1x40'
+      - series: 'iot_connector_telemetry_switch_age_seconds{instance="c1"}'
+        values: '0+15x60'
+      - series: 'iot_connector_telemetry_switch_age_seconds{instance="c2"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: IotTelemetryPartitionStalled
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: IotTelemetryPartitionStalled
+        exp_alerts:
+          - exp_labels: {service: telemetry, severity: critical, reader: data-writer-tdengine, partition: "3"}
+            exp_annotations:
+              summary: "遥测日志分区停止前进"
+              description: "data-writer-tdengine 的分区 3 连续 2 分钟原地等待，停止标志为 1。区分依赖故障与日志身份矛盾"
+              runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-partition-stalled.md"
+      - eval_time: 7m
+        alertname: IotTelemetryPartitionStalled
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: IotTelemetryReaderLagHigh
+        exp_alerts:
+          - exp_labels: {service: telemetry, severity: warning, reader: data-writer-tdengine, partition: "3"}
+            exp_annotations:
+              summary: "读者落后遥测日志超过 1 分钟"
+              description: "data-writer-tdengine 的分区 3 正在处理 1m 30s 前写入的帧，已持续 5 分钟"
+              runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-reader-lag-high.md"
+      - eval_time: 10m
+        alertname: IotTelemetryReaderLagHigh
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: IotTelemetryRecordsUnresolved
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: IotTelemetryRecordsUnresolved
+        exp_alerts:
+          - exp_labels: {service: telemetry, severity: warning, reader: data-writer-tdengine}
+            exp_annotations:
+              summary: "转存的遥测记录超过 10 分钟没有结论"
+              description: "data-writer-tdengine 最早一条未决已等待 12m 0s，它覆盖的窗口不能完成"
+              runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-records-unresolved.md"
+      - eval_time: 9m
+        alertname: IotTelemetryCommitConflicts
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: IotTelemetryCommitConflicts
+        exp_alerts:
+          - exp_labels: {service: telemetry, severity: warning, partition: "3"}
+            exp_annotations:
+              summary: "标准化日志提交冲突持续出现"
+              description: "分区 3 近 5 分钟冲突 20 次，已持续 10 分钟，归属反复切换"
+              runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-commit-conflicts.md"
+      - eval_time: 2m
+        alertname: IotTelemetrySwitchStale
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: IotTelemetrySwitchStale
+        exp_alerts:
+          - exp_labels: {service: telemetry, severity: warning}
+            exp_annotations:
+              summary: "接入节点读不到遥测日志开关"
+              description: "1 个 connector 节点超过 1 分钟没有读到开关，仍按上次的结果接入，此时关闭开关对它们不生效"
+              runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-switch-stale.md"
+
+  - name: 裁剪进程全部消失后只剩恒为零的序列，仍要告警。重启后 1 分钟内恢复则不告警
+    interval: 15s
+    input_series:
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '10000000000x60'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '1000000x60'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '100x60'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '1000x80'
+      - series: 'iot_telemetry_last_trim_timestamp_seconds{instance="p"}'
+        values: '0x80'
+      - series: 'iot_telemetry_last_trim_timestamp_seconds{instance="w1"}'
+        values: '0+15x40 stale _x38'
+      - series: 'iot_telemetry_last_trim_timestamp_seconds{instance="w2"}'
+        values: '_x41 0x1 645+15x7 stale _x28'
+    alert_rule_test:
+      - eval_time: 10m45s
+        alertname: IotTelemetryTrimStopped
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: IotTelemetryTrimStopped
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: IotTelemetryTrimStopped
+        exp_alerts:
+          - exp_labels: {service: telemetry, severity: critical}
+            exp_annotations:
+              summary: "遥测日志裁剪停止"
+              description: "距最近一次完整裁剪已 15m 0s，日志只增不减，写满后设备收不到确认"
+              runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-trim-stopped.md"
+
+  - name: 两级日志各用自己的缓冲阈值，余量由导出器估算，裁剪停止时仍然有效
+    interval: 15s
+    input_series:
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '4200000x60'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '1000000x60'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '100x60'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '0+10x60'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_1"}'
+        values: '9000000x60'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_1"}'
+        values: '1000000x60'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_1"}'
+        values: '100x60'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_1"}'
+        values: '0+10x60'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '9000000x60'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '1000000x60'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '100x60'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_0"}'
+        values: '0+10x60'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_1"}'
+        values: '17000000x60'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_1"}'
+        values: '1000000x60'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_1"}'
+        values: '100x60'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_1"}'
+        values: '0+10x60'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: IotTelemetryBufferLow
+        exp_alerts:
+          - exp_labels: {service: telemetry, severity: warning, stream: TELEMETRY_0}
+            exp_annotations:
+              summary: "遥测日志预计缓冲低于安全窗口"
+              description: "TELEMETRY_0 仅余 20m 0s，标准化日志需要 30 分钟，原始日志需要 10 分钟，写满后设备收不到确认"
+              runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-buffer-low.md"
+          - exp_labels: {service: telemetry, severity: warning, stream: TELEMETRY_RAW_0}
+            exp_annotations:
+              summary: "遥测日志预计缓冲低于安全窗口"
+              description: "TELEMETRY_RAW_0 仅余 8m 0s，标准化日志需要 30 分钟，原始日志需要 10 分钟，写满后设备收不到确认"
+              runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-buffer-low.md"
+
+  - name: 重试流写满、缺少 durable 或成对的日志缺失由总线规则告警
+    interval: 15s
+    input_series:
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RETRY"}'
+        values: '1000000x40'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RETRY"}'
+        values: '1000000x40'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RETRY"}'
+        values: '10x40'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RETRY"}'
+        values: '10x40'
+      - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '1000000000x40'
+      - series: 'jetstream_stream_total_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '1000x40'
+      - series: 'jetstream_stream_total_messages{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '1x40'
+      - series: 'jetstream_stream_last_seq{job="nats",account_name="IOT",is_stream_leader="true",stream_name="TELEMETRY_RAW_0"}'
+        values: '1x40'
+      - series: 'up{service="rule-eval",instance="r"}'
+        values: '1x40'
+      - series: 'jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="TELEMETRY_RETRY",consumer_name="rule-eval-retry"}'
+        values: '1x40'
+      - series: 'jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="TELEMETRY_RETRY",consumer_name="rule-eval-retry"}'
+        values: '0x40'
+      - series: 'jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="TELEMETRY_RETRY",consumer_name="data-writer-tdengine-retry"}'
+        values: '1x40'
+      - series: 'jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="TELEMETRY_RETRY",consumer_name="data-writer-tdengine-retry"}'
+        values: '0x40'
+      - series: 'iot_mq_consumer_stream_paused{stream="TELEMETRY_RETRY",consumer="rule-eval-retry"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: 'max by (alertname, stream_name, consumer_name) (ALERTS{alertstate="firing",stream_name=~"TELEMETRY.*",alertname=~"IotMqDeliveryCapacityExhausted|IotMqPipeline.+"})'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{alertname="IotMqDeliveryCapacityExhausted",stream_name="TELEMETRY_RETRY"}'
+            value: 1
+          - labels: '{alertname="IotMqPipelineConsumerAbsent",stream_name="TELEMETRY_RETRY",consumer_name="data-writer-tdengine-retry"}'
+            value: 1
+          - labels: '{alertname="IotMqPipelineDurableMissing",stream_name="TELEMETRY_RETRY",consumer_name="data-writer-latest-retry"}'
+            value: 1
+          - labels: '{alertname="IotMqPipelineStreamMissing",stream_name="TELEMETRY_0"}'
+            value: 1

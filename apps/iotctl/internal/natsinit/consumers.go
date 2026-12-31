@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -57,6 +56,7 @@ func (p Plan) bindings() ([]binding, error) {
 			binding{stream, "data-writer-latest", 2560, 8, 30, []string{mq.EventTypeFilter(mq.EventTypeProp)}},
 			binding{stream, "rule-eval", 4096, 5, 30, []string{mq.EventsFilter()}})
 	}
+	rows = append(rows, p.telemetryBindings()...)
 	for _, g := range groups {
 		rows = append(rows, binding{
 			mq.StreamSink + "_" + g.name, "rule-sink-" + g.name,
@@ -145,7 +145,7 @@ func validateSettings(info *jetstream.ConsumerInfo, want *jetstream.ConsumerConf
 	return nil
 }
 
-// reconcileBindings 已激活时先核实所有关键兴趣。允许停发后扩展新转发组，
+// reconcileBindings 已激活时先核实所有关键兴趣。允许停发后扩展新转发组或启用遥测日志，
 // 已投递过的队列丢失消费位置时保持失败，不能自动还原为零。
 func (p Plan) reconcileBindings(ctx context.Context, js jetstream.JetStream, apply bool) error {
 	rows, err := p.bindings()
@@ -154,13 +154,13 @@ func (p Plan) reconcileBindings(ctx context.Context, js jetstream.JetStream, app
 	}
 	for _, row := range rows {
 		create := false
-		if strings.HasPrefix(row.stream, mq.StreamSink+"_") {
+		if expandable(row.stream) {
 			stream, err := js.Stream(ctx, row.stream)
 			if !apply && errors.Is(err, jetstream.ErrStreamNotFound) {
 				continue
 			}
 			if err != nil {
-				return fmt.Errorf("natsinit: 核对转发流: %w", err)
+				return fmt.Errorf("natsinit: 核对新增的流: %w", err)
 			}
 			create = stream.CachedInfo().State.LastSeq == 0
 			if create && !apply {

@@ -1,0 +1,275 @@
+{
+  "uid": "iot-telemetry",
+  "title": "IoT 平台 / 遥测日志",
+  "description": "常规遥测的成帧日志链路。未启用时没有数据，此时上报全部经 UPLINK，见上行看板。",
+  "tags": ["iot", "telemetry"],
+  "timezone": "browser",
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "30s",
+  "schemaVersion": 41,
+  "version": 1,
+  "time": {"from": "now-1h", "to": "now"},
+  "templating": {"list": []},
+  "annotations": {"list": []},
+  "links": [{"title": "基础设施", "type": "link", "url": "/d/iot-infra", "keepTime": true, "targetBlank": false}, {"title": "接入", "type": "link", "url": "/d/iot-connector", "keepTime": true, "targetBlank": false}, {"title": "上行", "type": "link", "url": "/d/iot-processor", "keepTime": true, "targetBlank": false}, {"title": "数据", "type": "link", "url": "/d/iot-data", "keepTime": true, "targetBlank": false}, {"title": "规则", "type": "link", "url": "/d/iot-rule", "keepTime": true, "targetBlank": false}],
+  "panels": [
+    {"type": "row", "title": "接入开关与分区归属", "id": 1, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "写入遥测日志的分区数",
+      "id": 2,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 1},
+      "description": "切换开关后，全部节点应在数秒内一致。不一致时先看开关是否读到。",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0, "decimals": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max(iot_connector_telemetry_partitions)", "legendFormat": "最多的节点", "range": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "min(iot_connector_telemetry_partitions)", "legendFormat": "最少的节点", "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "距上次读到开关",
+      "id": 3,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 1},
+      "description": "读不到开关的节点沿用上次的结果，此时关闭开关对它不生效。",
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (instance) (iot_connector_telemetry_switch_age_seconds)", "legendFormat": "{{instance}}", "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "有副本处理的分区数",
+      "id": 4,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 9},
+      "description": "每个读者都应等于分区总数。processor 处理原始日志，其余三个处理标准化日志。",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0, "decimals": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (reader) (max by (reader, partition) (iot_telemetry_partition_held))", "legendFormat": "{{reader}}", "range": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "count(stream:iot_mq_limit_bytes:max{stream_name=~\"TELEMETRY_RAW_[0-9]+\"})", "legendFormat": "分区总数", "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "停止前进的分区数",
+      "id": 5,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 9},
+      "description": "原地等待依赖恢复，或日志身份矛盾。",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0, "decimals": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (reader) (max by (reader, partition) (iot_telemetry_partition_stalled))", "legendFormat": "{{reader}}", "range": true}
+      ]
+    },
+    {"type": "row", "title": "落后、缓冲与裁剪", "id": 6, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 17}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "落后的帧数",
+      "id": 7,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 18},
+      "description": "全部分区合计，也是扩缩容的依据。",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (reader) (max by (reader, partition) (iot_telemetry_reader_lag_frames))", "legendFormat": "{{reader}}", "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "落后的时长",
+      "id": 8,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 18},
+      "description": "最慢的分区正在处理的帧距写入的时长，没有积压时为 0。",
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (reader) (iot_telemetry_reader_lag_seconds)", "legendFormat": "{{reader}}", "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "日志预计缓冲",
+      "id": 9,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 26},
+      "description": "按近 5 分钟写入速率估算，没有写入时不显示。标准化日志低于 30 分钟、原始日志低于 10 分钟时告警。",
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "min by (stream) (iot_mq_stream_buffer_seconds{stream=~\"TELEMETRY(_RAW)?_[0-9]+|TELEMETRY_RETRY\"} < +Inf)", "legendFormat": "{{stream}}", "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "日志占用比例",
+      "id": 10,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 26},
+      "description": "写满后拒绝新帧，原始日志写满时设备收不到确认。",
+      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (stream_name) (stream:iot_mq_stored_bytes:max{stream_name=~\"TELEMETRY.*\"} / (stream:iot_mq_limit_bytes:max{stream_name=~\"TELEMETRY.*\"} > 0))", "legendFormat": "{{stream_name}}", "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "距上次完整裁剪",
+      "id": 11,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 34},
+      "description": "任一分区核对失败都会使整轮不算完成。",
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "time() - max(iot_telemetry_last_trim_timestamp_seconds > 0)", "legendFormat": "最近一次", "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "提交冲突",
+      "id": 12,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 34},
+      "description": "近 5 分钟次数。交接分区时偶尔出现，持续出现说明归属反复切换。",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0, "decimals": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (partition) (increase(iot_telemetry_commit_conflicts_total[5m]))", "legendFormat": "分区 {{partition}}", "range": true}
+      ]
+    },
+    {"type": "row", "title": "帧与时延", "id": 13, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 42}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "每帧条数",
+      "id": 14,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 43},
+      "description": "条数越多，NATS 每条上报的开销越小。",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.5, sum by (le, writer) (rate(iot_telemetry_frame_records_bucket[5m])))", "legendFormat": "P50 · {{writer}}", "range": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "histogram_quantile(0.99, sum by (le, writer) (rate(iot_telemetry_frame_records_bucket[5m])))", "legendFormat": "P99 · {{writer}}", "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "每帧压缩后大小",
+      "id": 15,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 43},
+      "description": "按压缩后的字节数统计，与流容量使用同一口径。",
+      "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.5, sum by (le, writer) (rate(iot_telemetry_frame_bytes_bucket[5m])))", "legendFormat": "P50 · {{writer}}", "range": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "histogram_quantile(0.99, sum by (le, writer) (rate(iot_telemetry_frame_bytes_bucket[5m])))", "legendFormat": "P99 · {{writer}}", "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "接入帧提交结果",
+      "id": 16,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 51},
+      "description": "unavailable 的帧内各条上报没有确认，由设备重发。invalid 表示帧本身不能编码。",
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (result) (rate(iot_connector_telemetry_frames_total[1m]))", "legendFormat": "{{result}}", "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "处理时延 P99",
+      "id": 17,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 51},
+      "description": "处理时延从 connector 接收上报算起，telemetry 是遥测日志链路。与原链路共用同一个时延目标。",
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le, source) (rate(iot_processor_process_duration_seconds_bucket[5m])))", "legendFormat": "{{source}}", "range": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "histogram_quantile(0.99, sum by (le) (rate(iot_data_writer_end_to_end_seconds_bucket{consumer=\"data-writer-tdengine\"}[5m])))", "legendFormat": "写入 TDengine", "range": true}
+      ]
+    },
+    {"type": "row", "title": "转存、未决与缺口", "id": 18, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 59}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "转存与转入死信",
+      "id": 19,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 60},
+      "description": "单条失败的记录转入重试流，用尽 8 次后转入死信。",
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (reader) (rate(iot_telemetry_diverted_total[5m]))", "legendFormat": "转存 · {{reader}}", "range": true},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "B", "expr": "sum by (reader) (rate(iot_telemetry_exhausted_total[5m]))", "legendFormat": "死信 · {{reader}}", "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "重试流未完成",
+      "id": 20,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 60},
+      "description": "一条重试消息可含同一帧中的多条记录。",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0, "decimals": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "stream_consumer:iot_mq_backlog_messages:max{stream_name=\"TELEMETRY_RETRY\"}", "legendFormat": "{{consumer_name}}", "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "没有结论的未决",
+      "id": 21,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 68},
+      "description": "覆盖它们的窗口在有结论前不能完成。",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0, "decimals": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (reader) (iot_telemetry_open_records)", "legendFormat": "{{reader}}", "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "最早一条未决的时长",
+      "id": 22,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 68},
+      "description": "超过 10 分钟告警。",
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (reader) (iot_telemetry_open_oldest_seconds)", "legendFormat": "{{reader}}", "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "确认丢失的帧",
+      "id": 23,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 76},
+      "description": "近 5 分钟次数，正常情况下始终为 0。",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0, "decimals": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (reader) (increase(iot_telemetry_gaps_total[5m]))", "legendFormat": "{{reader}}", "range": true}
+      ]
+    }
+  ]
+}

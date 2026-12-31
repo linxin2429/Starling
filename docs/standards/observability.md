@@ -282,7 +282,7 @@ P2 数据面服务的业务指标（[P2 数据面共享契约](../design/data-pl
 | `iot_connector_crl_regressed_issuers` | gauge | — | CRL 编号倒退、正在拒绝新连接的签发者数 |
 | `iot_connector_config_reloads_total` | counter | `kind`（`tls` / `blocklist`）、`result` | 热更新结果 |
 | `iot_connector_trace_publish_failures_total` | counter | — | 连接日志发布失败次数 |
-| `iot_processor_process_duration_seconds` | histogram | `source`（`uplink` / `script_retry`） | `PUBLISH` 信封从 `receive_time` 到事件全部 PubAck 的耗时（含 UPLINK 排队，与 `MessageTrace.process_latency` 起点相同）；统计全部 `PUBLISH` 信封，与是否产生 `MessageTrace` 无关，不含 `CONNECT`、`DISCONNECT`、`SUB_LOGOUT` 等连接事件（含回收者补发的 `DISCONNECT`）；从 SCRIPT_RETRY 重新处理的信封按原 `receive_time` 起算、计为 `source="script_retry"`；样本在事件全部 PubAck 时记一次：在此之前转存的不记，应答编码阶段转存的在首次处理时已记；`receive_time` 晚于本机时钟时记 0；数据面端到端延迟 SLO（P99 < 1 s）的依据，1 s 附近加密桶（OBS-14、OBS-80） |
+| `iot_processor_process_duration_seconds` | histogram | `source`（`uplink` / `script_retry` / `telemetry`） | `PUBLISH` 信封从 `receive_time` 到事件全部 PubAck 的耗时（含 UPLINK 排队，与 `MessageTrace.process_latency` 起点相同）；统计全部 `PUBLISH` 信封，与是否产生 `MessageTrace` 无关，不含 `CONNECT`、`DISCONNECT`、`SUB_LOGOUT` 等连接事件（含回收者补发的 `DISCONNECT`）；从 SCRIPT_RETRY 重新处理的信封按原 `receive_time` 起算、计为 `source="script_retry"`；遥测日志的上报计为 `source="telemetry"`，以写入标准化日志代替事件 PubAck；样本在事件全部 PubAck 时记一次：在此之前转存的不记，应答编码阶段转存的在首次处理时已记；`receive_time` 晚于本机时钟时记 0；数据面端到端延迟 SLO（P99 < 1 s）的依据，1 s 附近加密桶（OBS-14、OBS-80） |
 | `iot_processor_messages_total` | counter | `result`（`ok` / `device_error` / `unsupported` / `duplicate` / `script_error` / `forbidden` / `deferred` / `retry` / `hold` / `invalid`） | 每条上行信封每处理一次计一次；`deferred` 为转存 SCRIPT_RETRY，`hold` 为熔断期间留在本地 |
 | `iot_processor_dedup_total` | counter | `result`（`hit` / `miss`） | 去重窗口查询结果 |
 | `iot_processor_dedup_errors_total` | counter | — | Valkey 不可用时跳过去重的次数 |
@@ -292,7 +292,7 @@ P2 数据面服务的业务指标（[P2 数据面共享契约](../design/data-pl
 | `iot_processor_script_retry_total` | counter | `pool`、`reason`（`platform` / `tenant_overload`） | 转存 SCRIPT_RETRY 的信封数：`platform` 为 script-runner 平台侧故障或池的执行能力不足，`tenant_overload` 为租户超出脚本名额 |
 | `iot_processor_script_overload_rejected_total` | counter | `pool` | 租户过载且超出转存上限，按 6801 处理的信封数 |
 | `iot_processor_points_total` | counter | `kind`（`property` / `event`）、`result`（`accepted` / `dropped`） | 数据点计量 |
-| `iot_processor_batch_stage_duration_seconds` | histogram | `stage`（`resolve` / `script` / `dedup` / `recheck` / `publish` / `record` / `encode` / `defer` / `receipt`） | 批处理各阶段耗时，`defer` 为转存 SCRIPT_RETRY，`receipt` 为处理凭证发布 |
+| `iot_processor_batch_stage_duration_seconds` | histogram | `stage`（`resolve` / `script` / `dedup` / `recheck` / `publish` / `record` / `encode` / `defer` / `receipt` / `decide`） | 批处理各阶段耗时，`defer` 为转存 SCRIPT_RETRY，`receipt` 为处理凭证发布，`decide` 为遥测日志整批计算 |
 | `iot_processor_debounce_total` | counter | `result`（`scheduled` / `superseded` / `offline` / `reconnected`） | 离线防抖登记与到期判定的正常结果，降级另计 |
 | `iot_processor_circuit_open` | gauge | `dependency`（`events` / `script_retry` / `scheduler` / `valkey`） | processor 侧熔断状态（1 为打开）；product 见 `iot_processor_product_circuit_open` |
 | `iot_processor_best_effort_failures_total` | counter | `target`（`trace` / `realtime` / `reply`） | 至多一次发布（TRACE、`rt`、系统应答）的失败 |
@@ -565,6 +565,26 @@ processor 的来源分区展示 0～7，其他归入 `other`，用量取该组�
 | `iot_alarm_`、`iot_notify_` | `internal_calls_total{caller,method,result}` | 内部调用的身份和方法授权结果，未登记的身份归入 unknown |
 | `iot_rule_`、`iot_alarm_`、`iot_notify_` | `future_partitions` | 所需月表共有的连续未来完整月数 |
 | `iot_push_` | `p3_update_age_seconds{kind}`、`p3_dropped_total{kind,reason}` | 告警、平台告警、站内信、任务更新提示的时延和丢弃 |
+
+#### 遥测日志指标
+
+由 `pkg/mq/telemetry` 声明，仅在启用遥测日志时注册，值班入口见[手册](../ops/runbooks/telemetry/README.md)。`reader` 取三个读者名和表示处理器的 `processor`，`writer` 取 `connector` 与 `processor`。每个指标最多 4 × 分区数条序列。
+
+| 指标 | 类型 | 标签 | 说明 |
+|---|---|---|---|
+| `iot_telemetry_frame_records`、`iot_telemetry_frame_bytes` | histogram | `writer` | 每帧条数和压缩后的字节数 |
+| `iot_telemetry_reader_lag_frames`、`iot_telemetry_reader_lag_seconds` | gauge | `reader`、`partition` | 尚未处理的帧数，以及正在处理的帧距写入的时长。读者没有持久消费者，用它代替消费积压，也作为扩缩容依据（OBS-15）。让出分区时删除序列 |
+| `iot_telemetry_partition_held`、`iot_telemetry_partition_stalled` | gauge | `reader`、`partition` | 本副本是否持有分区，持有的分区是否停止前进 |
+| `iot_telemetry_commit_conflicts_total` | counter | `partition` | 写入标准化日志时末尾序号不符的次数 |
+| `iot_telemetry_diverted_total`、`iot_telemetry_exhausted_total` | counter | `reader` | 转存到重试流和用尽次数后转入死信的记录数 |
+| `iot_telemetry_gaps_total` | counter | `reader` | 确认丢失的帧数，第一次出现缺口时才有样本，告警须覆盖首次出现 |
+| `iot_telemetry_open_records`、`iot_telemetry_open_oldest_seconds` | gauge | `reader` | 没有结论的未决数和最早一条的时长 |
+| `iot_telemetry_buffer_seconds` | gauge | `kind`、`partition` | 裁剪时估算的剩余缓冲。裁剪停止后不再更新，告警改用 NATS 导出器的 `iot_mq_stream_buffer_seconds` |
+| `iot_telemetry_last_trim_timestamp_seconds` | gauge | — | 最近一次完整裁剪检查的时刻。不负责裁剪的进程恒为 0，查询取最大值 |
+| `iot_connector_telemetry_frames_total` | counter | `result` | 接入帧的提交结果：`committed`、`unavailable`、`invalid` |
+| `iot_connector_telemetry_partitions`、`iot_connector_telemetry_switch_age_seconds` | gauge | — | 本节点写入日志的分区数，以及距上次成功读到开关的时长 |
+
+处理时延沿用 `iot_processor_process_duration_seconds{source="telemetry"}`，落库时延沿用 `iot_data_writer_end_to_end_seconds`，因此两条链路共用同一组 SLO。
 
 ### 2.4 exemplar
 

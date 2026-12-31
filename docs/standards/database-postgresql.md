@@ -97,6 +97,7 @@
 - **PG-20 禁止**：用触发器、存储过程、`RULE` 承载业务逻辑。
 - **PG-21 必须**：基础设施表例外清单固定为 `goose_db_version`（goose 维护）、`mq_outbox`、`mq_inbox`（`pkg/mq` 维护，见 [NATS 消息规范](messaging-nats.md)）。它们不受 PG-12、PG-22 约束，结构以对应组件为准；`mq_*` 表仍须写 COMMENT。新增例外须经 ADR。
   - P3 在 `iot_rule` 库只为支持分组访问加固 `mq_inbox`，不改共享表字段与主键。按 [ADR-0052](../adr/0052-p3-access-and-isolation.md) 启用并强制 RLS，明确 `rule_app` 的正常写入与清理策略。sink 只获 `consumer,mid` 所需列的 INSERT 与 SELECT，读写均校验本组、原 dispatch 归属与允许的接管或外发确认阶段。禁止 DELETE、清理及其他消费者代写。
+  - 遥测日志的读者位置表 `telemetry_reader`、`telemetry_open`、`telemetry_member`（`pkg/mq/telemetry` 维护）按 [ADR-0080](../adr/0080-telemetry-log.md) 列为例外。一行描述整个分区或副本，不属于某个租户，读者必须跨租户推进位置。`telemetry_open.tenants` 只列出未决记录涉及的租户。三张表只授权给对应的读者账号，API、只读与平台账号均无权限。
 
 ## 5. 多租户与 RLS
 

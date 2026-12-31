@@ -54,6 +54,9 @@ type Metrics struct {
 	RegressedIssuers  prometheus.Gauge
 	Reloads           *prometheus.CounterVec
 	TraceFailures     prometheus.Counter
+	Frames            *prometheus.CounterVec
+	FramingPartitions prometheus.Gauge
+	SwitchAge         prometheus.Gauge
 }
 
 // New 在指定注册表创建节点指标。CRL 指标在存在活动签发者时才产生样本。
@@ -122,6 +125,10 @@ func New(reg prometheus.Registerer) *Metrics {
 		RegressedIssuers: gauge("crl_regressed_issuers", "CRL 编号或内容倒退的签发者数"),
 		Reloads:          vector("config_reloads", "接入配置热加载结果", "kind", "result"),
 		TraceFailures:    counter("trace_publish_failures", "连接日志发布失败数"),
+		Frames:           vector("telemetry_frames", "遥测帧的提交结果，逐条结果见 uplink_results", "result"),
+		FramingPartitions: gauge("telemetry_partitions",
+			"本节点当前写入遥测日志的分区数"),
+		SwitchAge: gauge("telemetry_switch_age_seconds", "距上次成功读取遥测日志开关的时间，未启用时为 0"),
 	}
 	m.initCounters()
 	return m
@@ -150,6 +157,9 @@ func (m *Metrics) initCounters() {
 	}
 	for _, result := range []string{"sent", "retry", "dropped"} {
 		m.SecurityReports.WithLabelValues(result)
+	}
+	for _, result := range []string{"committed", "unavailable", "invalid"} {
+		m.Frames.WithLabelValues(result)
 	}
 	m.Downlink.WithLabelValues("ERROR")
 }

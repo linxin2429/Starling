@@ -248,7 +248,7 @@ func (a *accumulator) addProperty(pt Point, t sampleTime) {
 		}
 	}
 	// 保留原报文的补传判定。点时间只使用经过校正的毫秒值，不信任设备自报的资格。
-	pt.RuleEligible = Eligible(group.Simulated, group.Backfill, group.ReceiveTime, pt.Time,
+	pt.RuleEligible = !a.env.Detached() && Eligible(group.Simulated, group.Backfill, group.ReceiveTime, pt.Time,
 		a.product.Config.EffectiveThreshold())
 	group.Points = append(group.Points, pt)
 }

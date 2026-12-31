@@ -111,15 +111,18 @@ func (e Evidence) Recover(ctx context.Context, tenant uuid.UUID) error {
 	})
 }
 
-// 已有检查点并不代表当前缺位已修复。只有检查点 E 覆盖该实际位置且该分区已连续处理才可关闭。
+// 已有检查点并不代表当前缺位已修复。标准化日志的截点排在向量后一半，序号为帧序号。
+// 只有检查点 E 覆盖该实际位置且该分区已连续处理才可关闭。
 const recoverable = `SELECT g.incident_id,g.sources,c.id AS checkpoint_id FROM coverage_gap g
  JOIN ingest_progress p ON p.stream=g.watermarks->>'stream' AND p.source_epoch=?
+ JOIN ingest_health h ON h.source_epoch=p.source_epoch AND h.source_partition=0
  JOIN LATERAL (SELECT id FROM ingest_checkpoint c WHERE source_epoch=? AND state='ready'
  AND ` + checkpointProof + `
- AND cut_at>=g.updated_at AND events[split_part(p.stream,'_',2)::int+1]>=(g.watermarks->>'sequence')::bigint
+ AND cut_at>=g.updated_at AND events[split_part(p.stream,'_',2)::int+1+CASE WHEN p.stream LIKE 'TELEMETRY%'
+ THEN h.partition_count ELSE 0 END]>=(g.watermarks->>'sequence')::bigint
  ORDER BY cut_at LIMIT 1) c ON true
  WHERE g.tenant_id=? AND g.state='open' AND g.cause='write'
- AND p.stream LIKE 'EVENTS_%' AND p.frozen_reason IS NULL
+ AND p.stream ~ '^(EVENTS|TELEMETRY)_[0-9]+$' AND p.frozen_reason IS NULL
  AND p.contiguous_seq>=(g.watermarks->>'sequence')::bigint AND p.source_epoch=(g.watermarks->>'epoch')::uuid
  ORDER BY g.incident_id LIMIT 100 FOR UPDATE OF g`
 

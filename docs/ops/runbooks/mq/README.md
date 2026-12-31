@@ -25,7 +25,7 @@ docker compose --project-directory deploy/compose --env-file deploy/compose/.env
 docker compose --project-directory deploy/compose --env-file deploy/compose/.env run --rm --no-deps -T nats-box nats stream report
 ```
 
-在 Prometheus 依次核对采集、连接与处理结果。若 `up` 为 0，先按[抓取失败](../infra/iot-infra-target-down.md)处理。若为 1 但业务流样本缺失，核对 exporter 的 `-jsz=all`、IOT 账号与各流 leader。P3 的 8 分区部署包含原 30 条业务流、8 条计划流、PROC_GUARD、RULE_EXEC、NOTIFY、SUB、INGEST_RECEIPTS，以及每个启用的 sink 组各一条流。只有 default 组时共 44 条。按清单逐流核对名称和代次，不能只核对总数。
+在 Prometheus 依次核对采集、连接与处理结果。若 `up` 为 0，先按[抓取失败](../infra/iot-infra-target-down.md)处理。若为 1 但业务流样本缺失，核对 exporter 的 `-jsz=all`、IOT 账号与各流 leader。P3 的 8 分区部署包含原 30 条业务流、8 条计划流、PROC_GUARD、RULE_EXEC、NOTIFY、SUB、INGEST_RECEIPTS，以及每个启用的 sink 组各一条流。只有 default 组时共 44 条，启用遥测日志时再加 17 条。按清单逐流核对名称和代次，不能只核对总数。
 
 ```promql
 up{job="nats"}

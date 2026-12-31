@@ -24,7 +24,7 @@ type streamSample struct {
 	calls int
 }
 
-func (s *streamSample) Sample(context.Context) (coverage.Sample, error) {
+func (s *streamSample) Sample(context.Context, bool) (coverage.Sample, error) {
 	s.calls++
 	return s.data, nil
 }
@@ -120,7 +120,7 @@ type unstableSample struct {
 	calls  int
 }
 
-func (s *unstableSample) Sample(context.Context) (coverage.Sample, error) {
+func (s *unstableSample) Sample(context.Context, bool) (coverage.Sample, error) {
 	s.calls++
 	if s.calls == 1 {
 		return s.base, nil

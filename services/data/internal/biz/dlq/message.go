@@ -50,6 +50,8 @@ type Message struct {
 	OriginEpoch uuid.UUID
 	// VerificationErr 保留临时故障，列表仍可查看，后台批次不把故障计为永久拒绝。
 	VerificationErr error
+	// Direct 表示重放只交给原消费者，不发布到原 subject，其他消费者不会收到。
+	Direct bool
 }
 
 var (
@@ -296,7 +298,12 @@ func (u *Usecase) get(ctx context.Context, seq uint64) (*Message, error) {
 }
 
 func (u *Usecase) publish(ctx context.Context, m *Message, n int32) (bool, error) {
-	for _, recipient := range Recipients(m.Subject) {
+	recipients := Recipients(m.Subject)
+	if m.Direct {
+		_, durable := m.Consumer.Parts()
+		recipients = []string{durable}
+	}
+	for _, recipient := range recipients {
 		u.metrics.Published(ctx, recipient)
 	}
 	return u.stream.Publish(ctx, m, n)

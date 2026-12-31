@@ -18,6 +18,7 @@ import (
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/ingest"
+	"github.com/linxin2429/Starling/pkg/mq/telemetry"
 	"github.com/linxin2429/Starling/services/data/internal/biz"
 	"github.com/linxin2429/Starling/services/data/internal/biz/coverage"
 	"github.com/linxin2429/Starling/services/data/internal/biz/dlq"
@@ -30,9 +31,15 @@ type ReplayOptions struct {
 	ScriptPools    []string
 	Activation     func(context.Context) (uuid.UUID, time.Time, error)
 	ValidateDevice func(*mq.Message, uuid.UUID, time.Time) bool
-	AllowLegacy    bool
-	Fence          interface {
+	// ValidateRecord 校验遥测日志中的一条记录，subject 为死信登记的原始地址。
+	ValidateRecord func(partition int, r *eventv1.TelemetryRecord, subject string, epoch uuid.UUID, from time.Time) bool
+	// BuildRetry 构造写回原读者的重试消息。
+	BuildRetry func(ctx context.Context, epoch uuid.UUID, at telemetry.Record, replay int,
+		items []*eventv1.TelemetryRetryItem) (*nats.Msg, error)
+	AllowLegacy bool
+	Fence       interface {
 		CheckEvent(context.Context, uuid.UUID, string, int64, *mq.Message) error
+		CheckPosition(ctx context.Context, epoch uuid.UUID, stream string, seq int64) error
 		CheckReplay(context.Context, coverage.ReplayOrigin) (coverage.ReplaySlot, error)
 		ReserveReplay(context.Context, coverage.ReplaySlot) (uuid.UUID, error)
 		WithdrawReplay(context.Context, uuid.UUID) error
@@ -44,6 +51,8 @@ type proof struct {
 	stream string
 	source nats.Header
 	slot   coverage.ReplaySlot
+	// record 不为空时，重放写入原读者的重试流。
+	record *logRecord
 }
 
 // 未通过校验的死信仍允许定位、审计和丢弃。暂时无法读主库时不将消息归为永久拒绝。
@@ -54,7 +63,7 @@ func (s *stream) inspect(ctx context.Context, m *dlq.Message, err error) (*dlq.M
 	p, err := s.rules.verify(ctx, m)
 	switch {
 	case err == nil:
-		m.Verified, m.OriginEpoch = true, p.epoch
+		m.Verified, m.OriginEpoch, m.Direct = true, p.epoch, p.record != nil
 	case errors.Is(err, biz.ErrUnavailable):
 		m.VerificationErr = err
 	case m.CheckReplay() == nil:
@@ -94,6 +103,9 @@ func (s *stream) prepare(ctx context.Context, m *dlq.Message, n int32) (*prepare
 	}
 	if p.epoch != m.OriginEpoch {
 		return nil, biz.ErrDLQMessageNotReplayable
+	}
+	if p.record != nil {
+		return s.rules.prepareRecord(ctx, p, n)
 	}
 	pub := replayMsg(m, n)
 	maps.Copy(pub.Header, p.source)
@@ -172,7 +184,8 @@ func uniqueHeaders(h nats.Header) bool {
 		case mq.HeaderID, mq.HeaderType, mq.HeaderSource, mq.HeaderTime, mq.HeaderSpecVersion,
 			mq.HeaderTenant, mq.HeaderContentType, mq.HeaderMsgID, mq.HeaderReplay,
 			mq.HeaderDLQConsumer, mq.HeaderDLQSubject, mq.HeaderDLQStream, mq.HeaderDLQSequence,
-			mq.HeaderDLQTime, mq.HeaderDLQReason, mq.HeaderDLQDelivered, jetstream.ExpectedStreamHeader:
+			mq.HeaderDLQTime, mq.HeaderDLQReason, mq.HeaderDLQDelivered, mq.HeaderDLQIndex,
+			telemetry.HeaderRecord, jetstream.ExpectedStreamHeader:
 			if len(v) != 1 {
 				return false
 			}
@@ -180,7 +193,7 @@ func uniqueHeaders(h nats.Header) bool {
 			lower := strings.ToLower(k)
 			if strings.HasPrefix(lower, "ce-") || strings.HasPrefix(lower, "iot-dlq-") ||
 				strings.EqualFold(k, mq.HeaderReplay) || strings.EqualFold(k, mq.HeaderMsgID) ||
-				strings.EqualFold(k, jetstream.ExpectedStreamHeader) {
+				strings.EqualFold(k, jetstream.ExpectedStreamHeader) || strings.EqualFold(k, telemetry.HeaderRecord) {
 				return false
 			}
 		}
@@ -231,12 +244,16 @@ func original(m *dlq.Message, stream string) bool {
 	if m.ReplayCount > 0 {
 		replay = strconv.Itoa(int(m.ReplayCount))
 	}
+	id, ok := isolationID(h, stream, seq, durable, replay)
+	if !ok {
+		return false
+	}
 	expected := map[string]string{
 		mq.HeaderSpecVersion: mq.SpecVersion, mq.HeaderContentType: mq.ContentTypeProto,
 		mq.HeaderID: m.MID, mq.HeaderType: m.EventType, mq.HeaderTenant: m.Tenant,
 		mq.HeaderReplay: replay, mq.HeaderDLQDelivered: strconv.FormatInt(m.DeliveryCount, 10),
 		mq.HeaderDLQSubject: m.Subject, mq.HeaderDLQConsumer: durable, mq.HeaderDLQStream: stream,
-		mq.HeaderMsgID: "dlq-" + stream + "-" + seq + "-" + durable,
+		mq.HeaderMsgID: id,
 	}
 	for k, value := range expected {
 		if h.Get(k) != value {
@@ -244,6 +261,25 @@ func original(m *dlq.Message, stream string) bool {
 		}
 	}
 	return m.Origin == stream+"/"+seq
+}
+
+// isolationID 还原死信编号。遥测日志一帧可以有多条死信，编号另含下标与重放次数。
+func isolationID(h nats.Header, stream, seq, durable, replay string) (string, bool) {
+	index, present := h[mq.HeaderDLQIndex]
+	if _, _, log := mq.ParseTelemetryStream(stream); !log {
+		return "dlq-" + stream + "-" + seq + "-" + durable, !present
+	}
+	if !present {
+		return "", false
+	}
+	if n, err := strconv.ParseUint(index[0], 10, 31); err != nil || strconv.FormatUint(n, 10) != index[0] {
+		return "", false
+	}
+	id := "dlq-" + stream + "-" + seq + "-" + index[0] + "-" + durable
+	if replay != "" {
+		id += "-r" + replay
+	}
+	return id, true
 }
 
 func timer(m *dlq.Message) bool {
@@ -282,6 +318,9 @@ func (o ReplayOptions) device(ctx context.Context, m *dlq.Message, epoch uuid.UU
 		ingest.HasSourceHeaders(m.Headers) {
 		return proof{}, biz.ErrDLQMessageNotReplayable
 	}
+	if _, _, log := mq.ParseTelemetryStream(nats.Header(m.Headers).Get(mq.HeaderDLQStream)); log {
+		return o.logged(ctx, m, epoch, from, addr.Partition)
+	}
 	p := proof{epoch: epoch, stream: m.Consumer.OriginStream(addr.Partition)}
 	if !original(m, p.stream) {
 		return proof{}, biz.ErrDLQMessageNotReplayable
@@ -318,6 +357,9 @@ func (o ReplayOptions) uplink(ctx context.Context, m *dlq.Message, epoch uuid.UU
 	if !original(m, p.stream) || !o.uplinkSource(m, e, partition, p.stream) {
 		return proof{}, biz.ErrDLQMessageNotReplayable
 	}
+	if q, ok, err := o.isolated(ctx, p, m, partition); ok {
+		return q, err
+	}
 	return o.protect(ctx, p, m, partition, e.GetKind() == eventv1.UplinkKind_UPLINK_KIND_PUBLISH)
 }
 
@@ -353,6 +395,10 @@ func (p proof) coordinates(m *dlq.Message, partition int) (proof, error) {
 
 func (o ReplayOptions) uplinkSource(m *dlq.Message, e *eventv1.UplinkEnvelope, partition int, stream string) bool {
 	if !validSession(e) {
+		return false
+	}
+	_, _, log := mq.ParseTelemetryStream(stream)
+	if log && (e.GetSimulated() || e.GetKind() != eventv1.UplinkKind_UPLINK_KIND_PUBLISH) {
 		return false
 	}
 	source := mq.SourceOf("connector")

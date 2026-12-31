@@ -130,8 +130,8 @@ volumes:
     configMap:
       name: {{ include "starling.instance" .root }}-ingest
       items:
-        {{- if ne .name "rule-eval" }}
         - {key: source_epoch, path: source_epoch}
+        {{- if ne .name "rule-eval" }}
         - {key: baseline.json, path: baseline.json}
         {{- end }}
         {{- if ne .name "processor" }}

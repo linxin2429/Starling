@@ -714,6 +714,48 @@ deny_publish alarm '$JS.API.STREAM.MSG.GET.EVENTS_0'
 deny_publish notify '$JS.API.STREAM.MSG.GET.SINK_default'
 echo "ok   P3 来源代、验证槽、重放、转发分组和订阅租户授权"
 
+# 遥测日志。没有启用时不建流，只核对反例。正例须有流接收，才能确认发布已通过 ACL。
+kv='$KV.iot_telemetry'
+deny_publish connector iot.telstd.0
+deny_publish connector "$kv.switch"
+deny_publish connector '$JS.API.CONSUMER.CREATE.TELEMETRY_RAW_0.smoke'
+deny_publish processor iot.telraw.0
+deny_publish processor "$kv.roster"
+deny_publish processor '$JS.API.STREAM.PURGE.TELEMETRY_RAW_0'
+deny_publish writer iot.telstd.0
+deny_publish writer "$kv.source.0"
+deny_publish writer "$kv.position.rule-eval.0"
+deny_publish writer iot.telretry.rule-eval.0
+deny_publish writer '$JS.API.STREAM.PURGE.TELEMETRY_0'
+deny_publish eval_unit iot.telretry.data-writer-latest.0
+deny_publish eval_unit iot.telretry.rule-eval.0
+deny_publish eval_unit "$kv.position.data-writer-latest.0"
+deny_publish replay iot.telstd.0
+deny_publish replay "$kv.switch"
+deny_publish maintain iot.telstd.0
+deny_publish maintain '$JS.API.STREAM.MSG.GET.TELEMETRY_0'
+for principal in shared iam pki product device apigw cmdsvc scheduler push sink alarm notify; do
+  deny_publish "$principal" iot.telraw.0
+  deny_publish "$principal" iot.telstd.0
+  deny_publish "$principal" '$JS.API.STREAM.MSG.GET.TELEMETRY_0'
+done
+if nats stream info KV_iot_telemetry --json >/dev/null 2>&1; then
+  allows_stream connector iot.telraw.7
+  allows_stream processor iot.telstd.7
+  allows_stream processor "$kv.source.7"
+  allows_stream writer "$kv.position.data-writer-tdengine.7"
+  allows_stream writer iot.telretry.data-writer-latest.7
+  allows_stream eval_unit "$kv.position.rule-eval.7"
+  allows_stream replay iot.telretry.rule-eval.7
+  for part in 0 7; do
+    maintain req '$JS.API.STREAM.INFO.TELEMETRY_RAW_'"$part" '' --raw | grep -q 'stream_info_response'
+    maintain req '$JS.API.STREAM.INFO.TELEMETRY_'"$part" '' --raw | grep -q 'stream_info_response'
+  done
+  echo "ok   遥测日志的写入、位置、重试与裁剪授权"
+else
+  echo "ok   遥测日志未启用，越权操作被拒绝"
+fi
+
 nats --user sys --password "$IOT_NATS_SYS_PASSWORD" server list >/dev/null
 echo "ok   sys: 系统账号可查询服务端"
 SH

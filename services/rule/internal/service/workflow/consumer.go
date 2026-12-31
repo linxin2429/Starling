@@ -205,7 +205,7 @@ func (s *Ingress) skip(ctx context.Context) error {
 	return nil
 }
 
-func envelope(d *mq.Delivery, source, tenant, mid string, at time.Time) bool {
+func envelope(d *mq.Message, source, tenant, mid string, at time.Time) bool {
 	for _, h := range []string{
 		mq.HeaderID, mq.HeaderType, mq.HeaderSource, mq.HeaderTime, mq.HeaderContentType,
 		mq.HeaderTenant, mq.HeaderMsgID, mq.HeaderSpecVersion,
@@ -221,7 +221,7 @@ func envelope(d *mq.Delivery, source, tenant, mid string, at time.Time) bool {
 		transportID(d, mid)
 }
 
-func transportID(d *mq.Delivery, mid string) bool {
+func transportID(d *mq.Message, mid string) bool {
 	if _, ok := d.Header[mq.HeaderReplay]; ok {
 		n := d.Replay()
 		if n <= 0 || len(d.Header[mq.HeaderReplay]) != 1 || d.Header.Get(mq.HeaderReplay) != strconv.Itoa(n) {

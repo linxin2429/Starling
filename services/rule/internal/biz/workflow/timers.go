@@ -29,6 +29,7 @@ const (
 type Wake struct {
 	WaitView
 	SourceCut                             uint64
+	SourceRawCut, SourceLogCut            *uint64
 	TenantID, RuleID, DeviceID, ProductID string
 	Source                                ruleengine.Source
 	Operation                             string

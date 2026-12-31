@@ -135,6 +135,36 @@ func TestIngestRestartAndReplay(t *testing.T) {
 	require.Nil(t, f.find(original.Subject, e.Mid, 3))
 }
 
+// 处理器从遥测日志隔离的上报经死信重放到 UPLINK 时，来源头写原始日志的分区与帧序号。
+// 它在新位置取得计划和凭证，正常产出事件并应答，但不参与规则判断。
+func TestIngestDetachedReplay(t *testing.T) {
+	f := startProofFlow(t)
+	e := f.newMessage("property/post", postBody)
+	headers, err := ingest.RetrySource{Epoch: f.base.Epoch, Partition: 2, Sequence: 9000}.ReplayHeader()
+	require.NoError(t, err)
+	publish := func(n string) uint64 {
+		headers.Set(mq.HeaderReplay, n)
+		ack, err := f.pub.Publish(t.Context(), mq.Event{
+			ID: uuid.MustParse(e.Mid), Time: e.ReceiveTime.AsTime(), Tenant: f.tenant, Type: mq.CETypeUplinkReceived,
+			Subject: mq.UplinkSubject(0), Payload: e, MsgID: e.Mid + "-r" + n, Header: headers,
+		})
+		require.NoError(t, err)
+		return ack.Sequence
+	}
+	require.EqualValues(t, 1, publish("1"))
+	require.Equal(t, []int64{1, 0}, f.receipt(t, 1, false).MaxEventSeq)
+	report := f.event(t, mq.EventTypeProp, e.Mid).GetProperty()
+	require.Equal(t, new(uint32(0)), report.SourcePartition)
+	require.EqualValues(t, 1, report.SourceSeq)
+	require.Equal(t, new(false), report.Points[0].RuleEligible)
+	require.Contains(t, string(f.downlink(t, 1).Payload), `"code":200`)
+
+	// 其他分区的来源头不可信。
+	headers.Set(ingest.HeaderSourcePartition, "3")
+	require.EqualValues(t, 2, publish("2"))
+	f.wait(t, mq.DLQSubject("processor", "processor-uplink"), e.Mid, 1)
+}
+
 func TestIngestScriptTransfer(t *testing.T) {
 	f := startProofFlow(t)
 	f.down.Store(true)

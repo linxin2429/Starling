@@ -98,6 +98,31 @@ func TestReplayRequiresOriginalEvidence(t *testing.T) {
 	})
 }
 
+// 隔离后重放的上报以新位置选定计划，再次投递时按同一规则核对资格。
+func TestDetachedReplayRestoresOwnPlan(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		h := newPlanFixture(t)
+		ctx := t.Context()
+		detached := h.e
+		detached.Delivery = new(*h.e.Delivery)
+		detached.Delivery.Detached = true
+		h.d.Events[0].Points[0].RuleEligible = false
+		s, d := h.open(t, detached)
+		require.Nil(t, d, "没有原来的计划也能处理")
+		first, err := s.Select(ctx, h.d, false)
+		require.NoError(t, err)
+		s.Release()
+		reader, d := h.open(t, detached)
+		require.Equal(t, first.Events[0].Frozen.Body, d.Events[0].Frozen.Body)
+		reader.Release()
+		// 同一位置的来源头不会改变。资格与它不符时，计划不可信。
+		_, _, err = h.Open(ctx, h.e)
+		require.ErrorIs(t, err, biz.ErrEventInvalid)
+		require.Zero(t, h.budget.ordinary)
+	})
+}
+
 func TestGuardAndLookupFailure(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

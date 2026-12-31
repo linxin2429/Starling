@@ -42,13 +42,19 @@ func (s *Ingress) device(ctx context.Context, d *mq.Delivery) error {
 }
 
 func (s *Ingress) deviceAt(ctx context.Context, d *mq.Delivery, first uint64) error {
+	at := wf.SourcePosition{Stream: d.Stream(), First: first, Sequence: d.Sequence()}
+	return s.observe(ctx, &d.Message, at, d.Replay() > 0 || d.Sequence() > 0 && d.NumDelivered() > 1)
+}
+
+// observe 核对并处理一条设备事件。EVENTS 与遥测日志共用它，来源由 at 区分。
+func (s *Ingress) observe(ctx context.Context, d *mq.Message, at wf.SourcePosition, redelivered bool) error {
 	kind, token := eventRoute(d.Type())
 	if token == "" {
 		return s.skip(ctx)
 	}
 	var msg eventv1.DeviceEvent
 	if d.Unmarshal(&msg) != nil || msg.GetType() != kind || protovalidate.Validate(&msg) != nil || !s.validDevice(d,
-		&msg, token) {
+		&msg, token, at.Stream) {
 		return invalid()
 	}
 	// 原始 REPLY 和 DELIVERY 无终态证明，只允许进入诊断计数。
@@ -57,9 +63,9 @@ func (s *Ingress) deviceAt(ctx context.Context, d *mq.Delivery, first uint64) er
 		return nil
 	}
 	in := wf.Input{
-		Position: wf.SourcePosition{Stream: d.Stream(), First: first, Sequence: d.Sequence()},
+		Position: at,
 		Consumer: "rule-eval", ObjectType: "DEVICE", Digest: sha256.Sum256(d.Data),
-		Redelivered: d.Replay() > 0 || d.Sequence() > 0 && d.NumDelivered() > 1,
+		Redelivered: redelivered,
 		Envelope: ruleengine.Envelope{
 			TenantID: msg.GetTenantId(), ProductID: msg.GetProductId(), DeviceID: msg.GetDeviceId(),
 			ObjectID: msg.GetDeviceId(),
@@ -76,7 +82,7 @@ func (s *Ingress) deviceAt(ctx context.Context, d *mq.Delivery, first uint64) er
 	return err
 }
 
-func (s *Ingress) validDevice(d *mq.Delivery, m *eventv1.DeviceEvent, token string) bool {
+func (s *Ingress) validDevice(d *mq.Message, m *eventv1.DeviceEvent, token, stream string) bool {
 	source := "processor"
 	if token == mq.EventTypeCmd {
 		source = "command"
@@ -95,10 +101,21 @@ func (s *Ingress) validDevice(d *mq.Delivery, m *eventv1.DeviceEvent, token stri
 		return false
 	}
 	p := mq.Partition(device, s.Partitions)
-	if d.Stream() != "" && d.Stream() != mq.EventsStreamNames(s.Partitions)[p] {
+	return s.validStream(m, stream, p) && d.Subject == mq.EventSubject(p, token, d.Tenant(), product)
+}
+
+// validStream 核对事件确实来自设备所在分区的流。遥测日志的属性还须标明原始日志的来源分区 P+p，
+// 两条链路的来源序号各自独立，混用会使截点判断失去依据。
+func (s *Ingress) validStream(m *eventv1.DeviceEvent, stream string, p int) bool {
+	kind, at, ok := mq.ParseTelemetryStream(stream)
+	if !ok {
+		return stream == "" || stream == mq.EventsStreamNames(s.Partitions)[p]
+	}
+	if kind != mq.StreamTelemetry || at != p {
 		return false
 	}
-	return d.Subject == mq.EventSubject(p, token, d.Tenant(), product)
+	report := m.GetProperty()
+	return report == nil || report.SourcePartition != nil && int(report.GetSourcePartition()) == s.Partitions+p
 }
 
 func deviceInput(in *wf.Input, m *eventv1.DeviceEvent) error {

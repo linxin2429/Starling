@@ -70,6 +70,14 @@
 - name: {{ $prefix }}{{ $edge }}__TRUSTED_PROXIES
   value: {{ join "," $v.ingress.trustedProxies | quote }}
 {{- end }}
+{{- if has .name (list "connector" "processor" "data-api" "data-writer" "rule-eval") }}
+- name: {{ $prefix }}TELEMETRY__ENABLED
+  value: {{ $v.telemetryLog.enabled | quote }}
+{{- end }}
+{{- if eq .name "rule-eval" }}
+- name: IOT_RULE_TELEMETRY__SOURCE_EPOCH_FILE
+  value: /var/lib/starling/ingest/source_epoch
+{{- end }}
 {{- if eq $svc "data" }}
 - name: IOT_DATA_WRITER__INGEST__SCRIPT_POOLS
   value: {{ join "," (concat $v.script.pools $v.script.drainingPools | sortAlpha) | quote }}

@@ -1,11 +1,16 @@
 package biz
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // 端口故障仅用于决定重试和降级，不能带入原始报文或脚本内容。
 var (
 	// ErrProductUnavailable 表示配置或物模型依赖暂时不可用。
 	ErrProductUnavailable = errors.New("processor: 产品服务不可用")
+	// ErrProductFailing 表示其他产品回源正常时，这个产品仍连续失败。它也属于依赖不可用。
+	ErrProductFailing = fmt.Errorf("%w: 单个产品连续失败", ErrProductUnavailable)
 	// ErrProductCorrupted 表示配置或物模型数据损坏。
 	ErrProductCorrupted = errors.New("processor: 产品数据损坏")
 	// ErrProductNotFound 表示产品不存在。

@@ -361,7 +361,7 @@ data 收到清理任务后，先在 `data_tombstone` 写墓碑，对象为设备
 | 入口 | 位置 | 处理 |
 |---|---|---|
 | 时序、跟踪、指令、规则流水的写入计划 | `services/data/internal/biz/ingest/plan.go`，`Planner.prepare` | 命中时置 `NoWrite`，沿用现有「跳过但确认序号」分支，连续前缀照常推进，不登记缺口。新增的 `device_log`、`job_log`、`ota_log` 也经过这里。规则流水只按租户墓碑判断，因为一张子表混有多台设备。墓碑判断先于租户路由解析，因为已注销租户的路由会被移除，取不到路由的消息会一直重投 |
-| 最新值写入与回填 | `internal/service/ingest.go` 的 `Consumers.Apply`，`internal/biz/latest` 的 `Queue.Apply` | 跳过 |
+| 最新值写入与回填 | `internal/service/ingest.go` 的 `Consumers.merge`，EVENTS 与遥测日志两个入口都经过它。`internal/biz/latest` 的 `Queue.Apply` | 跳过 |
 | 状态基线 | `internal/service/ingest_progress.go` 的 `persistEvents` | 现有条件加上 `!m.NoWrite`，否则会重新写出 `status_prefix` |
 | 巡检基线种子 | `internal/data/pg/inspection_seeds.go` | 只写 PG。data-api 在同一事务先取 `pg_advisory_xact_lock_shared`，再用新语句快照排除有墓碑的设备并写入，提交释放锁。发布屏障先取同键独占事务锁等在途写提交，无需登记常驻进程（PG-67） |
 | 汇总写入 | `internal/data/tdengine/rollup_write.go` 的 `WriteRollup` | 剔除命中的设备，行数核对改为与剔除后的行数比较，不必等待未完成的批次结束 |
@@ -424,6 +424,7 @@ sequenceDiagram
 - 60 秒为最短等待时间，不能代替排空确认。最后一遍核零和第 6.1 节的屏障共同决定完成。
 - 第一遍完成后用户已经看不到数据，报 `VERIFYING` 让编排方放行下一批设备（第 7.1 节）。
 - 任务开始时墓碑已生效满 25 小时的，只做末遍，仍须取得本轮的屏障确认。租户注销的第二轮就是这样。
+- 25 小时覆盖 EVENTS 的保留期，不覆盖没有时间上限的遥测日志。来源代登记遥测日志后，租户级末遍之前还要由 data 执行器完成附录 B.5 的清除证明，否则之后重读的旧帧虽然会被墓碑拦截，日志中仍有该租户的数据。
 - 汇总任务，产品级：先停用该产品的 `rollup_policy`，等在途批次结束，再依次删除 `rollup_batch`（先删它引用的暂存对象）、`rollup_window`、按策略 ID 删 `rollup_roster_page`，最后删策略。名册表没有产品列，策略行先删就找不到它们。
 - 汇总任务，租户级：先停用全部策略，`rollup_schedule` 随之转为 `disabling`，等它变为 `disabled` 或 `frozen` 后再按清单删除。data-writer 不调用 scheduler，周期计划由 data-api 现有的对账去停用。计划行先删而周期计划仍在触发时，每次到期消息都会因找不到计划进入死信。`frozen` 的计划无法自动停用，由 scheduler 在阶段 2 删除。
 - 停任务用的是 data-writer 的应用账号，它需要的额外授权见第 9.5 节。导出排队时取消会在同一事务结束任务，因此 data-writer 也装配导出任务的 `OnTerminal` 与 `AfterTerminal`。
@@ -1459,6 +1460,8 @@ valkey:
 
 ADR-0069 提议的 `data_tombstone_clock` 和 `data_writer_fence` 为 data 平台级表，处置均为 `none`，由第 9.5 节的登记和清理协议维护。
 
+[遥测日志](telemetry-log.md)的平台级表处置均为 `none`。`iot_data` 与 `iot_rule` 都有的 `telemetry_reader` 与 `telemetry_member` 不含租户标识。只在 `iot_data` 的 `telemetry_open` 含租户 ID，未决由附录 B.5 的证明确认不再涉及该租户，已关闭的标记 1 天后删除，早于租户级末遍。
+
 **租户级**
 
 | 服务 | 删除 | 保留、到期或不涉及 |
@@ -1558,8 +1561,18 @@ connector 的 `iot:sess:*`、`iot:node:*`、`iot:rl:connector:*`，processor 的
 | `DOMAIN`、`TASKS`、`TIMERS`、`AUDIT` | 7 天到期 |
 | `DLQ` | 14 天到期，因此冷静期下限为 15 天 |
 | `PROC_PLAN`、`PROC_GUARD` | 按已关闭范围清理，不含租户归类 |
+| `TELEMETRY_RAW_{p}`、`TELEMETRY_{p}`、`TELEMETRY_RETRY` | 没有时间上限，由位置证明，见下文 |
+| `KV_iot_telemetry` | 只有位置、名单、归属和开关，不含租户标识 |
 | Loki、Tempo、Prometheus | 各自保留期，已脱敏 |
 | PostgreSQL 与 TDengine 备份 | 备份保留期，计入证明 |
+
+**遥测日志的清除证明**。来源代登记[遥测日志](telemetry-log.md)后，这三类流不能靠等待到期，改为在租户停用、接入层不再写入该租户的上报之后，按以下步骤证明：
+
+1. 记录每个分区 `TELEMETRY_RAW_{p}` 的末尾序号，等该流的首个序号大于它。原始日志只裁剪完整处理过的帧，因此这时其中的上报都已处理。
+2. 随后记录 `TELEMETRY_{p}` 的末尾序号，等该流的首个序号大于它。裁剪以名单中全部读者的最小位置为界，并始终保留末帧，因此这一条件同时说明各读者都已越过它，并且当前末帧是之后写入的。繁忙分区由后续的数据帧满足。空闲分区由处理器在 10 分钟没有新上报时写入的空帧满足。
+3. data 确认本库的 `telemetry_open` 没有涉及该租户的未决。rule 的记录得到结论之前位置不会越过它，第 2 步已包含这一条件。未决在确认重试消息之前关闭，已关闭而未确认的消息会在一次重投后删除，因此还要确认 `TELEMETRY_RETRY` 的首个序号大于当时的末尾。
+
+任一步没有满足时继续等待，不按时间放行。读者停机、熔断或分区无人持有都会使位置停住，由[遥测日志](telemetry-log.md#10-监控)的告警发现。
 
 ## 附录 C 移交项归宿
 

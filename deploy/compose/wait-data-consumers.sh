@@ -42,6 +42,11 @@ ready() {
     has_consumer NOTIFY notify-send 'notify.*.request' || return 1
     has_consumer RULE_EXEC data-rule-exec 'rule.exec.*' || return 1
     has_consumer INGEST_RECEIPTS data-ingest-receipt 'ingest.receipt.*' || return 1
+    if [ "${TELEMETRY_LOG_ENABLED:-false}" = true ]; then
+      for reader in data-writer-tdengine data-writer-latest rule-eval; do
+        has_consumer TELEMETRY_RETRY "$reader-retry" "iot.telretry.$reader.*" || return 1
+      done
+    fi
     return 0
   fi
   has_consumer DOMAIN data-dom-tsl 'dom.product.tsl.published' || return 1

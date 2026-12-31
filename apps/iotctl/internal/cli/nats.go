@@ -27,7 +27,7 @@ func (a *app) natsCommand() *cobra.Command {
 		Use:   "nats",
 		Short: "NATS JetStream 部署初始化：标准业务流与选主租约 bucket",
 	}
-	cmd.AddCommand(n.initCommand(), n.statusCommand(), n.guardCommand())
+	cmd.AddCommand(n.initCommand(), n.statusCommand(), n.guardCommand(), n.telemetryCommand())
 	return cmd
 }
 
@@ -53,6 +53,7 @@ func streamPlan(cfg config.Config) natsinit.Plan {
 	}
 	return natsinit.Plan{
 		P3:                  cfg.P3,
+		Telemetry:           cfg.Telemetry,
 		Replicas:            replicas,
 		Partitions:          cfg.NATS.Partitions,
 		BudgetBytes:         cfg.StreamBudgetBytes,
@@ -68,10 +69,8 @@ func streamPlan(cfg config.Config) natsinit.Plan {
 	}
 }
 
-// exec 建立管理连接执行 fn 并输出每个资源的结果；连接关闭失败一并返回。
-func (n *natsCmd) exec(cmd *cobra.Command, cfg config.Config,
-	fn func(js jetstream.JetStream) ([]natsinit.Result, error),
-) (err error) {
+// connect 建立管理连接执行 fn；连接关闭失败一并返回。
+func (n *natsCmd) connect(cmd *cobra.Command, cfg config.Config, fn func(js jetstream.JetStream) error) (err error) {
 	js, closeFn, err := n.a.deps.ConnectNATS(cmd.Context(), cfg.NATS)
 	if err != nil {
 		return err
@@ -81,19 +80,28 @@ func (n *natsCmd) exec(cmd *cobra.Command, cfg config.Config,
 			err = errors.Join(err, fmt.Errorf("关闭 NATS 连接: %w", cerr))
 		}
 	}()
-	results, err := fn(js)
-	for _, r := range results {
-		status := "就绪"
-		if r.Err != nil {
-			status = "失败（原因见错误输出）"
-		} else if r.MaxBytes > 0 {
-			status += fmt.Sprintf(" MaxBytes=%d subjects=%s", r.MaxBytes, strings.Join(r.Subjects, ","))
+	return fn(js)
+}
+
+// exec 在管理连接上执行 fn 并输出每个资源的结果。
+func (n *natsCmd) exec(cmd *cobra.Command, cfg config.Config,
+	fn func(js jetstream.JetStream) ([]natsinit.Result, error),
+) error {
+	return n.connect(cmd, cfg, func(js jetstream.JetStream) error {
+		results, err := fn(js)
+		for _, r := range results {
+			status := "就绪"
+			if r.Err != nil {
+				status = "失败（原因见错误输出）"
+			} else if r.MaxBytes > 0 {
+				status += fmt.Sprintf(" MaxBytes=%d subjects=%s", r.MaxBytes, strings.Join(r.Subjects, ","))
+			}
+			if perr := printf(cmd.OutOrStdout(), "  %-6s %-12s %s\n", r.Kind, r.Name, status); perr != nil {
+				return fmt.Errorf("输出结果: %w", perr)
+			}
 		}
-		if perr := printf(cmd.OutOrStdout(), "  %-6s %-12s %s\n", r.Kind, r.Name, status); perr != nil {
-			return fmt.Errorf("输出结果: %w", perr)
-		}
-	}
-	return err
+		return err
+	})
 }
 
 func (n *natsCmd) initCommand() *cobra.Command {

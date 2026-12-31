@@ -18,7 +18,7 @@
     and (changes(stream_consumer:iot_mq_ack_floor:max[30s]) == 0)
     unless (
       max by (stream_name, consumer_name) (
-        jetstream_consumer_last_ack_seconds{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+|RULE_EXEC|NOTIFY|SUB|SINK_[a-z][a-z0-9-]*|INGEST_RECEIPTS|PROC_GUARD|PROC_PLAN_[0-9]+"}
+        jetstream_consumer_last_ack_seconds{job="nats",account_name="IOT",is_consumer_leader="true",stream_name=~"DOMAIN|AUDIT|DLQ|TASKS|TIMERS|SCRIPT_RETRY|(UPLINK|EVENTS|TRACE)_[0-9]+|RULE_EXEC|NOTIFY|SUB|SINK_[a-z][a-z0-9-]*|INGEST_RECEIPTS|PROC_GUARD|PROC_PLAN_[0-9]+|TELEMETRY_RETRY"}
       ) < 30
     )
     unless on (stream_name, consumer_name) (stream_consumer:iot_mq_paused:min == 1)

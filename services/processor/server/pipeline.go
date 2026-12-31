@@ -11,8 +11,10 @@ import (
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/downlink"
 	"github.com/linxin2429/Starling/pkg/health"
+	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/broadcast"
+	"github.com/linxin2429/Starling/pkg/mq/telemetry"
 	"github.com/linxin2429/Starling/pkg/productclient"
 	"github.com/linxin2429/Starling/pkg/session"
 	"github.com/linxin2429/Starling/services/processor/conf"
@@ -89,6 +91,7 @@ func (w *wiring) pipeline(ctx context.Context) error {
 	valkey := w.circuit("valkey", cfg.Breaker.Valkey)
 	pipe := biz.NewPipeline(biz.Dependencies{
 		Clock: a.Clock(), Metrics: w.metrics, Report: reporter.Report, Publisher: pub, Notify: pub, Ingest: evidence,
+		Codec:    data.EventCodec{},
 		Products: products, Scripts: data.Scripts{Client: w.scripts},
 		Timers:   data.NewTimers(scheduler, w.circuit("scheduler", cfg.Breaker.Scheduler)),
 		Window:   data.NewWindow(w.cache, a.Clock(), valkey),
@@ -96,6 +99,9 @@ func (w *wiring) pipeline(ctx context.Context) error {
 	}, cfg.Script.MaxInFlightPerTenant, cfg.Script.MaxInFlightPerPool)
 	consumers, err := service.NewConsumers(cfg.NATS.Partitions, cfg.Ingest.SourceEpoch, pipe, w.metrics, reporter)
 	if err != nil {
+		return err
+	}
+	if err := w.telemetry(consumers, pipe, ready); err != nil {
 		return err
 	}
 	a.Add(app.ComponentFunc("processor-retry-usage", func(ctx context.Context) error { return w.usage(ctx, pipe) }))
@@ -118,6 +124,38 @@ func (w *wiring) pipeline(ctx context.Context) error {
 			return err
 		}
 	}
+	return nil
+}
+
+// telemetry 装配遥测日志处理器。它与现有消费者共用流水线、产品缓存和去重窗口。
+func (w *wiring) telemetry(consumers *service.Consumers, pipe *biz.Pipeline, ready <-chan struct{}) error {
+	if !w.cfg.Telemetry.Enabled {
+		return nil
+	}
+	epoch, err := idgen.Parse(w.cfg.Ingest.SourceEpoch)
+	if err != nil {
+		return err
+	}
+	a := w.app
+	replica := idgen.NewString()
+	logs, err := telemetry.NewLog(w.conn, conf.Name, replica, epoch, w.cfg.NATS.Partitions)
+	if err != nil {
+		return err
+	}
+	t := consumers.Telemetry(service.TelemetryDeps{
+		Log: logs, State: telemetry.NewState(w.conn, epoch), Divert: telemetry.NewDiverter(w.conn, logs, conf.Name),
+		Pipeline: pipe, Metrics: telemetry.NewMetrics(a.Metrics()), Clock: a.Clock(), Logger: a.Logger(),
+		Replica: replica, Ready: ready,
+	})
+	a.Add(t)
+	a.Health().Register(health.Func(t.Name(), func(context.Context) error {
+		select {
+		case <-t.Started():
+			return nil
+		default:
+			return errors.New("processor: 等待取得遥测分区归属")
+		}
+	}))
 	return nil
 }
 

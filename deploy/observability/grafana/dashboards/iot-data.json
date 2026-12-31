@@ -12,7 +12,7 @@
   "time": {"from": "now-1h", "to": "now"},
   "templating": {"list": []},
   "annotations": {"list": []},
-  "links": [{"title": "P3 总览", "type": "link", "url": "/d/iot-p3", "keepTime": true, "targetBlank": false}, {"title": "规则", "type": "link", "url": "/d/iot-rule", "keepTime": true, "targetBlank": false}, {"title": "调度", "type": "link", "url": "/d/iot-scheduler", "keepTime": true, "targetBlank": false}, {"title": "上行", "type": "link", "url": "/d/iot-processor", "keepTime": true, "targetBlank": false}],
+  "links": [{"title": "P3 总览", "type": "link", "url": "/d/iot-p3", "keepTime": true, "targetBlank": false}, {"title": "遥测日志", "type": "link", "url": "/d/iot-telemetry", "keepTime": true, "targetBlank": false}, {"title": "规则", "type": "link", "url": "/d/iot-rule", "keepTime": true, "targetBlank": false}, {"title": "调度", "type": "link", "url": "/d/iot-scheduler", "keepTime": true, "targetBlank": false}, {"title": "上行", "type": "link", "url": "/d/iot-processor", "keepTime": true, "targetBlank": false}],
   "panels": [
     {"type": "row", "title": "概览", "id": 1, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0}, "panels": []},
     {

@@ -65,7 +65,7 @@ func (s *planSession) readEvent(out *eventv1.ProcessingPlan_Output, index int,
 	if !s.validEvent(&body, &ev) {
 		return biz.Event{}, ingest.ErrCorrupt
 	}
-	kind, typ := restorePayload(&ev, &body, basis, check.history)
+	kind, typ := s.restorePayload(&ev, &body, basis, check.history)
 	if len(check.subjects) > 0 && !check.splitOutput(&ev, out.SubjectIndex, basis) {
 		return biz.Event{}, ingest.ErrCorrupt
 	}
@@ -99,10 +99,12 @@ func (s *planSession) validEvent(b *eventv1.DeviceEvent, ev *biz.Event) bool {
 }
 
 // restorePayload 只提取重发时的路由、推送和计数所需信息。值和脚本输出一律使用已选字节。
-func restorePayload(ev *biz.Event, b *eventv1.DeviceEvent, basis biz.PlanSubject, history bool) (string, string) {
+func (s *planSession) restorePayload(ev *biz.Event, b *eventv1.DeviceEvent, basis biz.PlanSubject, history bool) (
+	string, string,
+) {
 	switch {
 	case b.Type == eventv1.DeviceEventType_DEVICE_EVENT_TYPE_PROPERTY && b.GetProperty() != nil:
-		if !restorePoints(ev, b.GetProperty(), basis, history) {
+		if !s.restorePoints(ev, b.GetProperty(), basis, history) {
 			return "", ""
 		}
 		return mq.EventTypeProp, mq.CETypePropertyReported
@@ -120,7 +122,9 @@ func restorePayload(ev *biz.Event, b *eventv1.DeviceEvent, basis biz.PlanSubject
 	}
 }
 
-func restorePoints(ev *biz.Event, report *eventv1.PropertyReport, basis biz.PlanSubject, history bool) bool {
+func (s *planSession) restorePoints(
+	ev *biz.Event, report *eventv1.PropertyReport, basis biz.PlanSubject, history bool,
+) bool {
 	src := &ev.Source
 	threshold := basis.LateThreshold
 	if ev.Backfill != (history || ev.ReceiveTime.Sub(ev.EventTime) > threshold) ||
@@ -135,7 +139,8 @@ func restorePoints(ev *biz.Event, report *eventv1.PropertyReport, basis biz.Plan
 			return false
 		}
 		at := pt.SampleTime.AsTime()
-		if *pt.RuleEligible != biz.Eligible(ev.Simulated, ev.Backfill, ev.ReceiveTime, at, threshold) {
+		eligible := !s.env.Detached() && biz.Eligible(ev.Simulated, ev.Backfill, ev.ReceiveTime, at, threshold)
+		if *pt.RuleEligible != eligible {
 			return false
 		}
 		ev.Points[i] = biz.Point{Identifier: pt.PropertyId, Time: at, RuleEligible: *pt.RuleEligible}

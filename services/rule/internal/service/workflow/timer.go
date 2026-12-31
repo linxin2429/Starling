@@ -19,7 +19,7 @@ func (s *Ingress) timer(ctx context.Context, d *mq.Delivery) error {
 	var m eventv1.TimerFired
 	if d.Unmarshal(&m) != nil || protovalidate.Validate(&m) != nil ||
 		m.GetOwner() != "rule" || d.Subject != mq.TimerSubject("rule", m.GetKind()) ||
-		!envelope(d, "scheduler", m.GetTenantId(), m.GetFireId(), m.GetFireTime().AsTime()) {
+		!envelope(&d.Message, "scheduler", m.GetTenantId(), m.GetFireId(), m.GetFireTime().AsTime()) {
 		return invalid()
 	}
 	if !validFire(&m) {

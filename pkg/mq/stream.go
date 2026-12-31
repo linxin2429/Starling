@@ -33,6 +33,14 @@ const (
 	StreamSink           = "SINK"
 	StreamSub            = "SUB"
 	StreamDLQ            = "DLQ"
+	// 遥测日志（遥测日志设计第 3 节）。StreamTelemetryRaw 与 StreamTelemetry 按分区加后缀，前者的名称以后者开头，
+	// 判断流名须用 ParseTelemetryStream，不能只比较前缀。
+	StreamTelemetryRaw   = "TELEMETRY_RAW"
+	StreamTelemetry      = "TELEMETRY"
+	StreamTelemetryRetry = "TELEMETRY_RETRY"
+	StreamTelemetryState = "KV_" + BucketTelemetry
+	// BucketTelemetry 是遥测日志的 KV，保存来源位置、读者名单、位置副本、归属和开关。
+	BucketTelemetry = "iot_telemetry"
 )
 
 // 标准 stream 参数（MQ-06 表）。

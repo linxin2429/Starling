@@ -19,7 +19,7 @@ func domain(d *mq.Delivery, source, kind, event string) (*eventv1.DomainEvent, e
 	var m eventv1.DomainEvent
 	if d.Unmarshal(&m) != nil || !wire.Domain(&m, source, kind, event) ||
 		d.Subject != mq.DomainSubject(source, kind, event) ||
-		!envelope(d, source, m.GetTenantId(), m.GetId(), m.GetOccurTime().AsTime()) {
+		!envelope(&d.Message, source, m.GetTenantId(), m.GetId(), m.GetOccurTime().AsTime()) {
 		return nil, invalid()
 	}
 	return &m, nil

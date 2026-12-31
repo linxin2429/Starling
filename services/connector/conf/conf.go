@@ -50,6 +50,7 @@ type Config struct {
 	NATS           mq.Config            `koanf:"nats"`
 	NATSSigning    NATSSigning          `koanf:"nats_signing"`
 	Leader         leader.Config        `koanf:"leader"`
+	Telemetry      Telemetry            `koanf:"telemetry"`
 }
 
 // Node 控制节点标识和租约续期。每次启动时再为节点名追加六位随机后缀。
@@ -105,6 +106,11 @@ type Uplink struct {
 	InflightPerNode       int           `koanf:"inflight_per_node"`
 	QoS0Inflight          int           `koanf:"qos0_inflight"`
 	StallAfter            time.Duration `koanf:"stall_after"`
+}
+
+// Telemetry 决定是否接入遥测日志。启用后各分区是否写入由 iot_telemetry 中的开关决定，切换不需要重启。
+type Telemetry struct {
+	Enabled bool `koanf:"enabled"`
 }
 
 // ConnEvents 为连接事件总速率和各分区准入的高低水位。

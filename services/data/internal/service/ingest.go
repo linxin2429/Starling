@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/linxin2429/Starling/pkg/clock"
@@ -26,6 +27,7 @@ type Consumers struct {
 	Latest   *latest.Queue
 	Valkey   *circuit.Breaker
 	Progress *Progress
+	Logger   *slog.Logger // 只用于遥测日志，可以为空
 }
 
 // Batch 构造设备、指令或追踪批处理器；同一批内的消息可以来自不同租户。
@@ -106,11 +108,8 @@ func (c Consumers) observe(ctx context.Context, name string, d *mq.Delivery, res
 // Apply 成批合并属性最新值。模拟消息跳过写入和回填，已写入消息无需等待 TDengine。
 func (c Consumers) Apply(ctx context.Context, ds []*mq.Delivery) []error {
 	start := c.Clock.Now()
-	results := make([]ingest.Result, len(ds))
 	owner := make([]int, len(ds))
-	reports := make([]latest.Report, 0, len(ds))
-	index := make([]int, 0, len(ds))
-	var digests ingest.WireDigests
+	items := make([]latestItem, len(ds))
 	for i, d := range ds {
 		owner[i] = i
 		m, err := c.Decoder.Decode(&d.Message, WriterLatest)
@@ -118,16 +117,38 @@ func (c Consumers) Apply(ctx context.Context, ds []*mq.Delivery) []error {
 			c.Progress.checkDelivery(WriterLatest, d, &m)
 			err = m.Invalid
 		}
+		items[i] = latestItem{message: m, err: err, stream: d.Stream(), sequence: d.Sequence()}
+	}
+	return c.settle(ctx, WriterLatest, ds, owner, c.merge(ctx, items), start)
+}
+
+// latestItem 是一条待合并的属性事件及其物理位置，err 为解码结果。
+type latestItem struct {
+	message  ingest.Message
+	err      error
+	stream   string
+	sequence uint64
+}
+
+// merge 合并一批属性最新值，逐条返回结果。
+func (c Consumers) merge(ctx context.Context, items []latestItem) []ingest.Result {
+	results := make([]ingest.Result, len(items))
+	reports := make([]latest.Report, 0, len(items))
+	index := make([]int, 0, len(items))
+	var digests ingest.WireDigests
+	for i := range items {
+		item := &items[i]
+		m := &item.message
 		switch {
-		case errors.Is(err, mq.ErrSkip), err == nil && m.Simulated:
+		case errors.Is(item.err, mq.ErrSkip), item.err == nil && m.Simulated:
 			results[i].Outcome = ingest.Skipped
-		case err != nil:
-			results[i] = ingest.Result{Outcome: ingest.Invalid, Err: err}
+		case item.err != nil:
+			results[i] = ingest.Result{Outcome: ingest.Invalid, Err: item.err}
 		default:
-			if len(ds) > 1 {
-				digests.Add(&m)
+			if len(items) > 1 {
+				digests.Add(m)
 			}
-			t := latest.Trigger{Device: m.Device, Version: m.Version, Stream: d.Stream(), Sequence: d.Sequence()}
+			t := latest.Trigger{Device: m.Device, Version: m.Version, Stream: item.stream, Sequence: item.sequence}
 			reports = append(reports, latest.Report{
 				Trigger: t, Points: m.Points, MID: m.Mid,
 				Received: m.Received, Backfill: m.Backfill,
@@ -153,7 +174,7 @@ func (c Consumers) Apply(ctx context.Context, ds []*mq.Delivery) []error {
 	for i, err := range errs {
 		results[index[i]] = mergeResult(err, open)
 	}
-	return c.settle(ctx, WriterLatest, ds, owner, results, start)
+	return results
 }
 
 // mergeResult 在熔断打开时把可重试的失败留在本地续期，不消耗投递次数。

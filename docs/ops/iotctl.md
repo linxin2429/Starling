@@ -20,7 +20,7 @@ flowchart LR
   CLI --> PG["pg init"]
   PG --> PGS["PostgreSQL 主库<br/>分库、角色、默认权限"]
   CLI --> TD["tdengine<br/>init · status · accounts"]
-  CLI --> NATS["nats<br/>init · status"]
+  CLI --> NATS["nats<br/>init · status · telemetry"]
   CLI --> OUTBOX["outbox requeue"]
   OUTBOX --> SVCDB["服务库 mq_outbox<br/>预览或恢复隔离记录"]
   CLI --> SEED["seed<br/>list · run"]
@@ -46,6 +46,7 @@ flowchart LR
 | `tdengine init/status` | TDengine 库的版本化初始化 | `tdengine`（root 账号） |
 | `tdengine accounts` | 核对业务账号身份并补建缺失账号，保留已有口令 | `tdengine`、`td_accounts` |
 | `nats init/status` | 预建与校验业务流、消费兴趣、选主租约与初始关闭边界 | `nats`、`p3`（启用时） |
+| `nats telemetry status/register/open/close/remove-reader` | 遥测日志的进度、登记与按分区切换，会改状态的命令默认只预览（第 7.3 节） | `nats`、`p3`、`telemetry.enabled=true` |
 | `nats guard-evidence --out 文件` | 只读核实控制流并输出停机恢复证据 | `nats`、`p3` 和已核实基线 |
 | `outbox requeue` | 预览或恢复一个服务和租户范围内的隔离事件 | `outbox`（对应服务的 app 账号，见第 14 节） |
 | `seed list/run` | 种子数据步骤 | 视步骤而定 |
@@ -84,6 +85,12 @@ uplink_max_bytes: 33554432
 trace_max_bytes: 16777216
 timers_max_bytes: 33554432
 script_retry_max_bytes: 67108864
+telemetry:                # 遥测日志，默认不建流。建流后须保持启用，见第 7.3 节
+  enabled: false
+  raw_max_bytes: 67108864    # 原始日志，每分区
+  log_max_bytes: 134217728   # 标准化日志，每分区
+  retry_max_bytes: 67108864
+  state_max_bytes: 16777216
 health:
   timeout: 5s
   services:
@@ -287,9 +294,10 @@ iotctl tdengine status
 | stream `TRACE_{p}` | `pkg/mq.TraceStream` | `iot.trace.{p}`，WorkQueue，24h，满时丢弃最旧，去重窗口 2m |
 | stream `TIMERS` | `pkg/mq.TimerStream` | `timer.>`，WorkQueue，7d，满时拒绝新消息，去重窗口 10m |
 | stream `SCRIPT_RETRY` | `pkg/mq.ScriptRetryStream` | `iot.scriptretry.>`，WorkQueue，24h，满时拒绝新消息，去重窗口 2m |
+| 遥测日志 `TELEMETRY_RAW_{p}`、`TELEMETRY_{p}`、`TELEMETRY_RETRY`、`KV_iot_telemetry`（可选） | `pkg/mq.TelemetryStreams` | `telemetry.enabled=true` 时创建，没有时间上限，满时拒绝新消息，见第 7.3 节 |
 | KV bucket `iot_leader` | `pkg/leader` 默认配置（`leader.EnsureBucket`） | 选主租约：TTL 15s，开启 LimitMarkerTTL，History 1，文件存储 |
 
-部署工具与服务共用 `pkg/mq`、`pkg/leader` 的定义。容量按单份副本计算，所有上限均须为正。基础流共六个单流和每分区三个流，默认八分区，合计 10,208 MiB。P3 还要计入下表列出的流，按分区数和转发组数求和，八分区和一个转发组共 15.484375 GiB。本地预算 `stream_budget_bytes` 默认为 20 GiB，选主 KV、元数据和存储开销另计。
+部署工具与服务共用 `pkg/mq`、`pkg/leader` 的定义。容量按单份副本计算，所有上限均须为正。基础流共六个单流和每分区三个流，默认八分区，合计 10,208 MiB。P3 还要计入下表列出的流，按分区数和转发组数求和，八分区和一个转发组共 15.484375 GiB。启用遥测日志时本地默认再加约 1.6 GiB。本地预算 `stream_budget_bytes` 默认为 20 GiB，选主 KV、元数据和存储开销另计。
 
 ```bash
 iotctl nats init                  # 生产和 P3 预发布默认 3，其余为 1
@@ -360,6 +368,25 @@ iotctl nats guard-evidence --out "$protected_dir/guards.json"
 ```
 
 命令按正式基线从控制流读回各分区的最后一条边界，检查物理身份和读前读后总位序。末条也可能是比较写校验槽。不得把流尾当作某一分区的关闭依据。命令只写新的 0600 文件，不写 NATS 或 PG。通过 writer 的 `writer.ingest.guard_recovery_path` 在受控恢复窗口挂载证据。由 writer 在原租约和持久化意图约束下核对。仍为原值时只允许按原条件重试，已为目标值时补记，其他情形隔离。恢复后移除临时挂载并复查检查点和清理游标。
+
+### 7.3 遥测日志
+
+[遥测日志](telemetry-log.md)默认不启用。设置 `telemetry.enabled=true`（`IOT_IOTCTL_TELEMETRY__ENABLED`）后，`nats init` 在现有来源代上增加两级日志、重试流、内部 KV 流和三个重试消费者。它们可以在 P3 激活之后加入，但必须是从未写入过的新流。之后把配置改回 `false`，`init` 与 `status` 会报告计划外的流。
+
+| 命令 | 作用 | 拒绝执行的情况 |
+|---|---|---|
+| `nats telemetry status` | 输出读者、已打开的分区、各分区的来源位置与读者位置，以及能否打开开关 | 来源代不符 |
+| `nats telemetry status --require-drained` | 全部关闭且两级日志、重试流都处理完时退出码为 0，否则列出原因 | 同上 |
+| `nats telemetry register [--execute]` | 核对激活清单与拓扑后，把三个读者加入名单。重复执行安全，会补上缺少的初始位置 | 清单或拓扑不一致，或首次登记时日志已有写入 |
+| `nats telemetry open (--partitions 0,3 \| --all) [--execute]` | 打开指定分区，保留已打开的分区 | 任一读者尚未处理全部分区、任一分区没有 processor，或部署身份不一致 |
+| `nats telemetry close (--partitions 0,3 \| --all) [--execute]` | 关闭指定分区 | 无条件执行，用于故障止损 |
+| `nats telemetry remove-reader --reader <读者> [--execute]` | 把停用的读者移出名单 | 开关仍打开时移除三个必需读者，或移除最后一个读者 |
+
+- 不带 `--execute` 时只核对条件并输出将要发生的变化。
+- 开关以版本条件写入，两人同时修改时后提交的一方会失败，重新执行即可。
+- iotctl 看不到各服务的版本。登记前由操作者确认没有旧版副本，步骤见[启用手册](telemetry-log.md#2-打开)。
+
+容量按每条 500 字节估算，取值依据见 [JetStream 容量设计](../design/jetstream.md#7-遥测日志)。扩容只能增大，扩容后重新执行 `nats init`。
 
 ## 8. 种子数据
 
@@ -438,6 +465,8 @@ bin/iotctl -c configs/iotctl/dev.yaml health   # 含 iam、device、product、ap
 | `kek init` / `jwt init` / `jwt keypair` 报「文件已存在 …（确认需要覆盖时使用 --force）」 | 默认不覆盖密钥文件；确认旧密钥不再使用后才加 `--force` |
 | `jwt keypair` 报「kid … 非法」 | kid 只允许 1～32 位小写字母与数字（不含 `-`、`_` 与大写字母） |
 | `nats status` 报 `mq: stream 与期望配置不一致` | 先按第 7 节确认上限与用量，保留较大的现有容量。缺失的流由 `nats init` 创建。保留策略或存储类型不一致时先评审迁移方案，在维护窗口保留存量消息和消费进度 |
+| `nats init` / `nats status` 报告计划外的 `TELEMETRY_*` 流 | 遥测日志已建流，而配置改回了关闭。恢复 `telemetry.enabled=true`，暂停使用时执行 `nats telemetry close --all --execute` |
+| `nats telemetry open` 列出「读者 … 尚未处理分区」或「分区 … 没有处理器」 | 对应服务没有启用遥测日志、没有就绪或副本不足。恢复后用 `nats telemetry status` 复查 |
 | `nats init` / `nats status` 报 bucket `iot_leader` 的 TTL「不一致」或缺少 LimitMarkerTTL | bucket 由旧版本服务或手工创建、参数不同：停止全部使用选主的服务，删除该 bucket（`nats kv del iot_leader`，只含租约，可安全重建）后重新执行 `nats init`，再启动服务 |
 | `nats init` 报 `replicas > 1 not supported in non-clustered mode` 或资源不足 | 副本数超过 NATS 集群节点数：单节点（本地开发）使用 `--replicas 1` 或 `env` 非 prod 的默认值 |
 | `读取 secret 文件 …kek.keys` | `IOT_IOTCTL_KMS__LOCAL__KEYS_FILE` 指向的文件不存在：先 `kek init`，再设置变量 |

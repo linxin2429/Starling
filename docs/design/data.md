@@ -311,6 +311,19 @@ sequenceDiagram
 
 **`data-writer-trace`** 的流程相同，写 `iot_trace` 的 `msg_log` 与 `conn_log`，与上面共用 TDengine 熔断。一条 `MessageTraceBatch` 展开为多行，逐条校验租户、分区与字段：任一条需要重试或暂停时整条消息重投，全部无效才算永久错误，部分无效只丢弃该条并计数（ADR-0047）；永久错误与超过投递次数的消息直接 Term 并计数，不进 DLQ。`MessageTrace.simulated = true` 照常写入 `msg_log`，并填写 `simulated` 列（数据面契约 D14）。`dropped` 序列化后超过 16000 字节时改写为 `{"truncated":true,"count":N,"items":[…]}`，保留放得下的前若干条。
 
+**遥测日志来源**
+
+启用 `telemetry.enabled` 后，data-writer 还要读取 `TELEMETRY_{p}` 中的常规属性与事件，原理、帧格式和切换步骤见[遥测日志](telemetry-log.md)。两个读者沿用消费者名 `data-writer-tdengine` 与 `data-writer-latest`，解码、写入、幂等和熔断也沿用上文与第 6.4 节，只有来源校验、进度和失败处理不同。
+
+- **登记**：持有检查点租约的副本每秒查看 KV `iot_telemetry` 的读者名单，名单含两个读者后在一个事务中登记来源与起点，条件见 [P3 数据设计](p3-data.md#56-从上行到时序库的连续处理检查点)第 5.6 节。登记前不读取日志，也不影响就绪。登记后，副本完成两个读者的首次认领才就绪。已登记而 `telemetry.enabled` 为假时拒绝启动，否则没有读者推进位置，窗口会一直等待。
+- **读取**：每个分区同一时刻由一个副本处理，位置按归属版本条件提交到 `telemetry_reader`，业务写入先于位置提交。租户、产品与设备只取自每条记录，属性的 `source_partition` 须等于分区数加 `p`、`source_seq` 须等于记录的原始帧序号，否则按非法输入处理。
+- **依赖故障**：TDengine 或 Valkey 熔断、补偿通道暂停时整个分区原地等待，不推进位置，也不计次数。`iot_data` 不可用时，时序读者同样暂停，最新值读者继续写入，只是暂不提交位置，恢复后可能重读。
+- **单条失败**：在本地最多写 3 次，其余记录都写成功后才把失败的记录转存到 `TELEMETRY_RETRY`，并在推进位置的同一事务登记 `telemetry_open`。同一批记录连续 3 轮触发熔断、期间其他写入却成功时，也按单条失败转存，避免一条记录停住整个分区。解码失败、违反契约等重试也不会成功的记录，以及本分区未决帧数达到 `max(256, 分区数) ÷ 分区数` 之后新失败的记录，不再转存，写入死信并登记缺口后才推进位置。解码时发生 panic 只影响该条记录，日志记录帧序号与下标。
+- **重试**：每条未决最多尝试 8 次，次数在尝试前加一，依赖故障时退回。用尽后逐条写入死信，先登记各租户的缺口，再关闭未决。缺口表按租户隔离，不能与其他租户共用一个事务。中途退出时未决仍然打开，重投用相同的编号补齐，因此窗口不会在缺口登记之前就绪。
+- **缺口**：由时序读者登记，只影响记录所属的租户，编号由来源代、流、序号和下标派生。处理器隔离的上报按原始日志的位置登记。损坏的帧、丢失的帧和无法识别租户的记录影响整个分区。最新值读者不登记缺口，之后的上报会覆盖。
+- **裁剪**：两级日志由选举键 `telemetry-trim.data` 的持有者每 2 s 裁剪一次，使用处理计划维护的 NATS 身份。普通写入连接没有清理权。
+- **维护**：每 15 s 更新未决指标。每分钟核对登记超过 1 小时的未决，重试消息已不存在并且再次查询时仍未关闭，才登记缺口并关闭。已关闭的标记保留 1 天。
+
 ### 6.2 TDengine 熔断
 
 - 熔断是进程级共享对象，`data-writer-tdengine`、`data-writer-cmdlog`、`data-writer-trace`、`data-dom-tsl` 共用。
@@ -386,7 +399,7 @@ sequenceDiagram
   BF->>VK: 逐属性 LWW 合并并写入标记
 ```
 
-- **回填条件**：`data-writer-tdengine` 在该分区已确认到 S，说明此前的上报都已写入 TDengine。AckFloor 每分区每秒查询一次并缓存；等待超过 10 s 时放弃。
+- **回填条件**：`data-writer-tdengine` 在该分区已确认到 S，说明此前的上报都已写入 TDengine。AckFloor 每分区每秒查询一次并缓存；等待超过 10 s 时放弃。触发消息来自 `TELEMETRY_{p}` 时，改为等待时序读者的位置达到该帧，并且该帧及之前没有未决。
 - **范围**：查询该租户全部未过期时间段的库，逐属性取采样时间最大的值，相同时取较新的库。任一库查询失败时不写标记；全部库都没有该设备的子表（新设备）时直接写标记。尚未建立的列按没有取值处理（第 6.6 节）：此前的上报都已处理，列不存在说明没有写入过它的取值。
 - **还原属性**：列到 `property_id`、struct 字段原名的对应关系取自属性目录（第 5.4 节），覆盖全部列与 `ext_properties`，含已废弃的属性。所用存储 schema 按第 5.4 节的条件回源，版本不低于触发消息的物模型版本，否则会漏掉新增的属性。
 - 回填并发 8，队列上限 2 万台设备；队列满、TDengine 熔断打开、等待超时或取不到存储 schema、物模型时放弃，不写标记，设备下一次上报时再次触发。回填对 product 的调用不计入 product 熔断，该熔断打开时不调用。
@@ -663,6 +676,12 @@ sequenceDiagram
 - **PubAck 之后总是删除死信**：重放再次失败时会产生新的死信，`Iot-Dlq-*` 头更新、`Iot-Replay` 递增；保留旧条目只会造成重复处置。删除失败时返回成功并计数，残留条目重放时由消费者幂等吸收。
 - **查看正文**：`GetDlqMessage` 按 `ce-type` 解码 protobuf，按 `sensitive` 标注脱敏后以 JSON 返回；无法解码时返回 ≤ 64 KiB 的原始字节。查看正文写审计，因为它跨租户读取业务数据。列表不返回正文。
 - **丢弃**：必须填写原因；先写审计再删除。
+- **遥测日志的死信**：一帧可能有多条死信，编号另含帧内下标 `Iot-Dlq-Index`，再次失败时追加 `-r<n>`。重放目标按来源区分，都要先核对来源代、日志的创建时间和原位置：
+
+| 来源 | 重放目标 | 结果 |
+|---|---|---|
+| 三个读者用尽重试的记录 | 写回 `TELEMETRY_RETRY`，只交给原读者。写回 EVENTS 会让其他读者重复处理 | 时序记录写成功后，原缺口改为等待检查点核实，核实后进入重算，不直接结案 |
+| `processor-telemetry` 隔离的信封 | 发布到 `iot.up.{p}`，来源头写分区 `P+p` 与原始帧序号 | 按现有链路处理，mid 不变，规则资格固定为不合格。原时段的缺口保留 |
 
 **列表**：`ListDlqMessages` 按流序号升序，用 `next_by_subj` 从页令牌的序号向后取，每页 ≤ 50 条；带 `consumer` 过滤时 subject 为 `dlq.{service}.{durable}`，不带时为 `dlq.>`，列出全部死信。页令牌绑定过滤条件。`ListDlqConsumers` 用 `STREAM.INFO` 的 `subjects_filter` 一次得到各消费者的死信数，并标明是否可重放。
 
@@ -949,6 +968,14 @@ erDiagram
 | `tenant_id` | `uuid` | 否 | — | 唯一 | 租户 ID，RLS 列 |
 | `active_task_count` | `bigint` | 否 | 0 | ≥ 0 | 未结束的批量重放任务数 |
 
+**遥测日志的三张表**由 `pkg/mq/telemetry/journal` 定义，rule 库使用其中的 `telemetry_reader` 与 `telemetry_member`。它们是平台级基础设施表，跨租户且不启用 RLS（PG-21），只存标识和序号，只授权 `data_writer_app`。
+
+| 表 | 内容 | 唯一键 | 保留 |
+|---|---|---|---|
+| `telemetry_reader` | 每个读者在每个分区的起点、位置、持有者、归属版本与续租时间 | 来源代、读者、分区 | 随来源代保留 |
+| `telemetry_open` | 转存重试的帧：状态（`trying` 表示重试早于登记，`open` 为未决，`closed` 为已有结论）、已尝试次数、重试消息序号、涉及的租户 | 来源代、读者、分区、帧序号 | 未决不按时间删除，其余状态保留 1 天 |
+| `telemetry_member` | 在线副本与最近活动时间，用于分配分区 | 副本 | 离线 1 小时后删除 |
+
 ### 8.3 Valkey
 
 | 键 | 字段 | TTL | 读写 |
@@ -1037,6 +1064,13 @@ proto 位于 `api/proto/iot/data/v1/`，字段与校验以 proto 为准。
 
 `data-writer-cmdlog` 的 MaxAckPending：4 ×（100 + 500）= 2400，余 512 条供 NAK；`data-writer-latest`：4 ×（256 + 2 × 128）= 2048，余 512 条供 NAK（MQ-53）。全部消费者都不使用 inbox。
 
+启用[遥测日志](telemetry-log.md)时，writer 另有以下读取。读取日志没有 durable，位置保存在 `telemetry_reader`，见第 6.1 节。
+
+| 消费名 | 流与过滤 | 参数 | 幂等（MQ-32 类别） |
+|---|---|---|---|
+| `data-writer-tdengine`、`data-writer-latest` | `TELEMETRY_{p}`，按序读取 | 由位置提交代替逐条确认 | 与上表同名消费者相同 |
+| `data-writer-tdengine-retry`、`data-writer-latest-retry` | `TELEMETRY_RETRY` 的 `iot.telretry.<读者>.*` | AckWait 60 s、HandlerTimeout 40 s，不限投递次数，MaxAckPending 取 256 与分区数的较大值，BatchSize 4 | 与原读者相同，次数保存在 `telemetry_open` |
+
 **core 订阅**：writer 与 api 订阅 `dom.product.product.changed` 使产品缓存失效；api 另订阅 `dom.iam.permission.changed`。
 
 **产出**：不新增领域事件与 ce-type。审计经 outbox 发往 `audit.data.{entity}.{action}`。归属租户按「被操作数据所属的租户」填写（ADR-0028 约定 1），平台人员操作其他租户的数据时，iam 自动在平台租户另存副本：
@@ -1077,6 +1111,7 @@ proto 位于 `api/proto/iot/data/v1/`，字段与校验以 proto 为准。
 | `schema.check_interval` | 1h | writer | 结构核对的周期，第 6.5 节 |
 | `latest.backfill_concurrency` / `backfill_queue` / `backfill_wait` | 8 / 20000 / 10s | writer | 第 6.4 节 |
 | `latest.breaker` | `failures` 10、`window` 10s、`probe_interval` 2s、`successes` 2 | writer | Valkey 熔断，第 6.4 节 |
+| `telemetry.enabled` | `false` | writer | 读取遥测日志，第 6.1 节。启用时 `writer.ingest.source_epoch` 必填，分区数不超过 512。来源代登记后不能只关闭它 |
 | `cache` | `cache.Config` 默认 | 两者 | 用户 `data-writer` 或 `data-api` |
 | `route.refresh_interval` | 30s | 两者 | 从 PG 刷新路由缓存 |
 | `route.reconcile_interval` / `activation_delay` | 10m / 2m | writer | 校验 `activation_delay` ≥ 3 × `refresh_interval` |
@@ -1237,9 +1272,10 @@ proto 位于 `api/proto/iot/data/v1/`，字段与校验以 proto 为准。
 | `iot_data_dlq_operations_total` | counter | `operation`、`result`（`succeeded`、`duplicate`、`failed`） | 查看、重放、丢弃；批量重放按条计入 |
 | `iot_data_dlq_replay_published_total` | counter | `consumer`（登记表中的 durable；全部 `processor-script-{pool}` 合计为 `processor-script`） | 预期由该消费者收到的重放消息数，见下文 |
 
-- `iot_data_dlq_replay_published_total` 在每次发布之前累加：按重放登记表，原 subject 匹配到的每个 durable 各加 1。单条、批量与步骤重投后的重复发布都计入，因此只会大于、不会小于消费者实际收到的数量。启动时为登记表中的全部取值预置 0，使第一次重放也能被 `increase` 统计。
+- `iot_data_dlq_replay_published_total` 在每次发布之前累加：按重放登记表，原 subject 匹配到的每个 durable 各加 1。写回重试流的遥测日志死信只给原消费者加 1。单条、批量与步骤重投后的重复发布都计入，因此只会大于、不会小于消费者实际收到的数量。启动时为登记表中的全部取值预置 0，使第一次重放也能被 `increase` 统计。
 - 脚本池的消费者合并计数，因此不需要知道有哪些池。`processor-uplink` 会把部分信封连同 `Iot-Replay` 头原样转存 SCRIPT_RETRY（数据面契约 §5.9），所以重放 `iot.up.*`、`iot.up.*.sim` 的死信时，除匹配的 durable 外另给 `processor-script` 加 1。
 - 另使用 `pkg/mq`、`pkg/tdx`、`pkg/lro`、`pkg/leader` 的公共指标。标签不含租户、产品与设备（OBS-11）。
+- 遥测日志的落后量、分区归属、转存、未决、裁剪时间与剩余缓冲使用 `pkg/mq/telemetry` 统一注册的 `iot_telemetry_*`，`reader` 为两个读者名。写入结果、单批耗时和端到端时延仍计入上表的 `iot_data_writer_*`，两条链路合并统计，`consumer` 取读者名。端到端时延从标准化帧写入日志时算起。
 
 ### 15.2 告警
 
@@ -1319,7 +1355,7 @@ or
 services/data/
   cmd/data/main.go              serve / migrate / version
   conf/                         配置与校验
-  server/                       装配：wire_writer.go、wire_api.go、迁移入口
+  server/                       装配：wire_writer.go、wire_api.go、迁移入口；wire_telemetry.go 含遥测日志的登记、读者、裁剪与维护
   internal/
     biz/
       ingest/                   解码结果 → 行；合并、分组、二分、prop_ext mid 派生
@@ -1336,7 +1372,7 @@ services/data/
       tdengine/                 写入与同语句合并、schema 执行、查询（只读句柄）
       valkey/  pg/  nats/       最新值；路由、请求、任务；DLQ 流访问
       client/                   iam、product、device
-    service/                    gRPC handler、消费者 handler、审计摘要
+    service/                    gRPC handler、消费者与遥测日志读者的 handler、审计摘要
 ```
 
 - `biz` 只依赖接口；TDengine、Valkey、NATS、PG 的类型不进入 `biz`（depguard）。

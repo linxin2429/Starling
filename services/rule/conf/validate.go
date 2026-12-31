@@ -1,6 +1,7 @@
 package conf
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"regexp"
@@ -113,6 +114,7 @@ func (c Config) validateEval() error {
 		c.RuleCommandTargets.Validate(),
 		c.Subscription.validate(),
 		c.Workflow.validate(),
+		c.Telemetry.validate(cmp.Or(c.NATS.Partitions, mq.DefaultPartitions)),
 	)
 }
 

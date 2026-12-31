@@ -47,6 +47,7 @@ type Config struct {
 	TDReader       tdx.Config           `koanf:"tdengine_reader"`
 	TDengine       TDengineConfig       `koanf:"tdengine"`
 	Writer         WriterConfig         `koanf:"writer"`
+	Telemetry      TelemetryConfig      `koanf:"telemetry"`
 	Schema         SchemaConfig         `koanf:"schema"`
 	Latest         LatestConfig         `koanf:"latest"`
 	Cache          cache.Config         `koanf:"cache"`
@@ -90,6 +91,12 @@ type WriterConfig struct {
 	CmdlogReadTimeout  time.Duration `koanf:"cmdlog_read_timeout"`
 	ProductBreaker     BreakerConfig `koanf:"product_breaker"`
 	SchemaBreaker      BreakerConfig `koanf:"schema_breaker"`
+}
+
+// TelemetryConfig 决定是否读取遥测日志。启用后仍须由 iotctl 登记读者才会开始处理。
+// 登记之后不能只关闭它，否则窗口会漏算日志中的上报，data-writer 会拒绝启动。
+type TelemetryConfig struct {
+	Enabled bool `koanf:"enabled"`
 }
 
 // SchemaConfig 是超级表结构核对参数。
@@ -375,6 +382,14 @@ func (s ServiceTokenConfig) KeySet() (*authn.KeySet, error) {
 func (c *Config) validateWriter() error {
 	w := c.Writer
 	errs := []error{c.Outbox.Validate(), w.validateTimeouts(), w.Ingest.validate(c.Latest.ProofEpoch, c.IsProd())}
+	if c.Telemetry.Enabled {
+		if w.Ingest.SourceEpoch == "" {
+			errs = append(errs, errors.New("telemetry.enabled 需要有效的 writer.ingest.source_epoch"))
+		}
+		if err := mq.CheckTelemetryPartitions(c.NATS.Partitions); err != nil {
+			errs = append(errs, fmt.Errorf("telemetry: %w", err))
+		}
+	}
 	for name, b := range map[string]BreakerConfig{
 		"tdengine.breaker": c.TDengine.Breaker, "writer.product_breaker": w.ProductBreaker,
 		"writer.schema_breaker": w.SchemaBreaker, "latest.breaker": c.Latest.Breaker,

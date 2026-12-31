@@ -114,11 +114,13 @@ func (j *Journal) missing(tx *gorm.DB, r *coverage.Round) error {
 	}
 	u, e, retry := values.Uplink, values.Events, values.RetrySeq
 	targets := make([]pendingBound, 0, 2*j.Partitions+1)
-	for p, n := range u {
-		targets = append(targets, pendingBound{mq.PartitionStreamName(mq.StreamUplink, p), n})
+	for i, n := range u {
+		source, _ := sourceStreams(i, j.Partitions)
+		targets = append(targets, pendingBound{source, n})
 	}
-	for p, n := range e {
-		targets = append(targets, pendingBound{mq.PartitionStreamName(mq.StreamEvents, p), n})
+	for i, n := range e {
+		_, target := sourceStreams(i, j.Partitions)
+		targets = append(targets, pendingBound{target, n})
 	}
 	if retry != 0 {
 		targets = append(targets, pendingBound{mq.StreamScriptRetry, retry})
@@ -143,7 +145,8 @@ func (j *Journal) missing(tx *gorm.DB, r *coverage.Round) error {
 		switch {
 		case row.Stream == mq.StreamScriptRetry:
 			r.RetryMissing += n
-		case strings.HasPrefix(row.Stream, mq.StreamUplink+"_"):
+		case strings.HasPrefix(row.Stream, mq.StreamUplink+"_"),
+			strings.HasPrefix(row.Stream, mq.StreamTelemetryRaw+"_"):
 			r.UplinkMissing += n
 		default:
 			r.EventsMissing += n

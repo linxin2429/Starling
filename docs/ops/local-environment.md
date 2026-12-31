@@ -284,7 +284,7 @@ iam、product、device、pki、scheduler、command、data、rule、alarm 和 not
 
 - `make env` 将数据面凭据按用户写入独立的 `*_password` 文件并登记开发摘要。NATS 服务端与运维工具读取 `nats-p2.env`、`nats-data-api.env` 和 `p3/nats.env`，Valkey 服务端读取 `valkey-p2.env`，业务进程只读自己的口令。可在 `.env` 中为新增账号分别指定 16～128 位字母、数字、下划线或连字符。保留原有的 data-api 重放口令文件。
 - JetStream 只对 `IOT` 账号开启（文件存储，`max_file_store` 24GB）；SYS 与 IOT 的 subject 空间互相隔离。
-- 业务流和租约定义来自 `pkg/mq`、`pkg/leader`，demo 由 `nats-init` 幂等执行 `iotctl nats init`。日常实例在 P2 的 30 条业务流之外增加 8 条 PROC_PLAN 分区流，以及 PROC_GUARD、INGEST_RECEIPTS、RULE_EXEC、NOTIFY、SUB 和 SINK_default。每副本业务流预算 20 GiB，现状由 `iotctl nats status` 核对。应用无建流权限。`deploy/nats/render-p3.sh` 只按完整小写 UUIDv7 渲染真实来源代与获准租户，保留口令引用。
+- 业务流和租约定义来自 `pkg/mq`、`pkg/leader`，demo 由 `nats-init` 幂等执行 `iotctl nats init`。日常实例在 P2 的 30 条业务流之外增加 8 条 PROC_PLAN 分区流，以及 PROC_GUARD、INGEST_RECEIPTS、RULE_EXEC、NOTIFY、SUB 和 SINK_default。每副本业务流预算 20 GiB，现状由 `iotctl nats status` 核对。[遥测日志](telemetry-log.md#8-本地环境)由 `IOT_TELEMETRY_LOG_ENABLED` 控制，默认不建流。应用无建流权限。`deploy/nats/render-p3.sh` 只按完整小写 UUIDv7 渲染真实来源代与获准租户，保留口令引用。
 - 精确授权见 `deploy/nats/nats-server.conf` 和 [NATS 规范](../standards/messaging-nats.md) 第 13 节。`make smoke` 验证每个已接入账号及共用账号，覆盖真实与模拟上行、脚本转存、重放与任务推送。负例会在 nats-server 留下来自 NATS CLI 的预期拒绝记录，排障时应区分服务进程与测试客户端。
 - 生产 subject 授权方案见第 8 节。
 
@@ -472,6 +472,7 @@ product 的非 secret 配置只来自 `configs/product.yaml`（只读挂载为�
 | [脚本执行](runbooks/script/README.md) | `iot-script` | `script` × 2 | 按 `pool` 核对两个池的槽位、排队和执行失败 |
 | [调度](runbooks/scheduler/README.md) | `iot-scheduler` | `scheduler` × 1 | 分片归属、投递水位和到期延迟 |
 | [指令](runbooks/command/README.md) | `iot-command` | `command` × 1 | 首次写出、设备应答和重试积压 |
+| [遥测日志](runbooks/telemetry/README.md) | `iot-telemetry` | 由 connector、processor、data-writer、rule-eval 输出，默认不启用时没有数据 | 开关、分区归属、落后量与缓冲 |
 | [时序数据](runbooks/data/README.md) | `iot-data` | `data-api`、`data-writer` 各 1 | 独立读写路径、结构核对和缓冲余量 |
 | [实时订阅](runbooks/push/README.md) | `iot-push` | `push` × 1 | 认证、队列、丢弃和吊销延迟 |
 
@@ -530,7 +531,7 @@ count by (job) (up{job=~"tdengine-adapter|taoskeeper|otel-tdengine-reader"} == 1
    |---|---|---|---|
    | connector-* | `iot.up.*`、`iot.trace.*`、`iot.node.*.ctl`（跨节点接管踢线与吊销踢线，节点控制只授予 connector）、`audit.connector.>`（踢线的同步审计，ADR-0043）；选主 key `reaper.connector`（节点宕机回收者） | `iot.down.<自身节点>`、`iot.node.<自身节点>.ctl`（只订阅本节点，allow_responses）、`dom.device.device.changed`、`dom.product.product.changed`、`dom.iam.permission.changed` | `connector-dom-device`、`connector-dom-pki`、`connector-dom-tenant`（DOMAIN） |
    | processor | `iot.evt.*.prop.>`、`iot.evt.*.event.>`、`iot.evt.*.status.>`、`iot.evt.*.reply.>`、`iot.evt.*.raw.>`、`iot.evt.*.delivery.>`、`iot.scriptretry.>`（脚本池不可用或租户过载时转存信封）、`iot.trace.*`、`iot.down.*`（系统应答）、`rt.*.prop`、`rt.*.status`、`audit.processor.>`（脚本熔断人工干预的同步审计，ADR-0043）。当前来源代本分区计划头、分片与本槽验证，`ingest.receipt.<分区>`、`ingest.receipt.script`。允许读取对应计划与控制流，禁止写 guard 和清理计划 | `dom.product.product.changed` | `processor-uplink`（UPLINK）、`processor-timer`（TIMERS）、各池的 `processor-script-{pool}`（SCRIPT_RETRY，按池名逐个列出） |
-   | data-writer | `audit.data.>`（DDL 与重放审计）、`task.data.>`（批量重放任务步骤），经 data 唯一的 outbox relay；选主 key `outbox.data`、`schema.data`、`cmdlog.data` | `dom.product.product.changed` | `data-writer-tdengine`、`data-writer-cmdlog`、`data-writer-latest`（EVENTS）、`data-writer-trace`（TRACE）、`data-dom-tsl`、`data-dom-tenant`（DOMAIN）、`data-ingest-receipt`（INGEST_RECEIPTS）、`data-rule-exec`（RULE_EXEC）。额外按上行授权检查 processor 的流和消费者元数据 |
+   | data-writer | `audit.data.>`（DDL 与重放审计）、`task.data.>`（批量重放任务步骤），经 data 唯一的 outbox relay；选主 key `outbox.data`、`schema.data`、`cmdlog.data`，启用遥测日志时另加 `telemetry-trim.data` | `dom.product.product.changed` | `data-writer-tdengine`、`data-writer-cmdlog`、`data-writer-latest`（EVENTS）、`data-writer-trace`（TRACE）、`data-dom-tsl`、`data-dom-tenant`（DOMAIN）、`data-ingest-receipt`（INGEST_RECEIPTS）、`data-rule-exec`（RULE_EXEC）。额外按上行授权检查 processor 的流和消费者元数据 |
    | ingest-recovery | 按下文逐项授权 JetStream 查询 | 仅 `_INBOX.>` | 无，不授予拉取和确认 |
    | ingest-plan-maintainer | 仅当前来源代已登记分区的 guard，精确授权计划与控制流 INFO、分区计划 PURGE | — | 无。不授予 MSG.GET、控制流 PURGE 或计划发布 |
    | data-api | DLQ 重放目标按模板逐项校验，保留拒绝表。命中禁重放领域事件、孤儿巡检、通知、转发、订阅、归档、任务或上行凭证时不允许从此入口发布。另授予 `rt.*.task`、`dlq.data.>`、选主 `task-cleanup.data` | `dom.product.product.changed`、授权失效事件、`dom.iam.app.changed` | `data-task-dlq-replay`、`data-task-export`（TASKS）、`data-timer`（TIMERS）。DLQ 统计、读取与删除。按分区授予 UPLINK、PROC_PLAN 和 SCRIPT_RETRY 的流 INFO，不授予计划消息读取、写入或清理 |
@@ -557,6 +558,9 @@ count by (job) (up{job=~"tdengine-adapter|taoskeeper|otel-tdengine-reader"} == 1
    - `$JS.API.INFO` 和 `$JS.API.STREAM.MSG.GET.PROC_GUARD`。
    - `$JS.API.STREAM.INFO.` 依次接 `UPLINK_<p>`、`EVENTS_<p>`、`PROC_PLAN_<p>`、`SCRIPT_RETRY`、`INGEST_RECEIPTS`、`PROC_GUARD`。
    - `$JS.API.CONSUMER.INFO.` 依次接 `UPLINK_<p>.processor-uplink`、`EVENTS_<p>.data-writer-tdengine`、`EVENTS_<p>.data-writer-latest`、`SCRIPT_RETRY.processor-script-<pool>`、`INGEST_RECEIPTS.data-ingest-receipt`。
+   - 登记过遥测日志时，再加 `$JS.API.STREAM.INFO.` 接 `TELEMETRY_RAW_<p>`、`TELEMETRY_<p>`、`KV_iot_telemetry`，以及 `$JS.API.STREAM.MSG.GET.KV_iot_telemetry`。
+
+   启用[遥测日志](telemetry-log.md)时，connector、processor、data-writer、rule-eval、data-api 和 ingest-plan-maintainer 还要增加授权，逐项见 [NATS 规范](../standards/messaging-nats.md)第 13 节，完整 subject 以[开发权限模板](../../deploy/nats/nats-server.conf)为准。connector 的授权要写入 scoped signing key 的权限模板，不能只改静态账号。
 
 5. **示例**仅节选 processor 在分区 0 的基础权限。完整配置还须按第 4 点授权当前来源代与验证槽。下方采用与 `nsc edit user` 等价的服务端格式。
 

@@ -1,0 +1,163 @@
+syntax = "proto3";
+
+package iot.event.v1;
+
+import "buf/validate/validate.proto";
+
+// UplinkFrame 是接入节点把同一分区的多条常规遥测合成的一帧，写入 TELEMETRY_RAW_{p}（遥测日志设计 §4.1）。
+// subject 为 iot.telraw.{p}，ce-type 为 iot.connector.uplink.framed.v1。ce-id 与 Nats-Msg-Id 为帧编号，只用于传输去重，
+// 业务幂等仍用各信封的 mid。一帧含多个租户，不带 ce-tenant。消息体经 zstd 压缩，Iot-Codec 与 Iot-Size 说明编码和原始长度。
+message UplinkFrame {
+  // 按接收次序排列的上报，下标是来源位置的一部分，写入后不变。
+  repeated UplinkFrameEntry entries = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 256
+  }];
+}
+
+// UplinkFrameEntry 是帧中的一条上报。
+message UplinkFrameEntry {
+  // UplinkEnvelope 编码后的原始字节。单条损坏时只隔离该条，不影响同帧其他上报。
+  bytes envelope = 1 [(buf.validate.field).bytes = {
+    min_len: 1
+    max_len: 393216
+  }];
+  // 接入时的 W3C traceparent，未被采样时为空。
+  string traceparent = 2 [(buf.validate.field).string.max_len = 64];
+}
+
+// TelemetrySource 是原始日志中的位置，精确到帧内的一条上报。
+message TelemetrySource {
+  // 原始帧在 TELEMETRY_RAW_{p} 中的序号。0 表示尚未处理任何帧。
+  int64 sequence = 1 [(buf.validate.field).int64.gte = 0];
+  // 帧内下标，从 0 开始。
+  int32 index = 2 [(buf.validate.field).int32 = {
+    gte: 0
+    lt: 256
+  }];
+  // 是否为该原始帧的最后一条。为真时该帧已全部处理，可以裁剪。
+  bool last = 3;
+}
+
+// TelemetryFrame 是处理器写入 TELEMETRY_{p} 的一帧规范化结果（遥测日志设计 §4.2）。
+// subject 为 iot.telstd.{p}，ce-type 为 iot.device.telemetry.framed.v1。写入以流的末尾序号为条件，不带 Nats-Msg-Id。
+// 每帧的 start 等于上一帧的 through，同一来源位置只有一个结果。
+message TelemetryFrame {
+  // 来源代，与 UPLINK 链路共用。
+  string source_epoch = 1 [(buf.validate.field).string.uuid = true];
+  // 日志分区，0～P−1。
+  int32 partition = 2 [(buf.validate.field).int32 = {
+    gte: 0
+    lt: 512
+  }];
+  // 上一帧的来源终点，不含在本帧内。
+  TelemetrySource start = 3 [(buf.validate.field).required = true];
+  // 本帧的来源终点。与 start 相同时为空帧，只用于让旧的末帧可以裁剪。
+  TelemetrySource through = 4 [(buf.validate.field).required = true];
+  // 规范化后的事件，按来源次序排列。
+  repeated TelemetryRecord records = 5;
+  // 没有产出事件，或没有完全成功的上报。未列出的上报表示全部成功。
+  repeated TelemetryOutcome outcomes = 6;
+  // 写入者的副本标识，只用于排查。
+  string writer = 7 [(buf.validate.field).string.max_len = 128];
+}
+
+// TelemetryRecord 是一条规范化事件。
+message TelemetryRecord {
+  // DeviceEvent 编码后的原始字节。规则服务按正文摘要核对重复，读者不得重新编码。
+  bytes event = 1 [(buf.validate.field).bytes.min_len = 1];
+  // 接入时的 W3C traceparent，未被采样时为空。
+  string traceparent = 2 [(buf.validate.field).string.max_len = 64];
+  // 产出该事件的原始帧序号。
+  int64 sequence = 3 [(buf.validate.field).int64.gt = 0];
+  // 产出该事件的上报在原始帧中的下标。
+  int32 index = 4 [(buf.validate.field).int32 = {
+    gte: 0
+    lt: 256
+  }];
+}
+
+// TelemetryOutcome 是一条上报的处理结论。
+message TelemetryOutcome {
+  // Conclusion 说明为何没有产出事件，或哪里不完整。
+  enum Conclusion {
+    // 未指定，不合法。
+    CONCLUSION_UNSPECIFIED = 0;
+    // 设备重发，沿用首次的设备码。
+    CONCLUSION_DUPLICATE = 1;
+    // 报文、权限或物模型校验不通过。
+    CONCLUSION_REJECTED = 2;
+    // 信封、产品数据或结果损坏，转入死信。读者据此登记该租户的覆盖缺口。
+    CONCLUSION_ISOLATED = 3;
+    // 校验通过，但没有可以输出的内容。
+    CONCLUSION_EMPTY = 4;
+    // 产出了事件，但有属性或事件被丢弃，或设备码不是成功。
+    CONCLUSION_PARTIAL = 5;
+    // 整个原始帧无法解压或解码，租户未知。读者登记整个分区的覆盖缺口。
+    CONCLUSION_FRAME_ISOLATED = 6;
+  }
+  // 原始帧序号。
+  int64 sequence = 1 [(buf.validate.field).int64.gt = 0];
+  // 上报在原始帧中的下标。
+  int32 index = 2 [(buf.validate.field).int32 = {
+    gte: 0
+    lt: 256
+  }];
+  // 处理结论。
+  Conclusion conclusion = 3 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 信封 mid。无法解析信封时为空。
+  string mid = 4 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 租户 ID。无法解析信封时为空。
+  string tenant_id = 5 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 产品 ID。无法解析信封时为空。
+  string product_id = 6 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // 回给设备的设备码。
+  int32 code = 7;
+  // 稳定的原因标识，不含报文内容。
+  string reason = 8 [(buf.validate.field).string.max_len = 128];
+  // 出错的属性或事件，用于还原应答。
+  string field = 9 [(buf.validate.field).string.max_len = 256];
+  // 被丢弃的属性，用于还原应答和追踪。
+  repeated string dropped = 10;
+}
+
+// TelemetryRetry 是读者处理失败后转存到 TELEMETRY_RETRY 的一条消息，内容是原帧中失败记录的子集（遥测日志设计 §4.3）。
+// subject 为 iot.telretry.{reader}.{p}，ce-type 为 iot.device.telemetry.diverted.v1。编号由读者、来源代、分区、帧序号和
+// 重放次数确定，重复写入由去重窗口吸收。
+message TelemetryRetry {
+  // 失败的读者，只有它的重试消费者会处理。
+  string reader = 1 [(buf.validate.field).string.pattern = "^[a-z0-9-]{1,64}$"];
+  // 来源代。
+  string source_epoch = 2 [(buf.validate.field).string.uuid = true];
+  // 日志分区，0～P−1。
+  int32 partition = 3 [(buf.validate.field).int32 = {
+    gte: 0
+    lt: 512
+  }];
+  // 记录所在的标准化帧序号。
+  int64 frame_sequence = 4 [(buf.validate.field).int64.gt = 0];
+  // 失败的记录。
+  repeated TelemetryRetryItem items = 5 [(buf.validate.field).repeated.min_items = 1];
+  // 死信重放次数，首次转存为 0。
+  int32 replay = 6 [(buf.validate.field).int32.gte = 0];
+}
+
+// TelemetryRetryItem 是一条待重试的记录。
+message TelemetryRetryItem {
+  // 记录在标准化帧 records 中的下标，用作死信编号的一部分。
+  int32 index = 1 [(buf.validate.field).int32.gte = 0];
+  // 原记录，字节不变。
+  TelemetryRecord record = 2 [(buf.validate.field).required = true];
+}

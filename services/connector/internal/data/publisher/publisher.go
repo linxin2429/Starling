@@ -64,6 +64,25 @@ func (p *Publisher) Trace(ctx context.Context, t *biz.Trace) <-chan error {
 }
 
 func (p *Publisher) submit(ctx context.Context, event *mq.Event) <-chan error {
+	if err := validate(event.Payload); err != nil {
+		p.log.ErrorContext(ctx, "接入事件未通过契约校验", "mid", event.ID.String(), "type", event.Type, "error", err)
+		return failed(err)
+	}
+	msg, err := p.builder.Build(ctx, event)
+	if err != nil {
+		return failed(err)
+	}
+	return send(ctx, p.client, msg)
+}
+
+func failed(err error) <-chan error {
+	done := make(chan error, 1)
+	done <- err
+	return done
+}
+
+// send 提交一条已构造的消息，结果通道总是有且仅有一个值。
+func send(ctx context.Context, client Async, msg *nats.Msg) <-chan error {
 	done := make(chan error, 1)
 	finish := func(_ mq.PubAck, err error) {
 		if errors.Is(err, mq.ErrPendingLimit) {
@@ -71,16 +90,7 @@ func (p *Publisher) submit(ctx context.Context, event *mq.Event) <-chan error {
 		}
 		done <- err
 	}
-	if err := validate(event.Payload); err != nil {
-		p.log.ErrorContext(ctx, "接入事件未通过契约校验", "mid", event.ID.String(), "type", event.Type, "error", err)
-		done <- err
-		return done
-	}
-	msg, err := p.builder.Build(ctx, event)
-	if err == nil {
-		_, err = p.client.PublishMsgAsync(ctx, msg, mq.WithOnDone(finish))
-	}
-	if err != nil {
+	if _, err := client.PublishMsgAsync(ctx, msg, mq.WithOnDone(finish)); err != nil {
 		finish(mq.PubAck{}, err)
 	}
 	return done

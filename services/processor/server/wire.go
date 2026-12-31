@@ -66,12 +66,18 @@ func wire(ctx context.Context, a *app.App, cfg *conf.Config) (*wiring, error) {
 	return w, nil
 }
 
-func requiredStreams(n int) []jetstream.StreamConfig {
+func requiredStreams(n int, framed bool) []jetstream.StreamConfig {
 	opts := mq.StreamOptions{}
 	out := make([]jetstream.StreamConfig, 0, 3*n+4)
 	for partition := range n {
 		out = append(out, mq.UplinkStream(partition, opts), mq.EventsStream(partition,
 			opts), mq.TraceStream(partition, opts))
+	}
+	if framed {
+		for partition := range n {
+			out = append(out, mq.TelemetryRawStream(partition, opts), mq.TelemetryStream(partition, opts))
+		}
+		out = append(out, mq.TelemetryStateStream(opts))
 	}
 	return append(out, mq.TimerStream(opts), mq.ScriptRetryStream(opts), mq.DLQStream(opts), mq.AuditStream(opts))
 }
@@ -89,7 +95,8 @@ func (w *wiring) open(ctx context.Context) error {
 	}
 	a.OnStop("nats", conn.Close)
 	a.Health().Register(conn.Checker())
-	if err = mq.VerifyStreams(ctx, conn.JetStream(), requiredStreams(cfg.NATS.Partitions)...); err != nil {
+	required := requiredStreams(cfg.NATS.Partitions, cfg.Telemetry.Enabled)
+	if err = mq.VerifyStreams(ctx, conn.JetStream(), required...); err != nil {
 		return fmt.Errorf("processor: 校验预建流: %w", err)
 	}
 	w.conn, w.pub = conn, mq.NewPublisher(conn, mq.PublisherOptions{Service: conf.Name})

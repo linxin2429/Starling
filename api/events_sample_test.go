@@ -38,6 +38,8 @@ const (
 	samplePlatformID = "00000000-0000-7000-8000-000000000001"
 	sampleUserID     = "0190f3c2-7a4b-7c3d-8e5f-0123456789ac"
 	sampleEventID    = "0190f3c2-7a4b-7c3d-8e5f-0123456789ad"
+
+	sampleTraceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 )
 
 var sampleTime = time.Date(2026, 11, 9, 8, 0, 0, 0, time.UTC)
@@ -48,6 +50,20 @@ type eventSample struct {
 	build func() (proto.Message, error)
 	// decode 解码样例并校验关键字段。
 	decode func(data []byte) error
+}
+
+// sampleTelemetryRecord 返回遥测帧中的一条记录。event 只需是任意字节，编码由事件自身的样例覆盖。
+func sampleTelemetryRecord() *eventv1.TelemetryRecord {
+	return &eventv1.TelemetryRecord{
+		Event: []byte{0x0a, 0x01, 0x31}, Traceparent: sampleTraceparent, Sequence: 42, Index: 0,
+	}
+}
+
+func checkTelemetryRecord(records []*eventv1.TelemetryRecord) error {
+	if len(records) != 1 || records[0].GetSequence() != 42 {
+		return fmt.Errorf("records = %v，期望一条序号 42 的记录", records)
+	}
+	return requireNonEmpty("event 与 traceparent", string(records[0].GetEvent()), records[0].GetTraceparent())
 }
 
 // domainSample 构造领域事件样例：DomainEvent 外壳 + 指定载荷；source 取事件类型的第一段（MQ-29）。
@@ -270,6 +286,42 @@ func dataPlaneSamples() map[string]eventSample {
 				return fmt.Errorf("kind = %v，期望 PUBLISH", m.GetKind())
 			}
 			return requireNonEmpty("mid、tenant_id、device_id 与 topic", m.GetMid(), m.GetTenantId(), m.GetDeviceId(), m.GetTopic())
+		}),
+		"iot.connector.uplink.framed.v1": messageSample(&eventv1.UplinkFrame{
+			Entries: []*eventv1.UplinkFrameEntry{{Envelope: []byte{0x0a, 0x01, 0x31}, Traceparent: sampleTraceparent}},
+		}, func(m *eventv1.UplinkFrame) error {
+			if len(m.GetEntries()) != 1 {
+				return fmt.Errorf("entries = %d，期望 1", len(m.GetEntries()))
+			}
+			return requireNonEmpty("envelope 与 traceparent",
+				string(m.GetEntries()[0].GetEnvelope()), m.GetEntries()[0].GetTraceparent())
+		}),
+		"iot.device.telemetry.framed.v1": messageSample(&eventv1.TelemetryFrame{
+			SourceEpoch: sampleEventID, Partition: 3,
+			Start:   &eventv1.TelemetrySource{Sequence: 41, Index: 7, Last: true},
+			Through: &eventv1.TelemetrySource{Sequence: 42, Index: 1, Last: true},
+			Records: []*eventv1.TelemetryRecord{sampleTelemetryRecord()},
+			Outcomes: []*eventv1.TelemetryOutcome{{
+				Sequence: 42, Index: 1, Conclusion: eventv1.TelemetryOutcome_CONCLUSION_REJECTED,
+				Mid: sampleEventID, TenantId: sampleTenantID, ProductId: sampleUserID, Code: 6250,
+				Reason: "TSL_MISMATCH", Field: "temperature", Dropped: []string{"temperature"},
+			}},
+			Writer: "processor-0",
+		}, func(m *eventv1.TelemetryFrame) error {
+			if m.GetThrough().GetSequence() != 42 || !m.GetThrough().GetLast() || len(m.GetOutcomes()) != 1 {
+				return fmt.Errorf("来源终点或结论不符：%v", m.GetThrough())
+			}
+			return checkTelemetryRecord(m.GetRecords())
+		}),
+		"iot.device.telemetry.diverted.v1": messageSample(&eventv1.TelemetryRetry{
+			Reader: "rule-eval", SourceEpoch: sampleEventID, Partition: 3, FrameSequence: 9,
+			Items: []*eventv1.TelemetryRetryItem{{Index: 5, Record: sampleTelemetryRecord()}},
+		}, func(m *eventv1.TelemetryRetry) error {
+			if m.GetFrameSequence() != 9 || len(m.GetItems()) != 1 || m.GetItems()[0].GetIndex() != 5 {
+				return fmt.Errorf("帧序号或下标不符：%d", m.GetFrameSequence())
+			}
+			return errors.Join(requireNonEmpty("reader", m.GetReader()),
+				checkTelemetryRecord([]*eventv1.TelemetryRecord{m.GetItems()[0].GetRecord()}))
 		}),
 		"iot.device.property.reported.v1": deviceEventSample(eventv1.DeviceEventType_DEVICE_EVENT_TYPE_PROPERTY,
 			func(ev *eventv1.DeviceEvent) {

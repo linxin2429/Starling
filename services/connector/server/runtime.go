@@ -152,6 +152,10 @@ func (l *lifecycle) start(ctx context.Context) error {
 		return l.certificates.Run(ctx, l.hub.Certificates, l.hub.RevokeReviewedCertificate)
 	})
 	l.launch(ctx, "reconcile", l.hub.RunReconcile)
+	if l.framing != nil {
+		l.framing.Refresh(ctx)
+		l.launch(ctx, "telemetry-switch", l.framing.Run)
+	}
 	return l.listen(ctx)
 }
 

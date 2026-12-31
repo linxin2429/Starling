@@ -134,6 +134,9 @@ type ConsumerSpec struct {
 	HandlerTimeout time.Duration
 	// MaxDeliver 为最大投递次数，默认 8（有副作用的消费者建议 5，MQ-50）。
 	MaxDeliver int
+	// Unlimited 为 true 时服务端不限制投递次数，MaxDeliver 须留空。处理方必须自己持久记录次数并在用尽后收尾，
+	// 否则坏消息会一直重投。只用于遥测重试（遥测日志设计 §4.3）。
+	Unlimited bool
 	// BackOff 为 consumer 级的 ack 超时重投间隔（可选，一般不需要，MQ-49）。
 	BackOff []time.Duration
 	// MaxAckPending 为在途消息上限（背压，MQ-53），默认 1000。
@@ -197,6 +200,9 @@ func (s ConsumerSpec) withDefaults() ConsumerSpec {
 	if s.HandlerTimeout <= 0 {
 		s.HandlerTimeout = s.AckWait / 2
 	}
+	if s.MaxDeliver == 0 && s.Unlimited {
+		s.MaxDeliver = unlimitedDeliver
+	}
 	if s.MaxDeliver == 0 {
 		s.MaxDeliver = DefaultMaxDeliver
 	}
@@ -243,16 +249,27 @@ func (s ConsumerSpec) validate() error {
 	if err := s.validateHandlers(); err != nil {
 		errs = append(errs, err)
 	}
-	if s.MaxDeliver <= 0 {
+	switch {
+	case s.Unlimited && s.MaxDeliver != unlimitedDeliver:
+		errs = append(errs, fmt.Errorf("设置 Unlimited 时 MaxDeliver 须留空，实际为 %d", s.MaxDeliver))
+	case !s.Unlimited && s.MaxDeliver <= 0:
 		errs = append(errs, fmt.Errorf("MaxDeliver 必须为正，实际为 %d", s.MaxDeliver))
 	}
 	if s.HandlerTimeout > s.AckWait-s.AckWait/minAckMargin {
 		errs = append(errs, fmt.Errorf("HandlerTimeout（%s）不得超过 AckWait（%s）的 80%%", s.HandlerTimeout, s.AckWait))
 	}
-	if len(s.BackOff) > 0 && s.MaxDeliver <= len(s.BackOff) {
+	if len(s.BackOff) > 0 && !s.Unlimited && s.MaxDeliver <= len(s.BackOff) {
 		errs = append(errs, errors.New("配置 BackOff 时 MaxDeliver 必须大于 BackOff 的长度"))
 	}
 	return errors.Join(errs...)
+}
+
+// unlimitedDeliver 是服务端配置中表示不限次数的取值。
+const unlimitedDeliver = -1
+
+// exhausted 判断投递次数是否用尽。不限次数的消费者永远不会用尽。
+func (s ConsumerSpec) exhausted(delivered uint64) bool {
+	return !s.Unlimited && delivered >= uint64(s.MaxDeliver) //nolint:gosec // MaxDeliver 已校验为正数
 }
 
 func (s ConsumerSpec) validateHandlers() error {
@@ -783,10 +800,15 @@ func servicePrincipal(service string) *principal.Principal {
 // Context 根据消息头续接追踪，设置当前投递的租户、系统主体和日志字段（MQ-52）。
 // 批量处理时以批次 ctx 为父上下文逐条调用，保留批次时限，避免混用不同消息的租户。
 func (d *Delivery) Context(ctx context.Context) context.Context {
-	ctx = ExtractTrace(ctx, d.Header)
-	p := servicePrincipal(d.service)
-	attrs := []slog.Attr{slog.String("mid", d.ID())}
-	if t := d.Tenant(); t != uuid.Nil {
+	return MessageContext(ctx, d.service, &d.Message)
+}
+
+// MessageContext 与 Delivery.Context 相同，供逐条处理帧内记录的读者使用。service 为处理方的服务名。
+func MessageContext(ctx context.Context, service string, m *Message) context.Context {
+	ctx = ExtractTrace(ctx, m.Header)
+	p := servicePrincipal(service)
+	attrs := []slog.Attr{slog.String("mid", m.ID())}
+	if t := m.Tenant(); t != uuid.Nil {
 		p.TenantID = t.String()
 		attrs = append(attrs, slog.String(log.KeyTenantID, p.TenantID))
 	}
@@ -822,7 +844,7 @@ func (c *Consumer) handle(ctx context.Context, d *Delivery) error {
 func (c *Consumer) acquire(ctx context.Context, d *Delivery, key string) error {
 	// 以 HandlerTimeout 为租期登记「处理中」：进程崩溃时租期先于重投（AckWait）到期，不会误判。
 	acquired, inProgress, err := c.spec.Dedup.Acquire(ctx, key, c.spec.HandlerTimeout)
-	lastTry := d.NumDelivered() >= uint64(c.spec.MaxDeliver) //nolint:gosec // MaxDeliver 已校验为正数
+	lastTry := c.spec.exhausted(d.NumDelivered())
 	if err == nil && !acquired && inProgress > 0 && lastTry {
 		acquired, inProgress, err = c.awaitLease(ctx, d, key, inProgress)
 	}
@@ -905,7 +927,7 @@ func (c *Consumer) deadLetter(ctx context.Context, d *Delivery, class string, ca
 	raw := &jetstream.RawStreamMsg{Subject: d.Subject, Sequence: d.Sequence(), Header: d.Header, Data: d.Data}
 	dup, err := c.publishDLQ(ctx, d.Stream(), raw, d.NumDelivered(), class, reason)
 	if err != nil {
-		if d.NumDelivered() >= uint64(c.spec.MaxDeliver) { //nolint:gosec // MaxDeliver 已校验为正数
+		if c.spec.exhausted(d.NumDelivered()) {
 			c.unconfirmedDLQ(ctx, d.Stream(), d.Sequence(), d.NumDelivered(), dlqStageDelivery, err)
 		} else {
 			c.logger.ErrorContext(ctx, "写入 DLQ 失败，申请重投", "stream", d.Stream(),

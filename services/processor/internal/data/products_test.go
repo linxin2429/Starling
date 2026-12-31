@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -267,6 +268,66 @@ func TestProbeRecentAndHealthy(t *testing.T) {
 	require.True(t, src.probe(t.Context()))
 	delete(src.last, false)
 	require.False(t, src.probe(t.Context()))
+}
+
+// 其他产品正常时，持续失败的产品要能单独认定，否则遥测分区会一直等待它。整体故障时不能这样认定。
+func TestSourceIsolatesFailingProduct(t *testing.T) {
+	t.Parallel()
+	clk := clock.NewFake(time.Unix(1700000000, 0))
+	c := breaker(t, clk, "product", CircuitPolicy{
+		Failures: 3, CloseSuccesses: 1, ProbeInterval: time.Second, MaxProbeInterval: time.Minute,
+	})
+	var calls int
+	down := map[string]bool{"Product1": true}
+	src := NewProductSource(catalog{cfg: func(k productclient.Key) (*productv1.ProductConfig, error) {
+		if k.ProductKey == "Product1" {
+			calls++
+		}
+		if down[k.ProductKey] {
+			return nil, errorx.Internal("INTERNAL", "回源失败")
+		}
+		return current(k)
+	}}, c)
+	resolve := func(name string) error {
+		_, err := src.ResolveProductConfig(t.Context(), productclient.ByProductKey(name))
+		return productFailure(err)
+	}
+	require.NoError(t, resolve("Product2"))
+	for range 2 * failingTimes {
+		require.NotErrorIs(t, resolve("Product1"), biz.ErrProductFailing, "期间没有其他产品成功，不能区分整体故障")
+		clk.Advance(failingFor)
+		if c.breaker.Load() == nil {
+			require.ErrorIs(t, resolve("Product2"), biz.ErrProductUnavailable, "熔断后不回源")
+			c.restore(<-c.wake)
+		}
+	}
+	for range failingTimes - 1 {
+		require.NoError(t, resolve("Product2"))
+		require.NotErrorIs(t, resolve("Product1"), biz.ErrProductFailing)
+	}
+	require.NoError(t, resolve("Product2"))
+	require.ErrorIs(t, resolve("Product1"), biz.ErrProductFailing)
+	require.ErrorIs(t, resolve("Product1"), biz.ErrProductUnavailable, "其他消费者仍按依赖不可用重试")
+
+	before := calls
+	require.ErrorIs(t, resolve("Product1"), biz.ErrProductFailing)
+	require.Equal(t, before, calls, "间隔内不回源")
+	for range 5 {
+		clk.Advance(failingRetry)
+		require.ErrorIs(t, resolve("Product1"), biz.ErrProductFailing)
+	}
+	require.Equal(t, before+5, calls)
+	require.False(t, c.gates[0].Paused(), "已认定的产品不再触发熔断")
+
+	delete(down, "Product1")
+	clk.Advance(failingRetry)
+	require.NoError(t, resolve("Product1"))
+	require.Empty(t, src.failing)
+
+	for i := range 2 * failingMax {
+		src.failed(originRequest{key: productclient.ByProductKey(strconv.Itoa(i))})
+	}
+	require.Len(t, src.failing, failingMax)
 }
 
 func TestSelectedThresholdAndRevision(t *testing.T) {

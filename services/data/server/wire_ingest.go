@@ -15,6 +15,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/latest"
 	"github.com/linxin2429/Starling/pkg/mq"
 	proof "github.com/linxin2429/Starling/pkg/mq/ingest"
+	"github.com/linxin2429/Starling/pkg/mq/telemetry"
 	"github.com/linxin2429/Starling/services/data/internal/biz"
 	"github.com/linxin2429/Starling/services/data/internal/biz/coverage"
 	"github.com/linxin2429/Starling/services/data/internal/data/ingress"
@@ -34,6 +35,7 @@ type checkpointLoop struct {
 	inspector                    *ingress.Inspector
 	retire                       *pg.Retirer
 	evidence                     pg.Evidence
+	logs                         *logUnit
 	start, lastRepair, lastError time.Time
 	cursor                       uuid.UUID
 }
@@ -72,6 +74,9 @@ func (w *wiring) openIngest(ctx context.Context, store *valkey.Store) (*service.
 	if err := worker.bind(ctx, store.Writer); err != nil {
 		return nil, err
 	}
+	if err := w.openLogs(ctx, worker); err != nil {
+		return nil, err
+	}
 	w.app.Health().Register(health.Func("ingest-identity", worker.journal.Probe))
 	w.app.Add(app.ComponentFunc("ingest-checkpoint", worker.run))
 	return &service.Progress{
@@ -103,7 +108,7 @@ func (w *wiring) checkpointWorker(ctx context.Context, b *proof.Baseline, epoch 
 	}
 	inspector := &ingress.Inspector{
 		Conn: w.mq, Maintainer: maintainer, Clock: w.app.Clock(), Baseline: b,
-		Pools: cfg.ScriptPools, Replicas: replicas,
+		Pools: cfg.ScriptPools, Replicas: replicas, State: telemetry.NewState(w.mq, epoch),
 	}
 	if err = inspector.VerifyMaintenance(ctx); err != nil {
 		return nil, fmt.Errorf("data: 校验计划存储: %w", err)
@@ -181,7 +186,13 @@ func (l *checkpointLoop) step(ctx context.Context) error {
 	l.pause(false)
 	if l.unit.td.IsOpen() {
 		l.unit.metrics.Checkpoint(false, l.app.Clock().Since(l.start))
+		if l.logs != nil {
+			l.logs.signal.Take() // 中断之前的写入不能证明已经恢复。
+		}
 		return l.journal.Outage(task)
+	}
+	if err := l.confirmWrites(task); err != nil {
+		return err
 	}
 	r, err := l.journal.Round(task, l.inspector)
 	if err != nil {
@@ -201,7 +212,27 @@ func (l *checkpointLoop) step(ctx context.Context) error {
 	if err := l.journal.Resume(task, r.Lease); err != nil {
 		return err
 	}
-	return errors.Join(l.retire.RunOnce(task, r.Lease), l.recover(task, r.Lease), l.inspect(task, r.Lease))
+	return errors.Join(l.retire.RunOnce(task, r.Lease), l.recover(task, r.Lease), l.inspect(task, r.Lease),
+		l.registerLogs(task, r.Lease))
+}
+
+// confirmWrites 登记遥测读者的真实写入。EVENTS 的写入随序号确认登记，读者没有这一步。
+func (l *checkpointLoop) confirmWrites(ctx context.Context) error {
+	if l.logs == nil || !l.logs.signal.Take() {
+		return nil
+	}
+	if err := l.journal.MarkWritten(ctx); err != nil {
+		l.logs.signal.Set()
+		return fmt.Errorf("登记恢复后的写入: %w", err)
+	}
+	return nil
+}
+
+func (l *checkpointLoop) registerLogs(ctx context.Context, lease int64) error {
+	if l.logs == nil {
+		return nil
+	}
+	return l.logs.register(ctx, lease)
 }
 
 func (l *checkpointLoop) metrics(r *coverage.Round) {

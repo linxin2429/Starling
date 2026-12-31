@@ -64,3 +64,7 @@ inhibit_rules:
   - source_matchers: ['alertname="IotDataTslDeadLetter"']
     target_matchers: ['alertname="IotDataWriterDlq"', 'consumer="data-dom-tsl"']
     equal: [env, cluster]
+  # 遥测日志分区无人持有或停止前进时，落后只是结果。限定同一读者的同一分区。
+  - source_matchers: ['alertname=~"IotTelemetryPartitionUnowned|IotTelemetryPartitionStalled"']
+    target_matchers: ['alertname="IotTelemetryReaderLagHigh"']
+    equal: [env, cluster, reader, partition]

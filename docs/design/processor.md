@@ -566,7 +566,31 @@ flowchart TD
 - 主连接沿用第 6.1 节的名额。处理证据使用同身份的独立连接，计划写上限 512，凭证发布单独保留 128。每次处理完成时按 UPLINK 分区或真实脚本池合并 1～64 个已成功的物理序号，不补空洞。转存与事件的最高序号以实际 PubAck 为准。消费停止后等待两个连接上的在途确认。
 - 计划空间达到 70% 时限制普通并发，达到 80% 或者余量不足时停止新计划。每个 UPLINK 分区独立暂停。首次停止时读取该分区 durable 的 `Delivered.Stream`，固定当时已交付的范围。只允许其中受阻后本地保留的原项、服务端重投和已选计划的后续阶段使用补全余量。每分区至多跟踪 1024 个受阻位置，普通准入成功后清空。这个范围只限制容量分配，关闭与回收仍以 writer 的实际凭证为准。范围以外的缺口或物理空间不足时应检查回收进度并按需扩容。
 
-### 6.13 TLA+ 模型
+### 6.13 遥测日志
+
+`telemetry.enabled` 为真时，另有一个组件处理 `TELEMETRY_RAW_{p}`，协议、归属和裁剪见[遥测日志设计](telemetry-log.md) §4.2。它与 UPLINK 链路共用路由、标准化、去重窗口、应答和追踪的代码，区别只在输入、输出和提交方式：
+
+```mermaid
+flowchart LR
+  R["读取原始帧<br/>并行解码信封"] --> A["Assess<br/>产品、去重、标准化、编码"]
+  A --> W["按末尾序号写入一帧"]
+  W --> S["Settle<br/>去重记录、推送、应答、追踪"]
+  S --> D["隔离的信封写入死信"]
+  D --> K["每秒写入一次来源位置"]
+  K --> R
+```
+
+- 各步按顺序执行，不提前计算下一帧。前一帧的去重记录总是先写入 Valkey，之后才查询下一帧，因此只需处理同一批内的重发。
+- 提交后动作只依据已提交的帧和原始信封。接管者补做时读到的内容与正常路径相同，执行的也是同一段代码。帧中没有的只有计数和调试开关，补做时不重复计数，也不留调试追踪。
+- 部分丢弃的上报也写入结论，否则补做时无法还原应答中的丢弃清单。同一信封再次出现时，原因记为 `redelivered`，只补应答，不留追踪，与 UPLINK 链路一致。
+- 解码、计算和提交后动作在条数较多时各用 4 个协程。提交后动作按设备分组，同一设备的应答与推送保持上报次序。本机单分区追赶积压约 2.4 万条/秒，设计要求 1.25 万条/秒。
+- 单条的共享步骤发生 panic 时，整批逐条重算，只隔离确实会触发它的上报，并以 ERROR 记录分区与来源位置。
+- 停止时，已写入的帧在 9.7 s 内执行完提交后动作，再保存来源位置。动作随停止信号取消时没有错误返回，接管者会误以为已经完成。没有按时完成时重新读取末帧后补做，不推进位置。
+- 产品服务整体不可用时原地等待。只有一个产品持续失败，而其他产品回源成功时，把它的上报记为隔离（`product_unavailable`），避免同一分区的其他租户一起停住。判断依据是：连续失败 10 分钟以上，且至少 5 次失败之间都有其他产品回源成功。隔离会冻结同分区其他租户的规则窗口，因此先等待，由“停止前进”告警触发人工处置。认定后每 10 s 回源一次，不计入产品熔断。
+- 信封不合法、产品数据损坏、单个产品持续失败或结果超过帧长时记为隔离，还原为 UPLINK 上的消息写入 `dlq.processor.processor-telemetry`。写入死信成功后才推进来源位置。修复原因后重放到 `UPLINK_p`，来源头写原始日志的分区（P 以上）和帧序号。处理器核对来源代与分区后按新到达的上行处理，另选计划，规则资格固定为不合格。
+- 依赖不可用时原地重试，不写结论，也不跳过。原始日志缺少尚未处理的帧，或末尾小于已处理的位置时，该分区停止前进并告警，须按[上行完整性](p3-ingest.md)第 7 节核对。
+
+### 6.14 TLA+ 模型
 
 [Selection](tla/processor-pipeline/Selection.tla) 检查同块两位置、未知提交、关闭及一次重启，纯新版 240 个状态，旧单写与新批写共存时 472 个状态。模型将乱序确认推迟到前缀连续时才应用。跳过探测、跨过缺口、接受未知确认或跳过边界复核均产生反例。
 
@@ -635,7 +659,7 @@ stateDiagram-v2
 
 **product 故障的分类**
 
-- **不可用**，计入熔断：`UNAVAILABLE`、超时、权限错误、方法未实现，以及没有注明原因的 `INTERNAL`（product 的 panic、数据库的未预期错误、连接被重置）。单个产品的问题漏注原因时也会打开熔断，由告警与日志中的产品定位。
+- **不可用**，计入熔断：`UNAVAILABLE`、超时、权限错误、方法未实现，以及没有注明原因的 `INTERNAL`（product 的 panic、数据库的未预期错误、连接被重置）。单个产品的问题漏注原因时也会打开熔断，由告警与日志中的产品定位。它连续失败 10 分钟以上，且至少 5 次失败之间都有其他产品回源成功时，认定为单个产品故障：之后每 10 s 回源一次，不再计入熔断，UPLINK 上的消息照常重试直到进入 DLQ，遥测日志中的上报记为隔离（第 6.13 节）。
 - **单个产品的数据损坏**，不论同时涉及多少产品都不计入熔断：product 返回 metadata 带 `cause=data_corrupted` 的 `INTERNAL`；物模型的摘要或版本不符；物模型版本不存在，且复核配置后仍不存在；解析或编译失败。按重试处理会占满每分区 256 条的 NAK 余量，拖住同分区的全部租户，因此直接进 DLQ，修复后重放。失败结果按（产品、版本）缓存 1 分钟，不逐条回源与编译；每产品每分钟记一条 ERROR 日志，告警由 `IotMqDlqMessages` 覆盖。
 - **需要防抖的断开信封**：除产品不存在外，因任何原因取不到产品配置都降级为立即 OFFLINE（第 6.7 节）。断开信封进 DLQ 会使设备停留在线。
 
@@ -706,6 +730,7 @@ PostgreSQL、TDengine、S3：不涉及，本服务没有这些存储的账号。
 | EVENTS | `iot.evt.{p}.reply.…` | `iot.device.service.replied.v1` | 派生 mid | 同上 |
 | EVENTS | `iot.evt.{p}.raw.…` | `iot.device.raw.reported.v1` | 信封 mid | 同上 |
 | EVENTS | `iot.evt.{p}.delivery.…` | `iot.device.command.delivered.v1` | 信封 mid | 同上 |
+| TELEMETRY | `iot.telstd.{p}` | `iot.device.telemetry.framed.v1` | 无，以流的末尾序号为写入条件 | 第 6.13 节 |
 | SCRIPT_RETRY | `iot.scriptretry.{pool}`、`….sim` | 原信封的 ce-type | 信封 mid | 第 7.2 节 |
 | TRACE | `iot.trace.{p}` | `iot.device.message.traced.v2` | 单条为信封 mid，多条由全部 mid 派生 | 按条数计数 |
 | AUDIT | `audit.processor.script_circuit.{open_requested,opened,reset_requested,reset}` | `iot.audit.record.created.v1` | 审计记录 ID | 见下文「审计」 |
@@ -732,6 +757,8 @@ PostgreSQL、TDengine、S3：不涉及，本服务没有这些存储的账号。
 
 在途核算（MQ-53）：`processor-uplink` 每分区 4 副本 × (64 + 2 × 64) = 768 ≤ 1024，余 256 条供单条 NAK。`processor-script-{pool}` 在途 768 ≤ 4096，余 3328 条，不少于池反复退出时可能同时中断的 2560 条（数据面契约 §6.4）；租户过载时，等不到名额的消息在退避中可以占满余量，此时只重投已拉取的消息，同池其他租户的转存消息按第 6.8 节延后，不丢失、不进 DLQ。`processor-timer` 4 × (64 + 4 × 64) = 1280 ≤ 1600，余 320 条供单条重试。
 
+遥测日志 `TELEMETRY_RAW_{p}` 没有 durable。每个分区由一个副本以有序消费者读取，位置取自标准化日志的末帧，不计入上述在途核算。
+
 因此副本数上限为 4；超过 4 个副本前必须重新核算 MaxAckPending。
 
 ## 11. 配置
@@ -748,6 +775,7 @@ PostgreSQL、TDengine、S3：不涉及，本服务没有这些存储的账号。
 | `ingest.verify_slot` | 未分配 | 启用后每个副本独占 0～63 的一个槽，空标签拒绝启动 |
 | `ingest.replicas` | 1 | 允许 1 或 3，启用后预发和生产要求 3 |
 | `ingest.baseline_path` | `/var/lib/starling/ingest/baseline.json` | 与 data-writer 共用的只读激活清单 |
+| `telemetry.enabled` | `false` | 是否处理遥测日志。启用时须已设置 `ingest.source_epoch` 并由 `iotctl` 建流，否则拒绝启动 |
 | `cache` | 用户 `processor`；读写超时 500 ms，重试 1 次 | Valkey，`pkg/cache` |
 | `principal_token` | 60 s，受众 `iot-internal` | 登记 apigw 的 kid；`trusted_client_info_issuers` 为 `apigw` |
 | `service_token` | `processordev1`（`make env` 随机生成） | 调用 product、scheduler、script-runner 的身份 |
@@ -827,6 +855,7 @@ PostgreSQL、TDengine、S3：不涉及，本服务没有这些存储的账号。
 | Valkey 不可用 | 重发不去重；到期不复核会话 | 放行；降级为立即 OFFLINE | 自动 |
 | TRACE 写满或不可用 | 追踪缺失 | 丢弃计数 | 自动 |
 | NATS 整体不可用 | 停止处理 | `pkg/mq` 重连 | 自动续订 |
+| 遥测日志写满或 NATS 写入失败 | 该分区的常规遥测停止处理，积压留在原始日志 | 原地重试，写入结果不明时重新读取末帧 | 自动 |
 | processor 全部停止 | UPLINK 缓冲约 20 分钟，之后设备收到 0x83 | — | 重启后按积压处理 |
 | 毒消息（处理 panic） | 单条反复失败 | handler 边界恢复 panic，只让该条退避，达到 MaxDeliver 进 DLQ | 修复后经 data-api 重放 |
 
@@ -872,7 +901,7 @@ PostgreSQL、TDengine、S3：不涉及，本服务没有这些存储的账号。
 | `iot_processor_process_duration_seconds` | histogram | `source` | 数据面契约 §14；桶为 5、10、25、50、100、250、500、750 ms，1、1.5、2.5、5、10、30、60、300 s |
 | `iot_processor_messages_total` | counter | `result` | 每条信封一次处理计一次：`ok`、`device_error`、`unsupported`、`duplicate`、`script_error`、`forbidden`、`deferred`（转存）、`retry`、`hold`、`invalid` |
 | `iot_processor_points_total` | counter | `kind`（`property` / `event`）、`result`（`accepted` / `dropped`） | 数据点计量 |
-| `iot_processor_rule_points_total` | counter | `result` | 已发布点的资格分类，区分 `eligible`、`simulated`、`backfill`、`late`、`future` 和 `missing` |
+| `iot_processor_rule_points_total` | counter | `result` | 已发布点的资格分类，区分 `eligible`、`simulated`、`backfill`、`late`、`future` 和 `missing`。从遥测日志隔离后重放的点计入 `late` |
 | `iot_processor_ingest_failures_total` | counter | `stage` | 按 `guard`、`lookup`、`selection`、`verify`、`verify_timeout`、`corrupt`、`receipt`、`pressure` 统计来源证明失败 |
 | `iot_processor_ingest_plan_usage_ratio` | gauge | `partition` | 分区计划空间实际用量占比，70% 限流，80% 停止新计划准入 |
 | `iot_processor_ingest_plan_memory_bytes` | gauge | `class` | `ordinary` 和 `exclusive` 各自已预留的在途计划字节 |
@@ -886,7 +915,7 @@ PostgreSQL、TDengine、S3：不涉及，本服务没有这些存储的账号。
 | `iot_processor_ingest_verification_seconds` | histogram | `partition`、`result` | 单批校验含排队和退避耗时，`stale` 表示 10071，`conflict` 表示 10164 |
 | `iot_processor_ingest_receipts_total`、`iot_processor_ingest_receipt_items_total` | counter | `source` | 获得发布确认的凭证批数和实际序号数 |
 | `iot_processor_ingest_receipt_size_bytes` | histogram | `source`、`partition`、`pool` | 已确认凭证的消息大小含头，UPLINK 填分区，SCRIPT_RETRY 填池 |
-| `iot_processor_batch_stage_duration_seconds` | histogram | `stage`（`admit` / `open` / `resolve` / `script` / `dedup` / `recheck` / `select` / `publish` / `record` / `encode` / `defer` / `receipt`） | 准入、打开计划、选择至校验、转存与凭证确认等耗时，每组每阶段记一次 |
+| `iot_processor_batch_stage_duration_seconds` | histogram | `stage`（`admit` / `open` / `resolve` / `script` / `dedup` / `recheck` / `decide` / `select` / `publish` / `record` / `encode` / `defer` / `receipt`） | 准入、打开计划、选择至校验、转存与凭证确认等耗时，每组每阶段记一次 |
 | `iot_processor_dedup_total`、`iot_processor_dedup_errors_total` | counter | `result`（`hit` / `miss`）；— | 去重 |
 | `iot_processor_debounce_total` | counter | `result`（`scheduled` / `superseded` / `offline` / `reconnected`） | 防抖登记与到期判定的正常结果，到期时刻已过的直接判定计入后两项 |
 | `iot_processor_debounce_degraded_total` | counter | `cause` | 数据面契约 §5.2 |

@@ -60,17 +60,30 @@ const (
 	poolLabel    string   = "processor-script"
 	sinkConsumer Consumer = "rule.rule-sink-<group>"
 	sinkLabel    string   = "rule-sink"
+	// telemetryConsumer 是处理器在遥测日志中隔离的信封，没有对应的 durable。
+	telemetryConsumer Consumer = "processor.processor-telemetry"
 )
 
 var (
 	consumerPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}\.[a-z][a-z0-9-]{0,63}$`)
 	poolPattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 	groupPattern    = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$`)
-	// 对应 MQ-45 两张登记表。data-writer-tdengine 原位扩宽，仅补全处理序号。
+	// 对应 MQ-45 的登记表。data-writer-tdengine 原位扩宽，仅补全处理序号。遥测日志的三个读者沿用原消费者名，
+	// 死信来自哪条链路由来源流名区分。
 	registry = []registration{
 		{"processor.processor-uplink", "UPLINK_{p}", ReplayUplink, []string{"iot.up.>"}},
+		{telemetryConsumer, "TELEMETRY_RAW_{p}", ReplayUplink, []string{"iot.up.>"}},
 		{poolConsumer, "SCRIPT_RETRY", ReplayUplink, []string{"iot.scriptretry.{pool}", "iot.scriptretry.{pool}.sim"}},
 		{"processor.processor-timer", "TIMERS", ReplayLegacy, []string{"timer.processor.>"}},
+		{
+			"data.data-writer-tdengine-retry", "TELEMETRY_RETRY", ReplayForbidden,
+			[]string{"iot.telretry.data-writer-tdengine.*"},
+		},
+		{
+			"data.data-writer-latest-retry", "TELEMETRY_RETRY", ReplayForbidden,
+			[]string{"iot.telretry.data-writer-latest.*"},
+		},
+		{"rule.rule-eval-retry", "TELEMETRY_RETRY", ReplayForbidden, []string{"iot.telretry.rule-eval.*"}},
 		{"data.data-writer-tdengine", "EVENTS_{p}", ReplayDevice, []string{"iot.evt.*.>"}},
 		{"data.data-writer-cmdlog", "EVENTS_{p}", ReplayDevice, []string{"iot.evt.*.cmd.>"}},
 		{"data.data-writer-latest", "EVENTS_{p}", ReplayDevice, []string{"iot.evt.*.prop.>"}},
@@ -164,7 +177,8 @@ func (c Consumer) Restricted() bool {
 		return true
 	}
 	switch string(c) {
-	case "data.data-rule-exec", "data.data-ingest-receipt", "data.data-timer", "data.data-task-export":
+	case "data.data-rule-exec", "data.data-ingest-receipt", "data.data-timer", "data.data-task-export",
+		"data.data-writer-tdengine-retry", "data.data-writer-latest-retry":
 		return true
 	}
 	return c.registered().consumer == ""
@@ -247,6 +261,9 @@ func MetricConsumers() []string {
 func Recipients(subject string) []string {
 	var out []string
 	for _, r := range registry {
+		if r.consumer == telemetryConsumer {
+			continue // 隔离的信封重放到 UPLINK，由 processor-uplink 处理，不回到原始日志。
+		}
 		if r.consumer == poolConsumer {
 			if matches(subject, "iot.scriptretry.*", "iot.scriptretry.*.sim", "iot.up.*", "iot.up.*.sim") {
 				out = append(out, poolLabel)

@@ -164,7 +164,7 @@ func verifyRecoveryTracks(tx *gorm.DB, epoch uuid.UUID, v *ingress.RecoveryView,
 		if !ok || row.FrozenReason != "" || t.Tail < max(row.TailSeq, row.ContiguousSeq) ||
 			!t.CreatedAt.Truncate(time.Microsecond).Equal(row.StreamCreatedAt) ||
 			!bytes.Equal(t.Digest[:], row.TopologyDigest) || row.MaxRetrySeq > s.Retry ||
-			!coverage.Covers(s.Events, row.MaxEventSeq) {
+			!coverage.Covers(s.Events[:min(len(s.Events), len(row.MaxEventSeq))], row.MaxEventSeq) {
 			return fmt.Errorf("%w: %s", coverage.ErrIdentity, row.Stream)
 		}
 	}

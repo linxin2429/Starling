@@ -4,7 +4,7 @@
 \* 第 2 帧含有一条可能写入失败的记录。位置、归属版本和未决在读者的数据库中同事务更新，
 \* mirror 是写到 KV 供裁剪使用的副本。省略批次大小、存储内部的幂等写和数据库自身的故障。
 EXTENDS Naturals
-CONSTANTS Early, Cas, Joint, Open, Stay, Confirm, Age, Finish, Endless
+CONSTANTS Early, Cas, Joint, Open, Stay, Confirm, Age, Finish, Endless, Note
 VARIABLES tail, first, pos, rev, rep, sink, gap, retry, row, mirror, target, steals, lost, tries
 vars == <<tail, first, pos, rev, rep, sink, gap, retry, row, mirror, target, steals, lost, tries>>
 db == <<pos, rev, row>>
@@ -43,6 +43,11 @@ Divert(r) ==
     /\ Can(r) /\ Up(r) = 2 /\ (Joint \/ row # "none") /\ retry' = TRUE
     /\ rep' = [rep EXCEPT ![r].pos = @+1, ![r].div = TRUE]
     /\ UNCHANGED <<db, bus, sink, gap, steals, lost, tries>>
+\* 未决达到上限，或确定重试也无法写入时不再转存。先写死信和缺口，再推进位置。
+Discard(r) ==
+    /\ Can(r) /\ Up(r) = 2 /\ gap' = IF Note THEN gap \cup {2} ELSE gap
+    /\ rep' = [rep EXCEPT ![r].pos = @+1]
+    /\ UNCHANGED <<db, bus, sink, retry, steals, lost, tries>>
 \* 要读的帧已被裁剪。先确认自己仍持有分区，再判断是否真的丢失。
 Missing(r) ==
     /\ rep[r].on /\ Up(r) < first
@@ -79,7 +84,7 @@ Purge ==
     /\ target >= first /\ first' = target+1 /\ target' = 0
     /\ UNCHANGED <<tail, mirror, db, rep, sink, gap, retry, steals, lost, tries>>
 Next == Write \/ Resolve \/ Abort \/ Copy \/ Plan \/ Purge
-        \/ \E r \in Reps : Claim(r) \/ Crash(r) \/ Handle(r) \/ MarkFirst(r) \/ Divert(r) \/ Missing(r) \/ Commit(r)
+        \/ \E r \in Reps : Claim(r) \/ Crash(r) \/ Handle(r) \/ MarkFirst(r) \/ Divert(r) \/ Discard(r) \/ Missing(r) \/ Commit(r)
 Spec == Init /\ [][Next]_vars /\ WF_vars(Write) /\ WF_vars(Resolve) /\ WF_vars(Finish /\ Copy)
         /\ WF_vars(Plan) /\ WF_vars(Purge)
         /\ \A r \in Reps : WF_vars(Claim(r)) /\ WF_vars(Handle(r)) /\ WF_vars(Missing(r)) /\ WF_vars(Commit(r))

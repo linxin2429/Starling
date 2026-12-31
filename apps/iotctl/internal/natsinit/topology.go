@@ -34,11 +34,14 @@ func (p Plan) checkNames(ctx context.Context, js jetstream.JetStream, streams []
 			continue
 		}
 		for _, prefix := range []string{
-			mq.StreamUplink, mq.StreamTrace, mq.StreamEvents, mq.StreamProcPlan, mq.StreamSink,
+			mq.StreamUplink, mq.StreamTrace, mq.StreamEvents, mq.StreamProcPlan, mq.StreamSink, mq.StreamTelemetry,
 		} {
 			if strings.HasPrefix(name, prefix+"_") {
 				extra = name
 			}
+		}
+		if name == mq.StreamTelemetryState {
+			extra = name
 		}
 	}
 	if err := list.Err(); err != nil {
@@ -50,7 +53,12 @@ func (p Plan) checkNames(ctx context.Context, js jetstream.JetStream, streams []
 	return nil
 }
 
-// topology 和来源基线分开持久化。转发组可以扩大，部署原点不能随之移动。
+// expandable 判断一条流能否在激活之后新增。它们不属于来源基线，新增时必须从未写入过。
+func expandable(stream string) bool {
+	return strings.HasPrefix(stream, mq.StreamSink+"_") || telemetryStream(stream)
+}
+
+// topology 和来源基线分开持久化。转发组和遥测日志可以新增，部署原点不能随之移动。
 // 每个键是流名或“流名/持久订阅名”。旧身份始终保留，禁止同名重建后复用。
 type topology struct {
 	Epoch   string               `json:"source_epoch"`
@@ -61,8 +69,8 @@ type topologyMode int
 
 const (
 	installTopology topologyMode = iota // 首次交接，基线尚不可见
-	beforeExpansion                     // 只读预检，计划新增的转发流允许尚未创建
-	commitExpansion                     // 新组具备空流、对应消费者且未收到首发时才可登记
+	beforeExpansion                     // 只读预检，计划新增的流允许尚未创建
+	commitExpansion                     // 新增的流为空、对应消费者已建立且未收到首发时才可登记
 	verifyTopology                      // 只读检查所有当前登记
 )
 
@@ -104,7 +112,7 @@ func (p Plan) topology(ctx context.Context, js jetstream.JetStream, mode topolog
 	for i := range streams {
 		name := streams[i].Name
 		_, known := state.Created[name]
-		fresh := !known && strings.HasPrefix(name, mq.StreamSink+"_")
+		fresh := !known && expandable(name)
 		if fresh && mode == beforeExpansion {
 			continue
 		}
@@ -129,8 +137,8 @@ func (t topology) check(ctx context.Context, js jetstream.JetStream, name string
 		return fmt.Errorf("natsinit: 读取已登记的流 %s: %w", name, err)
 	}
 	info := s.CachedInfo()
-	if add && strings.HasPrefix(name, mq.StreamSink+"_") && info.State.LastSeq != 0 {
-		return fmt.Errorf("%w: 尚未交接的转发流 %s 已有发布历史", mq.ErrStreamMismatch, name)
+	if add && expandable(name) && info.State.LastSeq != 0 {
+		return fmt.Errorf("%w: 尚未交接的流 %s 已有发布历史", mq.ErrStreamMismatch, name)
 	}
 	if err := checkConsumers(ctx, s, consumers); err != nil {
 		return err
@@ -172,7 +180,8 @@ func checkConsumers(ctx context.Context, s jetstream.Stream, required []string) 
 	list := s.ListConsumers(ctx)
 	unexpected := ""
 	for c := range list.Info() {
-		if !slices.Contains(required, c.Name) && !legacyConsumer(info.Config.Name, c.Name) {
+		if !slices.Contains(required, c.Name) && !legacyConsumer(info.Config.Name, c.Name) &&
+			!orderedReader(info.Config.Name, &c.Config) {
 			unexpected = c.Name
 		}
 	}

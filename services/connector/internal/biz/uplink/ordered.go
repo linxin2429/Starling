@@ -37,10 +37,16 @@ func (s *Stream) Submit(ctx context.Context, event *biz.Envelope, done func(biz.
 	if slot == nil {
 		return biz.Ack{Result: biz.TakenOver}
 	}
-	pending := s.service.start(ctx, event, started)
-	if pending == nil {
+	part := s.service.publisher.Partition(event.Session.DeviceID)
+	if !s.service.admit(ctx, part, event, started) {
 		s.complete(slot, biz.Ack{Result: biz.Unavailable})
-	} else if !s.service.tasks.Go(func() { s.complete(slot, pending.await(ctx)) }) {
+		return biz.Ack{Result: biz.Queued}
+	}
+	if s.service.enframe(ctx, part, event, s.service.regular, s, slot) {
+		return biz.Ack{Result: biz.Queued}
+	}
+	pending := s.service.submit(ctx, part, event)
+	if !s.service.tasks.Go(func() { s.complete(slot, pending.await(ctx)) }) {
 		pending.release()
 		s.complete(slot, biz.Ack{Result: biz.TakenOver})
 	}

@@ -60,6 +60,7 @@ type Config struct {
 	Sink               Sink                 `koanf:"sink"`
 	Subscription       Subscription         `koanf:"subscription"`
 	Workflow           Workflow             `koanf:"workflow"`
+	Telemetry          Telemetry            `koanf:"telemetry"`
 }
 
 // MigrateConfig 独立于运行账号，分区维护也只使用此连接。

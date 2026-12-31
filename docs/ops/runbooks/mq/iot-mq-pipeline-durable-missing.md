@@ -36,6 +36,9 @@
       or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"EVENTS_[0-9]+"} + 1, "consumer_name", "data-writer-tdengine", "", "")
       or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"EVENTS_[0-9]+"} + 1, "consumer_name", "rule-eval", "", "")
       or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"SINK_[a-z][a-z0-9-]*"} + 1, "consumer_name", "rule-sink-$1", "stream_name", "SINK_(.+)")
+      or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"TELEMETRY_RETRY"} + 1, "consumer_name", "data-writer-tdengine-retry", "", "")
+      or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"TELEMETRY_RETRY"} + 1, "consumer_name", "data-writer-latest-retry", "", "")
+      or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"TELEMETRY_RETRY"} + 1, "consumer_name", "rule-eval-retry", "", "")
     )
     and on () count(up{service=~"rule-eval|alarm|notify-api"})
     unless on (stream_name, consumer_name) stream_consumer:iot_mq_backlog_messages:max

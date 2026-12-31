@@ -7,6 +7,8 @@
     "data-writer" (dict "data-writer-latest" "EVENTS" "data-writer-tdengine" "EVENTS" "data-ingest-receipt" "INGEST_RECEIPTS" "data-rule-exec" "RULE_EXEC")
     "rule-eval" (dict "rule-eval" "EVENTS" "rule-sub-index" "SUB")
     "notify-api" (dict "notify-send" "NOTIFY") }}
+{{/* 遥测日志由临时消费者读取，服务端没有积压，改按服务上报的落后帧数扩缩。 */}}
+{{- $readers := dict "processor" (list "processor") "data-writer" (list "data-writer-latest" "data-writer-tdengine") "rule-eval" (list "rule-eval") }}
 {{- range $group, $policy := .Values.sink.groups }}
   {{- $name := printf "rule-sink-%s" $group }}
   {{- $_ := set $durables $name (dict $name (printf "SINK_%s" $group)) }}
@@ -46,6 +48,15 @@ spec:
         consumer: {{ $consumer | quote }}
         stream: {{ ternary (printf "%s_%d" $stream $p) $stream $partitioned | quote }}
         lagThreshold: {{ get $keda.lagThreshold $threshold | quote }}
+    {{- end }}
+    {{- end }}
+    {{- if and $.Values.telemetryLog.enabled (hasKey $readers $name) }}
+    {{- range $reader := get $readers $name }}
+    - type: prometheus
+      metadata:
+        serverAddress: {{ $keda.prometheusAddress | quote }}
+        query: {{ printf "sum(iot_telemetry_reader_lag_frames{namespace=\"%s\",release=\"%s\",reader=\"%s\"})" $.Release.Namespace $.Release.Name $reader | quote }}
+        threshold: {{ get $keda.telemetryLagFrames $reader | quote }}
     {{- end }}
     {{- end }}
     {{- if $scale.cpuUtilization }}

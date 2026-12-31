@@ -56,6 +56,8 @@ type Config struct {
 	NATS mq.Config `koanf:"nats"`
 	// P3 为上行基线、执行归档、转发与通知的部署清单。
 	P3 natsinit.P3Plan `koanf:"p3"`
+	// Telemetry 为遥测日志的建流开关与容量，默认不建。
+	Telemetry natsinit.TelemetryPlan `koanf:"telemetry"`
 	// StreamBudgetBytes 是每份副本中全部业务流的预算，不包含选主 KV 与存储开销。
 	StreamBudgetBytes int64 `koanf:"stream_budget_bytes"`
 	// DomainMaxBytes 为领域事件的容量上限。
@@ -92,6 +94,7 @@ func Default() Config {
 		TDengine:            tdx.DefaultConfig(),
 		NATS:                natsCfg,
 		P3:                  natsinit.DefaultP3Plan(),
+		Telemetry:           natsinit.DefaultTelemetryPlan(),
 		StreamBudgetBytes:   20 << 30,
 		DomainMaxBytes:      2 << 30,
 		AuditMaxBytes:       2560 << 20,

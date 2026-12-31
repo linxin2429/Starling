@@ -104,7 +104,7 @@ func (j *Journal) recovery(tx *gorm.DB, state *outage) error {
 	if res.Error != nil || res.RowsAffected == 0 {
 		return res.Error
 	}
-	if len(state.Events) != j.Partitions {
+	if len(state.Events) != j.Partitions && len(state.Events) != 2*j.Partitions {
 		return coverage.ErrIdentity
 	}
 	const pin = `UPDATE ingest_health SET recovery_id=?,updated_at=now()

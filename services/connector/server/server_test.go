@@ -13,6 +13,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/authn"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 	"github.com/linxin2429/Starling/services/connector/conf"
 )
@@ -58,6 +59,19 @@ func TestUnprovisionedStreams(t *testing.T) {
 	h, err := New(t.Context(), &c, app.WithoutDefaultLogger(), app.WithLogWriter(io.Discard))
 	require.Nil(t, h)
 	require.ErrorContains(t, err, "UPLINK_0")
+	require.NotContains(t, err.Error(), "TELEMETRY", "未启用遥测日志时不依赖它的流")
+
+	setup := mq.DefaultConfig()
+	setup.Servers = c.NATS.Servers
+	conn, err := mq.Connect(t.Context(), setup)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, conn.Close(context.Background())) })
+	require.NoError(t, mq.EnsureStreams(t.Context(), conn.JetStream(), streams(c.NATS.Partitions)...))
+	c.Telemetry.Enabled = true
+	h, err = New(t.Context(), &c, app.WithoutDefaultLogger(), app.WithLogWriter(io.Discard))
+	require.Nil(t, h)
+	require.ErrorContains(t, err, "TELEMETRY_RAW_1", "启用后缺少流时拒绝启动，不静默退回旧链路")
+	require.ErrorContains(t, err, mq.StreamTelemetryState)
 	c.Node.Name = "invalid.name"
 	_, err = New(t.Context(), &c, app.WithoutDefaultLogger(), app.WithLogWriter(io.Discard))
 	require.ErrorContains(t, err, "node.name")

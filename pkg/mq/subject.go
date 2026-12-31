@@ -78,6 +78,20 @@ func ScriptRetrySubject(pool string, sim bool) string {
 	return subject
 }
 
+// TelemetryRawSubject 返回遥测原始日志 subject：iot.telraw.{p}。
+func TelemetryRawSubject(p int) string { return "iot.telraw." + strconv.Itoa(p) }
+
+// TelemetrySubject 返回遥测标准化日志 subject：iot.telstd.{p}。
+func TelemetrySubject(p int) string { return "iot.telstd." + strconv.Itoa(p) }
+
+// TelemetryRetrySubject 返回读者的重试 subject：iot.telretry.{reader}.{p}。
+func TelemetryRetrySubject(reader string, p int) string {
+	return "iot.telretry." + reader + "." + strconv.Itoa(p)
+}
+
+// TelemetryRetryFilter 返回一个读者全部分区的重试过滤：iot.telretry.{reader}.*。
+func TelemetryRetryFilter(reader string) string { return "iot.telretry." + reader + ".*" }
+
 // TimerSubject 返回到期定时器的投递 subject：timer.{svc}.{kind}。
 func TimerSubject(svc, kind string) string { return "timer." + svc + "." + kind }
 
@@ -292,6 +306,12 @@ func deliveryFamily(subject string) string {
 	switch {
 	case strings.HasPrefix(subject, "ingest.receipt."):
 		return StreamIngestReceipts
+	case strings.HasPrefix(subject, "iot.telraw."):
+		return StreamTelemetryRaw
+	case strings.HasPrefix(subject, "iot.telstd."):
+		return StreamTelemetry
+	case strings.HasPrefix(subject, "iot.telretry."):
+		return StreamTelemetryRetry
 	case strings.HasPrefix(subject, "rule.exec."):
 		return StreamRuleExec
 	case strings.HasPrefix(subject, "iot.down."), strings.HasPrefix(subject, "iot.node."),

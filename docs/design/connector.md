@@ -398,6 +398,7 @@ sequenceDiagram
 - **确认顺序**：每个连接一个按接收顺序的确认队列。队首完成后由完成回调所在的协程写出连续已完成的确认；写出使用该连接自己的锁，写不动的连接只阻塞自己的回调，不占用共享协程。
 - **分区停顿**（第 7.2 节）：在提交时限内结束的停顿由重试与背压吸收，不产生 0x83 与 3.1.1 断开。判为停顿后，新上行的提交时限缩短为一次尝试（1 s），任一次提交成功即恢复 5 s，因此长时间故障时设备较快得到失败应答，读循环不会长时间阻塞。
 - **信封**按共享契约第 7.2 节填写，发布前经 protovalidate 校验；校验失败属于实现缺陷，按提交失败应答并告警（`IotConnectorUplinkInvalid`），ERROR 日志记录未通过的规则，不记录报文正文。用户属性键名映射是独立的纯函数，有契约测试与 fuzz。
+- **遥测日志**：启用 `telemetry.enabled` 且该分区的开关打开时，常规遥测不逐条写入 `UPLINK_p`，改为合成帧写入 `TELEMETRY_RAW_p`，见第 6.7.4 节。读取正文前的背压、在途名额和确认顺序不变。
 - **超限**：报文大于 256 KB 时断开（0x95）；Topic 与用户属性超限按第 6.7.3 节处理。
 - 入站 Topic Alias Maximum 通告 8；平台出站不使用别名。
 
@@ -437,6 +438,16 @@ sequenceDiagram
 - 否定应答在 QoS0 时不发送，报文丢弃。3.1.1 的 QoS1 / 2 直接断开，原因依次为：限流 `rate_limited`，0x83 `uplink_unavailable`，其余 `protocol_error`；SUBACK 一律为 0x80。
 - 有 `reason` 的拒绝除限流外合并计数，60 s 内累计超过 100 次时断开（第 6.12 节）。订阅的拒绝另计 `iot_connector_subscribe_rejections_total`。
 - 平台原因造成的失败不写连接日志，由指标与告警反映。报文过大与协议错误由 mochi 直接断开，只产生 `DISCONNECTED`，不计入上行 `result`。
+
+#### 6.7.4 常规遥测攒帧
+
+原理、帧格式和切换步骤见[遥测日志设计](telemetry-log.md) §2、§4.1、§11。默认不启用。
+
+- **范围**：QoS0、QoS1 的 `thing/property/post`、`thing/event/{eid}/post` 和 `thing/batch/post`，按 `protocol/topic` 判定，且 Topic 中的设备就是本连接的设备。QoS2 与遗嘱在同步路径提交，不攒帧。信封编码后超过 256 KiB 或未通过契约校验时仍走 `UPLINK_p`，由原路径统一记录和应答。
+- **封帧**：每个分区一个缓冲，首条到达 10 ms、满 256 条或 512 KiB 时封帧，先到先封。封帧时摘下整个缓冲对象，之后到达的上报进入新的帧。QoS0 与 QoS1 合在同一帧，分别占用各自的在途名额，按条数计算。
+- **提交**：同一帧始终用相同的编号和字节重发，单次尝试 1 s，间隔 100 ms，自封帧起最长 5 s，分区停顿时只尝试一次。整帧取得 PubAck 后，由各连接自己的协程按接收次序写出确认，写不动的连接不影响同帧的其他连接。超时或流写满时逐条按提交失败处理（第 6.7.3 节）。时限到期时仍在途的尝试继续占用名额，直到它结束。
+- **开关**：每 2 s 从 KV `iot_telemetry` 读取一次，监听设备端口之前先读一次。没有设置过、KV 不存在时为关闭。暂时读不到时沿用上次的结果：两条路径都在取得 PubAck 后才确认设备，沿用不会丢数据，而退回 UPLINK 会让各节点的流量随 KV 切主来回切换。代价是读不到 KV 的节点不会响应关闭，确认全部节点已关闭要看 `iot_connector_telemetry_partitions`，同时核对 `iot_connector_telemetry_switch_age_seconds`。
+- **摘流**：断开每个连接之前等待它的在途确认，因此缓冲中的 QoS1 上报都会先得到结果。任务组停止时，剩余的 QoS0 上报立即封帧发出，等首次尝试得到结果后退出，不再重试。
 
 ### 6.8 下线、遗嘱与连接事件
 
@@ -675,8 +686,9 @@ stateDiagram-v2
   Stalled --> Normal : 任一次提交成功
 ```
 
-- 停顿的判断对象为该分区的全部 PubAck（上行与连接事件），一次尝试超时即为失败；本地的 `ErrPendingLimit` 不计入。单次尝试时限为 1 s，因此 NATS 完全不可用时约 6 s 后判为停顿。更短的停顿（如流 leader 切换）不影响准入，期间上线的设备在 `CONNECT` 的 5 s 时限内得到确认。
+- 停顿的判断对象为该分区写入 `UPLINK_p` 的全部 PubAck（上行与连接事件），一次尝试超时即为失败；本地的 `ErrPendingLimit` 不计入。单次尝试时限为 1 s，因此 NATS 完全不可用时约 6 s 后判为停顿。更短的停顿（如流 leader 切换）不影响准入，期间上线的设备在 `CONNECT` 的 5 s 时限内得到确认。
 - 停顿期间，上行与待发连接事件的提交就是恢复探测。分区既没有在途上行、也没有待发连接事件时，放行 1 个新连接作为探测。
+- 开关打开的分区另外按帧的 PubAck 判断 `TELEMETRY_RAW_p` 是否停顿，规则相同。任一条停顿都会使分区不可提交，但两者独立判断：一条的成功不能解除另一条的停顿，在途的帧也不能代替探测连接。提交时限只看自己写入的流。关闭开关立即解除遥测日志一侧的停顿，否则不再有帧来证明恢复，新连接会一直被拒绝。
 - 积压按分区计：待发数超过 7500 时成立，降到 6000 以下时解除。上限按「连接上限 ÷ 分区数 × 1.2」取值，全部连接同时断开（每分区约 6250 条）不触发，积压的下线与重新上线并行发布；反复断连使待发数继续增长（每分区最多 12500 条）时才拒绝准入。
 
 ### 7.3 节点
@@ -899,6 +911,7 @@ sequenceDiagram
 | Subject | ce-type | 提交要求 |
 |---|---|---|
 | `iot.up.{p}` | `iot.connector.uplink.received.v1` | PubAck；连接事件重试到确认，其余提交时限 5 s |
+| `iot.telraw.{p}` | `iot.connector.uplink.framed.v1` | PubAck，提交时限 5 s，只在该分区的遥测日志开关打开时发布 |
 | `iot.trace.{p}` | `iot.device.connection.traced.v1` | 异步，失败只计数 |
 | `iot.node.{node}.ctl` | `iot.connector.node.control_requested.v1` | core 请求-应答，2 s |
 | 请求的 reply subject | `iot.connector.downlink.acknowledged.v1`、`iot.connector.node.control_completed.v1` | core |
@@ -944,6 +957,7 @@ sequenceDiagram
 | `uplink.commit_timeout` / `attempt_timeout` / `retry_backoff` | 5 s / 1 s / 100 ms | ADR-0020 约定 2；`commit_timeout` 不超过 30 s（远小于 2 分钟去重窗口） |
 | `uplink.inflight_per_connection` / `inflight_per_node` / `qos0_inflight` | 256 / 2048 / 512 | 第一项不超过 `receive_maximum`；后两项为第 6.7.1 节的名额 |
 | `uplink.stall_after` | 5 s | 判为分区停顿的时长（第 7.2 节），不小于 `commit_timeout` |
+| `telemetry.enabled` | `false` | 是否接入遥测日志（第 6.7.4 节）。启用后 `nats.partitions` 不能超过 512，缺少 `TELEMETRY_RAW_{p}` 或 `KV_iot_telemetry` 时拒绝启动。各分区是否写入由 KV 中的开关决定，切换不需要重启 |
 | `conn_events.total_rate` / `inflight` | 1700 / 512 | 前者为全部节点合计，上线、下线各一份，提高前先修订共享契约第 13 节 |
 | `conn_events.drain_rate` | 0 | 摘流时本节点下线速率下限，取值 0～`total_rate`，单位为条/秒。仅在单节点十万专项中设为 1000 |
 | `conn_events.pending_high` / `pending_low` | 7500 / 6000 | 第 7.2 节的积压阈值，按分区；`pending_low` < `pending_high` < `max_connections` × 2 ÷ 分区数 |
@@ -1131,7 +1145,7 @@ flowchart LR
 
 | 方面 | 设计 |
 |---|---|
-| 设备身份 | 信封中的租户、产品、设备只取自认证上下文；processor 信任信封，因此 `iot.up.*` 的发布权只给 connector 与 data-api（重放） |
+| 设备身份 | 信封中的租户、产品、设备只取自认证上下文；processor 信任信封，因此 `iot.up.*` 的发布权只给 connector 与 data-api（重放），`iot.telraw.*` 只给 connector |
 | 密钥 | `deviceSecret` 只在 `pkg/deviceclient` 的内存缓存中，不写日志、Valkey、追踪属性与错误信息；X.509 路径不保留密钥；生产关闭 pprof 与 core dump（ADR-0035 约定 6） |
 | 传输 | TLS 1.2 以上，ECDSA 证书；1883 与 8083 为明文端口，签名口令在 `et` 有效期内可被重放，生产环境是否开放由部署决定，默认的 Helm 值只开放 8883 与 8084 |
 | 每节点 NATS 凭据 | 生产使用 operator（JWT）模式：账号内为 connector 建一个 scoped signing key，权限模板的订阅为 `iot.down.{{name()}}`、`iot.node.{{name()}}.ctl` 与第 10 节的 core 广播。进程启动时生成用户密钥对，以节点 ID 为 name 自签用户 JWT，只保存在内存中 |
@@ -1178,7 +1192,10 @@ flowchart LR
 | `iot_connector_uplink_commit_duration_seconds` | histogram | — | 取得在途名额后到提交结果确定，含重试 |
 | `iot_connector_uplink_ack_duration_seconds` | histogram | — | 固定头读完至写出 PUBACK 或 PUBREC，含否定确认和重复 PUBREC，不含设备收包时间 |
 | `iot_connector_uplink_inflight` | gauge | — | 上行在途名额的占用数（第 6.7.1 节） |
-| `iot_connector_uplink_partition_stalled` | gauge | `partition` | 1 为停顿（第 7.2 节） |
+| `iot_connector_uplink_partition_stalled` | gauge | `partition` | 1 为停顿（第 7.2 节），含遥测日志一侧 |
+| `iot_connector_telemetry_frames_total` | counter | `result`（`committed`、`unavailable`、`invalid`） | 遥测帧的提交结果。逐条结果仍计入 `iot_connector_uplink_results_total` |
+| `iot_connector_telemetry_partitions` | gauge | — | 本节点当前写入遥测日志的分区数 |
+| `iot_connector_telemetry_switch_age_seconds` | gauge | — | 距上次成功读取开关的时间，未启用时为 0 |
 | `iot_connector_downlink_results_total` | counter | `result` | 已登记；`WRITTEN` 之外的 `ERROR` 细分见日志 |
 | `iot_connector_downlink_session_mismatch_total` | counter | — | 已登记 |
 | `iot_connector_broadcast_skipped_total` | counter | — | 广播因在途已满、报文过大等原因跳过的连接数 |
@@ -1197,7 +1214,7 @@ flowchart LR
 | `iot_connector_config_reloads_total` | counter | `kind`（`tls`、`blocklist`）、`result` | 热更新 |
 | `iot_connector_trace_publish_failures_total` | counter | — | TRACE 发布失败 |
 
-pkg 提供的指标（`iot_mq_*`、`iot_cache_*`、`iot_deviceclient_*`、`iot_productclient_*`、`iot_authz_*`、`iot_ratelimit_*`、`iot_leader_*`、`grpc_server_*`）注册到同一注册表。`iot_ratelimit_requests_total{result="error"}` 即 Valkey 限流降级到进程内的次数。
+pkg 提供的指标（`iot_mq_*`、`iot_telemetry_*`（帧的条数与大小，仅在启用遥测日志时）、`iot_cache_*`、`iot_deviceclient_*`、`iot_productclient_*`、`iot_authz_*`、`iot_ratelimit_*`、`iot_leader_*`、`grpc_server_*`）注册到同一注册表。`iot_ratelimit_requests_total{result="error"}` 即 Valkey 限流降级到进程内的次数。
 
 **日志与追踪**：连接与逐条消息不打 INFO（LOG-60）；INFO 只记录节点启停、摘流、回收、热更新；WARN 用于依赖故障，按原因每 10 s 至多一条。设备上行按 1% 采样开启 root span（产品 `debug_enabled` 时强制采样），`traceparent` 写入消息头；连接处理的 span 名为 `mqtt.connect`。
 
@@ -1252,7 +1269,7 @@ services/connector/
     │   ├── auth/                  签名、X.509、检查顺序
     │   ├── admission/             限流、封禁、黑名单
     │   ├── session/               本地会话表、上线、接管、踢线、复核、对账、摘流
-    │   ├── uplink/                信封、属性映射、在途、分区状态、确认顺序
+    │   ├── uplink/                信封、属性映射、在途、分区状态、确认顺序、遥测攒帧
     │   ├── connevent/             连接事件发布器、ConnectionTrace 聚合
     │   ├── downlink/              下行判定与回执
     │   └── reaper/                回收者
@@ -1322,6 +1339,7 @@ services/connector/
 |---|---|
 | 单元（biz ≥ 70%，变更行 ≥ 80%） | 上线检查顺序与每个结果；待定会话与踢线的交错；租户状态的 `HMGET` 应答晚于 `KICK_TENANT` 或对账完成时被丢弃，之后上线的同租户连接读到停用状态并被拒绝；列入本轮对账之后、对账 Lua 之前断开并删除条目，以及 CONNACK 后立即断开，注册表都没有残留；断开原因归并；确认队列乱序完成；分区停顿 2 s 后恢复时没有 0x83、没有断开、不拒绝准入，停顿超过 5 s 后新上行只尝试一次、新连接被拒绝，任一次成功后恢复；连接事件的顺序、提队首、速率、`CONNECT` 5 s 超时；QoS0 占满名额时 QoS1 与连接事件不受影响，一个分区占满自己的份额时其他分区不受影响；回源名额：合法 `productKey` 加随机 `deviceName` 时，回源速率与负缓存条数不超过上限，其他产品的设备照常上线；追踪聚合；下行判定表逐行，含投递与连接关闭交错时回 `NO_SESSION`；踢线的客户端在节点控制发出后断开、AUDIT 停顿到剩余时间不足两种情形，首次结果、审计与占位符合第 9.2、9.3 节；签发者三种状态的转换；限流窗口；回收者按节点的观察期，含租约键与索引读取出错时的重置 |
 | 引擎（真实 TCP + fork） | 第 16.2 节逐行；协议 §2.10、§11.7 原因码 × 两个版本；协议级别 3（协议名 MQTT 与 MQIsdp）与 6、空 ClientId 配 `cleanSession=0`、Will Retain = 1、保留位为 1、证书设备带零长度口令、零长度的遗嘱报文，逐项核对写出的字节与 `result` 计数；Keep Alive 取 0、10、3600 时的 CONNACK 与超时断开；`cleanSession=0` 反复重连后订阅树为空；MQTT 5 请求非 0 会话过期时 CONNACK 带 0；被拒绝的 filter 不在客户端订阅表与订阅树中，已有 100 个订阅的设备照常收到下行；对端不读数据并持续发送 QoS0 时，吊销、接管与摘流按时关闭连接并发出信封；慢连接不阻塞其他连接的确认；第 6.7.3 节逐行 × 两个版本 × QoS 0、1、2，核对应答、`result` 与断开，其中 ACL 拒绝含 `$SYS/x` 与 `$sysx`；3.1.1 的 QoS1 发布被 ACL 拒绝时，连接关闭前没有收到任何字节；Receive Maximum 为 2 且在途已满的设备收到 QoS1 广播时，报文当时与之后都没有写出、不计入 `recipient_count`，随后的指令回 `RATE_LIMITED`，确认之后指令恢复投递；一个与多个 filter 同时匹配时，单播、系统应答与广播都只写一份报文，并带上全部匹配订阅的标识符；遗嘱的自定义 Topic 有、无权限 |
+| 遥测攒帧（第 6.7.4 节） | 取得 PubAck 前不确认；确认丢失后以相同编号和字节重发，内嵌 NATS 中只有一份；封帧期间到达的上报进入下一帧；三种封帧条件；流写满与超时的否定应答和名额归还；一条连接写不动时同帧其他连接照常确认；两条路径的停顿互不解除；关闭节点时发完缓冲；开关打开、关闭与读取失败；真实设备连接在开关切换和流写满时的 PUBACK |
 | 契约 | 信封全部种类（含回收者构造的）通过 protovalidate；上行用户属性键名截断、重名、空名（共享契约第 7.2 节）；下行属性的写出与 3.1.1 忽略；登记 Lua 的字段可被 `session.Decode` 读回；节点控制四种结果的处理；第 6.2.3、6.7.3 节两张表的 `reason` 与 `reason_code` 逐行写入 ConnectionTrace 并通过 protovalidate，含超过 256 字节的多字节 Topic |
 | fuzz | 口令、Topic 与 ACL、上下行属性映射、`combine/*` 的 `id`、PROXY 头（库自带）、mochi `packets` |
 | 集成（Valkey 单机与 Cluster、NATS 静态与 JWT 模式） | ADR-0035、ADR-0039 确认方式的 MQTT 各项；ADR-0043 确认方式的 connector 各项，含客户端在执行中断开时仍写出结果记录；ADR-0020 注册表故障用例；过高的水位掩盖一次真实吊销时，下调后持有旧上下文的节点仍不放行；设备删除并同名重建后，仍缓存旧设备上下文的节点收到旧凭证的连接时拒绝，旧设备的水位与 `iot_connector_revocation_watermark_regressions_total` 都不变；`access_revoked` 进入 DLQ 且 Valkey 随后恢复时，代标记自动改写；`FLUSHALL` 后经过一个对账周期再 `kill -9` 节点、只丢失索引分片时，回收者仍回收全部会话；原会话所在节点 `kill -9`、新节点 CONNACK 写失败或登记超时但已写入时，设备最终离线；product 不可用时回收照常；Valkey 停止 60 s 后恢复不产生 `node_down`；Cluster 中只停止某节点租约键所在的分片，超过 15 s 后恢复，该节点没有被写墓碑，也没有 `node_down`；节点与 Valkey 隔离到被回收后恢复，直到它退出都没有 `restored`，注册表、节点索引与会话集合中没有指向它的内容，断开过程中再 `kill -9` 时结果相同；摘流时长超过租约 TTL 时租约不过期、回收者没有处理该节点；登记脚本已执行但应答丢失时（单机与 Cluster），脚本只执行一次，旧会话在一个对账周期内断开；设备在两个节点间反复接管后，旧节点的会话集合不含该成员；`SREM` 与同节点重连交错；租户状态重建、未知租户、停用事件进入 DLQ、durable 停止后停用租户；极大版本的 `tenant.enabled` 不写入并触发全量对账，之后真实的停用仍生效；证书吊销事件与踢线都丢失；取不到 CRL 与编号倒退；节点 A 的凭据不能订阅节点 B；`WAITAOF` 不足时不 ack |

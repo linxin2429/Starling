@@ -95,7 +95,8 @@ const (
 	checkProgress = `SELECT p.id,(p.source_epoch<>e.epoch OR cardinality(p.max_event_seq)<>e.total
         OR (p.stream<>'SCRIPT_RETRY' AND NOT EXISTS (SELECT 1 FROM ingest_health h
             WHERE h.source_epoch=p.source_epoch AND
-            p.stream IN ('UPLINK_'||h.source_partition,'EVENTS_'||h.source_partition)))) AS bad
+            p.stream IN ('UPLINK_'||h.source_partition,'EVENTS_'||h.source_partition,
+                'TELEMETRY_RAW_'||h.source_partition,'TELEMETRY_'||h.source_partition)))) AS bad
         FROM ingest_progress p CROSS JOIN expected e`
 
 	checkBitmap = `SELECT p.id,(r.id IS NULL OR r.source_epoch<>e.epoch
@@ -103,7 +104,7 @@ const (
         FROM ingest_bitmap p CROSS JOIN expected e
         LEFT JOIN ingest_progress r ON r.id=p.progress_id`
 
-	checkCheckpoint = `SELECT p.id,(p.source_epoch<>e.epoch OR cardinality(p.uplink)<>e.total
+	checkCheckpoint = `SELECT p.id,(p.source_epoch<>e.epoch OR cardinality(p.uplink) NOT IN (e.total,2*e.total)
         OR (p.state IN ('retry','events','ready') AND (p.retry_seq IS NULL OR p.max_retry_seq IS NULL))
         OR (p.state IN ('events','ready') AND (p.events IS NULL OR p.max_event_seq IS NULL))
         OR (p.state='ready' AND p.settled_at IS NULL)) AS bad

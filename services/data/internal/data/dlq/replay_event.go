@@ -32,6 +32,11 @@ func (g ReplayGuard) CheckEvent(ctx context.Context, epoch uuid.UUID, stream str
 	return nil
 }
 
+// CheckPosition 核对位置属于本代已登记的物理流，且该流没有重建。
+func (g ReplayGuard) CheckPosition(ctx context.Context, epoch uuid.UUID, stream string, seq int64) error {
+	return g.verifyPosition(ctx, epoch, stream, seq)
+}
+
 func (g ReplayGuard) verifyPosition(ctx context.Context, epoch uuid.UUID, stream string, seq int64) error {
 	created, err := g.PositionCreated(ctx, epoch, stream, seq)
 	if err != nil {

@@ -72,6 +72,11 @@ func consumerSpec(name string, partitions int) mq.ConsumerSpec {
 }
 
 func (w *wiring) batch(name string, gate *circuit.Gate, guard func(context.Context) error) mq.BatchHandler {
+	return w.write.handlers.Batch(name, w.recordWriter(name, gate, guard))
+}
+
+// recordWriter 组装时序写入，EVENTS 消费者与遥测日志的读者共用。
+func (w *wiring) recordWriter(name string, gate *circuit.Gate, guard func(context.Context) error) *ingest.Writer {
 	u, cfg := w.write, w.cfg.Writer
 	trace, _ := tdx.LookupDatabase(schema.TraceDatabase)
 	ops, _ := tdx.LookupDatabase(schema.OpsDatabase)
@@ -93,7 +98,7 @@ func (w *wiring) batch(name string, gate *circuit.Gate, guard func(context.Conte
 		writer.Filter = cmdlog.New(u.reads, u.td, cfg.CmdlogReadTimeout,
 			func(n int) { u.metrics.stale.Add(float64(n)) })
 	}
-	return u.handlers.Batch(name, writer)
+	return writer
 }
 
 func (w *wiring) addConsumers() error {

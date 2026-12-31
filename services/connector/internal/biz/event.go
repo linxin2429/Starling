@@ -71,3 +71,20 @@ type Publisher interface {
 	Publish(ctx context.Context, event *Envelope) <-chan error
 	Trace(ctx context.Context, event *Trace) <-chan error
 }
+
+// FrameEntry 是一条已编码并通过校验的常规遥测。Traceparent 只在接入时被采样后填写。
+type FrameEntry struct {
+	Envelope    []byte
+	Traceparent string
+}
+
+// Frame 是已封好的一帧。每次 Send 发送相同的编号与字节，结果通道总是有且仅有一个值。
+type Frame interface {
+	Send(ctx context.Context) <-chan error
+}
+
+// FramePublisher 把同一分区的多条常规遥测合成一帧，写入遥测原始日志。
+type FramePublisher interface {
+	Encode(ctx context.Context, event *Envelope) (FrameEntry, error)
+	Seal(ctx context.Context, partition int, entries []FrameEntry) (Frame, error)
+}

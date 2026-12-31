@@ -138,6 +138,11 @@ script:
 ingest:
   blockSize: 1048576
 
+# 遥测日志（ADR-0080）。启用前须先用同一来源代的 iotctl 建好遥测流，否则服务拒绝启动。
+# 启用后仍要用 iotctl 登记并按分区打开开关，才会接收上报。登记之后不能改回 false。
+telemetryLog:
+  enabled: false
+
 # 只写访问标识，密钥来自按工作负载分离的 ExternalSecret。
 objectIdentities:
   device: iot-device
@@ -247,6 +252,14 @@ keda:
   monitoringEndpoint: nats.messaging.svc:8222
   account: "IOT"
   useHttps: false
+  # 遥测日志的读者没有服务端积压，落后量取自服务指标。仅在 telemetryLog.enabled 时使用。
+  prometheusAddress: http://prometheus.monitoring.svc:9090
+  # 每个副本可承受的落后帧数。单个分区只由一个副本处理，超过 8 个副本没有作用。
+  telemetryLagFrames:
+    processor: 1000
+    data-writer-tdengine: 500
+    data-writer-latest: 500
+    rule-eval: 500
   lagThreshold:
     data-ingest-receipt: 1000
     data-rule-exec: 1000

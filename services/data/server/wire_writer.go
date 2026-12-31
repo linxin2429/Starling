@@ -35,6 +35,7 @@ type writerUnit struct {
 	td, valkey, product, compensation *circuit.Breaker
 	device, command, trace, tsl, live circuit.Gate
 	receipt, archive                  circuit.Gate
+	logs                              *logUnit
 }
 
 func newWriterUnit(w *wiring) (*writerUnit, error) {
@@ -121,6 +122,7 @@ func (w *wiring) registerWriter(ctx context.Context) error {
 	u.handlers = service.Consumers{
 		Decoder: service.Decoder{Validator: valid, Partitions: cfg.NATS.Partitions},
 		Clock:   a.Clock(), Metrics: u.metrics, Latest: q, Valkey: u.valkey, Progress: progress,
+		Logger: a.Logger(),
 	}
 	if progress != nil {
 		u.handlers.Decoder.SourceEpoch = progress.Epoch
@@ -132,6 +134,9 @@ func (w *wiring) registerWriter(ctx context.Context) error {
 		return err
 	}
 	if err := w.addConsumers(); err != nil {
+		return err
+	}
+	if err := w.addLogs(); err != nil {
 		return err
 	}
 	if err := w.addRollupWriter(ctx); err != nil {
@@ -159,7 +164,7 @@ func (w *wiring) newLatest(store valkey.Store) *latest.Queue {
 	return latest.New(latest.Config{Concurrency: c.BackfillConcurrency, Queue: c.BackfillQueue, Wait: c.BackfillWait},
 		latest.Dependencies{
 			Clock: w.app.Clock(), Store: store, History: u.reads, Routes: w.routes, Schemas: w.schemas,
-			Proof: w.evidence, Floor: w.mq, Valkey: u.valkey, TD: u.td, Product: u.product,
+			Proof: w.evidence, Floor: w, Valkey: u.valkey, TD: u.td, Product: u.product,
 			Observe: func(result string) { u.metrics.backfills.WithLabelValues(result).Inc() },
 			Length:  func(n int) { u.metrics.queue.Set(float64(n)) },
 		})

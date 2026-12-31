@@ -69,7 +69,7 @@ func prepareBus(t *testing.T, cfg *conf.Config) *mq.Conn {
 	conn, err := mq.Connect(t.Context(), cfg.NATS)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, conn.Close(context.WithoutCancel(t.Context()))) })
-	require.NoError(t, mq.EnsureStreams(t.Context(), conn.JetStream(), requiredStreams(cfg.NATS.Partitions)...))
+	require.NoError(t, mq.EnsureStreams(t.Context(), conn.JetStream(), requiredStreams(cfg.NATS.Partitions, cfg.Telemetry.Enabled)...))
 	return conn
 }
 

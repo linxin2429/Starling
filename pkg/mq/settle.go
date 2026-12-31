@@ -32,7 +32,7 @@ func (c *Consumer) decide(ctx context.Context, d *Delivery, err error) settlemen
 		s.result = ResultSkipped
 	case !hold && IsPermanent(err):
 		s.result, s.class = ResultDLQ, DLQReasonPermanent
-	case d.NumDelivered() >= uint64(c.spec.MaxDeliver): //nolint:gosec // MaxDeliver 已校验为正数
+	case c.spec.exhausted(d.NumDelivered()):
 		s.result, s.class = ResultDLQ, DLQReasonMaxDeliver
 	default:
 		s.result = ResultNak

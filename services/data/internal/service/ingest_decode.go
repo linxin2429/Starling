@@ -36,6 +36,8 @@ type Decoder struct {
 	Validator   protovalidate.Validator
 	SourceEpoch uuid.UUID
 	UplinkBase  []int64
+	// Record 是遥测日志中一条记录的原始来源，属性载荷必须与它一致。为空时按 UPLINK 来源核对。
+	Record *ingest.Source
 }
 
 var errEnvelope = errors.New("消息信封、主体或分区不一致")
@@ -227,6 +229,9 @@ func (c Decoder) accepts(token, durable string) bool {
 
 func (c Decoder) qualification(m *ingest.Message, p *eventv1.PropertyReport) error {
 	part := p.GetSourcePartition()
+	if c.Record != nil {
+		return c.recordSource(m, p)
+	}
 	if p.GetSourceEpoch() != "" && p.GetSourceEpoch() != c.SourceEpoch.String() ||
 		part > math.MaxInt32 || int(part) >= c.Partitions || p.GetSourceSeq() < 0 {
 		return ingest.ErrInvalid
@@ -244,6 +249,16 @@ func (c Decoder) qualification(m *ingest.Message, p *eventv1.PropertyReport) err
 		}
 	}
 	m.Source = &ingest.Source{Epoch: c.SourceEpoch, Partition: int32(part), Sequence: p.GetSourceSeq()}
+	return validateEligibility(m)
+}
+
+// recordSource 核对遥测记录的来源。处理器总会写全来源，缺失或不符都说明内容损坏。
+func (c Decoder) recordSource(m *ingest.Message, p *eventv1.PropertyReport) error {
+	if p.SourcePartition == nil || int64(p.GetSourcePartition()) != int64(c.Record.Partition) ||
+		p.GetSourceEpoch() != c.Record.Epoch.String() || p.GetSourceSeq() != c.Record.Sequence {
+		return ingest.ErrInvalid
+	}
+	m.Source = c.Record
 	return validateEligibility(m)
 }
 

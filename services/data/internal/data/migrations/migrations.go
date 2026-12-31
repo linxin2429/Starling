@@ -48,6 +48,7 @@ func GoMigrations(r Roles) ([]*goose.Migration, error) {
 		ingestPermissions(r), aggregatePermissions(r), rollupPermissions(r), replayPermissions(r),
 		archivePermissions(r), checkpointPermissions(r), writerPermissions(r), budgetPermissions(r),
 		recoveryPermissions(r), statusGapPermissions(r), readerPermissions(r),
+		telemetryTables(), telemetryPermissions(r),
 	}, nil
 }
 

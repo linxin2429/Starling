@@ -14,7 +14,40 @@ import (
 	"github.com/linxin2429/Starling/services/data/internal/biz"
 )
 
-// 同时解析 MQ-45 的基础表和增量表，逐项核对服务、消费名、物理流和过滤集合。
+// addTelemetry 解析遥测日志的两张登记表。三个读者沿用 EVENTS 消费者的名称，不另外登记。
+func addTelemetry(t *testing.T, content string, tokens *regexp.Regexp, expected map[Consumer][]string, streams map[Consumer]string) {
+	t.Helper()
+	_, section, ok := strings.Cut(content, "**遥测日志消费登记。**")
+	require.True(t, ok)
+	added := 0
+	section, _, ok = strings.Cut(section, "```")
+	require.True(t, ok)
+	for line := range strings.SplitSeq(section, "\n") {
+		fields := strings.Split(line, "|")
+		if len(fields) < 6 || !strings.Contains(fields[1], "\x60") {
+			continue
+		}
+		svc, _, _ := strings.Cut(strings.Split(strings.TrimSpace(fields[2]), "（")[0], "-")
+		name := Consumer(svc + "." + tokens.FindStringSubmatch(fields[1])[1])
+		source := tokens.FindAllStringSubmatch(fields[3], -1)
+		switch {
+		case strings.HasSuffix(string(name), "-retry"):
+			require.Len(t, source, 2)
+			expected[name] = []string{source[1][1]}
+		case strings.Contains(fields[5], "重放到 \x60iot.up.{p}\x60"):
+			expected[name] = []string{"iot.up.>"}
+		default:
+			require.Contains(t, expected, name)
+			require.Equal(t, "TELEMETRY_{p}", source[0][1])
+			continue
+		}
+		streams[name] = source[0][1]
+		added++
+	}
+	require.Equal(t, 4, added)
+}
+
+// 同时解析 MQ-45 的基础表、增量表和遥测日志登记表，逐项核对服务、消费名、物理流和过滤集合。
 func TestReplayRegistryMatchesNATS(t *testing.T) {
 	content, err := os.ReadFile("../../../../../docs/standards/messaging-nats.md")
 	require.NoError(t, err)
@@ -57,6 +90,7 @@ func TestReplayRegistryMatchesNATS(t *testing.T) {
 			}
 		}
 	}
+	addTelemetry(t, string(content), tokens, expected, streams)
 	const td Consumer = "data.data-writer-tdengine"
 	require.Equal(t, []string{"iot.evt.*.prop.>", "iot.evt.*.event.>", "iot.evt.*.status.>"}, expected[td])
 	require.Contains(t, string(content), "原 \x60data-writer-tdengine\x60 扩为 \x60iot.evt.*.>\x60")
@@ -101,7 +135,7 @@ func TestP3Policy(t *testing.T) {
 			require.NoError(t, c.CheckReplay())
 		}
 	}
-	require.Equal(t, 18, restricted)
+	require.Equal(t, 21, restricted)
 	require.Equal(t, "SINK_broker", Consumer("rule.rule-sink-broker").OriginStream(0))
 	require.Equal(t, "EVENTS_3", Consumer("rule.rule-eval").OriginStream(3))
 	for _, unknown := range []Consumer{"rule.rule-sink-app", "rule.rule-sink-confirmed", "rule.rule-sink--", "other.other-reader"} {

@@ -16,7 +16,7 @@
 ```yaml
 - alert: IotMqPipelineConsumerAbsent
   expr: |
-    stream_consumer:iot_mq_backlog_messages:max{consumer_name=~"rule-.+|alarm-.+|notify-.+|data-(rule-exec|ingest-receipt|timer|task-export)"}
+    stream_consumer:iot_mq_backlog_messages:max{consumer_name=~"rule-.+|alarm-.+|notify-.+|data-(rule-exec|ingest-receipt|timer|task-export|writer-(tdengine|latest)-retry)"}
     unless on (stream_name, consumer_name) stream_consumer:iot_mq_paused:min
   for: 2m
   labels:

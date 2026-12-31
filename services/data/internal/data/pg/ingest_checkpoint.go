@@ -13,6 +13,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
+	"github.com/linxin2429/Starling/pkg/mq/telemetry"
 	"github.com/linxin2429/Starling/services/data/internal/biz/coverage"
 )
 
@@ -76,11 +77,13 @@ func (j *Journal) Round(ctx context.Context, inspector coverage.Inspector) (cove
 		return r, err
 	}
 	r.Lease = version
-	sample, err := inspector.Sample(ctx)
+	// 布局只由持有租约的副本改变，与本轮在同一协程内先后执行，因此一轮之内不会变化。
+	logs, err := j.Logged(ctx)
 	if err != nil {
 		return r, err
 	}
-	if err := sample.Validate(j.Partitions, j.Clock.Now()); err != nil {
+	sample, err := j.sample(ctx, inspector, logs)
+	if err != nil {
 		return r, err
 	}
 	if err := j.capture(ctx, version, &sample); err != nil {
@@ -94,11 +97,8 @@ func (j *Journal) Round(ctx context.Context, inspector coverage.Inspector) (cove
 		if len(targets.Retry)+len(targets.Events) == 0 {
 			break
 		}
-		next, err := inspector.Sample(ctx)
+		next, err := j.sample(ctx, inspector, logs)
 		if err != nil {
-			return r, err
-		}
-		if err := next.Validate(j.Partitions, j.Clock.Now()); err != nil {
 			return r, err
 		}
 		if sample.Digest != next.Digest || sample.Leadership != next.Leadership || next.At.Before(sample.At) {
@@ -111,6 +111,15 @@ func (j *Journal) Round(ctx context.Context, inspector coverage.Inspector) (cove
 	}
 	err = j.report(ctx, &r)
 	return r, err
+}
+
+func (j *Journal) sample(ctx context.Context, inspector coverage.Inspector, logs bool) (coverage.Sample, error) {
+	s, err := inspector.Sample(ctx, logs)
+	if err != nil {
+		return s, err
+	}
+	err = s.Validate(j.Partitions, j.Clock.Now())
+	return s, err
 }
 
 func (j *Journal) capture(ctx context.Context, version int64, s *coverage.Sample) error {
@@ -147,22 +156,33 @@ func (j *Journal) capture(ctx context.Context, version int64, s *coverage.Sample
 	})
 }
 
+type trackRow struct {
+	Stream                 string
+	StreamCreatedAt        time.Time
+	TopologyDigest         []byte
+	FrozenReason           string
+	TailSeq, ContiguousSeq int64
+}
+
+// matches 判断取样结果仍是登记时的同一条流。
+func (r *trackRow) matches(t *coverage.Track) bool {
+	return t != nil && r.FrozenReason == "" && t.Tail >= r.TailSeq &&
+		t.CreatedAt.Truncate(time.Microsecond).Equal(r.StreamCreatedAt) &&
+		(len(r.TopologyDigest) == 0 || bytes.Equal(r.TopologyDigest, t.Digest[:]))
+}
+
 func (j *Journal) verifyTracks(tx *gorm.DB, s *coverage.Sample) error {
-	var rows []struct {
-		Stream          string
-		StreamCreatedAt time.Time
-		TopologyDigest  []byte
-		FrozenReason    string
-		TailSeq         int64
-	}
-	const query = `SELECT stream,stream_created_at,topology_digest,frozen_reason,tail_seq FROM ingest_progress
+	var rows []trackRow
+	const query = `SELECT stream,stream_created_at,topology_digest,frozen_reason,tail_seq,contiguous_seq
+ FROM ingest_progress
  WHERE source_epoch=? ORDER BY stream COLLATE "C" FOR UPDATE`
 	if err := tx.Raw(query, j.Epoch).Scan(&rows).Error; err != nil {
 		return err
 	}
 	if len(rows) != len(s.Tracks) {
-		return coverage.ErrIdentity
+		return j.layoutChange(len(rows), s)
 	}
+	processed := processedStreams(s)
 	tracks := make(map[string]*coverage.Track, len(s.Tracks))
 	for i := range s.Tracks {
 		tracks[s.Tracks[i].Stream] = &s.Tracks[i]
@@ -172,10 +192,13 @@ func (j *Journal) verifyTracks(tx *gorm.DB, s *coverage.Sample) error {
 	for i := range rows {
 		row := &rows[i]
 		track := tracks[row.Stream]
-		if track == nil || row.FrozenReason != "" || track.Tail < row.TailSeq ||
-			!track.CreatedAt.Truncate(time.Microsecond).Equal(row.StreamCreatedAt) ||
-			len(row.TopologyDigest) != 0 && !bytes.Equal(row.TopologyDigest, track.Digest[:]) {
+		if !row.matches(track) {
 			return fmt.Errorf("%w: %s 的流代、拓扑或流尾变化", coverage.ErrIdentity, row.Stream)
+		}
+		if n := processed[row.Stream]; n > row.ContiguousSeq {
+			if err := one(tx.Exec(saveProcessed, n, j.Epoch, row.Stream)); err != nil {
+				return err
+			}
 		}
 		if len(row.TopologyDigest) != 0 && row.TailSeq == track.Tail {
 			continue
@@ -220,10 +243,11 @@ func (j *Journal) plan(ctx context.Context, r *coverage.Round, out *pendingTarge
 			return err
 		}
 		for i := range cuts {
-			if !cuts[i].Proven {
+			view, ok := prefixes.For(len(cuts[i].Uplink), j.Partitions)
+			if !cuts[i].Proven || !ok {
 				return coverage.ErrIdentity
 			}
-			if err := planCut(tx, &cuts[i], &prefixes, out, r.Lease); err != nil {
+			if err := planCut(tx, &cuts[i], &view, out, r.Lease); err != nil {
 				return err
 			}
 		}
@@ -234,6 +258,9 @@ func (j *Journal) plan(ctx context.Context, r *coverage.Round, out *pendingTarge
 func (j *Journal) prefixes(tx *gorm.DB) (coverage.Prefixes, error) {
 	var rows []progressRow
 	var out coverage.Prefixes
+	if err := tx.Exec(settleLogs, telemetry.ReaderTimeseries, j.Epoch).Error; err != nil {
+		return out, err
+	}
 	if err := tx.Raw(progressSQL+` ORDER BY stream COLLATE "C" FOR UPDATE`, j.Epoch).Scan(&rows).Error; err != nil {
 		return out, err
 	}
@@ -245,32 +272,39 @@ func (j *Journal) prefixes(tx *gorm.DB) (coverage.Prefixes, error) {
 			return out, coverage.ErrIdentity
 		}
 		p := row.progress()
-		// 空确认只接续上次事务未能在 32 页内折叠完的连续后缀。
-		if p.ContiguousSeq%coverage.BlockBits == 0 && p.ContiguousSeq > 0 {
-			_, changed, err := mergeBlocks(tx, p, coverage.Completion{Stream: p.Stream})
-			if err != nil {
-				return out, err
-			}
-			if changed {
-				check := tx.Raw("SELECT contiguous_seq FROM ingest_progress WHERE id=?", p.ID)
-				if err := one(check.Scan(&p.ContiguousSeq)); err != nil {
-					return out, err
-				}
-			}
+		if err := foldRest(tx, &p); err != nil {
+			return out, err
 		}
 		byName[row.Stream] = p.ContiguousSeq
 		out.RetryOutput = max(out.RetryOutput, row.MaxRetrySeq)
 		coverage.MergeVector(out.EventOutput, row.MaxEventSeq)
 	}
-	if len(byName) != 2*j.Partitions+1 {
+	sources := (len(byName) - 1) / 2
+	if len(byName) != 2*sources+1 || sources != j.Partitions && sources != 2*j.Partitions {
 		return out, coverage.ErrIdentity
 	}
 	out.Retry = byName[mq.StreamScriptRetry]
-	for p := range j.Partitions {
-		out.Uplink = append(out.Uplink, byName[mq.PartitionStreamName(mq.StreamUplink, p)])
-		out.Events = append(out.Events, byName[mq.PartitionStreamName(mq.StreamEvents, p)])
+	// 标准化日志的截点直接取流尾，没有需要另外合并的产出上界。
+	out.EventOutput = append(out.EventOutput, make([]int64, sources-j.Partitions)...)
+	for n := range sources {
+		source, target := sourceStreams(n, j.Partitions)
+		out.Uplink = append(out.Uplink, byName[source])
+		out.Events = append(out.Events, byName[target])
 	}
 	return out, nil
+}
+
+// foldRest 用空确认接续上次事务未能在 32 页内折叠完的连续后缀。遥测日志没有位图。
+func foldRest(tx *gorm.DB, p *coverage.Progress) error {
+	if p.ContiguousSeq%coverage.BlockBits != 0 || p.ContiguousSeq == 0 || telemetryStream(p.Stream) {
+		return nil
+	}
+	_, changed, err := mergeBlocks(tx, *p, coverage.Completion{Stream: p.Stream})
+	if err != nil || !changed {
+		return err
+	}
+	check := tx.Raw("SELECT contiguous_seq FROM ingest_progress WHERE id=?", p.ID)
+	return one(check.Scan(&p.ContiguousSeq))
 }
 
 func planCut(tx *gorm.DB, cut *cutRow, p *coverage.Prefixes, out *pendingTargets, lease int64) error {
@@ -336,10 +370,11 @@ func (j *Journal) commitTargets(ctx context.Context, version int64, t *pendingTa
  WHERE source_epoch=? AND id=? AND state='retry' AND max_event_seq=?::bigint[] AND events IS NULL`
 		for i := range t.Events {
 			cut := &t.Events[i]
-			target := seqs(slices.Clone(s.Events))
-			if len(target) != len(cut.MaxEventSeq) {
+			if len(cut.MaxEventSeq) > len(s.Events) {
 				return coverage.ErrIdentity
 			}
+			// 登记遥测日志之前固定的截点只需要原有来源的目标。
+			target := seqs(slices.Clone(s.Events[:len(cut.MaxEventSeq)]))
 			coverage.MergeVector(target, cut.MaxEventSeq)
 			if err := one(tx.Exec(events, target, version, j.Epoch, cut.ID, cut.MaxEventSeq)); err != nil {
 				return err

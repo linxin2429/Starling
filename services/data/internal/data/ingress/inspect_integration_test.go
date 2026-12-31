@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
@@ -17,6 +18,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 	proof "github.com/linxin2429/Starling/pkg/mq/ingest"
+	"github.com/linxin2429/Starling/pkg/mq/telemetry"
 	pkgtest "github.com/linxin2429/Starling/pkg/testutil"
 	"github.com/linxin2429/Starling/services/data/internal/biz/coverage"
 )
@@ -79,25 +81,25 @@ func TestInspectJetStream(t *testing.T) {
 	i := realInspector(t)
 	ctx := t.Context()
 	checkLeader(t, i)
-	sample, err := i.Sample(ctx)
+	sample, err := i.Sample(ctx, false)
 	require.NoError(t, err)
 	require.Equal(t, []int64{0}, sample.Uplink)
 	_, err = i.Conn.JetStream().Publish(ctx, mq.UplinkSimSubject(0), []byte{1})
 	require.NoError(t, err)
-	next, err := i.Sample(ctx)
+	next, err := i.Sample(ctx, false)
 	require.NoError(t, err)
 	require.Equal(t, []int64{1}, next.Uplink)
 	require.Equal(t, sample.Digest, next.Digest)
 	i.Baseline.GuardStream.CreatedAt = i.Baseline.GuardStream.CreatedAt.Add(time.Second)
-	_, err = i.Sample(ctx)
+	_, err = i.Sample(ctx, false)
 	require.ErrorIs(t, err, coverage.ErrIdentity)
 	i.Baseline.GuardStream.CreatedAt = i.Baseline.GuardStream.CreatedAt.Add(-time.Second)
 	i.Baseline.Events[0].CreatedAt = i.Baseline.Events[0].CreatedAt.Add(time.Second)
-	_, err = i.Sample(ctx)
+	_, err = i.Sample(ctx, false)
 	require.ErrorIs(t, err, coverage.ErrIdentity)
 	i.Baseline.Events[0].CreatedAt = i.Baseline.Events[0].CreatedAt.Add(-time.Second)
 	require.NoError(t, i.Conn.JetStream().DeleteConsumer(ctx, mq.StreamScriptRetry, "processor-script-p1"))
-	_, err = i.Sample(ctx)
+	_, err = i.Sample(ctx, false)
 	require.Error(t, err)
 }
 
@@ -122,7 +124,7 @@ func checkLeader(t *testing.T, i *Inspector) {
 	r.Maintainer = nil
 	require.ErrorIs(t, r.VerifyMaintenance(t.Context()), coverage.ErrIdentity)
 	r.Baseline = nil
-	_, err = r.Sample(t.Context())
+	_, err = r.Sample(t.Context(), false)
 	require.ErrorIs(t, err, coverage.ErrEvidence)
 }
 
@@ -158,5 +160,69 @@ func TestWriterIdentity(t *testing.T) {
 	_, err = js.CreateStream(ctx, mq.EventsStream(0, mq.StreamOptions{Replicas: 1}))
 	require.NoError(t, err)
 	_, err = i.WriterIdentity(ctx)
+	require.ErrorIs(t, err, coverage.ErrIdentity)
+}
+
+func TestInspectTelemetryLogs(t *testing.T) {
+	i := realInspector(t)
+	js, ctx := i.Conn.JetStream(), t.Context()
+	epoch, err := uuid.Parse(i.Baseline.Epoch)
+	require.NoError(t, err)
+	_, err = i.Sample(ctx, true)
+	require.ErrorIs(t, err, coverage.ErrEvidence) // 没有来源位置就不能取日志截点。
+	i.State = telemetry.NewState(i.Conn, epoch)
+	_, err = i.Sample(ctx, true)
+	require.ErrorIs(t, err, telemetry.ErrUnregistered)
+
+	opts := mq.StreamOptions{Replicas: 1}
+	for _, cfg := range mq.TelemetryStreams(1, opts, opts, opts, opts) {
+		_, err := js.CreateStream(ctx, cfg)
+		require.NoError(t, err)
+	}
+	first, err := i.Sample(ctx, true)
+	require.NoError(t, err)
+	require.Equal(t, []int64{0, 0}, first.Uplink)
+	require.Equal(t, []int64{0, 0}, first.Events)
+	require.Equal(t, []int64{0}, first.Processed)
+	require.Len(t, first.Tracks, 5)
+
+	raw := mq.TelemetryRawStream(0, opts)
+	for range 3 {
+		_, err = js.Publish(ctx, mq.TelemetryRawSubject(0), []byte{1})
+		require.NoError(t, err)
+	}
+	_, err = js.Publish(ctx, mq.TelemetrySubject(0), []byte{1})
+	require.NoError(t, err)
+	// 来源位置停在第 3 帧中间，只有前两帧处理完成。
+	marked, err := i.State.SaveSourcePosition(ctx, 0, telemetry.Source{Sequence: 3, Index: 4}, 0)
+	require.NoError(t, err)
+	raw.MaxBytes = 64 << 20
+	_, err = js.UpdateStream(ctx, raw)
+	require.NoError(t, err)
+	next, err := i.Sample(ctx, true)
+	require.NoError(t, err)
+	require.Equal(t, []int64{0, 3}, next.Uplink)
+	require.Equal(t, []int64{0, 1}, next.Events)
+	require.Equal(t, []int64{2}, next.Processed)
+	require.Equal(t, first.Digest, next.Digest) // 在线调整容量不改变日志身份。
+	plain, err := i.Sample(ctx, false)
+	require.NoError(t, err)
+	require.Len(t, plain.Tracks, 3)
+	require.Equal(t, []int64{0}, plain.Uplink)
+
+	// 重建的日志比来源位置短，创建时间也已改变。
+	require.NoError(t, js.DeleteStream(ctx, raw.Name))
+	_, err = js.CreateStream(ctx, raw)
+	require.NoError(t, err)
+	_, err = i.Sample(ctx, true)
+	require.ErrorIs(t, err, coverage.ErrIdentity)
+	_, err = i.State.SaveSourcePosition(ctx, 0, telemetry.Source{}, marked.Revision)
+	require.NoError(t, err)
+	rebuilt, err := i.Sample(ctx, true)
+	require.NoError(t, err)
+	require.NotEqual(t, first.Digest, rebuilt.Digest)
+
+	i.State = telemetry.NewState(i.Conn, idgen.New())
+	_, err = i.Sample(ctx, true)
 	require.ErrorIs(t, err, coverage.ErrIdentity)
 }

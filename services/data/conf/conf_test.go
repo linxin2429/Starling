@@ -103,6 +103,11 @@ func TestLoadConfig(t *testing.T) {
 			assert.Equal(t, 10, cfg.Latest.Breaker.Failures)
 			assert.Equal(t, 8, cfg.Query.ConcurrencyPerTenant)
 			assert.Equal(t, 4, cfg.Query.RequestParallelism)
+			assert.False(t, cfg.Telemetry.Enabled)
+			vars = append(vars, "TELEMETRY__ENABLED=true")
+			cfg, err = LoadConfig(configFile, env(vars...))
+			require.NoError(t, err)
+			assert.True(t, cfg.Telemetry.Enabled)
 			vars = append(vars, "APP__ENV=prod")
 			_, err = LoadConfig(configFile, env(vars...))
 			require.NoError(t, err)
@@ -144,6 +149,8 @@ func TestInvalidSettings(t *testing.T) {
 		{"refresh", func(c *Config) { c.Route.ReconcileInterval = 0 }, "reconcile_interval"},
 		{"probe", func(c *Config) { c.Writer.ProductBreaker.ProbeInterval = time.Minute }, "product_breaker"},
 		{"queue", func(c *Config) { c.Latest.BackfillQueue = 0 }, "latest"},
+		{"telemetryEpoch", func(c *Config) { c.Telemetry.Enabled = true }, "source_epoch"},
+		{"telemetryPartitions", func(c *Config) { c.Telemetry.Enabled = true; c.NATS.Partitions = 513 }, "512"},
 		{"zero", func(c *Config) { c.Writer.BatchTimeout = -time.Second }, "writer"},
 		{"batch", func(c *Config) { c.Writer.BatchTimeout = 11 * time.Second }, "writer.batch_timeout"},
 		{"cmd", func(c *Config) { c.Writer.CmdlogReadTimeout = 5 * time.Second }, "writer.cmdlog_read_timeout"},

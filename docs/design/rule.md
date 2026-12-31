@@ -696,7 +696,7 @@ erDiagram
 |---|---|---|
 | `rule_input` | 输入、根和直因 ID、hop、接收时刻、对象、匹配代、候选列表和决定摘要。正式读取需要的依赖另存按字段裁剪的 `frame_cipher,key_version` | U `(consumer,input_mid)`，I `(root_mid,created_at,id)`，待补全用 `(next_attempt_at,id)` 部分索引。跨租户消息 ID 冲突按安全事件处理，不能读出他租户内容 |
 | `rule_state_head / rule_state` | 业务对象、节点、有效语义、当前代及 `valid_from`。检查点含有序证据、逻辑水位、业务时钟、唤醒请求、源版本、状态摘要 | U `(binding_id,object_type,object_id,node_id)`、`(head_id,state_epoch)`，CAS 比较 `state_revision` 和摘要。历史段只读 |
-| `rule_wait / rule_timer_intent` | 状态 ID、动作 ID 恰有一个，`generation,fire_id,status,logical_due_at,payload_digest`。登记与取消存不同操作 | 活动等待按归属部分唯一，U `(wait_id,generation,operation)`，I `(next_attempt_at,id)` 限待办。已用最高版本不能回绕 |
+| `rule_wait / rule_timer_intent` | 状态 ID、动作 ID 恰有一个，`generation,fire_id,status,logical_due_at,payload_digest`。登记与取消存不同操作。结算意图另存首次结算固定的 `source_cut,source_raw_cut,source_log_cut`，见 §10.2 | 活动等待按归属部分唯一，U `(wait_id,generation,operation)`，I `(next_attempt_at,id)` 限待办。已用最高版本不能回绕 |
 | `rule_execution / rule_branch` | 固定的 `release_id,binding_revision,scope_revision,object,grant_id`、命中路径、已选分支、截止和输出。运行游标按修订 CAS | U `(input_id,binding_id,object_id,output_ordinal)`，状态输出另 U `(state_id,state_revision,output_ordinal)`。分支 U `(execution_id,branch_path)`。I `(rule_id,created_at,id)` |
 | `rule_action_scope` | 原授权凭据清单，包含 `role,binding_id,binding_revision,selector_id,device_id,membership_segment_id`，跨设备和父调用上下文逐项保留 | U `(action_id,role,binding_id,selector_id,device_id)`。原成员段和清单摘要不可变。按获授权的恢复和对账义务保留 |
 | `rule_action` | 业务类型、固定目标、源与目标成员段和内容摘要、受理与业务结果、业务门槛、授权引用、过期、租约代次、下次领取时刻及最近修订 | U `(execution_id,step_path)`，I `(type,next_attempt_at,id)` 限可领取项、`(lease_until,id)` 限已认领项。按租户小批领取 |
@@ -712,6 +712,8 @@ erDiagram
 | `rule_cron / rule_occurrence / rule_aggregate_result` | 计划键、修订与连续游标。到期提示与权威流水分开存。业务窗口及各设备结果、质量、样本数、摘要、版本 | U `(binding_id,trigger_id)`、`(cron_id,occurrence_seq)`，非空发生 ID 唯一。结果 U `(binding_id,version_id,object_id,window_start,window_end,query_digest,result_revision)` |
 | `rule_diagnostic / rule_diagnostic_event / rule_execution_log` | 诊断会话含对象范围、失效时间、剩余条数和字节。后两者分别是经过脱敏的诊断样本及业务尝试、结果修订流水 | 会话按 `(binding_id,device_id,expires_at)` 查。流水按 `(diagnostic_id,created_at,id)` 或 `(execution_id,created_at,id)` 查，独立于活跃状态 |
 | `rule_quota / rule_inspection` | 租户各类预算、已用数。平台租户只存固定巡检日期、租约和断点 | U `(quota_type)`、`(scheduled_date)`。配额按 PG-46 条件更新，巡检按日去重 |
+| `rule_source_progress` | 只属于平台保留租户。物理流的创建时间、核对时间、连续完成位置、乱序区间、缺口范围与影响时段，用法见 §10.2 | U `(stream_name,durable)`，更新前锁行 |
+| `telemetry_reader / telemetry_member` | 遥测日志的读者位置与分区归属、在线副本。由 `pkg/mq/telemetry/journal` 定义，基础设施表，不启用 RLS（PG-21），只含标识，不含业务内容。只授权 `rule_app` 按列读写 | 键均不含 `tenant_id`。U `(source_epoch,reader,log_partition)`。位置按归属版本条件更新 |
 
 ### 8.3 租户访问、保留与维护
 
@@ -728,7 +730,7 @@ erDiagram
 | 输入、执行与动作 | 日常决定和动作热查询至少 24 h，带回证或对账的至少 7 天，未决与告警信号按更长约束。敏感载荷在无需恢复时先清除。保留 30 天轻量结果存根，至少含原 ID、摘要、修订、状态和归档引用。关联已发 outbox 尚未完成 §10.4 清理时延长核销存根保留 |
 | 周期聚合 | 计划发生记录和结果保留至少 30 天。未决及仍被引用的轮次、批次、授权与检查点保留至处置完成。等待截止见 §6.9 |
 | 执行归档 | `rule_archive_pending` 至 MATCH 才释放内容。满 30 天仍未核销须按 §10.4 显式审计 GAP 后才能释放。冲突未决继续保留。缺口记录至少覆盖归档可查询期 400 天 |
-| 基础设施 | `mq_inbox` 至少 30 天，`mq_outbox` 已发布 7 天，未发和被隔离记录不自动删除。独立清理进度必须快于新增量。任务按 `pkg/lro` 规则 |
+| 基础设施 | `mq_inbox` 至少 30 天，`mq_outbox` 已发布 7 天，未发和被隔离记录不自动删除。独立清理进度必须快于新增量。任务按 `pkg/lro` 规则。`telemetry_reader` 不删除，`telemetry_member` 离线 1 小时后删除 |
 | 解释和审计 | 诊断样本默认保存 24 h，过期立即不可读并按小批清除。尝试流水保存 30 天，按月清理只删除上界已过期且无未决引用的分区。业务审计在 iam 至少 180 天，执行摘要在 data 的 `iot_ops` 保留 400 天 |
 
 ### 8.4 Valkey 键和缓存故障
@@ -826,6 +828,7 @@ JetStream 使用 `pkg/mq` 的 durable pull、`AckExplicit`、按流独立建消�
 | durable | 流 / 过滤 subject | B / C / M | MaxAckPending | 提交和去重 |
 |---|---|---|---|---|
 | `rule-eval` | `EVENTS_{p}` / `iot.evt.*.>`，生产 p 为 0～7 | 64 / 2 / 32 | 4096 | §6.5，纯不可变过滤免写，其他 `(consumer,ce-id)` inbox 与整个决定同事务。范围待补全期间禁止确认 |
+| `rule-eval-retry` | `TELEMETRY_RETRY` / `iot.telretry.rule-eval.*` | 4 / 1 / 1 | 256 | 只在启用遥测日志时运行，`AckWait=60s, HandlerTimeout=40s`，不限投递次数。只处理 `rule-eval` 的死信重放，次数由重放任务控制，inbox 键仍为 `(rule-eval,ce-id)`，见 §10.2 |
 | `rule-timer` | `TIMERS` / `timer.rule.>` | 64 / 2 / 32 | 4096 | inbox 加等待代次、cron 提示或按日巡检待办，禁止直接以载荷参数下发 |
 | `rule-alarm` | `DOMAIN` / `dom.alarm.instance.changed` | 32 / 4 / 1 | 1024 | `DomainEvent` 子体 `iot.alarm.v1.InstanceChanged`，inbox 加原事件与连续序号待办，按 §6.8 逐项完成决定 |
 | `rule-security` | `DOMAIN` / `dom.iam.security.sampled`、`dom.device.security.sampled`、`dom.pki.security.sampled` | 32 / 4 / 1 | 1024 | `iot.event.v1.SecuritySample`，inbox 加主体和桶水位，受托策略独占 |
@@ -865,6 +868,36 @@ JetStream 使用 `pkg/mq` 的 durable pull、`AckExplicit`、按流独立建消�
 - 依赖暂时不可用时，暂停受影响的持久消费组。公共消费层为已领取的消息续期并保留原投递，恢复后先在本地重试。归档预留区用量达到 95% 或容量检查失败时，暂停 `rule-eval` 与 `rule-security` 的新输入，定时器、告警和通知回证仍可消费。各暂停条件分别解除。确定非法的输入按原消费者隔离。
 - `rule_source_progress` 在平台保留租户下按物理流与消费组保存核对时间、保留范围、确认位置、待投递数、未确认数、重投数与持续阻塞起点。启动、缺口通知、死信提示和每分钟巡检时核对实际状态。`rule-eval` 在业务处置后、消息确认前持久化连续位置和乱序区间。过滤后的 DOMAIN、TIMERS 物理序号跨用途，不以相邻序号判断业务连续。流创建时间变化时将旧证明封存为 `STREAM_REPLACED`。代理明确报告的数据丢失按未核对的原序号登记，不能定位时以 `UNLOCATED_LOSS` 封存，复核原流和业务进度前暂停使用。
 - 持续与缺报等设备窗口只处理已核对前序的样本。同一次到期首次发现积压时，将物理流尾存入原结算意图的 `source_cut`，保留原代次、时刻和 `fire_id`。前序补齐后复用原意图结算，新流量不移动截点。保留期丢失、死信和缺少处置证明的确认都会留下缺口范围与影响时段。`completed` 包含已声明的缺口，跨越缺口的旧状态段继续冻结。须核实原始证据或经重新授权建立晚于 `gap_end` 的全新状态段。重放到新物理位置、删除死信或重建消费组都不能恢复旧证明。
+
+**遥测日志来源**
+
+启用 `telemetry.enabled` 后，eval 还要读取 `TELEMETRY_{p}` 中的常规属性与事件，原理、帧格式和切换步骤见[遥测日志](telemetry-log.md)。两条链路共用 §6.4 的核验与求值，只有来源校验、进度和失败处理不同。
+
+- **登记**：每 5 s 查看 KV `iot_telemetry` 的读者名单。名单含 `rule-eval` 时，在同一事务中为全部分区登记读者位置 0 和 `rule_source_progress` 中的 `TELEMETRY_{p}`。日志在登记之前已有数据说明切换顺序有误，拒绝登记。登记前现有行为不变，也不影响就绪。登记后读者没有完成首次认领时副本不能就绪。
+- **读取**：每个分区同一时刻由一个副本处理，位置按归属版本条件提交到 `telemetry_reader`。同一设备严格按日志次序求值，不同设备并行，每个分区最多 8 台、每个副本最多 16 台。属性的 `source_partition` 须等于分区数加 `p`，否则按非法输入处理。
+- **失败处理**：
+  - 数据库、缓存、消息连接等共享依赖故障，或归档预留区已满时，整个分区原地等待，不计次数。
+  - 原因不明的内部错误先探测共享依赖，探测正常时按单条失败处理，避免一条记录停住整个分区。
+  - 单条失败后，它和同一设备的后续记录在分区内存中按次序排队，其他设备继续处理。已提交的位置停在保留的最早一条之前，因此队列不落库，读者退出后由接管者重读。认领之前写入的帧可能已处理过，求值前先核对是否已经提交。
+  - 首条按 1 s 起的指数退避重试，成功后立即依次处理其余记录，恢复后积压很快清空。每台设备一轮至多连续处理 1 s，之后先处理同分区的新上报。
+  - 一条最多尝试 5 次，与 `rule-eval` 在 `EVENTS` 上的投递上限相同，用尽约需 15 s。之后写入死信（`max_deliver`）并登记缺口，再处理后面的记录。该设备从此时起每条只尝试一次，失败就进入死信，直到有一条成功，否则积压只增不减，位置也一直停住。时好时坏的设备每次成功都会恢复 5 次，因此另设上限：一台设备从开始排队到清空，退避时间合计达到 15 s 后，其余记录每条只尝试一次。每个分区至多记住 16384 台这样的设备，超出的仍按 5 次重试。
+  - 确定非法的记录直接写入死信并登记缺口，不重试。
+  - 每个分区至多保留 4096 条或 16 MiB。达到上限后不再接收新的帧，先处理到期的记录，指标显示分区停止前进。
+- **死信重放**：经 `TELEMETRY_RETRY` 交回，直接求值，不进入设备队列，不影响读者位置和正在排队的记录，也不撤销或推后原来的缺口。
+- **缺口**：处理器隔离的上报、无法解码或已丢失的帧，以及死信，都按帧序号写入 `rule_source_progress`。先登记缺口再推进读者位置，因此中途退出不会让窗口误用不完整的数据。缺口影响该分区全部租户的设备窗口。
+- **到期结算**：属性与事件窗口须同时核对两个来源，状态窗口只核对 `EVENTS_{p}`。首次结算除 `source_cut` 外，还将 `TELEMETRY_RAW_{p}` 的末尾存入 `source_raw_cut`。处理器的结果越过它之后，将 `TELEMETRY_{p}` 的末尾存入 `source_log_cut`。`EVENTS_{p}` 达到 `source_cut`，读者位置达到 `source_log_cut` 时才能结算。读者没有转存，位置以内的帧都有结论。两个来源的进度与缺口在一条查询中读取。只看标准化日志的末尾不够，处理器接管期间尚未处理的上报会被当成没有上报。
+- **停用**：当前来源代登记过时，只关闭配置的副本不能就绪，它无法核对日志中的上报，会拒绝结算属性与事件窗口。停用前须先关闭写入开关、排空并更换来源代，再把 `telemetry.source_epoch` 设为新值。没有设置来源代时无法判断是否已经换代，只要有登记就不能就绪。
+- **更换来源代**：
+  - 启动后，如果当前来源代没有登记，而 `TELEMETRY_{p}` 还有旧进度，就把旧进度归档为 `SOURCE_RETIRED`，已封存为 `STREAM_REPLACED` 的也一样。缺口从旧登记最近一次核对或原有缺口的起点开始，到归档时结束。
+  - 归档后的进度只用来冻结跨越缺口的窗口，不要求近期巡检，也不要求启用遥测日志，之后开始的窗口正常结算。
+  - 其他来源代的副本仍持有分区，或写入开关仍按其他来源代打开时，暂不归档，每 5 s 重试一次。后一种情况多半是来源代配置有误。归档之前相关窗口只会等待。
+  - 继续启用时，登记把进度换成新流并从 0 开始，原因记为 `SOURCE_RENEWED`，保留归档的缺口时段。
+  - 旧来源代的位置不能证明新流已处理。没有退出的旧副本不能再更新进度或结算，改回旧来源代也不能沿用归档的登记。
+- **维护**：每分钟核对流的创建时间与读者位置。同一来源代内流被重建时封存为 `STREAM_REPLACED`，重新登记不能解除，须更换来源代。离线超过 1 小时的副本登记同时清理。
+
+#### TLA+ 模型
+
+[Settle](tla/telemetry-log/Settle.tla) 检查遥测日志来源的到期结算与同设备次序，位置停在保留的记录之前，同设备按次序求值。[Reader](tla/telemetry-log/Reader.tla) 检查读者接管。性质、反例和状态数见[遥测日志](telemetry-log.md#12-tla-模型)。更换来源代没有建模：归档与登记在同一把数据库锁下执行，每次都在一个事务内完成，由集成测试核对先后次序和并发结果。其余小节的模型在 [tla/rule](tla/rule/README.md) 目录。
 
 ### 10.3 发件箱与恢复
 
@@ -919,6 +952,7 @@ RULE_EXEC 是有限保留的传输队列。PubAck、流去重命中、ack 水位
 | `engine` | 每事件候选最多 64、动作最多 128。每绑定最多 32 KiB 冻结投影，单动作内容按目标上限。一次决定最多变更 4096 行，状态快照、裁剪投影与待交付内容合计至多 8 MiB。按最坏路径和候选并集预检，超限拒绝发布 |
 | `workers` | 每副本普通动作 32 并发、同步指令 8、脚本 8、调度 8、结果修复 8。单次认领不超过空闲槽数，租约 60 s。独立预留反向鉴权、结果结清与取消工作量 |
 | `latest.proof_epoch` | 用 data-writer 当前可信代，禁止回退到失效代、缺代读旧缓存或在未排空旧写者时启用。仅授两类键只读与同槽只读脚本权限 |
+| `telemetry.enabled`、`telemetry.source_epoch` | 默认关闭。来源代与 data-writer 使用的入库来源代一致，不是 `latest.proof_epoch`，须为小写 UUIDv7。启用时必填，没有启用时也应设置，用来判断旧登记是否已经作废。分区数不能超过 512，缺少遥测日志的流或 KV 时拒绝启动。登记后不能只关闭，见 §10.2 |
 | `aggregate` | 每批至多 100 台，单租户最多两个在途更正，单个任务步骤 10 s。重试按固定轮次和服务建议延后，最长执行窗口 24 h。用户不能提高资源配额 |
 | `archive` | 核对批次 1～100，首次 60 s，合批最多 10 s，每租户同时 1 批，每 eval 副本最多 4 批。按 §12.2 配集群速率。补发每租户最多 2 条/s，超预算退避 |
 | `limits` | 控制请求按租户独立限流。试跑每租户并发 2、每分钟 30，Webhook 每 APP 每秒 20、突发 40，另受网关与规则额度约束 |
@@ -1042,6 +1076,7 @@ RULE_EXEC 每条按含头和存储开销 2 KiB，M1 稳态 30 min 约 351.6 MiB�
 | `iot_rule_pending{kind}`、`iot_rule_pending_oldest_seconds{kind}` | 计划登记、信号、授权复核、回执、归档和修复的数量与最老时间 |
 | `iot_rule_actions_total{kind,result}`、`iot_rule_attempts_total{kind,result}` | 逻辑动作结果与实际尝试分开，包含未知、过期与被拒绝 |
 | `iot_rule_cleanup_rows_total{table,result}`、`iot_rule_guard_rejected_total{reason}` | 固定表集合的清理速率、额度与安全拦截 |
+| `iot_telemetry_partition_held{reader,partition}`、`iot_telemetry_partition_stalled{reader,partition}`、`iot_telemetry_reader_lag_frames{reader,partition}` 等 | 遥测日志读者的分区归属、停止前进与落后量，由 `pkg/mq/telemetry` 统一注册，`reader` 为 `rule-eval`。规则读者不转存，没有未决指标，死信与缺口计入 `iot_rule_catalog_blocked_total` 的 `SOURCE_DEAD_LETTER`、`SOURCE_GAP` |
 
 30 天目标使用 Sloth 配置。对合法、已接收的实时输入，至少 99% 在 500 ms 内完成确定过滤或持久决定。对已获准的就绪意图，至少 99% 在 2 s 内开始首次派发。到界未处理、超时、内部错误计为坏事件，同一逻辑输入只计首轮。主动等待和技术重投在其他指标统计。用分桶界限及到期未决计数校验分母，不能仅从已成功请求的分位数推断。按[验收](p3-acceptance.md)单测排空、归档、健康外发和回证。
 

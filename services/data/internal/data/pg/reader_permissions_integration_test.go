@@ -35,6 +35,7 @@ func TestReaderPermissions(t *testing.T) {
 	for _, table := range []string{
 		"ingest_health", "ingest_progress", "ingest_bitmap", "ingest_checkpoint",
 		"ingest_plan_gc", "ingest_recovery_audit", "ingest_retired_epoch",
+		"telemetry_reader", "telemetry_open", "telemetry_member",
 	} {
 		for _, role := range []string{"data_ro", roles.Platform} {
 			var exposed bool
