@@ -1,6 +1,6 @@
 # 遥测日志值班手册
 
-遥测日志是常规属性和事件上报的成帧链路，默认关闭。打开后，connector 把上报写入原始日志，processor 写入标准化日志，三个读者分别写入时序、更新最新值和执行规则。结构见[设计](../../../design/telemetry-log.md)。
+遥测日志是常规属性和事件上报的成帧链路，标准部署默认启用。首次引导后，connector 把上报写入原始日志，processor 写入标准化日志，三个读者分别写入时序、更新最新值和执行规则。结构见[设计](../../../design/telemetry-log.md)。
 
 从看板 [IoT 平台 / 遥测日志](http://127.0.0.1:3000/d/iot-telemetry) 开始，规则见 [telemetry.rules.yaml](../../../../deploy/observability/prometheus/rules/telemetry.rules.yaml)。
 

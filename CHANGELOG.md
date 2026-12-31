@@ -96,6 +96,8 @@
 
 ### Changed
 
+- Compose 和 Helm 默认启用常规上报的遥测日志。Compose 首次启动会等待读者就绪后打开全部分区。Helm 部署须先用 iotctl 建流，升级完成后执行首次引导。暂停时执行 `iotctl nats telemetry close --all --execute`，重启保留分区选择。详见[启用与回退手册](docs/ops/telemetry-log.md)。
+
 - **设备协议 v1.0 收紧批量上报限制。** `batch/post` 校时合并后，任一采样组超过 8,192 个展开字段，整条请求按 413 拒绝，属性与设备事件均不写入。透传按批量元素判定。升级前核对设备与脚本，P2 兼容模式须先排空。计数与迁移说明见 [0339](docs/0339-batch-field-budget.md)。
 - **REST 查询参数和路径参数的整数格式收紧。** 不再接受前导 `+` 和前导零，例如 `+1`、`010`，返回 400。`updateMask` 的路径除 snake_case 外，也可使用 lowerCamelCase。详见 [0324](docs/0324-go-modules-upgrade.md)。
 - data-writer 按接收时刻逐点检查属性与事件。30 天档位只接收最近 28 天的补传，其他档位同样预留两天。原始数据分析与导出的完整性下界后移一天。过早的设备日志改用接收时间保留，见 [0316](docs/0316-device-archives.md)。

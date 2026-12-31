@@ -173,7 +173,7 @@ services:
       nats-2: {condition: service_healthy}
       nats-3: {condition: service_healthy}
     # 每副本 130.515625 GiB，启用遥测日志时再加 25.0625 GiB，分区流填写单分区字节数（jetstream.md §5、§7）。
-    environment:
+    environment: &load-iotctl
       IOT_IOTCTL_NATS__SERVERS: *nats-servers
       IOT_IOTCTL_STREAM_BUDGET_BYTES: "171798691840"
       IOT_IOTCTL_P3__BLOCK_SIZE: "262144"
@@ -196,6 +196,9 @@ services:
       IOT_IOTCTL_TELEMETRY__LOG_MAX_BYTES: "2147483648"
       IOT_IOTCTL_TELEMETRY__RETRY_MAX_BYTES: "1073741824"
       IOT_IOTCTL_TELEMETRY__STATE_MAX_BYTES: "67108864"
+
+  telemetry-bootstrap:
+    environment: *load-iotctl
 
   valkey:
     cpu_shares: 8192

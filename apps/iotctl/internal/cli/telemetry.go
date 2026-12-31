@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/spf13/cobra"
@@ -18,8 +20,42 @@ func (n *natsCmd) telemetryCommand() *cobra.Command {
 		Use:   "telemetry",
 		Short: "遥测日志：登记读者、查看进度、按分区打开或关闭",
 	}
-	cmd.AddCommand(n.telemetryStatus(), n.telemetryRegister(),
+	cmd.AddCommand(n.telemetryStatus(), n.telemetryRegister(), n.telemetryBootstrap(),
 		n.telemetrySwitch(true), n.telemetrySwitch(false), n.telemetryRemove())
+	return cmd
+}
+
+func (n *natsCmd) telemetryBootstrap() *cobra.Command {
+	var execute bool
+	cmd := &cobra.Command{
+		Use:   "bootstrap --execute",
+		Short: "首次登记读者并在就绪后打开所有分区，保留已设置的开关",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !execute {
+				return errors.New("请确认所有服务版本均支持遥测日志，再加 --execute 引导")
+			}
+			cfg, err := n.loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			if !cfg.Telemetry.Enabled {
+				return printf(cmd.OutOrStdout(), "部署配置未启用遥测日志，跳过引导\n")
+			}
+			return n.connect(cmd, cfg, func(js jetstream.JetStream) error {
+				plan := streamPlan(cfg)
+				plan.Clock = n.a.deps.Clock
+				ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
+				defer cancel()
+				enabled, err := natsinit.BootstrapTelemetry(ctx, js, plan)
+				if err != nil {
+					return err
+				}
+				return printf(cmd.OutOrStdout(), "遥测日志已打开分区：%s\n", partitionList(enabled))
+			})
+		},
+	}
+	executeFlag(cmd, &execute, "确认各服务版本后执行首次引导")
 	return cmd
 }
 

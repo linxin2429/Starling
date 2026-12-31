@@ -139,9 +139,9 @@ ingest:
   blockSize: 1048576
 
 # 遥测日志（ADR-0080）。启用前须先用同一来源代的 iotctl 建好遥测流，否则服务拒绝启动。
-# 启用后仍要用 iotctl 登记并按分区打开开关，才会接收上报。登记之后不能改回 false。
+# 首次部署由管理任务执行 iotctl nats telemetry bootstrap --execute。登记之后不能改回 false。
 telemetryLog:
-  enabled: false
+  enabled: true
 
 # 只写访问标识，密钥来自按工作负载分离的 ExternalSecret。
 objectIdentities:

@@ -26,6 +26,7 @@ func TestNATSTelemetry(t *testing.T) {
 		"IOT_IOTCTL_P3__BASELINE_PATH=" + filepath.Join(t.TempDir(), "baseline.json"),
 	}
 	off := newHarness(t, env...)
+	require.Contains(t, off.mustRun("nats", "telemetry", "bootstrap", "--execute"), "跳过引导")
 	require.NotContains(t, off.mustRun("nats", "init"), "TELEMETRY")
 	require.Contains(t, off.mustFail("nats", "telemetry", "status"), "telemetry.enabled")
 
@@ -35,6 +36,7 @@ func TestNATSTelemetry(t *testing.T) {
 	require.Contains(t, h.mustRun("nats", "status"), "MaxBytes=33554432 subjects=iot.telstd.7", "容量取自配置")
 
 	telemetryCmd := func(args ...string) []string { return append([]string{"nats", "telemetry"}, args...) }
+	require.Contains(t, h.mustFail(telemetryCmd("bootstrap")...), "--execute")
 	require.Contains(t, h.mustRun(telemetryCmd("register")...), "预览")
 	require.Contains(t, h.mustRun(telemetryCmd("status")...), "读者   无")
 	require.Contains(t, h.mustRun(telemetryCmd("register", "--execute")...), "已执行 登记读者：data-writer-tdengine,")
@@ -70,6 +72,7 @@ func TestNATSTelemetry(t *testing.T) {
 	require.Contains(t, h.mustFail(telemetryCmd("status", "--require-drained")...), "开关仍打开")
 	require.Contains(t, h.mustFail(telemetryCmd("remove-reader", "--reader", "rule-eval", "--execute")...), "开关仍打开")
 	require.Contains(t, h.mustRun(telemetryCmd("close", "--partitions", "3", "--execute")...), "0,3 → 0")
+	require.Contains(t, h.mustRun(telemetryCmd("bootstrap", "--execute")...), "已打开分区：0")
 	require.Contains(t, h.mustRun(telemetryCmd("close", "--all", "--execute")...), "0 → 无")
 	h.mustRun(telemetryCmd("status", "--require-drained")...)
 	require.Contains(t, h.mustRun(telemetryCmd("remove-reader", "--reader", "rule-eval", "--execute")...), "0 帧没有处理")

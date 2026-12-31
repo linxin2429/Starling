@@ -46,7 +46,7 @@ flowchart LR
 | `tdengine init/status` | TDengine 库的版本化初始化 | `tdengine`（root 账号） |
 | `tdengine accounts` | 核对业务账号身份并补建缺失账号，保留已有口令 | `tdengine`、`td_accounts` |
 | `nats init/status` | 预建与校验业务流、消费兴趣、选主租约与初始关闭边界 | `nats`、`p3`（启用时） |
-| `nats telemetry status/register/open/close/remove-reader` | 遥测日志的进度、登记与按分区切换，会改状态的命令默认只预览（第 7.3 节） | `nats`、`p3`、`telemetry.enabled=true` |
+| `nats telemetry status/bootstrap/register/open/close/remove-reader` | 遥测日志的进度、首次引导、登记与按分区切换，修改状态须加 `--execute`（第 7.3 节） | `nats`、`p3`、`telemetry.enabled=true` |
 | `nats guard-evidence --out 文件` | 只读核实控制流并输出停机恢复证据 | `nats`、`p3` 和已核实基线 |
 | `outbox requeue` | 预览或恢复一个服务和租户范围内的隔离事件 | `outbox`（对应服务的 app 账号，见第 14 节） |
 | `seed list/run` | 种子数据步骤 | 视步骤而定 |
@@ -85,8 +85,8 @@ uplink_max_bytes: 33554432
 trace_max_bytes: 16777216
 timers_max_bytes: 33554432
 script_retry_max_bytes: 67108864
-telemetry:                # 遥测日志，默认不建流。建流后须保持启用，见第 7.3 节
-  enabled: false
+telemetry:                # 标准部署注入来源代后启用，建流后须保持启用，见第 7.3 节
+  enabled: false          # 独立示例未配置 p3，标准部署按第 7.3 节开启
   raw_max_bytes: 67108864    # 原始日志，每分区
   log_max_bytes: 134217728   # 标准化日志，每分区
   retry_max_bytes: 67108864
@@ -371,18 +371,19 @@ iotctl nats guard-evidence --out "$protected_dir/guards.json"
 
 ### 7.3 遥测日志
 
-[遥测日志](telemetry-log.md)默认不启用。设置 `telemetry.enabled=true`（`IOT_IOTCTL_TELEMETRY__ENABLED`）后，`nats init` 在现有来源代上增加两级日志、重试流、内部 KV 流和三个重试消费者。它们可以在 P3 激活之后加入，但必须是从未写入过的新流。之后把配置改回 `false`，`init` 与 `status` 会报告计划外的流。
+标准部署默认启用[遥测日志](telemetry-log.md)。独立执行 iotctl 时，在同一来源代配置 `telemetry.enabled=true`（`IOT_IOTCTL_TELEMETRY__ENABLED`），`nats init` 增加两级日志、重试流、内部 KV 流和三个重试消费者。它们可以在 P3 激活之后加入，但必须是从未写入过的新流。之后把配置改回 `false`，`init` 与 `status` 会报告计划外的流。
 
 | 命令 | 作用 | 拒绝执行的情况 |
 |---|---|---|
 | `nats telemetry status` | 输出读者、已打开的分区、各分区的来源位置与读者位置，以及能否打开开关 | 来源代不符 |
 | `nats telemetry status --require-drained` | 全部关闭且两级日志、重试流都处理完时退出码为 0，否则列出原因 | 同上 |
+| `nats telemetry bootstrap --execute` | 部署启用且开关从未写入时，登记读者并等待就绪后首次打开全部分区。保留已有开关，包含关闭和部分开启 | 缺少确认参数、来源代或身份不符、首次登记时日志已有写入、等待就绪超时或并发写入冲突 |
 | `nats telemetry register [--execute]` | 核对激活清单与拓扑后，把三个读者加入名单。重复执行安全，会补上缺少的初始位置 | 清单或拓扑不一致，或首次登记时日志已有写入 |
 | `nats telemetry open (--partitions 0,3 \| --all) [--execute]` | 打开指定分区，保留已打开的分区 | 任一读者尚未处理全部分区、任一分区没有 processor，或部署身份不一致 |
 | `nats telemetry close (--partitions 0,3 \| --all) [--execute]` | 关闭指定分区 | 无条件执行，用于故障止损 |
 | `nats telemetry remove-reader --reader <读者> [--execute]` | 把停用的读者移出名单 | 开关仍打开时移除三个必需读者，或移除最后一个读者 |
 
-- 不带 `--execute` 时只核对条件并输出将要发生的变化。
+- `bootstrap` 是一次性部署作业，必须带 `--execute`。其他写命令不带 `--execute` 时只核对条件并输出将要发生的变化。
 - 开关以版本条件写入，两人同时修改时后提交的一方会失败，重新执行即可。
 - iotctl 看不到各服务的版本。登记前由操作者确认没有旧版副本，步骤见[启用手册](telemetry-log.md#2-打开)。
 

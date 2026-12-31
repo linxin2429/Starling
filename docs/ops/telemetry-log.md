@@ -2,11 +2,11 @@
 
 | 项目 | 内容 |
 |---|---|
-| 适用 | 常规属性和事件上报的成帧链路，[设计](../design/telemetry-log.md)、[ADR-0080](../adr/0080-telemetry-log.md) |
-| 默认状态 | 关闭。不建流，全部上报经 UPLINK 和 EVENTS |
+| 适用 | 常规属性和事件上报的成帧链路，[设计](../design/telemetry-log.md)、[ADR-0081](../adr/0081-telemetry-default.md) |
+| 默认状态 | Compose 与 Helm 默认启用。首次引导等所有读者和处理器就绪后打开全部分区，重启保留人工选择 |
 | 工具 | `iotctl nats init` 建流，`iotctl nats telemetry` 登记与切换，命令见 [iotctl](iotctl.md#73-遥测日志) |
 | 监控 | 看板 `iot-telemetry`，告警见[值班手册](runbooks/telemetry/README.md) |
-| 验证范围 | 命令、授权和规则已在测试环境验证。生产放量须先通过第 7 节的复测 |
+| 验证范围 | [S0](../0370-telemetry-s0.md) 验证 NATS 三副本直接读写。生产放量前另按第 7 节核对实际部署的全链路容量 |
 
 启用分为两层，互不替代：
 
@@ -38,13 +38,26 @@ stateDiagram-v2
 
 ## 2. 打开
 
+**新部署**。Compose 的 `nats-init` 建流，`telemetry-bootstrap` 等服务健康后用管理身份执行下面的命令，成功后 connector 才启动。Helm 不持有管理凭据，部署流水线须先按第 1 步建流，在第 2 步所有副本更新完成后执行同一条引导命令。
+
+```bash
+iotctl nats telemetry bootstrap --execute
+```
+
+引导只处理从未写过开关的来源代，全程最多等待两分钟。超时会报告缺少的读者或处理器，修复后可重跑。只要执行过开关操作，包括关闭所有分区，重跑就保留该选择。已登记但从未写过开关的环境也会自动打开。
+
+**已有环境分步启用**。在所有副本都认识新链路之前，保持原来的部署配置。需要手工控制分区时，按以下步骤替代自动引导。
+
 1. 用**现有来源代**建流。必须先于服务启用，否则服务校验不到流会拒绝启动。
 
    ```bash
    export IOT_IOTCTL_TELEMETRY__ENABLED=true
    iotctl nats init
    iotctl nats status
+   iotctl nats telemetry close --all --execute
    ```
+
+   最后一条命令在建流后、启动自动引导前写入关闭状态。只在计划保持关闭或分步启用时执行。已有分区在用且需要保留时，先用 `iotctl nats telemetry status` 核对并跳过关闭命令。
 
 2. 启用服务配置并滚动更新。Helm 设置 `telemetryLog.enabled=true`，Compose 设置 `IOT_TELEMETRY_LOG_ENABLED=true`（同时控制建流）。此时服务只等待登记，上报仍走 UPLINK。rule-eval 还需要来源代 `telemetry.source_epoch`，取值与 processor 的 `ingest.source_epoch` 相同，不是 `latest.proof_epoch`，两种部署方式都会自动注入。
 3. 等待滚动更新全部完成，核对没有旧版副本，再登记三个读者。iotctl 只能核对流和部署身份，**看不到各服务的版本**，这一步由操作者确认。旧版 data-writer 遇到新的登记会冻结来源代，滚动更新尚未完成时，旧副本可能还在运行或随时被重新拉起。
@@ -152,7 +165,7 @@ iotctl nats telemetry remove-reader --reader <读者> --execute
 
 ## 7. 放量前的复测
 
-本机测得每秒 10 万条时偶有 0.25～1.4 秒的整体停顿，原因可能是各节点共用同一块磁盘。放量之前，要用真实的处理器和读者在目标硬件上确认。
+生产放量前，用真实的处理器和读者在目标硬件上验证下列指标。这里包含业务处理、存储与追赶，范围大于单盘 NATS 直接读写的 S0。
 
 **环境**：三台主机各运行一个 NATS 节点，使用各自独立的 NVMe，存储目录不与其他负载共用磁盘。流为三副本。connector、processor、data-writer、rule-eval、TDengine、PostgreSQL 和压测端不在这三台主机上运行。记录 CPU 型号、磁盘型号、内核、NATS 版本和 `GOMAXPROCS`。
 
@@ -184,13 +197,10 @@ IOT_LOAD_TELEMETRY_REPORT=$PWD/tmp/telemetry-probe.json \
 ## 8. 本地环境
 
 ```bash
-# 在 deploy/compose/.env 中加入 IOT_TELEMETRY_LOG_ENABLED=true 后执行
 make up
 iot() { docker compose --project-directory deploy/compose --env-file deploy/compose/.env \
   --profile infra --profile demo run --rm --no-deps -T nats-init "$@"; }
-iot nats telemetry register --execute
 iot nats telemetry status
-iot nats telemetry open --all --execute
 make smoke
 ```
 

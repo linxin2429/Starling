@@ -31,6 +31,8 @@ df -h . "$(docker info --format '{{.DockerRootDir}}')"
 
 ## 3. 启动独立项目并运行基线
 
+标准部署默认启用遥测日志。P2 基线的处理时延只采集 `source="uplink"`，积压只检查 `processor-uplink`，两者均未覆盖遥测日志。复测历史 P2 基线时，在压测项目建流并启动后，使用该项目的管理配置执行 `iotctl nats telemetry close --all --execute`，按[遥测手册](telemetry-log.md)确认分区关闭且排空后再开始压测。
+
 ```bash
 make down
 make load-up

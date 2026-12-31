@@ -60,6 +60,8 @@ scripts/verify-observability-p3.sh --capture
 
 只有受控 iotctl 运维身份可以初始化或扩容。空环境无实际租户时使用空 `p3.sink_groups`，同时在应用值文件将 `sink.groups.default` 和 `keyIDs.rule-sink-default` 置为 `null`。建立 IAM 租户后再按 `组名=租户UUID,租户UUID` 填写，多组以分号分隔，租户只能归属一组。补齐组账号、受限 PG、NATS、签发身份、路由和网络策略后再预建流，禁止临时开放全部目标。
 
+Helm 默认启用遥测日志。建流前按[遥测手册](telemetry-log.md)核对授权与容量，并在管理配置 `$config` 设置 `telemetry.enabled=true`，与 Chart 的 `telemetryLog.enabled` 保持一致。已有环境分步启用时，建流后先按手册固定关闭状态。
+
 ```bash
 set -euo pipefail
 iotctl --config "$config" nats init --replicas 3
@@ -102,6 +104,8 @@ helm install "$release" "$chart" -n "$ns" -f "$values" --set writerBootstrap=tru
 helm upgrade "$release" "$chart" -n "$ns" -f "$values" --set writerBootstrap=false --wait --timeout 25m
 kubectl -n "$ns" get pod,job,cronjob -l "app.kubernetes.io/instance=$release"
 ```
+
+启用遥测日志时，确认所有副本都已更新，再由管理任务执行 `iotctl --config "$config" nats telemetry bootstrap --execute`，用 `iotctl --config "$config" nats telemetry status` 核对分区。已有开关选择会保留，分步启用按[遥测手册](telemetry-log.md)完成读者登记和切换。
 
 如需补建组，先通过限制到管理员的入口取得 IAM 真实租户 ID，扩展组配置，再依次重做授权、建流、访问层和完整部署的检查。新旧许可不得重叠。部署成功仅表示编排完成，继续执行第 5 节。
 

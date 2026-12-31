@@ -1111,7 +1111,7 @@ proto 位于 `api/proto/iot/data/v1/`，字段与校验以 proto 为准。
 | `schema.check_interval` | 1h | writer | 结构核对的周期，第 6.5 节 |
 | `latest.backfill_concurrency` / `backfill_queue` / `backfill_wait` | 8 / 20000 / 10s | writer | 第 6.4 节 |
 | `latest.breaker` | `failures` 10、`window` 10s、`probe_interval` 2s、`successes` 2 | writer | Valkey 熔断，第 6.4 节 |
-| `telemetry.enabled` | `false` | writer | 读取遥测日志，第 6.1 节。启用时 `writer.ingest.source_epoch` 必填，分区数不超过 512。来源代登记后不能只关闭它 |
+| `telemetry.enabled` | 独立运行 `false`，标准部署 `true` | writer | 读取遥测日志，第 6.1 节。启用时 `writer.ingest.source_epoch` 必填，分区数不超过 512。来源代登记后不能只关闭它 |
 | `cache` | `cache.Config` 默认 | 两者 | 用户 `data-writer` 或 `data-api` |
 | `route.refresh_interval` | 30s | 两者 | 从 PG 刷新路由缓存 |
 | `route.reconcile_interval` / `activation_delay` | 10m / 2m | writer | 校验 `activation_delay` ≥ 3 × `refresh_interval` |

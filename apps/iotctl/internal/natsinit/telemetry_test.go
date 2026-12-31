@@ -226,6 +226,72 @@ func TestTelemetryLifecycle(t *testing.T) {
 	require.NoError(t, r.Drained())
 }
 
+func TestBootstrapTelemetry(t *testing.T) {
+	for _, action := range []string{"ready", "cancel", "close"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			js := newJetStream(t)
+			p := telemetryPlan(t)
+			clk := clock.NewFake(time.Unix(1700000000, 0))
+			p.Clock = clk
+			_, err := natsinit.Init(t.Context(), js, 1, p)
+			require.NoError(t, err)
+			st := telemetry.NewStateFromJS(js, uuid.MustParse(epochID))
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			var enabled []int
+			var runErr error
+			go func() {
+				defer close(done)
+				enabled, runErr = natsinit.BootstrapTelemetry(ctx, js, p)
+			}()
+			defer func() { cancel(); <-done }()
+			require.Eventually(t, func() bool { return clk.Waiters() > 0 }, 10*time.Second, time.Millisecond)
+			names, err := st.Readers(ctx)
+			require.NoError(t, err)
+			require.ElementsMatch(t, telemetry.RequiredReaders(), names)
+			_, rev, err := st.Switch(ctx)
+			require.NoError(t, err)
+			require.Zero(t, rev, "未就绪不能打开")
+			if action == "cancel" {
+				cancel()
+				<-done
+				require.ErrorIs(t, runErr, context.Canceled)
+				require.ErrorIs(t, runErr, telemetry.ErrUnregistered)
+				return
+			}
+			serve(t, st, p.Partitions, names...)
+			_, err = telemetry.NewOwners(st, clock.Real(), "processor-0", p.Partitions).Renew(ctx, nil)
+			require.NoError(t, err)
+			want := []int{0, 1}
+			if action == "close" {
+				require.NoError(t, st.SetSwitch(ctx, nil, p.Partitions, 0))
+				want = []int{}
+			}
+			clk.Advance(time.Second)
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("引导没有结束")
+			}
+			require.NoError(t, runErr)
+			require.Equal(t, want, enabled)
+			sw, rev, err := st.Switch(ctx)
+			require.NoError(t, err)
+			require.Positive(t, rev)
+			require.Equal(t, want, sw.Partitions)
+			if action == "ready" {
+				_, _, err = natsinit.SwitchTelemetry(ctx, js, p, []int{0}, false, true)
+				require.NoError(t, err)
+				want = []int{1}
+			}
+			again, err := natsinit.BootstrapTelemetry(ctx, js, p)
+			require.NoError(t, err)
+			require.Equal(t, want, again, "重启保留人为选择")
+		})
+	}
+}
+
 // 任何一级还有没处理的数据都不能判为排空，否则更换来源代时会漏掉它们。
 func TestTelemetryDrained(t *testing.T) {
 	t.Parallel()

@@ -284,7 +284,7 @@ iam、product、device、pki、scheduler、command、data、rule、alarm 和 not
 
 - `make env` 将数据面凭据按用户写入独立的 `*_password` 文件并登记开发摘要。NATS 服务端与运维工具读取 `nats-p2.env`、`nats-data-api.env` 和 `p3/nats.env`，Valkey 服务端读取 `valkey-p2.env`，业务进程只读自己的口令。可在 `.env` 中为新增账号分别指定 16～128 位字母、数字、下划线或连字符。保留原有的 data-api 重放口令文件。
 - JetStream 只对 `IOT` 账号开启（文件存储，`max_file_store` 24GB）；SYS 与 IOT 的 subject 空间互相隔离。
-- 业务流和租约定义来自 `pkg/mq`、`pkg/leader`，demo 由 `nats-init` 幂等执行 `iotctl nats init`。日常实例在 P2 的 30 条业务流之外增加 8 条 PROC_PLAN 分区流，以及 PROC_GUARD、INGEST_RECEIPTS、RULE_EXEC、NOTIFY、SUB 和 SINK_default。每副本业务流预算 20 GiB，现状由 `iotctl nats status` 核对。[遥测日志](telemetry-log.md#8-本地环境)由 `IOT_TELEMETRY_LOG_ENABLED` 控制，默认不建流。应用无建流权限。`deploy/nats/render-p3.sh` 只按完整小写 UUIDv7 渲染真实来源代与获准租户，保留口令引用。
+- 业务流和租约定义来自 `pkg/mq`、`pkg/leader`，demo 由 `nats-init` 幂等执行 `iotctl nats init`。日常实例在 P2 的 30 条业务流之外增加 8 条 PROC_PLAN 分区流，以及 PROC_GUARD、INGEST_RECEIPTS、RULE_EXEC、NOTIFY、SUB 和 SINK_default。每副本业务流预算 20 GiB，现状由 `iotctl nats status` 核对。[遥测日志](telemetry-log.md#8-本地环境)由 `IOT_TELEMETRY_LOG_ENABLED` 控制，默认建流。首次启动由 `telemetry-bootstrap` 登记读者并等到就绪，随后打开全部分区。重启不覆盖已有开关。应用无建流权限。`deploy/nats/render-p3.sh` 只按完整小写 UUIDv7 渲染真实来源代与获准租户，保留口令引用。
 - 精确授权见 `deploy/nats/nats-server.conf` 和 [NATS 规范](../standards/messaging-nats.md) 第 13 节。`make smoke` 验证每个已接入账号及共用账号，覆盖真实与模拟上行、脚本转存、重放与任务推送。负例会在 nats-server 留下来自 NATS CLI 的预期拒绝记录，排障时应区分服务进程与测试客户端。
 - 生产 subject 授权方案见第 8 节。
 
@@ -472,7 +472,7 @@ product 的非 secret 配置只来自 `configs/product.yaml`（只读挂载为�
 | [脚本执行](runbooks/script/README.md) | `iot-script` | `script` × 2 | 按 `pool` 核对两个池的槽位、排队和执行失败 |
 | [调度](runbooks/scheduler/README.md) | `iot-scheduler` | `scheduler` × 1 | 分片归属、投递水位和到期延迟 |
 | [指令](runbooks/command/README.md) | `iot-command` | `command` × 1 | 首次写出、设备应答和重试积压 |
-| [遥测日志](runbooks/telemetry/README.md) | `iot-telemetry` | 由 connector、processor、data-writer、rule-eval 输出，默认不启用时没有数据 | 开关、分区归属、落后量与缓冲 |
+| [遥测日志](runbooks/telemetry/README.md) | `iot-telemetry` | 由 connector、processor、data-writer、rule-eval 输出，未启用时没有数据 | 开关、分区归属、落后量与缓冲 |
 | [时序数据](runbooks/data/README.md) | `iot-data` | `data-api`、`data-writer` 各 1 | 独立读写路径、结构核对和缓冲余量 |
 | [实时订阅](runbooks/push/README.md) | `iot-push` | `push` × 1 | 认证、队列、丢弃和吊销延迟 |
 

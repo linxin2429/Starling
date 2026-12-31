@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/telemetry"
@@ -218,6 +220,47 @@ func (p Plan) unusedLogs(ctx context.Context, js jetstream.JetStream) error {
 		}
 	}
 	return nil
+}
+
+// BootstrapTelemetry 仅为从未设置过开关的部署登记读者并打开全部分区。
+// 已经执行过 close 的空列表也有版本，重启和并发引导都不能覆盖它。
+func BootstrapTelemetry(ctx context.Context, js jetstream.JetStream, p Plan) ([]int, error) {
+	st, err := p.telemetryState(js)
+	if err != nil {
+		return nil, err
+	}
+	if current, rev, err := p.switched(ctx, st); err != nil || rev != 0 {
+		return current, err
+	}
+	if _, err := RegisterTelemetry(ctx, js, p, true); err != nil {
+		return nil, err
+	}
+	all := make([]int, p.Partitions)
+	for i := range all {
+		all[i] = i
+	}
+	clk := p.Clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	// 登记后读者须先在各自的库里提交位置。只等待明确的未就绪，其他错误立即返回。
+	for {
+		if current, rev, err := p.switched(ctx, st); err != nil || rev != 0 {
+			return current, err
+		}
+		err := st.SetSwitch(ctx, all, p.Partitions, 0)
+		if err == nil {
+			return all, nil
+		}
+		if !errors.Is(err, telemetry.ErrUnregistered) {
+			return nil, fmt.Errorf("natsinit: 首次打开遥测日志: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("natsinit: 等待读者和处理器就绪: %w", errors.Join(ctx.Err(), err))
+		case <-clk.After(time.Second):
+		}
+	}
 }
 
 // SwitchTelemetry 打开或关闭指定分区，返回修改前后打开的分区。execute 为 false 时只核对条件。

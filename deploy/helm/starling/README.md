@@ -102,7 +102,7 @@ helm template p1-access deploy/helm/starling -f "$values" --set-string migration
 ### 2.2 上行来源、写入证明和维护账号
 
 - 在旧写入者和原上行已封存并排空后，以 iotctl 初始化或复核流，保存 `source_epoch`、`baseline.json` 和独立的 `proof_epoch`。按[切换流程](../../../docs/design/p3-operations.md#62-本地及集群引导)检查单调水位、过滤与验证槽。二者皆为 UUIDv7，常规重启或升级不得重新生成。`ingest.blockSize` 与 iotctl 的建流清单一致，预置 1048576，较小场景可用 262144。两个单元都核验三副本。
-- 创建只读 ConfigMap `p1-ingest`，键取以上三个文件名。processor 只取来源代与激活清单，rule-eval 只取证明代，启用遥测日志时再取来源代，data-writer 需要三项。data-api 与 data-writer 均接收活跃及排空中的产品脚本池名单。脚本重试池变更要同步复核授权与水位。
+- 创建只读 ConfigMap `p1-ingest`，键取以上三个文件名。processor 取来源代与激活清单，rule-eval 取证明代和来源代，data-writer 需要三项。data-api 与 data-writer 均接收活跃及排空中的产品脚本池名单。脚本重试池变更要同步复核授权与水位。
 - processor 使用 StatefulSet 与无头 Service `p1-processor-instances`。集群须启用 [PodIndexLabel](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#pod-index-label)。每个序号只挂自身账号 `processor-<序号>` 的口令，来自 `<prefix>/processor-<序号>/serve` 的 `NATS__PASSWORD`。按 `workloadScaling.processor.maxReplicas` 预置连续槽位，默认 0～3。NATS 只允许当前来源代每个分区的同序号验证槽。轮换后须递增 `configRevision` 并逐个重启，`subPathExpr` 不会热更新。
 - data-writer 以 `data_writer_app` 连接 PG。其维护口令由 `p1-ingest-plan-maintainer` 单独同步，远端路径为 `<prefix>/ingest-plan-maintainer/serve`，属性为 `NATS__PASSWORD`。配置 `writer.ingest.plan_maintainer_nats.servers` 指向同一总线。仅维护身份可推进 guard 并清理指定计划段，禁止读取正文。普通写入者不能清理计划。
 - [离线补证与换代](../../../docs/design/p3-ingest-recovery.md)使用独立的 `ingest-recovery` 身份。按[授权清单](../../../docs/ops/local-environment.md#8-nats-生产环境-subject-授权方案)逐分区、已登记脚本池签发短期 NATS 凭据，只查询元数据并读取 PROC_GUARD。常驻工作负载、迁移 hook 与各访问层均不包含此身份。独立短期作业使用[专用配置](../../../configs/data-recovery.yaml)的受控副本、审批公钥、相应基线和获准的主库访问材料。按集群设置三副本与实际分区数。使用 JWT 时单独只读挂载 `.creds` 至 `recovery.nats.creds_path` 指向的路径，移除本地用户名及口令。作业完成后撤销授权并清理挂载。
@@ -111,10 +111,10 @@ helm template p1-access deploy/helm/starling -f "$values" --set-string migration
 
 ### 2.3 遥测日志
 
-`telemetryLog.enabled` 默认为 `false`。设为 `true` 后，connector、processor、data-api、data-writer 和 rule-eval 同时启用新链路，此时上报仍走 UPLINK，要再用 iotctl 登记并按分区打开。按[启用手册](../../../docs/ops/telemetry-log.md)的顺序操作：
+`telemetryLog.enabled` 默认为 `true`，覆盖 connector、processor、data-api、data-writer 和 rule-eval。Chart 不持有管理身份，按[启用手册](../../../docs/ops/telemetry-log.md)安排建流和引导。
 
-1. 先为各账号增加授权并用 iotctl 建流，再更新本 Chart。服务启动时会核对这些流，缺少时拒绝启动。
-2. 登记之后不能改回 `false`，否则 data-writer 拒绝启动。暂停使用时执行 `iotctl nats telemetry close`。
+1. 先为各账号增加授权，给 iotctl 设置 `IOT_IOTCTL_TELEMETRY__ENABLED=true` 并建流，再更新本 Chart。旧环境尚未建流时须显式保持 `telemetryLog.enabled=false`。
+2. 所有副本升级并启用后执行 `iotctl nats telemetry bootstrap --execute`。它只在从未设置过开关时打开全部分区。登记之后不能改回 `false`，暂停使用时执行 `iotctl nats telemetry close --all --execute`。
 3. NATS 授权不由本 Chart 管理，以[权限模板](../../nats/nats-server.conf)为准。connector 的授权写入 scoped signing key 的权限模板。
 
 ### 2.4 规则、告警、通知与外发

@@ -766,7 +766,7 @@ services:
   # 一次性前置服务由 iam 的 depends_on（service_completed_successfully）串联，docker compose up --wait 会等它们
   # 成功退出后再启动 iam；任一失败时 up 以非零状态结束，iam 不会启动。每次 make up 都会重新执行（均幂等）。
 
-  nats-init:
+  nats-init: &nats-init
     # 由 iotctl 幂等建流及租约 bucket，保存经过核验的摄取基线。应用只能读同一份基线。
     image: starling/iotctl:${COMPOSE_PROJECT_NAME:-starling}
     pull_policy: never
@@ -782,7 +782,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     environment:
       # 遥测日志的唯一开关，同时决定建流和各服务是否启动新链路。启用后不能改回，暂停使用时关闭 KV 中的开关。
-      IOT_IOTCTL_TELEMETRY__ENABLED: "${IOT_TELEMETRY_LOG_ENABLED:-false}"
+      IOT_IOTCTL_TELEMETRY__ENABLED: "${IOT_TELEMETRY_LOG_ENABLED:-true}"
       IOT_IOTCTL_P3__BLOCK_SIZE: "4096"
       IOT_IOTCTL_P3__BASELINE_PATH: /var/lib/starling/ingest/baseline.json
       IOT_IOTCTL_P3__SINK_GROUPS: default=${IOT_P3_DELIVERY_TENANTS:?缺少转发租户清单}
@@ -798,6 +798,19 @@ services:
     depends_on:
       nats:
         condition: service_healthy
+
+  # processor 已等待全部消费者，首次引导还要等三个读者在数据库中登记位置。
+  telemetry-bootstrap:
+    <<: *nats-init
+    command: ["nats", "telemetry", "bootstrap", "--execute"]
+    volumes:
+      - ingest-baseline:/var/lib/starling:ro
+      - ../../configs/iotctl/dev.yaml:/etc/iot/iotctl.yaml:ro
+    depends_on:
+      processor: {condition: service_healthy}
+      data-api: {condition: service_healthy}
+      data-writer: {condition: service_healthy}
+      rule-eval: {condition: service_healthy}
 
   iam-migrate:
     <<: *iam
@@ -1447,7 +1460,7 @@ services:
       IOT_RULE_PRINCIPAL_TOKEN__KEYS__RULESINKDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_rulesinkdev1_pub
       IOT_RULE_PRINCIPAL_TOKEN__KEYS__SCRIPTR0DEV1__PUBLIC_KEY_FILE: /run/secrets/principal_scriptr0dev1_pub
       GOMEMLIMIT: 6400MiB
-      IOT_RULE_TELEMETRY__ENABLED: "${IOT_TELEMETRY_LOG_ENABLED:-false}"
+      IOT_RULE_TELEMETRY__ENABLED: "${IOT_TELEMETRY_LOG_ENABLED:-true}"
       IOT_RULE_TELEMETRY__SOURCE_EPOCH_FILE: /run/secrets/ingest_source_epoch
       IOT_RULE_UNITS: eval
       IOT_RULE_SUBSCRIPTION__TENANTS: ${IOT_P3_DELIVERY_TENANTS:?缺少订阅租户清单}
@@ -1716,7 +1729,7 @@ services:
     environment:
       NATS_URL: nats://nats:4222
       NATS_USER: startup-check
-      TELEMETRY_LOG_ENABLED: "${IOT_TELEMETRY_LOG_ENABLED:-false}"
+      TELEMETRY_LOG_ENABLED: "${IOT_TELEMETRY_LOG_ENABLED:-true}"
     secrets: [nats_startup_check_password]
     volumes:
       - ./wait-data-consumers.sh:/wait-data-consumers.sh:ro
@@ -1769,7 +1782,7 @@ services:
     image: starling/processor:${COMPOSE_PROJECT_NAME:-starling}
     mem_limit: 3g
     environment:
-      IOT_PROCESSOR_TELEMETRY__ENABLED: "${IOT_TELEMETRY_LOG_ENABLED:-false}"
+      IOT_PROCESSOR_TELEMETRY__ENABLED: "${IOT_TELEMETRY_LOG_ENABLED:-true}"
       IOT_PROCESSOR_INGEST__BLOCK_SIZE: "4096"
       IOT_PROCESSOR_INGEST__VERIFY_SLOT: "0"
       IOT_PROCESSOR_INGEST__BASELINE_PATH: /var/lib/starling/ingest/baseline.json
@@ -1914,7 +1927,7 @@ services:
       IOT_DATA_PAGINATION__KEY_FILE: /run/secrets/data_pagination_key
       IOT_DATA_NATS__PASSWORD_FILE: /run/secrets/nats_data_api_password
       IOT_DATA_CACHE__PASSWORD_FILE: /run/secrets/valkey_data_api_password
-      IOT_DATA_TELEMETRY__ENABLED: "${IOT_TELEMETRY_LOG_ENABLED:-false}"
+      IOT_DATA_TELEMETRY__ENABLED: "${IOT_TELEMETRY_LOG_ENABLED:-true}"
       IOT_DATA_UNITS: api
       IOT_DATA_NATS__USER: data-api
       IOT_DATA_CACHE__USERNAME: data-api
@@ -1996,7 +2009,7 @@ services:
       IOT_DATA_DB__PASSWORD_FILE: /run/secrets/pg_data_writer_password
       IOT_DATA_NATS__PASSWORD_FILE: /run/secrets/nats_data_writer_password
       IOT_DATA_CACHE__PASSWORD_FILE: /run/secrets/valkey_data_writer_password
-      IOT_DATA_TELEMETRY__ENABLED: "${IOT_TELEMETRY_LOG_ENABLED:-false}"
+      IOT_DATA_TELEMETRY__ENABLED: "${IOT_TELEMETRY_LOG_ENABLED:-true}"
       IOT_DATA_UNITS: writer
       IOT_DATA_NATS__USER: data-writer
       IOT_DATA_CACHE__USERNAME: data-writer
@@ -2086,7 +2099,7 @@ services:
       IOT_CONNECTOR_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_CONNECTOR_NATS__PASSWORD_FILE: /run/secrets/nats_connector_password
       IOT_CONNECTOR_CACHE__PASSWORD_FILE: /run/secrets/valkey_connector_password
-      IOT_CONNECTOR_TELEMETRY__ENABLED: "${IOT_TELEMETRY_LOG_ENABLED:-false}"
+      IOT_CONNECTOR_TELEMETRY__ENABLED: "${IOT_TELEMETRY_LOG_ENABLED:-true}"
       IOT_CONNECTOR_NODE__NAME: connector-1
       IOT_CONNECTOR_SERVICE_TOKEN__KEYS__CONNECTORDEV1__PRIVATE_KEY_FILE: /run/secrets/principal_connectordev1_key
       IOT_CONNECTOR_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_apigwdev1_pub
@@ -2109,6 +2122,8 @@ services:
       - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_CONNECTOR1_WS_PORT:-8083}:8083
       - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_CONNECTOR1_WSS_PORT:-8084}:8084
     depends_on:
+      telemetry-bootstrap:
+        condition: service_completed_successfully
       processor:
         condition: service_healthy
       nats:
@@ -2147,7 +2162,7 @@ services:
       IOT_CONNECTOR_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
       IOT_CONNECTOR_NATS__PASSWORD_FILE: /run/secrets/nats_connector_password
       IOT_CONNECTOR_CACHE__PASSWORD_FILE: /run/secrets/valkey_connector_password
-      IOT_CONNECTOR_TELEMETRY__ENABLED: "${IOT_TELEMETRY_LOG_ENABLED:-false}"
+      IOT_CONNECTOR_TELEMETRY__ENABLED: "${IOT_TELEMETRY_LOG_ENABLED:-true}"
       IOT_CONNECTOR_NODE__NAME: connector-2
       IOT_CONNECTOR_SERVICE_TOKEN__KEYS__CONNECTORDEV1__PRIVATE_KEY_FILE: /run/secrets/principal_connectordev1_key
       IOT_CONNECTOR_PRINCIPAL_TOKEN__KEYS__APIGWDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_apigwdev1_pub
@@ -2170,6 +2185,8 @@ services:
       - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_CONNECTOR2_WS_PORT:-28083}:8083
       - ${IOT_BIND_ADDR:-127.0.0.1}:${IOT_CONNECTOR2_WSS_PORT:-28084}:8084
     depends_on:
+      telemetry-bootstrap:
+        condition: service_completed_successfully
       processor:
         condition: service_healthy
       nats:

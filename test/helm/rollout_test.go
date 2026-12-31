@@ -147,6 +147,9 @@ func checkScaling(t *testing.T, workload string, all map[string]object) {
 			triggers = triggers[:len(triggers)-1]
 		}
 		require.Equal(t, maximum, field(t, scale, "spec.maxReplicaCount"))
+		if envVars(t, all[workloadKey(workload)])[telemetryKey(workload)] == "true" {
+			triggers = checkTelemetryTriggers(t, workload, triggers)
+		}
 		checkTriggers(t, triggers, streams)
 		return
 	}

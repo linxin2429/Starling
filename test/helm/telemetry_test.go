@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -34,8 +33,8 @@ func telemetryKey(workload string) string {
 func TestTelemetryLog(t *testing.T) {
 	t.Parallel()
 	for value, all := range map[string]map[string]object{
-		"false": renderObjects(t, "p1"),
-		"true":  renderObjects(t, "p1", "--is-upgrade", "--set", "telemetryLog.enabled=true"),
+		"true":  renderObjects(t, "p1"),
+		"false": renderObjects(t, "p1", "--is-upgrade", "--set", "telemetryLog.enabled=false"),
 	} {
 		for _, name := range telemetryWorkloads() {
 			require.Equal(t, value, envVars(t, all[workloadKey(name)])[telemetryKey(name)], name)
@@ -46,31 +45,8 @@ func TestTelemetryLog(t *testing.T) {
 		for _, service := range migrationServices() {
 			require.NotContains(t, envVars(t, all["Job/p1-"+service+"-migrate"]), telemetryKey(service))
 		}
-		for name, want := range map[string][]string{
-			"processor": {"processor"}, "command": nil,
-			"data-writer": {telemetry.ReaderLatest, telemetry.ReaderTimeseries}, "rule-eval": {telemetry.ReaderRule},
-		} {
-			var readers []string
-			durable := 0
-			for _, trigger := range field(t, all["ScaledObject/p1-"+name], "spec.triggers").([]any) {
-				switch field(t, trigger, "type") {
-				case "nats-jetstream":
-					durable++
-				case "prometheus":
-					query := field(t, trigger, "metadata.query").(string)
-					match := regexp.MustCompile(`^sum\(iot_telemetry_reader_lag_frames\{namespace="default",release="p1",reader="([a-z-]+)"}\)$`).
-						FindStringSubmatch(query)
-					require.Len(t, match, 2, query)
-					require.Equal(t, "http://prometheus.monitoring.svc:9090", field(t, trigger, "metadata.serverAddress"))
-					require.Regexp(t, `^[1-9][0-9]*$`, field(t, trigger, "metadata.threshold"))
-					readers = append(readers, match[1])
-				}
-			}
-			if value == "false" {
-				want = nil
-			}
-			require.Equal(t, want, readers, name)
-			require.Positive(t, durable, "两条链路并存，现有积压指标要保留")
+		for _, name := range []string{"processor", "command", "data-writer", "rule-eval"} {
+			checkScaling(t, name, all)
 		}
 	}
 	reject(t, "--set-string", "telemetryLog.enabled=yes")
@@ -79,14 +55,37 @@ func TestTelemetryLog(t *testing.T) {
 	reject(t, "--set", "keda.telemetryLagFrames.rule-eval=0")
 }
 
+// 遥测触发器排在 JetStream 之后。核对完每个读者，再由 checkTriggers 逐项核对原有消费者。
+func checkTelemetryTriggers(t *testing.T, workload string, triggers []any) []any {
+	t.Helper()
+	readers := map[string][]string{
+		"processor":   {"processor"},
+		"data-writer": {telemetry.ReaderLatest, telemetry.ReaderTimeseries},
+		"rule-eval":   {telemetry.ReaderRule},
+	}[workload]
+	require.GreaterOrEqual(t, len(triggers), len(readers))
+	first := len(triggers) - len(readers)
+	for i, reader := range readers {
+		threshold := "500"
+		if reader == "processor" {
+			threshold = "1000"
+		}
+		query := fmt.Sprintf(`sum(iot_telemetry_reader_lag_frames{namespace="default",release="p1",reader=%q})`, reader)
+		require.Equal(t, object{"type": "prometheus", "metadata": object{
+			"serverAddress": "http://prometheus.monitoring.svc:9090", "query": query, "threshold": threshold,
+		}}, triggers[first+i], reader)
+	}
+	return triggers[:first]
+}
+
 // 变量名拼错时加载器会忽略它，服务仍按关闭运行，因此用各服务的加载器核对 Chart 注入的内容确实生效，
 // 包括 rule-eval 无论是否启用都需要的来源代。
 func TestTelemetryConfig(t *testing.T) {
 	t.Parallel()
-	off := render(t, app.EnvStaging)
-	on := release{KeyIDs: off.KeyIDs, pods: map[string]podSpec{}, jobs: map[string]podSpec{}, secrets: map[string]map[string]string{}}
-	on.read(t, []string{"template", "p1", chart, "--set", "telemetryLog.enabled=true"}, "starling/staging", "serve")
-	keys := signingKeys(t, off.KeyIDs)
+	on := render(t, app.EnvStaging)
+	off := release{KeyIDs: on.KeyIDs, pods: map[string]podSpec{}, jobs: map[string]podSpec{}, secrets: map[string]map[string]string{}}
+	off.read(t, []string{"template", "p1", chart, "--set", "telemetryLog.enabled=false"}, "starling/staging", "serve")
+	keys := signingKeys(t, on.KeyIDs)
 	for enabled, r := range map[bool]release{false: off, true: on} {
 		for _, workload := range telemetryWorkloads() {
 			t.Run(fmt.Sprintf("%s/%t", workload, enabled), func(t *testing.T) {
@@ -135,17 +134,29 @@ func TestComposeTelemetryLog(t *testing.T) {
 		env        []string
 		connectors []string
 	}{
-		{"默认", "false", []string{"--profile", "*"}, nil, []string{"connector-1", "connector-2"}},
+		{"默认", "true", []string{"--profile", "*"}, nil, []string{"connector-1", "connector-2"}},
+		{"关闭", "false", []string{"--profile", "*"}, []string{"IOT_TELEMETRY_LOG_ENABLED=false"}, []string{"connector-1", "connector-2"}},
 		{"启用", "true", []string{"--profile", "*"}, []string{"IOT_TELEMETRY_LOG_ENABLED=true"}, []string{"connector-1", "connector-2"}},
 		{
 			"压测", "true", load,
-			[]string{"IOT_TELEMETRY_LOG_ENABLED=true", "IOT_LOAD_GATEWAY=172.17.0.1"},
+			[]string{"IOT_LOAD_GATEWAY=172.17.0.1"},
 			[]string{"connector-load-1", "connector-load-2", "connector-load-3", "connector-load-4", "processor-2"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			cfg := renderComposeFiles(t, tc.profiles, tc.env...)
+			bootstrap := cfg.Services["telemetry-bootstrap"]
+			require.Equal(t, []string{"nats", "telemetry", "bootstrap", "--execute"}, bootstrap.Command)
+			require.Equal(t, cfg.Services["nats-init"].Environment, bootstrap.Environment)
+			for _, name := range []string{"processor", "data-api", "data-writer", "rule-eval"} {
+				require.Equal(t, "service_healthy", bootstrap.DependsOn[name].Condition, name)
+			}
+			for _, name := range tc.connectors {
+				if strings.HasPrefix(name, "connector-") {
+					require.Equal(t, "service_completed_successfully", cfg.Services[name].DependsOn["telemetry-bootstrap"].Condition, name)
+				}
+			}
 			require.Equal(t, tc.want, cfg.Services["nats-init"].Environment["IOT_IOTCTL_TELEMETRY__ENABLED"])
 			require.Equal(t, tc.want, cfg.Services["p3-consumers-ready"].Environment["TELEMETRY_LOG_ENABLED"])
 			for _, name := range append(tc.connectors, "processor", "data-api", "data-writer", "rule-eval") {

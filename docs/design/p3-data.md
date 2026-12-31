@@ -978,7 +978,7 @@ erDiagram
 | `rollup` | 每副本最多同时 4 个读批、2 个写批。读写租约均为 90 s，单批读工作截止 60 s，写工作截止 30 s，下一页重新领取，租约过期后才可接管。PG 故障以 1 s 起退避至 1 min。连续 12 次仍失败标 GAP，恢复后从原始数据按第 7 节重算 |
 | `rollup.dispatch` | api 按下一次尝试时间发现有待办的租户，每 5 s 一轮，批量至多 100，轮转游标。writer 从已知路由表每 10 s 轮询空闲租户，有任务则在本租户每次最多处理 4 批后让出。M10 空闲探测每个 writer 约 10 个短事务/s，超过此租户模型须重测 |
 | `ingest` | 每秒发起共享检查点，租约 10 s、每 3 s 续租，INFO 每次 ≤ 1 s。流代、实际脚本池和分区配置随发布清单核实。PG 状态位合并和 STATUS 前缀占原始写入批约 29.1 s 之外的 900 ms 余量，最多 800 ms，超时不确认并按故障范围暂停 |
-| `telemetry.enabled` | 默认关闭，只用于 writer。启用时 `writer.ingest.source_epoch` 必填，分区数不超过 512，见 [data 设计](data.md)第 6.1 节 |
+| `telemetry.enabled` | 标准部署默认启用，独立运行默认关闭。启用时 `writer.ingest.source_epoch` 必填，分区数不超过 512，见 [data 设计](data.md)第 6.1 节 |
 | `writer` | 维持属性、指令、最新值、追踪原限额。归档使用 `iot_ops`，降采样使用 `iot_rollup`，每库每副本另限 2 个写会话、固定列计划，避免挤占设备档位库 |
 | `iam/device/product/scheduler` | iam 1 s、device 5 s、product 1 s、scheduler 2 s，受更短父截止时间限制。仅幂等只读请求在预算内允许一次重试。登记按原持久请求号后台重做 |
 | `oss` | 只用平台固定自托管地址和 `pkg/oss`，聚合分片对象仅 api 可访问，单次请求 ≤ 10 s、最多 3 次尝试，仍受所属阶段总时间约束。api 与 writer 独立凭据，writer 仅读指定 rollup 暂存前缀。部署实际验证跨前缀拒绝，Secret 文件注入，生产拒绝开发凭据 |

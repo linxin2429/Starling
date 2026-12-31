@@ -775,7 +775,7 @@ PostgreSQL、TDengine、S3：不涉及，本服务没有这些存储的账号。
 | `ingest.verify_slot` | 未分配 | 启用后每个副本独占 0～63 的一个槽，空标签拒绝启动 |
 | `ingest.replicas` | 1 | 允许 1 或 3，启用后预发和生产要求 3 |
 | `ingest.baseline_path` | `/var/lib/starling/ingest/baseline.json` | 与 data-writer 共用的只读激活清单 |
-| `telemetry.enabled` | `false` | 是否处理遥测日志。启用时须已设置 `ingest.source_epoch` 并由 `iotctl` 建流，否则拒绝启动 |
+| `telemetry.enabled` | 独立运行 `false`，标准部署 `true` | 是否处理遥测日志。启用时须已设置 `ingest.source_epoch` 并由 `iotctl` 建流，否则拒绝启动 |
 | `cache` | 用户 `processor`；读写超时 500 ms，重试 1 次 | Valkey，`pkg/cache` |
 | `principal_token` | 60 s，受众 `iot-internal` | 登记 apigw 的 kid；`trusted_client_info_issuers` 为 `apigw` |
 | `service_token` | `processordev1`（`make env` 随机生成） | 调用 product、scheduler、script-runner 的身份 |

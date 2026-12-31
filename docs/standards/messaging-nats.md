@@ -66,7 +66,7 @@
 
 SINK 分组与租户的映射由 rule 管理。大租户可以独占一组。一个租户同一时间只能由一条流覆盖，空组不得展开为通配。SUB 的业务确认不能延长物理保留。EVENTS 使用 Interest，必须先建立所有分区的 durable，记录可保证处理的起始位置，再允许首次正式发布。
 
-后三行是[遥测日志](../design/telemetry-log.md)（[ADR-0080](../adr/0080-telemetry-log.md)），默认不创建，由 `iotctl nats init` 按部署配置建立。两级日志没有时间上限，因为按时间淘汰会删除停机期间尚未处理的数据，写满后把背压传回设备。读者名单、位置、分区归属和开关保存在内部 KV 流 `KV_iot_telemetry`，每个键只留最新值，`AllowDirect=false`，不进入 DLQ。流名 `TELEMETRY_{p}` 是 `TELEMETRY_RAW_{p}` 的前缀，按名称区分时使用 `mq.ParseTelemetryStream`。
+后三行是[遥测日志](../design/telemetry-log.md)（[ADR-0081](../adr/0081-telemetry-default.md)），标准部署默认启用，由 `iotctl nats init` 按部署配置建立。两级日志没有时间上限，因为按时间淘汰会删除停机期间尚未处理的数据，写满后把背压传回设备。读者名单、位置、分区归属和开关保存在内部 KV 流 `KV_iot_telemetry`，每个键只留最新值，`AllowDirect=false`，不进入 DLQ。流名 `TELEMETRY_{p}` 是 `TELEMETRY_RAW_{p}` 的前缀，按名称区分时使用 `mq.ParseTelemetryStream`。
 
 [ADR-0053](../adr/0053-p3-ingest-evidence.md) 的临时存储固定在同一代 `e`，用紧凑 UUIDv7。两类 PROC 流均 `AllowDirect=false,DenyDelete=true`，仅计划流启用 `DiscardNewPerSubject`。存储和维护均使用 `pkg/mq` 的专用接口。无普通订阅、业务重放和 DLQ。启用 P3 时先封上行、核实旧尾并登记基线，未经核实不得重建流、删除保护记录或重用旧代。详见[选择、校验与清理协议](../design/p3-ingest.md)。
 
@@ -511,7 +511,7 @@ MQ-19 增设的两项广播由每个 rule-eval 副本分别订阅 `dom.device.de
 
 上述四类仅在完整 subject 与 ce-type 匹配时免于证明。包括待重试和永久失败在内，均在本次处理登记物理序号，暂停时整批保留。登记序号不代替消息写入和投递确认。该 writer 的死信只允许重放通过校验的属性、事件、状态、设备日志、任务尝试与 OTA 变化。后三类不要求 UPLINK 坐标，不产生来源修复证据。设备请求及其属主 durable 只返回白名单摘要。
 
-**遥测日志消费登记。** 默认不启用，此时下列读取都不运行。读取两级日志的一方没有 durable，消费名只用于死信和指标。三个重试 durable 由 `iotctl nats init` 预建，参数以 `telemetry.RetrySpec` 为准。
+**遥测日志消费登记。** 读取两级日志的一方没有 durable，消费名只用于死信和指标。三个重试 durable 由 `iotctl nats init` 预建，参数以 `telemetry.RetrySpec` 为准。首次引导仍须确认所有分区就绪。
 
 | 消费名 | 部署单元 | 读取 | 位置与归属 | 单条失败的去向 |
 |---|---|---|---|---|

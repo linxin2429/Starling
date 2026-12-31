@@ -441,7 +441,7 @@ sequenceDiagram
 
 #### 6.7.4 常规遥测攒帧
 
-原理、帧格式和切换步骤见[遥测日志设计](telemetry-log.md) §2、§4.1、§11。默认不启用。
+原理、帧格式和切换步骤见[遥测日志设计](telemetry-log.md) §2、§4.1、§11。Compose 与 Helm 默认启用。
 
 - **范围**：QoS0、QoS1 的 `thing/property/post`、`thing/event/{eid}/post` 和 `thing/batch/post`，按 `protocol/topic` 判定，且 Topic 中的设备就是本连接的设备。QoS2 与遗嘱在同步路径提交，不攒帧。信封编码后超过 256 KiB 或未通过契约校验时仍走 `UPLINK_p`，由原路径统一记录和应答。
 - **封帧**：每个分区一个缓冲，首条到达 10 ms、满 256 条或 512 KiB 时封帧，先到先封。封帧时摘下整个缓冲对象，之后到达的上报进入新的帧。QoS0 与 QoS1 合在同一帧，分别占用各自的在途名额，按条数计算。
@@ -957,7 +957,7 @@ sequenceDiagram
 | `uplink.commit_timeout` / `attempt_timeout` / `retry_backoff` | 5 s / 1 s / 100 ms | ADR-0020 约定 2；`commit_timeout` 不超过 30 s（远小于 2 分钟去重窗口） |
 | `uplink.inflight_per_connection` / `inflight_per_node` / `qos0_inflight` | 256 / 2048 / 512 | 第一项不超过 `receive_maximum`；后两项为第 6.7.1 节的名额 |
 | `uplink.stall_after` | 5 s | 判为分区停顿的时长（第 7.2 节），不小于 `commit_timeout` |
-| `telemetry.enabled` | `false` | 是否接入遥测日志（第 6.7.4 节）。启用后 `nats.partitions` 不能超过 512，缺少 `TELEMETRY_RAW_{p}` 或 `KV_iot_telemetry` 时拒绝启动。各分区是否写入由 KV 中的开关决定，切换不需要重启 |
+| `telemetry.enabled` | 独立运行 `false`，标准部署 `true` | 是否接入遥测日志（第 6.7.4 节）。启用后 `nats.partitions` 不能超过 512，缺少 `TELEMETRY_RAW_{p}` 或 `KV_iot_telemetry` 时拒绝启动。各分区是否写入由 KV 中的开关决定，切换不需要重启 |
 | `conn_events.total_rate` / `inflight` | 1700 / 512 | 前者为全部节点合计，上线、下线各一份，提高前先修订共享契约第 13 节 |
 | `conn_events.drain_rate` | 0 | 摘流时本节点下线速率下限，取值 0～`total_rate`，单位为条/秒。仅在单节点十万专项中设为 1000 |
 | `conn_events.pending_high` / `pending_low` | 7500 / 6000 | 第 7.2 节的积压阈值，按分区；`pending_low` < `pending_high` < `max_connections` × 2 ÷ 分区数 |
