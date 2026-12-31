@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
@@ -24,6 +25,8 @@ func TestPGConfig(t *testing.T) {
 		c := valid.connection(*u, "iot_"+svc)
 		assert.Contains(t, c.DSN, "/iot_"+svc+"?")
 		assert.NotContains(t, c.DSN, pw)
+		assert.Equal(t, []time.Duration{5 * time.Second, 2 * time.Second, 30 * time.Second},
+			[]time.Duration{c.StatementTimeout, c.LockTimeout, c.IdleInTxTimeout}, "管理账号没有角色级超时")
 		n := 4
 		purge := svc != "asset" && svc != "edge" && svc != "video"
 		if purge {

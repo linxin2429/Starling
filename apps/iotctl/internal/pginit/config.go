@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/linxin2429/Starling/apps/iotctl/internal/pgconn"
 	"github.com/linxin2429/Starling/pkg/db"
@@ -146,6 +147,8 @@ func (c Config) connection(u url.URL, name string) db.Config {
 	cfg := db.DefaultConfig("iotctl-pg-init")
 	cfg.DSN, cfg.Password = u.String(), c.Password
 	cfg.MaxConns = 1
+	// 管理账号没有 PG-42 的账号级超时，直连主库时由连接显式设置，遇到锁冲突尽快失败。
+	cfg.StatementTimeout, cfg.LockTimeout, cfg.IdleInTxTimeout = 5*time.Second, 2*time.Second, 30*time.Second
 	cfg.QueryExecMode = db.QueryExecModeExec
 	return cfg
 }

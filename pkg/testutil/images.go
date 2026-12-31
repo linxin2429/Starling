@@ -7,6 +7,8 @@ const (
 		"sha256:25ac8f0c3b2334a9eb05452266bd4697864a8c8ef0ef71e5e6480d7f92868329"
 	// PostgresImage 为 PostgreSQL 镜像。
 	PostgresImage = "postgres:17.11"
+	// PgBouncerImage 为 PgBouncer 镜像（与 PG-67 事务池集成测试一致）。
+	PgBouncerImage = "edoburu/pgbouncer:v1.24.1-p1"
 	// ValkeyImage 为 Valkey 镜像。
 	ValkeyImage = "valkey/valkey:8.1.11"
 	// NATSImage 为 NATS 镜像（JetStream 由启动参数 -js 开启）。

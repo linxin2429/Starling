@@ -23,6 +23,8 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/network"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"gorm.io/gorm"
@@ -44,20 +46,33 @@ const (
 	product = "0190f5a0-0000-7000-8000-0000000000f1"
 )
 
-var pg *testutil.Postgres
+var (
+	pg    *testutil.Postgres
+	pgNet *testcontainers.DockerNetwork
+)
 
 // TestMain 为整个包启动一次 PostgreSQL 容器，每个测试使用独立的 database 与账号（TEST-26）。
 func TestMain(m *testing.M) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	var err error
-	pg, err = testutil.StartPostgres(ctx)
+	pgNet, err = network.New(ctx)
+	if err != nil {
+		cancel()
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	pg, err = testutil.StartPostgresWithOptions(ctx, network.WithNetwork([]string{"postgres"}, pgNet))
 	cancel()
 	if err != nil {
+		_ = pgNet.Remove(context.Background())
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	code := m.Run()
 	if err := pg.Terminate(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
+	if err := pgNet.Remove(context.Background()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 	}
 	os.Exit(code)

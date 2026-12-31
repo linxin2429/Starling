@@ -51,8 +51,9 @@ type Config struct {
 	HealthCheckPeriod time.Duration `koanf:"health_check_period"`
 	// ConnectTimeout 为建立单个连接的超时，默认 5s。
 	ConnectTimeout time.Duration `koanf:"connect_timeout"`
-	// StatementTimeout 为 statement_timeout，经启动参数下发；0 表示不下发（沿用 ALTER ROLE 设置，PG-42）。
-	// 经 PgBouncer 时须在其 track_extra_parameters 中登记该参数，否则置 0。
+	// StatementTimeout 为 statement_timeout，经启动参数下发；默认 0 表示不下发，沿用 ALTER ROLE 设置
+	// （PG-42，PgBouncer 事务池默认拒绝未在 track_extra_parameters 中登记的启动参数）。
+	// 直连主库需要连接级覆盖时显式设置（见 DefaultMigrateConfig）。
 	StatementTimeout time.Duration `koanf:"statement_timeout"`
 	// LockTimeout 为 lock_timeout，规则同 StatementTimeout。
 	LockTimeout time.Duration `koanf:"lock_timeout"`
@@ -76,7 +77,9 @@ type namedDuration struct {
 	value time.Duration
 }
 
-// DefaultConfig 返回默认配置：超时取 <svc>_app 账号的建议值（PG-42），dsn 需由服务配置覆盖。
+// DefaultConfig 返回运行时默认配置，dsn 需由服务配置覆盖。
+// 运行时连接按 PG-05 经 PgBouncer 事务池接入，三类超时默认置 0 不下发启动参数，沿用 ALTER ROLE 设置（PG-42）；
+// 直连主库需要连接级超时覆盖时显式配置（见 DefaultMigrateConfig）。
 func DefaultConfig(applicationName string) Config {
 	return Config{
 		ApplicationName:       applicationName,
@@ -86,9 +89,6 @@ func DefaultConfig(applicationName string) Config {
 		MaxConnIdleTime:       30 * time.Minute,
 		HealthCheckPeriod:     time.Minute,
 		ConnectTimeout:        5 * time.Second,
-		StatementTimeout:      5 * time.Second,
-		LockTimeout:           2 * time.Second,
-		IdleInTxTimeout:       30 * time.Second,
 		QueryExecMode:         QueryExecModeCacheStatement,
 		TxMaxRetries:          3,
 		TxRetryBaseDelay:      10 * time.Millisecond,

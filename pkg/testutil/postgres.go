@@ -39,7 +39,15 @@ func PostgresInMemory() testcontainers.CustomizeRequestOption {
 
 // StartPostgres 启动 PostgreSQL 容器（随机映射端口），等待其可以接受连接。数据只在内存中。
 func StartPostgres(ctx context.Context) (*Postgres, error) {
-	return startPostgres(ctx, postgres.BasicWaitStrategies(), PostgresInMemory())
+	return StartPostgresWithOptions(ctx)
+}
+
+// StartPostgresWithOptions 启动 PostgreSQL 容器并附加自定义选项（如接入共享 Docker 网络）。数据只在内存中。
+func StartPostgresWithOptions(ctx context.Context, opts ...testcontainers.ContainerCustomizer) (*Postgres, error) {
+	all := make([]testcontainers.ContainerCustomizer, 0, len(opts)+2)
+	all = append(all, postgres.BasicWaitStrategies(), PostgresInMemory())
+	all = append(all, opts...)
+	return startPostgres(ctx, all...)
 }
 
 // StartDurablePostgres 在需要测量持久化提交开销的测试中显式开启刷盘。

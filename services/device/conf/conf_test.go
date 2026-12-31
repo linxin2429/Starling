@@ -65,7 +65,9 @@ func TestDefaultsAndValid(t *testing.T) {
 	assert.Equal(t, "device_app", d.Migrate.AppRole)
 	assert.Equal(t, "device_platform", d.Migrate.PlatformRole)
 	assert.Equal(t, int32(24), d.DB.MaxConns)
-	assert.Equal(t, 5*time.Second, d.DB.StatementTimeout)
+	assert.Zero(t, d.DB.StatementTimeout)
+	assert.Zero(t, d.DB.LockTimeout)
+	assert.Zero(t, d.DB.IdleInTxTimeout)
 	assert.Equal(t, int32(2), d.DBPlatform.MaxConns)
 	assert.True(t, d.DBPlatform.AllowPlatform)
 	assert.Equal(t, int32(8), d.InternalDB.MaxConns)
@@ -135,6 +137,7 @@ func TestDerivedPools(t *testing.T) {
 			t.Parallel()
 			c := validConfig(t)
 			c.DB.MinConns = tt.minConns
+			c.DB.StatementTimeout = 5 * time.Second
 			c.QueryDB.MaxConns, c.InternalDB.MaxConns = 6, 7
 			require.NoError(t, c.Validate())
 

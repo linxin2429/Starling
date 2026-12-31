@@ -83,10 +83,22 @@ func TestParseQueryExecMode(t *testing.T) {
 
 func TestPoolConfig(t *testing.T) {
 	t.Parallel()
+	// 默认配置不下发三类超时启动参数，兼容 PgBouncer 事务池（PG-05、PG-42）。
+	def := validConfig()
+	defPool, err := def.poolConfig()
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"application_name": "device"}, defPool.ConnConfig.RuntimeParams)
+	assert.Zero(t, def.StatementTimeout)
+	assert.Zero(t, def.LockTimeout)
+	assert.Zero(t, def.IdleInTxTimeout)
+
+	// 直连主库显式设置超时时，只下发非零项。
 	c := validConfig()
 	c.Password = "s3cret"
 	c.MinConns = 2
 	c.QueryExecMode = QueryExecModeSimpleProtocol
+	c.StatementTimeout = 5 * time.Second
+	c.LockTimeout = 2 * time.Second
 	c.IdleInTxTimeout = 0
 	pc, err := c.poolConfig()
 	require.NoError(t, err)
@@ -114,9 +126,15 @@ func TestPoolConfigInvalid(t *testing.T) {
 func TestDefaultMigrateConfig(t *testing.T) {
 	t.Parallel()
 	c := DefaultMigrateConfig("device")
+	c.DSN = testDSN
 	assert.Equal(t, "device-migrate", c.ApplicationName)
 	assert.Equal(t, 15*time.Minute, c.StatementTimeout)
 	assert.Equal(t, 5*time.Second, c.LockTimeout)
 	assert.Equal(t, time.Minute, c.IdleInTxTimeout)
 	assert.Equal(t, 0, c.TxMaxRetries)
+	pc, err := c.poolConfig()
+	require.NoError(t, err)
+	assert.Equal(t, "900000", pc.ConnConfig.RuntimeParams["statement_timeout"])
+	assert.Equal(t, "5000", pc.ConnConfig.RuntimeParams["lock_timeout"])
+	assert.Equal(t, "60000", pc.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"])
 }

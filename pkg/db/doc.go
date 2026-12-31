@@ -2,7 +2,7 @@
 //
 // 主要能力（规则编号见 docs/standards/database-postgresql.md）：
 //
-//   - Open：按 Config 创建 pgxpool，下发超时与 application_name，接入 OTel 追踪与 iot_db_pool_* 指标，
+//   - Open：按 Config 创建 pgxpool，下发 application_name 与显式配置的超时，接入 OTel 追踪与 iot_db_pool_* 指标，
 //     再经 database/sql 打开平台约定配置的 GORM（不开默认事务、SELECT 显式列名、不输出 GORM 日志）；
 //   - DB.Conn：返回已绑定 ctx 的 *gorm.DB，ctx 中有本库事务时自动加入该事务；
 //   - DB.InTx：事务入口。事务放入 ctx；事务开始时按 ctx 设置 app.tenant_id（PG-24），缺租户时返回

@@ -380,6 +380,7 @@ CREATE TABLE audit_log (
 
 - **PG-67 必须**：运行时连接 PgBouncer（不低于 1.21），`pool_mode = transaction`。事务池模式带来以下限制：
   - 只能用 `SET LOCAL` 或 `set_config(…, true)`，禁止会话级 `SET`；
+  - PgBouncer 默认拒绝未在 `track_extra_parameters` 中登记的启动参数，`pkg/db.DefaultConfig` 不下发 `statement_timeout`、`lock_timeout`、`idle_in_transaction_session_timeout`，由账号级 `ALTER ROLE … SET` 生效（PG-42）；直连主库的连接（如 `DefaultMigrateConfig`）按需显式设置；
   - 禁止会话级 advisory lock（`pg_advisory_lock`），改用 `pg_advisory_xact_lock` 或 NATS KV 租约（`pkg/leader`）；
   - 禁止 `LISTEN` / `NOTIFY`、跨事务的临时表、`WITH HOLD` 游标、SQL 级 `PREPARE`；
   - pgx 默认的语句缓存依赖命名预备语句（GORM 经 `database/sql` 使用 pgx 驱动，同样适用），PgBouncer 必须显式配置 `max_prepared_statements` 大于 0（不依赖版本默认值）；无法开启时，`pkg/db` 必须切换到不使用命名预备语句的查询执行模式。
