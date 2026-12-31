@@ -241,9 +241,13 @@ tests:
         values: '2x12 1x60'
       - series: 'iot_db_partman_future_partitions{table="broadcast"}'
         values: '3x72'
+      - series: 'iot_db_partman_future_partitions{table="job_execution"}'
+        values: '3x36 1x36'
       - series: 'iot_db_partman_runs_total{table="command",result="ok"}'
         values: '0+1x6 6x66'
       - series: 'iot_db_partman_runs_total{table="broadcast",result="ok"}'
+        values: '0+1x72'
+      - series: 'iot_db_partman_runs_total{table="job_execution",result="ok"}'
         values: '0+1x72'
     promql_expr_test:
       - expr: 'count by (alertname, service, severity, team, table) (ALERTS{alertstate="firing", alertname=~"IotCommandPartitionShortage|IotCommandPartmanStalled"})'
@@ -261,6 +265,8 @@ tests:
             value: 1
           - labels: '{alertname="IotCommandPartmanStalled", severity="warning", service="command", table="command"}'
             value: 1
+          - labels: '{alertname="IotCommandPartitionShortage", severity="critical", service="command", table="job_execution"}'
+            value: 1
 
   # 成功维护序列从未输出时，同样发现缺失的表。
   - interval: 5m
@@ -275,6 +281,8 @@ tests:
         eval_time: 2h
         exp_samples:
           - labels: '{alertname="IotCommandPartmanStalled", severity="warning", service="command", table="broadcast"}'
+            value: 1
+          - labels: '{alertname="IotCommandPartmanStalled", severity="warning", service="command", table="job_execution"}'
             value: 1
 
   # 高错误率与慢请求同时消耗长短窗口预算。各档独立断言，重复通知交给 Alertmanager 抑制。

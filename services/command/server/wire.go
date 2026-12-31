@@ -101,7 +101,8 @@ func wire(a *app.App, cfg *conf.Config, in *infra) (*wiring, error) {
 	commandv1.RegisterBroadcastServiceServer(w.grpc.GRPC(), handlers)
 	commandv1.RegisterCommandScriptCircuitServiceServer(w.grpc.GRPC(), handlers)
 	w.consumers = service.NewConsumers(w.use, events, in.metrics)
-	specs := migrations.PartitionSpecs(cfg.Migrate.AppRole, cfg.Retention)
+	roles := migrations.Roles{App: cfg.Migrate.AppRole, Platform: cfg.Migrate.PlatformRole}
+	specs := migrations.PartitionSpecs(roles, cfg.Retention, cfg.Jobs.Retention, in.platform)
 	w.partman, err = db.NewPartman(in.migrator, specs, db.WithPartmanClock(a.Clock()))
 	if err != nil {
 		return nil, err

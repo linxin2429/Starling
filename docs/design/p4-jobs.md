@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 服务与阶段 | `services/command` 的 P4 增量，沿用单个部署单元。批次 1 已交付 [JB-1](../0275-p4-job-contracts.md) 契约，迁移与任务执行见后续批次 |
+| 服务与阶段 | `services/command` 的 P4 增量，沿用单个部署单元。已交付 [JB-1 契约](../0275-p4-job-contracts.md)、[JB-2 存储与分区](../0360-job-storage.md) |
 | 负责人及评审 | 指令与批量任务维护团队 / 架构组与 ota、device、data、iam 维护者 |
 | 日期与状态 | 2026-12-28，设计已确定 |
 | 设计依据 | [总体设计](../architecture/platform-design.md) §6「command」、[P4 共享契约](p4-contracts.md) §3、§4.3、§6、§7、§9、§11，[设备协议](../protocol/device-protocol-v1.md) §8.6，[command 设计](command.md) |
@@ -756,6 +756,7 @@ erDiagram
 - `command_app`：上述表的 `SELECT, INSERT, UPDATE, DELETE`，撤销 `TRUNCATE`。`job_execution` 的分区同样授权并启用 RLS，登记在 `PartitionSpecs`。
 - `command_platform`：`job` 的 `SELECT (id, tenant_id, state, next_run_at, finished_at, created_at, selection)`，`job_target_upload` 的 `SELECT (id, tenant_id, expire_at)`。只用于找出要处理的租户与 ID，写入全部回到租户事务。登记为 PG-28 平台任务 `jobs.command`。
 - `command_purge`：由[清理与注销](p4-purge.md)登记。
+- 迁移作业只预建 `job_execution`，不卸载执行分区。常驻进程在 `finalize.command` 的分区维护期间使用平台账号，按 UUIDv7 主键的 UTC 月份范围核对是否仍有任务。同一次查询核对主库、实际角色和平台读取权限，防止把租户隔离后的空集误作可卸载依据。数据库约束要求 `job.created_at` 和 `job_execution.job_created_at` 等于任务 ID 的毫秒前缀。跨月误写会被拒绝。
 - 保留 `jobs.retention`，默认 90 天，从任务结束起算，最短 30 天。循环每小时删除到期任务：该月分区内仍有未结束的任务时，先按 1000 行一批删除本任务的执行，再删任务行；否则只删任务行，执行随分区卸载。`PartitionSpec.BeforeDetach` 在该月已没有任何 `job` 行时才返回 true。长期运行的持续型任务因此不会让同月的其他历史数据无限保留。
 
 ## 7. API

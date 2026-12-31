@@ -343,21 +343,22 @@ groups:
 
       - alert: IotCommandPartitionShortage
         expr: |
-          max by (table) (iot_db_partman_future_partitions{table=~"command|broadcast"}) < 2
+          max by (table) (iot_db_partman_future_partitions{table=~"command|broadcast|job_execution"}) < 2
         for: 1h
         labels:
           severity: critical
           service: command
         annotations:
-          summary: "指令或广播表未来分区少于两个月"
+          summary: "指令、广播或任务执行表未来分区少于两个月"
           description: "{{ $labels.table }} 未来可写分区当前有 {{ $value }} 个，已持续一小时。"
           runbook_url: "docs/ops/runbooks/command/iot-command-partition-shortage.md"
 
       - alert: IotCommandPartmanStalled
         expr: |
-          sum by (table) (increase(iot_db_partman_runs_total{table=~"command|broadcast", result="ok"}[3h])) == 0
+          sum by (table) (increase(iot_db_partman_runs_total{table=~"command|broadcast|job_execution", result="ok"}[3h])) == 0
           or absent(iot_db_partman_runs_total{table="command", result="ok"})
           or absent(iot_db_partman_runs_total{table="broadcast", result="ok"})
+          or absent(iot_db_partman_runs_total{table="job_execution", result="ok"})
         for: 2h
         labels:
           severity: warning

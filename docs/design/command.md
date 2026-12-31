@@ -747,6 +747,8 @@ erDiagram
 
 **保留与分区**：`command`、`broadcast` 的保留期默认 30 天，按月分区删除，因此实际保留 30～61 天；下限 8 天，必须覆盖 7 天的最长有效期。分区由 `pkg/db.Partman` 预建 3 个月，`migrate` 末尾也执行一次。
 
+`command.job_id` 记录来源任务，单设备指令为空。[批量任务](p4-jobs.md#6-数据模型)的 `job_execution` 按任务创建月份分区，`jobs.retention` 默认 90 天，下限 30 天。只要该月仍有任务，执行分区就保持挂载。
+
 ### 8.3 Valkey
 
 | 键 | 结构 | 内容 | 过期 |
@@ -769,6 +771,7 @@ erDiagram
 | 终结扫描、重新投递、广播收尾 | 只读取 ID 与租户；更新在租户事务内执行 | 按租约周期汇总：获得与释放 `finalize.command` 时各写一条，含处理与失败条数 |
 | 定时器登记 | 读取、更新、删除 `command_timer_intent` | 同上 |
 | 幂等记录清理 | 删除 `command_request` | 同上 |
+| 任务执行分区维护 | 只按 `job.id` 查询月份内是否仍有任务 | 同上 |
 | 离线队列核对 | 只读取 QUEUED 指令；补登记 `retry` 在租户事务内执行 | 按租约周期汇总：获得与释放 `cq-rebuild.command` 时各写一条；另在每次因标记不完整而重建时写一条 |
 | 运行统计 | 只读取 `command`、`command_timer_intent` 的条数与最早时间 | 同上，按租约周期汇总 |
 
@@ -1135,7 +1138,7 @@ stateDiagram-v2
 | `IotCommandConsumerLagHigh` | 四个 durable 任一积压超过 10000 持续 5 分钟 | warning |
 | `IotCommandOutboxLagHigh` | `iot_mq_outbox_lag_seconds{svc="command"} > 60` 持续 5 分钟 | warning |
 | `IotCommandOutboxQuarantined` | `iot_mq_outbox_dead_records{svc="command"} > 0`：`cmd` 事件或审计没有发出，修复原因后以 `iotctl outbox requeue` 放回 | warning |
-| `IotCommandPartitionShortage` | `command`、`broadcast` 任一的 `iot_db_partman_future_partitions < 2` 持续 1 小时 | critical |
+| `IotCommandPartitionShortage` | `command`、`broadcast`、`job_execution` 任一的 `iot_db_partman_future_partitions < 2` 持续 1 小时 | critical |
 | `IotCommandPartmanStalled` | 上述任一表 3 小时内没有成功的分区维护，持续 2 小时 | warning |
 | `IotCommandDlqMessages` | `dlq.command.>` 有新消息 | warning |
 | `IotScriptRunnerUnavailable`、`IotScriptCircuitOpen` ◆ | 已定义的跨服务告警，规则覆盖 command 的 `iot_scriptclient_*` | warning |

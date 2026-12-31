@@ -100,6 +100,8 @@ func (c Config) validateSigner() error {
 func (c Config) validateLimits() error {
 	q, s, a := c.Query, c.Sync, c.Async
 	switch {
+	case c.Jobs.Retention < 30*24*time.Hour:
+		return errors.New("jobs.retention 须至少为 30 天")
 	case q.StatementTimeout <= 0 || q.StatementTimeout >= 5*time.Second:
 		return errors.New("query.statement_timeout 须大于零且小于 5 秒")
 	case q.ConcurrencyPerTenant < 1 || q.ConcurrencyPerTenant > int(c.QueryDB.MaxConns):

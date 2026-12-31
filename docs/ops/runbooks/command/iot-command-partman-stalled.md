@@ -9,16 +9,17 @@
 | 值班组 | 数据面 command |
 | 看板 | 指令下发 command（`iot-command`） |
 | 关联 SLO | 无 |
-| 最后验证 | 2026-12-25，promtool 规则测试 |
+| 最后验证 | 2027-01-01，promtool 规则测试 |
 
 ## 1. 告警定义
 
 ```yaml
 - alert: IotCommandPartmanStalled
   expr: |
-    sum by (table) (increase(iot_db_partman_runs_total{table=~"command|broadcast", result="ok"}[3h])) == 0
+    sum by (table) (increase(iot_db_partman_runs_total{table=~"command|broadcast|job_execution", result="ok"}[3h])) == 0
     or absent(iot_db_partman_runs_total{table="command", result="ok"})
     or absent(iot_db_partman_runs_total{table="broadcast", result="ok"})
+    or absent(iot_db_partman_runs_total{table="job_execution", result="ok"})
   for: 2h
   labels:
     severity: warning
@@ -46,7 +47,7 @@
 在 `iot-command` 选择告警前后各 30 分钟，在同一数据源的 Explore 比较以下序列。
 
 ```promql
-sum by (table, result) (increase(iot_db_partman_runs_total{table=~"command|broadcast"}[6h]))
+sum by (table, result) (increase(iot_db_partman_runs_total{table=~"command|broadcast|job_execution"}[6h]))
 ```
 
 ```promql
@@ -54,10 +55,12 @@ iot_leader_is_leader{election=~"(finalize|cq-rebuild|outbox)[.]command"}
 ```
 
 ```promql
-iot_db_partman_future_partitions{table=~"command|broadcast"}
+iot_db_partman_future_partitions{table=~"command|broadcast|job_execution"}
 ```
 
 若仅 error 增加，查维护日志、DDL 权限和锁等待。如果两个结果均不增长，检查维护循环、抓取与 finalize.command。
+
+若只有 `job_execution` 失败，核对平台连接及其读取 `job.id` 的授权。创建月份仍有任务时保留分区属于正常行为，维护轮次仍记成功。
 
 ## 6. 处置
 

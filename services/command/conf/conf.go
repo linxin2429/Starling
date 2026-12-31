@@ -46,6 +46,7 @@ type Config struct {
 	Rule               grpcx.ClientConfig   `koanf:"rule"`
 	Internal           InternalConfig       `koanf:"internal"`
 	RuleAction         RuleActionConfig     `koanf:"rule_action"`
+	Jobs               JobsConfig           `koanf:"jobs"`
 	RuleCommandTargets rulecommand.Targets  `koanf:"rule_command_targets"`
 	Rollout            rollout.Config       `koanf:"rollout"`
 	IAM                grpcx.ClientConfig   `koanf:"iam"`
@@ -101,6 +102,11 @@ type InternalConfig struct {
 
 // RuleActionConfig 指定不分区的规则动作凭据的最短保留时长。
 type RuleActionConfig struct {
+	Retention time.Duration `koanf:"retention"`
+}
+
+// JobsConfig 指定任务结束后的最短保留时长。
+type JobsConfig struct {
 	Retention time.Duration `koanf:"retention"`
 }
 
@@ -225,6 +231,7 @@ func DefaultConfig() Config {
 		IAM: client("iam", time.Second), Device: client("device", 5*time.Second),
 		Product: client("product", time.Second), Rule: client("rule-eval", time.Second),
 		RuleAction: RuleActionConfig{Retention: 30 * 24 * time.Hour},
+		Jobs:       JobsConfig{Retention: 90 * 24 * time.Hour},
 		Scheduler: SchedulerConfig{
 			ClientConfig: client("scheduler", time.Second),
 			Breaker:      BreakerConfig{Failures: 5, Timeout: 5 * time.Second},

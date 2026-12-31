@@ -81,6 +81,7 @@ func TestRepository(t *testing.T) {
 	t.Run("ruleReceiver", f.ruleReceiver)
 	t.Run("ruleIsolation", f.ruleIsolation)
 	t.Run("resendCursor", f.resendCursor)
+	t.Run("jobs", func(t *testing.T) { checkJobStorage(t, pg) })
 }
 
 func seed(t *testing.T, now time.Time) (context.Context, biz.Command, biz.Request) {

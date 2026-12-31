@@ -53,7 +53,7 @@ curl --fail --silent --show-error http://127.0.0.1:19113/readyz
 | [`IotCommandConsumerLagHigh`](iot-command-consumer-lag-high.md) | warning | 指令消费者积压超过一万条 |
 | [`IotCommandOutboxLagHigh`](iot-command-outbox-lag-high.md) | warning | command 的 outbox 最旧记录滞后超过 60 秒 |
 | [`IotCommandOutboxQuarantined`](iot-command-outbox-quarantined.md) | warning | command 的 outbox 存在隔离记录 |
-| [`IotCommandPartitionShortage`](iot-command-partition-shortage.md) | critical | 指令或广播表未来分区少于两个月 |
+| [`IotCommandPartitionShortage`](iot-command-partition-shortage.md) | critical | 指令、广播或任务执行表未来分区少于两个月 |
 | [`IotCommandPartmanStalled`](iot-command-partman-stalled.md) | warning | 指令分区维护长时间没有成功 |
 | [`IotCommandDlqMessages`](iot-command-dlq-messages.md) | warning | 指令消费者新增死信 |
 | [`IotScriptRunnerUnavailable`](iot-script-runner-unavailable.md) | warning | command 调用脚本执行池受阻 |

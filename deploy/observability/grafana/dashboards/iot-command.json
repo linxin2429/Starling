@@ -437,7 +437,7 @@
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
       "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
       "targets": [
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "iot_db_partman_future_partitions{table=~\"command|broadcast\"}", "legendFormat": "{{table}} {{instance}}"}
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "iot_db_partman_future_partitions{table=~\"command|broadcast|job_execution\"}", "legendFormat": "{{table}} {{instance}}"}
       ]
     },
     {
@@ -449,7 +449,7 @@
       "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
       "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
       "targets": [
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (table, result) (rate(iot_db_partman_runs_total{table=~\"command|broadcast\"}[5m]))", "legendFormat": "{{table}} {{result}}"}
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (table, result) (rate(iot_db_partman_runs_total{table=~\"command|broadcast|job_execution\"}[5m]))", "legendFormat": "{{table}} {{result}}"}
       ]
     },
     {"type": "row", "title": "依赖", "id": 43, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 119}, "panels": []},

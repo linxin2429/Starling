@@ -5,11 +5,13 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/pressly/goose/v3"
 
 	"github.com/linxin2429/Starling/pkg/db"
@@ -89,19 +91,85 @@ func GoMigrations(r Roles) ([]*goose.Migration, error) {
 		goose.NewGoMigration(20261227132800, exec(strings.Join(ruleUp, ";\n")), exec(strings.Join(ruleDown, ";\n"))),
 		goose.NewGoMigration(20261227145800,
 			exec(strings.Join(cursorUp, ";\n")), exec(strings.Join(cursorDown, ";\n"))),
+		jobGrants(r),
 	}, nil
 }
 
-// PartitionSpecs 预建两张月分区表的分区，直接访问分区也强制租户隔离。
-func PartitionSpecs(appRole string, retention time.Duration) []db.PartitionSpec {
-	specs := make([]db.PartitionSpec, 0, 2)
+func jobGrants(r Roles) *goose.Migration {
+	const tables = "job, job_execution, job_progress, job_target_upload"
+	revoke := "REVOKE ALL ON " + tables + " FROM " + r.Platform
+	up := make([]string, 0, 7)
+	up = append(up, revoke,
+		"REVOKE TRUNCATE ON "+tables+" FROM "+r.App,
+		"GRANT SELECT, INSERT, UPDATE, DELETE ON "+tables+" TO "+r.App,
+		"GRANT SELECT (id, tenant_id, state, next_run_at, finished_at, created_at, selection) ON job TO "+r.Platform,
+		"GRANT SELECT (id, tenant_id, expire_at) ON job_target_upload TO "+r.Platform,
+	)
+	down := make([]string, 0, 3)
+	down = append(down, revoke)
+	for _, table := range []string{"job", "job_target_upload"} {
+		policy := "rls_" + table + "_platform ON " + table
+		up = append(up, "CREATE POLICY "+policy+" FOR SELECT TO "+r.Platform+
+			" USING (current_setting('"+db.SettingBypassRLS+"', true) = 'on')")
+		down = append(down, "DROP POLICY IF EXISTS "+policy)
+	}
+	return goose.NewGoMigration(20261231164800, exec(strings.Join(up, ";\n")), exec(strings.Join(down, ";\n")))
+}
+
+// PartitionSpecs 在迁移作业中仅预建执行分区。运行时由平台账号核对跨租户依赖后才能卸载。
+func PartitionSpecs(r Roles, retention, jobRetention time.Duration, platform *db.DB) []db.PartitionSpec {
+	specs := make([]db.PartitionSpec, 0, 3)
 	for _, table := range []string{"command", "broadcast"} {
 		specs = append(specs, db.PartitionSpec{
 			Table: table, Retention: retention, RLS: &db.RLSOptions{},
-			Grants: []db.PartitionGrant{{Role: appRole, Revoke: true, Privileges: []string{"DELETE", "TRUNCATE"}}},
+			Grants: []db.PartitionGrant{{Role: r.App, Revoke: true, Privileges: []string{"DELETE", "TRUNCATE"}}},
 		})
 	}
-	return specs
+	jobs := db.PartitionSpec{
+		Table: "job_execution", RLS: &db.RLSOptions{},
+		Grants: []db.PartitionGrant{
+			{Role: r.App, Privileges: []string{"SELECT", "INSERT", "UPDATE", "DELETE"}},
+			{Role: r.App, Revoke: true, Privileges: []string{"TRUNCATE"}},
+			{Role: r.Platform, Revoke: true, Privileges: []string{"SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE"}},
+		},
+	}
+	if platform != nil {
+		jobs.Retention = jobRetention
+		jobs.BeforeDetach = func(ctx context.Context, start, end time.Time) (bool, error) {
+			return jobMonthEmpty(ctx, platform, r.Platform, start, end)
+		}
+	}
+	return append(specs, jobs)
+}
+
+// 仅 AllowPlatform 不能证明连接有跨租户可见性。错误的角色和滞后的备库都可能看到空集。
+func jobMonthEmpty(ctx context.Context, pool *db.DB, role string, start, end time.Time) (bool, error) {
+	// 创建时间受 ck_job_created_at 约束，可沿主键定位月份，无需逐租户扫描。
+	const query = `SELECT current_user = ? AND NOT pg_is_in_recovery() AND (
+ NOT row_security_active('public.job') OR EXISTS (
+  SELECT 1 FROM pg_catalog.pg_policy WHERE polrelid='public.job'::regclass
+   AND polname='rls_job_platform' AND current_user::regrole::oid=ANY(polroles))),
+ NOT EXISTS (SELECT 1 FROM public.job WHERE id >= ? AND id < ?)`
+	var empty bool
+	err := pool.InTx(db.AsPlatform(ctx), func(ctx context.Context) error {
+		var allowed bool
+		row := pool.Conn(ctx).Raw(query, role, monthBound(start), monthBound(end)).Row()
+		if err := row.Scan(&allowed, &empty); err != nil {
+			return db.MapError(err)
+		}
+		if !allowed {
+			return errors.New("command: 卸载执行分区前须使用主库平台角色核对当月任务")
+		}
+		return nil
+	}, db.ReadOnly())
+	return err == nil && empty, err
+}
+
+// 取 UUIDv7 前 48 位毫秒，低位全部置零以包含月初同一毫秒生成的每个任务。
+func monthBound(t time.Time) uuid.UUID {
+	var id uuid.UUID
+	binary.BigEndian.PutUint64(id[:8], uint64(t.UnixMilli())<<16)
+	return id
 }
 
 func exec(stmt string) *goose.GoFunc {

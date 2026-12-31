@@ -9,31 +9,31 @@
 | 值班组 | 数据面 command |
 | 看板 | 指令下发 command（`iot-command`） |
 | 关联 SLO | 无 |
-| 最后验证 | 2026-12-25，promtool 规则测试 |
+| 最后验证 | 2027-01-01，promtool 规则测试 |
 
 ## 1. 告警定义
 
 ```yaml
 - alert: IotCommandPartitionShortage
   expr: |
-    max by (table) (iot_db_partman_future_partitions{table=~"command|broadcast"}) < 2
+    max by (table) (iot_db_partman_future_partitions{table=~"command|broadcast|job_execution"}) < 2
   for: 1h
   labels:
     severity: critical
     service: command
   annotations:
-    summary: "指令或广播表未来分区少于两个月"
+    summary: "指令、广播或任务执行表未来分区少于两个月"
     description: "{{ $labels.table }} 未来可写分区当前有 {{ $value }} 个，已持续一小时。"
     runbook_url: "docs/ops/runbooks/command/iot-command-partition-shortage.md"
 ```
 
 ## 2. 含义
 
-指令或广播表未来分区少于两个月。
+指令、广播或任务执行表未来分区少于两个月。
 
 ## 3. 影响
 
-跨月后可能无法持久化新指令或广播，现有记录仍可读取。
+跨月后可能无法持久化新指令、广播或新任务的执行，现有记录仍可读取。
 
 ## 4. 严重级别与响应时限
 
@@ -44,11 +44,11 @@
 在 `iot-command` 选择告警前后各 30 分钟，在同一数据源的 Explore 比较以下序列。
 
 ```promql
-iot_db_partman_future_partitions{table=~"command|broadcast"}
+iot_db_partman_future_partitions{table=~"command|broadcast|job_execution"}
 ```
 
 ```promql
-sum by (table) (increase(iot_db_partman_runs_total{table=~"command|broadcast", result="ok"}[3h]))
+sum by (table) (increase(iot_db_partman_runs_total{table=~"command|broadcast|job_execution", result="ok"}[3h]))
 ```
 
 在 command 库查看分区挂载，核对 finalize.command 租约和分区创建权限。
@@ -56,7 +56,7 @@ sum by (table) (increase(iot_db_partman_runs_total{table=~"command|broadcast", r
 ```sql
 SELECT inhparent::regclass AS parent, inhrelid::regclass AS partition
 FROM pg_inherits
-WHERE inhparent IN ('command'::regclass, 'broadcast'::regclass)
+WHERE inhparent IN ('command'::regclass, 'broadcast'::regclass, 'job_execution'::regclass)
 ORDER BY 1, 2;
 ```
 
@@ -64,7 +64,7 @@ ORDER BY 1, 2;
 
 恢复分区维护权限和租约，核对待执行迁移后由获授权的迁移作业运行 `command migrate up` 补建。生产只前滚，不手工删除分区。
 
-恢复后确认两张表均已按计划预建未来 3 个月的分区。若与发布直接相关，按[值班入口](README.md)退回最近兼容版本，保留审计和持久化状态。
+恢复后确认三张表均已按计划预建未来 3 个月的分区。若与发布直接相关，按[值班入口](README.md)退回最近兼容版本，保留审计和持久化状态。
 
 ## 7. 升级路径
 

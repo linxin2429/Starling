@@ -47,9 +47,11 @@ func (f *setup) isolation(t *testing.T) {
 	}
 	const comments = `SELECT count(*) FROM pg_class c JOIN pg_attribute a ON c.oid=a.attrelid
     WHERE c.relname IN ('command','broadcast','command_request','command_timer_intent','script_circuit_override','command_rule_action',
-        'command_resend_cursor')
+        'command_resend_cursor','job','job_execution','job_progress','job_target_upload')
       AND a.attnum>0 AND NOT a.attisdropped
       AND (obj_description(c.oid) IS NULL OR col_description(c.oid,a.attnum) IS NULL
+         OR (c.relname IN ('job','job_execution','job_target_upload') AND NOT a.attnotnull
+             AND position('空' IN col_description(c.oid,a.attnum))=0)
          OR NOT c.relrowsecurity OR NOT c.relforcerowsecurity)`
 	var missing int64
 	require.NoError(t, f.db.Migrator.Gorm().WithContext(ctx).Raw(comments).Row().Scan(&missing))

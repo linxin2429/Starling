@@ -29,6 +29,8 @@ query:
   statement_timeout: 3s
   concurrency_per_tenant: 2
 retention: 720h
+jobs:
+  retention: 2160h
 
 nats:
   servers: ["nats://nats:4222"]

@@ -91,6 +91,15 @@ func TestLoadConfig(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestJobRetention(t *testing.T) {
+	require.Equal(t, 90*24*time.Hour, DefaultConfig().Jobs.Retention)
+	c, err := LoadConfig(sampleConfig, environment(t, "IOT_COMMAND_JOBS__RETENTION=720h"))
+	require.NoError(t, err)
+	require.Equal(t, 30*24*time.Hour, c.Jobs.Retention)
+	c.Jobs.Retention--
+	require.ErrorContains(t, c.Validate(), "jobs.retention")
+}
+
 func TestInvalid(t *testing.T) {
 	cfg, err := LoadConfig(sampleConfig, environment(t))
 	require.NoError(t, err)

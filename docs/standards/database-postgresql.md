@@ -92,6 +92,7 @@
   - 列默认 `NOT NULL`；允许为空的列必须在 COMMENT 中写明空值的含义。
 - **PG-17 必须**：JSON 数据只用 `jsonb`（不用 `json`），且只存放「结构由上层 schema 管理、不参与关联和唯一约束」的数据，如物模型定义快照、规则 DSL、扩展属性。需要过滤、排序、唯一约束的字段必须建成普通列；对 jsonb 内的键做查询时必须有表达式索引或 GIN 索引（优先 `GIN (col jsonb_path_ops)`；需要 `?` 键存在判断时用默认的 `jsonb_ops`，`jsonb_path_ops` 不支持该运算符）。例外：带 RLS 的表上 jsonb 的 `@>`、`?` 不是 LEAKPROOF，GIN 索引用不上，按 PG-77 不建，条件在租户内过滤（如设备标签，`docs/design/device.md` §8.2、ADR-0038）；写入前由应用校验结构与大小（单值推荐不超过 64KB）。
   - 受控例外：需要按字节数设上限并原样归档、且库内不按其中的键查询的 JSON 文本可以用 `text` 加 `CHECK (octet_length(col) <= N)`，因为 `jsonb` 会改写空白、键序与数值。清单：command 的 `params_json`、`output_json`、`content_json`（与 `cmd_log` 的 `VARCHAR(16000)` 逐字节一致，[command 设计](../design/command.md) 第 8.2 节）。
+  - [批量任务](../design/p4-jobs.md#63-job_execution)的 `job.operation_json` 和 `job_execution.status_details_json` 同样按原始 JSON 对象保存，额外检查 `IS JSON OBJECT`，字节上限分别为 65536 和 4096。
 - **PG-18 禁止**：物理外键（`REFERENCES`）与级联（`ON DELETE CASCADE` 等）。引用关系用逻辑外键列 `<实体>_id uuid NOT NULL` 加索引表达；一致性由应用在同一事务内保证，并由 scheduler 驱动的巡检任务发现孤儿记录、输出指标并告警。
   - P3 的 `orphan_check` 使用预置平台计划。UTC 每天 02:00、02:05、02:10、02:15 分别唤醒 rule、alarm、data、notify。scheduler 在本服务按分片巡检。按服务与计划日去重，漏日合并，记录未覆盖区间。权限不足和无法确认归属时只报告，不级联删除。详见[调度设计](../design/p3-scheduler.md)。
 - **PG-19 必须**：每张表、每个列都写中文 `COMMENT`，说明含义、单位、取值范围、可空原因；新增表或列与其 `COMMENT` 写在同一个迁移文件中。
@@ -126,6 +127,7 @@ CREATE POLICY rls_device_tenant ON device
   - 受控例外：持续运行的平台任务按执行周期汇总审计，不逐次扫描审计。清单：
     - scheduler 的分片任务（ADR-0040 约定 4），包括到期扫描与标记、只读列出超过保留期的已结束定时器和登记回执（回执仅授权 id、tenant_id、shard、expires_at，删除由应用账号在租户事务内执行）、分片内未到期定时器的只读计数，按分片租约周期审计，即获得租约时写一条（执行主体、分片、开始时间），释放或失去租约时写一条（结束时间、投递条数、失败条数、清理条数）。Valkey 索引丢失后由到期扫描重新得到近端定时器，没有单独的重建任务。
     - command 的终结扫描、重新投递、广播收尾、定时器登记、幂等记录清理、离线队列核对与运行统计，按选主租约周期审计，即获得与释放租约时各写一条（执行实例、处理条数、失败条数）。跨租户只读取 ID、条数与时间。规则动作复核与清理可额外按 `write_state` 筛选，`finalize.command` 租约内扫描 `command_resend_cursor` 只授予 `command_platform` 对 `tenant_id, id, next_at` 的 SELECT。除定时器意图与幂等记录两张表外，写入都在租户事务内执行（[command 设计](../design/command.md) 第 8.4 节）。
+    - command 的[执行分区维护](../design/p4-jobs.md#67-角色分区与保留)按 `finalize.command` 租约周期审计，只检查 `job.id` 的月份范围。批量任务 `jobs.command` 按租约周期审计，平台账号仅可读 `job` 的 `id,tenant_id,state,next_run_at,finished_at,created_at,selection` 与 `job_target_upload` 的 `id,tenant_id,expire_at`。
     - P3 的 [scheduler](../design/p3-scheduler.md) 周期候选、[rule](../design/rule.md) 目录、等待、派发与归档对账候选、[alarm](../design/alarm.md) 托管同步、升级与导出候选、[notify](../design/notify.md) 路由、发送与回证候选、[data](../design/p3-data.md) 降采样计划可按租约开始、结束或失去租约汇总。只允许各服务明确登记的列和任务。无租约的单次巡检、采样、清理仍逐次审计。
     - `rule` 的目录刷新、工作流派发、订阅维护与归档容量核对，`alarm` 的到期、租户、待办与分区检查，`notify` 的解析、发送与提示接续在每个副本独立轮询。按入口每 15 秒为一个执行周期，轮内首次读取须先持久化开始审计，记录实例、范围和唯一轮次，按同一轮次结算页数、空页、命中数和失败。记录取消与停机，前轮未结算不得开始新轮。只读一次的完整快照、独立巡检仍逐次记录。
   - P3 追加的跨租户扫描限本库候选租户、键、时间和必要的状态或计数。按表与列收紧 GRANT。既有服务的增量清单见[接入设计](../design/p3-integration.md) §9。切回应用池后逐租户重查、锁定和写入。禁止从平台连接读脚本、凭据、设备明细、联系方式、整条任务载荷或投递正文。iam 的普通账号只从平台级 tenant 表枚举租户，其余查询仍进租户事务。
