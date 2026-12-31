@@ -16,9 +16,35 @@ const tenantStatesPageSize = 1000
 // tenantStatesHash 是 ListTenantStates 游标的查询条件摘要（无过滤条件，全部租户）。
 var tenantStatesHash = pagination.FilterHash("tenantStates")
 
-// SetTenantStates 设置 ListTenantStates 的依赖（server 的租户装配钩子在注册 InternalService 之前调用）。
+// SetTenantStates 设置租户状态和配额查询的依赖（注册 InternalService 之前调用）。
 func (s *InternalService) SetTenantStates(uc *biz.TenantUsecase, pager *pagination.Pager) {
 	s.tenants, s.tenantPager = uc, pager
+}
+
+// BatchGetTenantQuotas 按主库快照返回限额，调用方由与 ListTenantStates 相同的鉴权包装器核对。
+func (s *InternalService) BatchGetTenantQuotas(ctx context.Context, req *iamv1.BatchGetTenantQuotasRequest) (
+	*iamv1.BatchGetTenantQuotasResponse, error,
+) {
+	ids := make([]uuid.UUID, len(req.GetTenantIds()))
+	seen := make(map[uuid.UUID]bool, len(ids))
+	for i, raw := range req.GetTenantIds() {
+		id, err := uuid.Parse(raw)
+		if err != nil || id == uuid.Nil || seen[id] {
+			return nil, biz.InvalidField("tenant_ids", "租户 ID 须为互不重复的非零 UUID")
+		}
+		ids[i], seen[id] = id, true
+	}
+	rows, err := s.tenants.BatchGetTenantQuotas(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := &iamv1.BatchGetTenantQuotasResponse{Quotas: make([]*iamv1.TenantQuota, len(rows))}
+	for i, row := range rows {
+		out.Quotas[i] = &iamv1.TenantQuota{
+			TenantId: row.ID.String(), Plan: planNamePrefix + row.PlanCode, Quotas: row.Quotas, Revision: row.Revision,
+		}
+	}
+	return out, nil
 }
 
 // ListTenantStates 实现 InternalService：按租户 ID 升序的键集分页（游标为上一页最后一个租户 ID，经 Pager 签名），

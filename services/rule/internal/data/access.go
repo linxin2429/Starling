@@ -40,6 +40,7 @@ type draftScripts interface {
 // Access 封装需要强读的外部服务。调用不得持有业务数据库锁。
 type Access struct {
 	Leases             *iamclient.GrantLeases
+	Quotas             *iamclient.QuotaCache
 	Scope              *deviceclient.Client
 	Devices            devicev1.InternalServiceClient
 	Products           productclient.Resolver

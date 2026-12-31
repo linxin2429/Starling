@@ -9,6 +9,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/linxin2429/Starling/pkg/metrics"
+	"github.com/linxin2429/Starling/pkg/quota"
 )
 
 // Metrics 在服务装配时创建，计算内核不依赖注册表。
@@ -16,6 +17,7 @@ type Metrics struct {
 	candidates, engine, late, decision, first          metrics.Histogram
 	decisions, states, scopeGaps, blocked, sli         metrics.Counter
 	checks, repairs, actions, attempts, cleanup, guard metrics.Counter
+	quotaRejections                                    metrics.Counter
 	scopeLag, pending, oldest, partitions              metrics.Gauge
 	archiveBytes, archiveReserved, archiveGaps         metrics.Gauge
 	sink                                               sinkMetrics
@@ -31,6 +33,8 @@ func New(reg prometheus.Registerer) *Metrics {
 	outcome := metrics.Enum("result", "accepted succeeded failed unknown expired denied skipped pending")
 	pending := metrics.Enum("kind", "wait signal grant receipt archive repair cleanup unknown cron risk")
 	return &Metrics{
+		quotaRejections: s.Counter("quota_rejections", "因租户套餐限额拒绝的新建请求数。",
+			metrics.Enum("quota", quota.RulesPerTenant+" "+quota.SubscriptionsPerTenant)),
 		candidates: s.Histogram("engine_candidates", "索引命中的候选绑定数，含零候选和高扇出。",
 			[]float64{0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000}, source),
 		engine: s.Histogram("engine_duration_seconds", "规则各阶段耗时，细分 1 毫秒以下的本地匹配。",
@@ -73,6 +77,13 @@ func New(reg prometheus.Registerer) *Metrics {
 		partitions: s.Gauge("future_partitions", "所有月分区表共有的连续未来完整月数。"),
 		sink:       newSinkMetrics(s),
 		sub:        newSubscriptionMetrics(s),
+	}
+}
+
+// QuotaRejected 在事务返回后记录一次拒绝，与部署容量拒绝分开。
+func (m *Metrics) QuotaRejected(ctx context.Context, key string) {
+	if m != nil {
+		m.quotaRejections.Inc(ctx, key)
 	}
 }
 

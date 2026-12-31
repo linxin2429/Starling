@@ -100,9 +100,9 @@ func TestRepositoriesWrapDriverErrors(t *testing.T) {
 // 读取到的行不合法时报错，而不是返回半成品。
 func TestTenantFromRowInvalid(t *testing.T) {
 	t.Parallel()
-	_, err := tenantFromRow(&tenantModel{StorageTier: "d7"})
+	_, err := tenantFromRow(t.Context(), &tenantModel{StorageTier: "d7"})
 	require.ErrorContains(t, err, "存储档位")
-	_, err = tenantFromRow(&tenantModel{StorageTier: "d30", FeatureOverrides: []byte("{")})
+	_, err = tenantFromRow(t.Context(), &tenantModel{StorageTier: "d30", FeatureOverrides: []byte("{")})
 	require.ErrorContains(t, err, "功能覆盖")
 }
 

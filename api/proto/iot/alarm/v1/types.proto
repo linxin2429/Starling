@@ -23,14 +23,20 @@ message AlarmDevice {
 
 // AlarmPlatform 只能引用已登记的平台安全来源。
 message AlarmPlatform {
-  // 来源服务，限 iam、device、pki。
+  option (buf.validate.message).cel = {
+    id: "alarm_platform.origin"
+    message: "平台安全样本的来源、种类和范围必须匹配"
+    expression: "(this.source == 'iam' && this.scope == 'IAM' && this.kind == 'AUTH_FAILURE') || (this.source == 'device' && ((this.scope == 'MQTT' && this.kind in ['AUTH_FAILURE','CONNECTION_FLAP']) || (this.scope == 'DEVICE_COUNT' && this.kind == 'QUOTA_NEAR_LIMIT') || (this.scope == 'REGISTRATION' && this.kind == 'REGISTRATION_ANOMALY'))) || (this.source == 'pki' && this.scope in ['LEAF','TENANT_CA'] && this.kind == 'CERT_EXPIRING') || (this.source == 'data' && this.scope.startsWith('QUOTA_') && this.kind == 'QUOTA_NEAR_LIMIT')"
+  };
+  // 来源服务。
   string source = 1 [
     (google.api.field_behavior) = REQUIRED,
     (buf.validate.field).string = {
       in: [
         "iam",
         "device",
-        "pki"
+        "pki",
+        "data"
       ]
     }
   ];
@@ -42,7 +48,8 @@ message AlarmPlatform {
         "AUTH_FAILURE",
         "CONNECTION_FLAP",
         "CERT_EXPIRING",
-        "QUOTA_NEAR_LIMIT"
+        "QUOTA_NEAR_LIMIT",
+        "REGISTRATION_ANOMALY"
       ]
     }
   ];
@@ -54,11 +61,21 @@ message AlarmPlatform {
         "IAM",
         "MQTT",
         "LEAF",
-        "DEVICE_COUNT"
+        "DEVICE_COUNT",
+        "REGISTRATION",
+        "TENANT_CA",
+        "QUOTA_PRODUCTS",
+        "QUOTA_TSL_BYTES",
+        "QUOTA_RULES",
+        "QUOTA_FILE_BYTES",
+        "QUOTA_FIRMWARE_BYTES",
+        "QUOTA_QUEUED_COMMANDS",
+        "QUOTA_CONNECTIONS",
+        "QUOTA_DAILY_MESSAGES"
       ]
     }
   ];
-  // 租户或证书 UUID。策略模板不填，由实际样本给出。
+  // 租户、证书或租户 CA 的 UUID。策略模板不填，由实际样本给出。
   string subject_id = 4 [
     (google.api.field_behavior) = OPTIONAL,
     (buf.validate.field).string.uuid = true,
@@ -599,6 +616,11 @@ message AlarmSignal {
 
 // AlarmSample 供托管预演使用的单条模拟输入。
 message AlarmSample {
+  option (buf.validate.message).cel = {
+    id: "alarm_sample.quota_limit"
+    message: "只有配额试跑样本能指定上限"
+    expression: "!has(this.limit) || (has(this.platform) && this.platform.kind == 'QUOTA_NEAR_LIMIT')"
+  };
   // 设备 ID。
   string device_id = 1 [
     (google.api.field_behavior) = OPTIONAL,
@@ -664,6 +686,11 @@ message AlarmSample {
   ];
   // 安全对象。
   AlarmPlatform platform = 12 [(google.api.field_behavior) = OPTIONAL];
+  // 配额试跑使用的有效上限，缺省时该样本无法判定是否越过阈值。
+  optional int64 limit = 13 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).int64.gt = 0
+  ];
 }
 
 // AlarmSimulation 只展示虚拟端口捕获的结果，不能作为正式派发依据。

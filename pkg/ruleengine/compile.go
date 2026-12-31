@@ -213,7 +213,7 @@ func validAlarmChanges(states []string) bool {
 
 func validSecurityKind(kind string) bool {
 	switch kind {
-	case "AUTH_FAILURE", "CONNECTION_FLAP", "QUOTA_NEAR_LIMIT", "CERT_EXPIRING":
+	case "AUTH_FAILURE", "CONNECTION_FLAP", "QUOTA_NEAR_LIMIT", "CERT_EXPIRING", "REGISTRATION_ANOMALY":
 		return true
 	default:
 		return false

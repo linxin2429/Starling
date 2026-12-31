@@ -45,7 +45,7 @@ func (s *Ingress) Specs() []mq.ConsumerSpec {
 			s.alarm, false),
 		s.spec("rule-security", []string{mq.StreamDomain}, []string{
 			mq.DomainSubject("iam", "security", "sampled"), mq.DomainSubject("device", "security", "sampled"),
-			mq.DomainSubject("pki", "security", "sampled"),
+			mq.DomainSubject("pki", "security", "sampled"), mq.DomainSubject("data", "security", "sampled"),
 		}, s.security, false),
 		s.spec("rule-notify", []string{mq.StreamDomain}, []string{mq.DomainSubject("notify", "delivery",
 			"changed")}, s.notify, false),

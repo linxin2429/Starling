@@ -47,20 +47,21 @@ type Quota struct {
 
 // Store 持有 eval 的共享基础设施，所有依赖由装配层一次性注入。
 type Store struct {
-	DB        *db.DB
-	Clock     clock.Clock
-	Audit     *audit.Recorder
-	Catalog   Catalog
-	Discovery Discovery
-	Actions   Actions
-	Authority biz.Authority
-	Envelope  *crypto.Envelope
-	Bus       *mq.Conn
-	Publisher *mq.Publisher
-	Epoch     string
-	Quotas    map[string]Quota
-	Metrics   *observe.Metrics
-	Gate      biz.Gate
+	DB          *db.DB
+	Clock       clock.Clock
+	Audit       *audit.Recorder
+	Catalog     Catalog
+	Discovery   Discovery
+	Actions     Actions
+	Authority   biz.Authority
+	Envelope    *crypto.Envelope
+	Bus         *mq.Conn
+	Publisher   *mq.Publisher
+	Epoch       string
+	TenantLimit func(context.Context, string, string) (int64, error)
+	Quotas      map[string]Quota
+	Metrics     *observe.Metrics
+	Gate        biz.Gate
 }
 
 func (s *Store) now() time.Time { return s.Clock.Now().UTC().Truncate(time.Microsecond) }

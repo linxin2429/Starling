@@ -76,7 +76,8 @@ func previewType(typ string) (proto.Message, bool) {
 		return new(alarmv1.InstanceChanged), true
 	case "iot.notify.delivery.changed.v1":
 		return new(notifyv1.DeliveryChanged), true
-	case "iot.iam.security.sampled.v1", "iot.device.security.sampled.v1", "iot.pki.security.sampled.v1":
+	case "iot.iam.security.sampled.v1", "iot.device.security.sampled.v1", "iot.pki.security.sampled.v1",
+		mq.CETypeDataSecuritySampled:
 		return new(eventv1.SecuritySample), true
 	case "iot.device.device.updated.v1":
 		return new(devicev1.DeviceUpdatedPayload), true

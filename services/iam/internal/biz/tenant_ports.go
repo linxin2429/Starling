@@ -12,11 +12,13 @@ import (
 // 本文件定义租户与安全策略的写仓储端口（设计文档第 5.3、6.6、7.1、9.1 节，T3）。tenant 为平台级表（无 RLS）；
 // tenant_setting 为租户表，按租户事务的 app.tenant_id 受 RLS 约束。
 
-// TenantPatch 是 UpdateTenant 可修改的字段；nil 表示不修改。FeatureOverrides 非 nil 时整体替换。
+// TenantPatch 是 UpdateTenant 可修改的字段，nil 表示不修改。两类覆盖值各自整体替换。
 type TenantPatch struct {
 	DisplayName      *string
 	PlanCode         *string
 	FeatureOverrides *map[string]bool
+	QuotaOverrides   *map[string]int64
+	StorageTier      *StorageTier
 }
 
 // TenantStateRow 是 ListTenantStates 的一项。
@@ -31,7 +33,7 @@ type TenantStateRow struct {
 
 // TenantRepo 是 tenant 表与新租户 tenant_setting 的写仓储（T3，data 实现）。
 //
-// 锁语义（设计第 5.3 节，全局顺序 tenant → tenant_setting → role / department → iam_user → session → app）：
+// 锁语义（P4 IAM 设计第 7 节）：
 // UpdateTenant、DisableTenant、EnableTenant 的事务通过 LockTenantRow 依次锁 tenant_setting 和 tenant 行；
 // 创建租户的事务只插入新行，并发同编码时后到者在唯一索引上等待先到者提交。
 type TenantRepo interface {
@@ -62,6 +64,8 @@ type TenantRepo interface {
 	CountTenants(ctx context.Context, filter []listing.FilterCondition) (int64, error)
 	// ListTenantStates 按 ID 升序返回 ID 大于 after 的至多 limit 个租户的状态、档位与 revision（可在事务外调用）。
 	ListTenantStates(ctx context.Context, after uuid.UUID, limit int) ([]TenantStateRow, error)
+	// BatchQuotaInputs 直接读取主库中指定租户的套餐、覆盖值与修订，忽略不存在的 ID。
+	BatchQuotaInputs(ctx context.Context, ids []uuid.UUID) ([]TenantQuotaInput, error)
 }
 
 // SecurityPolicyRepo 是安全策略的写仓储（T3），必须在该租户的事务内、Versions.LockTenant 之后调用；

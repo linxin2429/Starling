@@ -13,6 +13,7 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/lro"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
 )
 
@@ -26,7 +27,13 @@ const (
 	versionOutbox             = 20261111010000
 	versionGrants             = 20261111019000
 	versionSecurityPrivileges = 20261227052301
+	versionTask               = 20261231061604
+	versionIAMPrivileges      = 20261231061605
+	versionAuditPartitions    = 20261231061608
 )
+
+// TaskTable 供 IAM 用户导入与日志导出共用。
+const TaskTable = "iam_task"
 
 // Roles 是迁移中引用的部署角色名（PG-03）。
 type Roles struct {
@@ -43,6 +50,8 @@ type Roles struct {
 //     iam_platform 为 BYPASSRLS 或 NOBYPASSRLS 时都正确，设计文档第 8.3 节）；平台账号只获得 DEK 重新包装所需的权限；
 //     审计表与登录日志撤销应用账号的 UPDATE、DELETE、TRUNCATE（只追加，SEC-120）；租户表撤销应用账号的 DELETE、TRUNCATE（租户行永不物理删除）。
 //   - 20261227052301：撤销安全样本默认授权，按分钟采样、核对和保留期清理的实际用途授予应用角色。
+//   - 20261231061604～605：建立长任务表，收紧平台与应用角色权限。
+//   - 20261231061608：为每张既有审计分区核对权限、建索引并挂到父索引。
 func GoMigrations(r Roles) ([]*goose.Migration, error) {
 	if r.Platform == r.App {
 		return nil, errors.New("migrations: 平台和应用角色必须独立")
@@ -68,11 +77,34 @@ func GoMigrations(r Roles) ([]*goose.Migration, error) {
 		"GRANT UPDATE, DELETE ON audit_log, login_log TO " + r.App,
 		"GRANT DELETE ON tenant TO " + r.App,
 	}, ";\n") + ";"
+	task, err := lro.Migration(versionTask, TaskTable, lro.Roles{Platform: r.Platform})
+	if err != nil {
+		return nil, fmt.Errorf("migrations: 长任务表: %w", err)
+	}
 	return []*goose.Migration{
 		goose.NewGoMigration(versionOutbox, exec(outbox.SchemaUp), exec(outbox.SchemaDown)),
 		goose.NewGoMigration(versionGrants, exec(grants), exec(revert)),
 		securityPrivileges(r),
+		task,
+		iamPrivileges(r),
+		auditPartitions(r),
 	}, nil
+}
+
+// 清理按租户执行，不给平台账号新增跨租户的任务读取权限。
+// 应用账号可以登记封口复核结果，不得改写摘要或对象信息。
+func iamPrivileges(r Roles) *goose.Migration {
+	const up = `REVOKE ALL ON user_mfa, identity_provider, user_identity, resource_grant,
+ user_import_row, iam_task, log_seal, log_archive, seal_manifest, platform_stat FROM PUBLIC, %[2]s;
+ REVOKE ALL ON log_seal, log_archive, seal_manifest, platform_stat FROM %[1]s;
+ GRANT SELECT, INSERT ON log_seal, log_archive, seal_manifest, platform_stat TO %[1]s;
+ GRANT DELETE ON log_archive TO %[1]s;
+ GRANT UPDATE (verified_at, acknowledged_at, acknowledge_note, updated_at, updated_by) ON seal_manifest TO %[1]s;
+ GRANT UPDATE (user_total, app_total, computed_at, updated_at, updated_by) ON platform_stat TO %[1]s;`
+	const down = `GRANT SELECT ON iam_task TO %[2]s;
+ GRANT SELECT, INSERT, UPDATE, DELETE ON log_seal, log_archive, seal_manifest, platform_stat TO %[1]s;`
+	return goose.NewGoMigration(versionIAMPrivileges, exec(fmt.Sprintf(up, r.App, r.Platform)),
+		exec(fmt.Sprintf(down, r.App, r.Platform)))
 }
 
 // 安全采样通过应用池枚举平台级 tenant 表，再在各自租户事务内统计。

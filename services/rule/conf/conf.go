@@ -41,6 +41,7 @@ type Config struct {
 	ArchiveOutbox      outbox.RelayConfig   `koanf:"archive_outbox"`
 	KMS                crypto.KMSConfig     `koanf:"kms"`
 	Cache              *cache.Config        `koanf:"cache"`
+	QuotaCache         QuotaCacheConfig     `koanf:"quota_cache"`
 	PrincipalToken     PrincipalTokenConfig `koanf:"principal_token"`
 	ServiceToken       ServiceTokenConfig   `koanf:"service_token"`
 	Internal           InternalConfig       `koanf:"internal"`
@@ -105,6 +106,12 @@ type LatestConfig struct {
 	ProofEpoch string `koanf:"proof_epoch"`
 }
 
+// QuotaCacheConfig 是每个执行副本共用的套餐限额缓存参数。
+type QuotaCacheConfig struct {
+	TTL      time.Duration `koanf:"ttl"`
+	Capacity int           `koanf:"capacity"`
+}
+
 // DefaultConfig 仅给出连接与运行参数，所有凭据及命令白名单均须显式提供。
 func DefaultConfig() Config {
 	c := Config{
@@ -122,9 +129,10 @@ func DefaultConfig() Config {
 			PlatformRole: "rule_platform",
 			SinkRole:     "rule_sink_app",
 		},
-		KMS:   crypto.DefaultKMSConfig(),
-		NATS:  mq.DefaultConfig(),
-		Cache: new(cache.DefaultConfig(Name)),
+		KMS:        crypto.DefaultKMSConfig(),
+		NATS:       mq.DefaultConfig(),
+		Cache:      new(cache.DefaultConfig(Name)),
+		QuotaCache: QuotaCacheConfig{TTL: 5 * time.Minute, Capacity: 20_000},
 		PrincipalToken: PrincipalTokenConfig{
 			PrincipalTokenConfig:     authn.DefaultPrincipalTokenConfig(),
 			TrustedClientInfoIssuers: []string{"apigw"},

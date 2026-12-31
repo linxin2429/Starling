@@ -19,7 +19,18 @@ type binding struct {
 	filters                       []string
 }
 
-const dataWriter = "data-writer-tdengine"
+const (
+	dataWriter   = "data-writer-tdengine"
+	ruleSecurity = "rule-security"
+)
+
+func p3SecurityFilters() []string {
+	return []string{
+		mq.DomainSubject("iam", "security", "sampled"),
+		mq.DomainSubject("device", "security", "sampled"),
+		mq.DomainSubject("pki", "security", "sampled"),
+	}
+}
 
 func (p Plan) bindings() ([]binding, error) {
 	groups, err := parseGroups(p.P3.SinkGroups)
@@ -30,12 +41,8 @@ func (p Plan) bindings() ([]binding, error) {
 		{mq.StreamTimers, "rule-timer", 4096, 5, 30, []string{mq.TimerSubject("rule", ">")}},
 		{mq.StreamDomain, "rule-alarm", 1024, 5, 30, []string{mq.DomainSubject("alarm", "instance", "changed")}},
 		{
-			mq.StreamDomain, "rule-security", 1024, 5, 30,
-			[]string{
-				mq.DomainSubject("iam", "security", "sampled"),
-				mq.DomainSubject("device", "security", "sampled"),
-				mq.DomainSubject("pki", "security", "sampled"),
-			},
+			mq.StreamDomain, ruleSecurity, 1024, 5, 30,
+			append(p3SecurityFilters(), mq.DomainSubject("data", "security", "sampled")),
 		},
 		{mq.StreamDomain, "rule-notify", 1024, 5, 30, []string{mq.DomainSubject("notify", "delivery", "changed")}},
 		{mq.StreamTasks, "rule-task-publish", 512, 5, 30, []string{mq.TaskSubject("rule", "publish")}},
@@ -86,7 +93,8 @@ func matchFilters(c *jetstream.ConsumerConfig, expected []string) bool {
 	return slices.Equal(got, want)
 }
 
-func (b binding) ensure(ctx context.Context, js jetstream.JetStream, create bool) error {
+// create 只允许首次建订阅。已登记消费者只可按原身份更新，二者都没有时只读。
+func (b binding) ensure(ctx context.Context, js jetstream.JetStream, create bool, active *topology) error {
 	c, err := js.Consumer(ctx, b.stream, b.durable)
 	want := b.config()
 	if create && errors.Is(err, jetstream.ErrConsumerNotFound) {
@@ -96,27 +104,52 @@ func (b binding) ensure(ctx context.Context, js jetstream.JetStream, create bool
 		return fmt.Errorf("读取或预建消费者: %w", err)
 	}
 	info := c.CachedInfo()
-	got := info.Config
+	if active != nil {
+		if err := active.match(b.stream+"/"+b.durable, info.Created, false); err != nil {
+			return err
+		}
+	}
 	if err := validateSettings(info, &want); err != nil {
 		return err
 	}
+	return b.ensureFilters(ctx, js, info, create, active != nil)
+}
+
+func (b binding) ensureFilters(
+	ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo, create, upgrade bool,
+) error {
+	got := info.Config
 	if matchFilters(&got, b.filters) {
 		return nil
 	}
-	// 只允许在封流、已排空、首次建立基线期间原地扩展 P2 writer 的三个精确过滤。
+	if b.durable == ruleSecurity && matchFilters(&got, p3SecurityFilters()) {
+		// 旧版 rule-eval 重启会重新写回三项，预检和 status 继续兼容。
+		if !create && !upgrade {
+			return nil
+		}
+	} else if !create || !b.idleWriter(info) {
+		return errors.New("消费者过滤不符或旧 writer 未停稳")
+	}
+	got.FilterSubject, got.FilterSubjects = "", b.filters
+	updated, err := js.UpdateConsumer(ctx, b.stream, got)
+	if err != nil {
+		return fmt.Errorf("扩展原有消费者过滤: %w", err)
+	}
+	result := updated.CachedInfo()
+	if !info.Created.Equal(result.Created) || !matchFilters(&result.Config, b.filters) {
+		return errors.New("扩展后消费者身份或过滤不符")
+	}
+	return nil
+}
+
+// 只允许在封流、已排空、首次建立基线期间原地扩展 P2 writer 的三个精确过滤。
+func (b binding) idleWriter(info *jetstream.ConsumerInfo) bool {
 	legacy := []string{
 		mq.EventTypeFilter(mq.EventTypeProp),
 		mq.EventTypeFilter(mq.EventTypeEvent), mq.EventTypeFilter(mq.EventTypeStatus),
 	}
-	if !create || b.durable != dataWriter || !matchFilters(&got, legacy) ||
-		info.NumAckPending != 0 || info.NumPending != 0 || info.NumWaiting != 0 {
-		return errors.New("消费者过滤不符或旧 writer 未停稳")
-	}
-	got.FilterSubject, got.FilterSubjects = "", b.filters
-	if _, err := js.UpdateConsumer(ctx, b.stream, got); err != nil {
-		return fmt.Errorf("扩展原有 writer 过滤: %w", err)
-	}
-	return nil
+	return b.durable == dataWriter && matchFilters(&info.Config, legacy) &&
+		info.NumAckPending == 0 && info.NumPending == 0 && info.NumWaiting == 0
 }
 
 func (p Plan) consumers(ctx context.Context, js jetstream.JetStream, create bool) error {
@@ -125,7 +158,7 @@ func (p Plan) consumers(ctx context.Context, js jetstream.JetStream, create bool
 		return err
 	}
 	for _, row := range rows {
-		if err := row.ensure(ctx, js, create); err != nil {
+		if err := row.ensure(ctx, js, create, nil); err != nil {
 			return fmt.Errorf("natsinit: %s/%s: %w", row.stream, row.durable, err)
 		}
 	}
@@ -145,7 +178,7 @@ func validateSettings(info *jetstream.ConsumerInfo, want *jetstream.ConsumerConf
 	return nil
 }
 
-// reconcileBindings 已激活时先核实所有关键兴趣。允许停发后扩展新转发组或启用遥测日志，
+// reconcileBindings 已激活时先核实所有关键兴趣。安全过滤可原地扩展，新转发组与遥测日志须在停发时扩展。
 // 已投递过的队列丢失消费位置时保持失败，不能自动还原为零。
 func (p Plan) reconcileBindings(ctx context.Context, js jetstream.JetStream, apply bool) error {
 	rows, err := p.bindings()
@@ -153,27 +186,39 @@ func (p Plan) reconcileBindings(ctx context.Context, js jetstream.JetStream, app
 		return err
 	}
 	for _, row := range rows {
-		create := false
-		if expandable(row.stream) {
-			stream, err := js.Stream(ctx, row.stream)
-			if !apply && errors.Is(err, jetstream.ErrStreamNotFound) {
-				continue
-			}
-			if err != nil {
-				return fmt.Errorf("natsinit: 核对新增的流: %w", err)
-			}
-			create = stream.CachedInfo().State.LastSeq == 0
-			if create && !apply {
-				continue
-			}
-		} else if apply {
-			continue
-		}
-		if err := row.ensure(ctx, js, create); err != nil {
+		if err := p.reconcileBinding(ctx, js, row, apply); err != nil {
 			return fmt.Errorf("natsinit: %s/%s: %w", row.stream, row.durable, err)
 		}
 	}
 	return nil
+}
+
+func (p Plan) reconcileBinding(ctx context.Context, js jetstream.JetStream, row binding, apply bool) error {
+	if expandable(row.stream) {
+		stream, err := js.Stream(ctx, row.stream)
+		if !apply && errors.Is(err, jetstream.ErrStreamNotFound) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("核对新增的流: %w", err)
+		}
+		create := stream.CachedInfo().State.LastSeq == 0
+		if create && !apply {
+			return nil
+		}
+		return row.ensure(ctx, js, create, nil)
+	}
+	if !apply {
+		return row.ensure(ctx, js, false, nil)
+	}
+	if row.durable != ruleSecurity {
+		return nil
+	}
+	state, err := p.loadTopology(commitExpansion)
+	if err != nil {
+		return err
+	}
+	return row.ensure(ctx, js, false, &state)
 }
 
 func validateMode(info *jetstream.ConsumerInfo) error {

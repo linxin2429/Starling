@@ -335,13 +335,13 @@ func (x *AlarmDevice) GetDeviceId() string {
 // AlarmPlatform 只能引用已登记的平台安全来源。
 type AlarmPlatform struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 来源服务，限 iam、device、pki。
+	// 来源服务。
 	Source string `protobuf:"bytes,1,opt,name=source,proto3" json:"source,omitempty"`
 	// 样本类型。
 	Kind string `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
 	// 来源范围。
 	Scope string `protobuf:"bytes,3,opt,name=scope,proto3" json:"scope,omitempty"`
-	// 租户或证书 UUID。策略模板不填，由实际样本给出。
+	// 租户、证书或租户 CA 的 UUID。策略模板不填，由实际样本给出。
 	SubjectId     string `protobuf:"bytes,4,opt,name=subject_id,json=subjectId,proto3" json:"subject_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1552,7 +1552,9 @@ type AlarmSample struct {
 	// 事件参数。
 	EventParameters map[string]string `protobuf:"bytes,11,rep,name=event_parameters,json=eventParameters,proto3" json:"event_parameters,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// 安全对象。
-	Platform      *AlarmPlatform `protobuf:"bytes,12,opt,name=platform,proto3" json:"platform,omitempty"`
+	Platform *AlarmPlatform `protobuf:"bytes,12,opt,name=platform,proto3" json:"platform,omitempty"`
+	// 配额试跑使用的有效上限，缺省时该样本无法判定是否越过阈值。
+	Limit         *int64 `protobuf:"varint,13,opt,name=limit,proto3,oneof" json:"limit,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1671,6 +1673,13 @@ func (x *AlarmSample) GetPlatform() *AlarmPlatform {
 	return nil
 }
 
+func (x *AlarmSample) GetLimit() int64 {
+	if x != nil && x.Limit != nil {
+		return *x.Limit
+	}
+	return 0
+}
+
 // AlarmSimulation 只展示虚拟端口捕获的结果，不能作为正式派发依据。
 type AlarmSimulation struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1752,13 +1761,14 @@ const file_iot_alarm_v1_types_proto_rawDesc = "" +
 	"\vAlarmDevice\x12+\n" +
 	"\n" +
 	"product_id\x18\x01 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\tproductId\x12)\n" +
-	"\tdevice_id\x18\x02 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\bdeviceId\"\x93\x02\n" +
-	"\rAlarmPlatform\x123\n" +
-	"\x06source\x18\x01 \x01(\tB\x1b\xe2A\x01\x02\xbaH\x14r\x12R\x03iamR\x06deviceR\x03pkiR\x06source\x12]\n" +
-	"\x04kind\x18\x02 \x01(\tBI\xe2A\x01\x02\xbaHBr@R\fAUTH_FAILURER\x0fCONNECTION_FLAPR\rCERT_EXPIRINGR\x10QUOTA_NEAR_LIMITR\x04kind\x12>\n" +
-	"\x05scope\x18\x03 \x01(\tB(\xe2A\x01\x02\xbaH!r\x1fR\x03IAMR\x04MQTTR\x04LEAFR\fDEVICE_COUNTR\x05scope\x12.\n" +
+	"\tdevice_id\x18\x02 \x01(\tB\f\xe2A\x01\x02\xbaH\x05r\x03\xb0\x01\x01R\bdeviceId\"\xc8\b\n" +
+	"\rAlarmPlatform\x129\n" +
+	"\x06source\x18\x01 \x01(\tB!\xe2A\x01\x02\xbaH\x1ar\x18R\x03iamR\x06deviceR\x03pkiR\x04dataR\x06source\x12s\n" +
+	"\x04kind\x18\x02 \x01(\tB_\xe2A\x01\x02\xbaHXrVR\fAUTH_FAILURER\x0fCONNECTION_FLAPR\rCERT_EXPIRINGR\x10QUOTA_NEAR_LIMITR\x14REGISTRATION_ANOMALYR\x04kind\x12\xf0\x01\n" +
+	"\x05scope\x18\x03 \x01(\tB\xd9\x01\xe2A\x01\x02\xbaH\xd1\x01r\xce\x01R\x03IAMR\x04MQTTR\x04LEAFR\fDEVICE_COUNTR\fREGISTRATIONR\tTENANT_CAR\x0eQUOTA_PRODUCTSR\x0fQUOTA_TSL_BYTESR\vQUOTA_RULESR\x10QUOTA_FILE_BYTESR\x14QUOTA_FIRMWARE_BYTESR\x15QUOTA_QUEUED_COMMANDSR\x11QUOTA_CONNECTIONSR\x14QUOTA_DAILY_MESSAGESR\x05scope\x12.\n" +
 	"\n" +
-	"subject_id\x18\x04 \x01(\tB\x0f\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\tsubjectId\"\x8e\x01\n" +
+	"subject_id\x18\x04 \x01(\tB\x0f\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\tsubjectId:\xe3\x04\xbaH\xdf\x04\x1a\xdc\x04\n" +
+	"\x15alarm_platform.origin\x129平台安全样本的来源、种类和范围必须匹配\x1a\x87\x04(this.source == 'iam' && this.scope == 'IAM' && this.kind == 'AUTH_FAILURE') || (this.source == 'device' && ((this.scope == 'MQTT' && this.kind in ['AUTH_FAILURE','CONNECTION_FLAP']) || (this.scope == 'DEVICE_COUNT' && this.kind == 'QUOTA_NEAR_LIMIT') || (this.scope == 'REGISTRATION' && this.kind == 'REGISTRATION_ANOMALY'))) || (this.source == 'pki' && this.scope in ['LEAF','TENANT_CA'] && this.kind == 'CERT_EXPIRING') || (this.source == 'data' && this.scope.startsWith('QUOTA_') && this.kind == 'QUOTA_NEAR_LIMIT')\"\x8e\x01\n" +
 	"\vAlarmObject\x123\n" +
 	"\x06device\x18\x01 \x01(\v2\x19.iot.alarm.v1.AlarmDeviceH\x00R\x06device\x129\n" +
 	"\bplatform\x18\x02 \x01(\v2\x1b.iot.alarm.v1.AlarmPlatformH\x00R\bplatformB\x0f\n" +
@@ -1892,7 +1902,7 @@ const file_iot_alarm_v1_types_proto_rawDesc = "" +
 	"\bbackfill\x18\x16 \x01(\bB\x04\xe2A\x01\x01R\bbackfill\x129\n" +
 	"\x10scene_version_id\x18\x17 \x01(\tB\x0f\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\x0esceneVersionId\x12-\n" +
 	"\vaction_node\x18\x18 \x01(\tB\f\xe2A\x01\x01\xbaH\x05r\x03(\x80\x01R\n" +
-	"actionNode\"\xcb\x05\n" +
+	"actionNode\"\xa0\a\n" +
 	"\vAlarmSample\x12,\n" +
 	"\tdevice_id\x18\x01 \x01(\tB\x0f\xe2A\x01\x01\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\bdeviceId\x12E\n" +
 	"\n" +
@@ -1911,10 +1921,13 @@ const file_iot_alarm_v1_types_proto_rawDesc = "" +
 	"\bbackfill\x18\n" +
 	" \x01(\bB\x04\xe2A\x01\x01R\bbackfill\x12v\n" +
 	"\x10event_parameters\x18\v \x03(\v2..iot.alarm.v1.AlarmSample.EventParametersEntryB\x1b\xe2A\x01\x01\xbaH\x14\x9a\x01\x11\x10\x10\"\x06r\x04\x10\x01\x18@*\x05r\x03(\x80\x01R\x0feventParameters\x12=\n" +
-	"\bplatform\x18\f \x01(\v2\x1b.iot.alarm.v1.AlarmPlatformB\x04\xe2A\x01\x01R\bplatform\x1aB\n" +
+	"\bplatform\x18\f \x01(\v2\x1b.iot.alarm.v1.AlarmPlatformB\x04\xe2A\x01\x01R\bplatform\x12&\n" +
+	"\x05limit\x18\r \x01(\x03B\v\xe2A\x01\x01\xbaH\x04\"\x02 \x00H\x00R\x05limit\x88\x01\x01\x1aB\n" +
 	"\x14EventParametersEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xb1\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01:\xa0\x01\xbaH\x9c\x01\x1a\x99\x01\n" +
+	"\x18alarm_sample.quota_limit\x12'只有配额试跑样本能指定上限\x1aT!has(this.limit) || (has(this.platform) && this.platform.kind == 'QUOTA_NEAR_LIMIT')B\b\n" +
+	"\x06_limit\"\xb1\x01\n" +
 	"\x0fAlarmSimulation\x123\n" +
 	"\asignals\x18\x01 \x03(\v2\x19.iot.alarm.v1.AlarmSignalR\asignals\x12 \n" +
 	"\vdiagnostics\x18\x02 \x03(\tR\vdiagnostics\x12)\n" +
@@ -2041,6 +2054,7 @@ func file_iot_alarm_v1_types_proto_init() {
 		(*AlarmObject_Platform)(nil),
 	}
 	file_iot_alarm_v1_types_proto_msgTypes[4].OneofWrappers = []any{}
+	file_iot_alarm_v1_types_proto_msgTypes[11].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

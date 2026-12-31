@@ -28,6 +28,8 @@ type scopeAccess struct {
 	originLease                                Lease
 }
 
+func (*scopeAccess) TenantLimit(context.Context, string, string) (int64, error) { return 100, nil }
+
 func (a *scopeAccess) Check(_ context.Context, _ string, batch []Check) ([]workflow.Grant, Lease, error) {
 	if a.revoked {
 		return nil, nil, ErrDenied

@@ -22,7 +22,7 @@ func newSecurityWorker(w *wireCtx) (*biz.SecurityUsecase, app.Component, error) 
 	repo := data.NewSecurityRepo(w.data, w.writer, w.platform)
 	u := biz.NewSecurityUsecase(biz.SecurityDeps{
 		Tx: w.tx, Clock: w.clock, Repo: repo, Candidates: repo, Auditor: w.auditor, Metrics: w.metrics,
-		QuotaLimit: w.cfg.Quota.DevicesPerTenant, ScopeRetention: w.cfg.Scope.ChangeRetention,
+		Limits: data.NewDeviceLimits(w.infra.iam), ScopeRetention: w.cfg.Scope.ChangeRetention,
 	})
 	worker := app.ComponentFunc("security-sample", func(ctx context.Context) error {
 		return e.Run(ctx, func(ctx context.Context) error {

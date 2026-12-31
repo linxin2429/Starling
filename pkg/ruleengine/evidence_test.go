@@ -5,6 +5,8 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"github.com/linxin2429/Starling/pkg/testutil"
 )
 
 func TestAggregateClosedWindows(t *testing.T) {
@@ -100,6 +102,12 @@ func TestSecurityThresholds(t *testing.T) {
 		{"CONNECTION_FLAP", time.Minute, 10, 0, true, false, False},
 		{"CONNECTION_FLAP", time.Minute, 9, 0, true, false, True},
 		{"AUTH_FAILURE", time.Second, 55, 0, false, false, Unknown},
+		{"REGISTRATION_ANOMALY", time.Minute, 5, 0, false, false, Unknown},
+		{"REGISTRATION_ANOMALY", 5 * time.Minute, 4, 0, false, false, False},
+		{"REGISTRATION_ANOMALY", 5 * time.Minute, 5, 0, false, false, True},
+		{"REGISTRATION_ANOMALY", 5 * time.Minute, 1, 0, true, false, False},
+		{"REGISTRATION_ANOMALY", 5 * time.Minute, 0, 0, true, false, True},
+		{"REGISTRATION_ANOMALY", 5 * time.Minute, -1, 0, true, false, Unknown},
 		{"QUOTA_NEAR_LIMIT", 5 * time.Minute, 9, 10, false, false, True},
 		{"QUOTA_NEAR_LIMIT", 5 * time.Minute, 8, 10, true, false, True},
 		{"QUOTA_NEAR_LIMIT", 5 * time.Minute, 9, 11, false, false, False},
@@ -120,5 +128,113 @@ func TestSecurityThresholds(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("%+v got %s", tt, got)
 		}
+	}
+}
+
+func TestSecurityOrigins(t *testing.T) {
+	d := operatorPlan(t, Window{Kind: SecurityWindow, OnExit: "clear"}, Security, true).Definition()
+	checked := map[string]bool{}
+	for _, tc := range testutil.SecurityOrigins() {
+		if checked[tc.Kind] {
+			continue
+		}
+		checked[tc.Kind] = true
+		d.Trigger.SecurityKind = tc.Kind
+		p := compileTest(t, d)
+		assertDiagnostic(t, d, "INVALID_TRIGGER", Schema{}, Capabilities{})
+		switch tc.Kind {
+		case "QUOTA_NEAR_LIMIT":
+			testQuotaBuckets(t, p)
+		case "CERT_EXPIRING":
+			h := host(t, p)
+			h.lifecycle(Activate)
+			securityBucket(h, 1, 30*86400, true, false)
+			securityBucket(h, 2, 31*86400, true, false)
+			if len(h.actions) != 1 || !h.state.Active {
+				t.Fatalf("%s 不能只凭剩余时间增加就解除", tc.Scope)
+			}
+			securityBucket(h, 3, 0, true, true)
+			if h.state.Active || len(h.actions) != 2 {
+				t.Fatalf("%s 收到解除证据后应解除", tc.Scope)
+			}
+		}
+	}
+}
+
+func securityBucket(h *testHost, bucket, value int64, complete, resolved bool) Decision {
+	h.t.Helper()
+	kind := h.p.def.Trigger.SecurityKind
+	width := (5 * time.Minute).Milliseconds()
+	if kind == "CERT_EXPIRING" {
+		width = (24 * time.Hour).Milliseconds()
+	}
+	end := bucket * width
+	e := pointAt(fmt.Sprint(bucket), end, end+10, Value{})
+	e.Source, e.SecurityKind, e.Value = Security, kind, value
+	if kind == "QUOTA_NEAR_LIMIT" {
+		e.Limit = 100
+	}
+	e.WindowStart, e.WindowEnd = wall(end-width), wall(end)
+	e.Complete, e.Resolved = complete, resolved
+	return h.obs(e)
+}
+
+func testQuotaBuckets(t *testing.T, p *Plan) {
+	t.Helper()
+	h := host(t, p)
+	h.lifecycle(Activate)
+	securityBucket(h, 1, 90, true, false)
+	securityBucket(h, 1, 90, true, false)
+	if !h.state.Active || len(h.actions) != 1 {
+		t.Fatal(h.state)
+	}
+	d := securityBucket(h, 3, 80, true, false)
+	if !d.Recovery || h.state.Active || len(h.actions) != 2 {
+		t.Fatal("断档后的首个完整低值桶应解除", d)
+	}
+	for _, i := range []int64{3, 4} {
+		if d = securityBucket(h, i, 80, true, false); len(d.Actions) != 0 {
+			t.Fatal(d)
+		}
+	}
+	h = host(t, p)
+	h.lifecycle(Activate)
+	securityBucket(h, 3, 80, true, false)
+	d = securityBucket(h, 1, 90, true, false)
+	if d.Changed || !reason(d, "STALE_BUCKET") || h.state.Active || len(h.actions) != 0 {
+		t.Fatal("迟到的旧高值不应开警", d)
+	}
+}
+
+func TestRegistrationRecovery(t *testing.T) {
+	d := operatorPlan(t, Window{Kind: SecurityWindow, OnExit: "clear"}, Security, true).Definition()
+	d.Trigger.SecurityKind = "REGISTRATION_ANOMALY"
+	p := compileTest(t, d)
+	for _, mode := range []string{"gap", "partial", "nonzero"} {
+		t.Run(mode, func(t *testing.T) {
+			h := host(t, p)
+			h.lifecycle(Activate)
+			securityBucket(h, 1, 5, true, false)
+			securityBucket(h, 2, 0, true, false)
+			switch mode {
+			case "partial":
+				securityBucket(h, 3, 0, false, false)
+			case "nonzero":
+				securityBucket(h, 3, 1, true, false)
+			}
+			for _, i := range []int64{4, 4, 2, 5} {
+				securityBucket(h, i, 0, true, false)
+				if !h.state.Active || len(h.actions) != 1 {
+					t.Fatal("不足三个相邻零桶", h.state)
+				}
+			}
+			exit := securityBucket(h, 6, 0, true, false)
+			if !exit.Recovery || h.state.Active || len(h.actions) != 2 {
+				t.Fatal(exit)
+			}
+			if old := securityBucket(h, 1, 5, true, false); old.Changed || h.state.Active {
+				t.Fatal("旧样本不应重新开警", old)
+			}
+		})
 	}
 }

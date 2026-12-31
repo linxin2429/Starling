@@ -30,7 +30,7 @@ ready() {
     has_consumer TIMERS notify-timer 'timer.notify.orphan_check' || return 1
     has_consumer TIMERS data-timer 'timer.data.>' || return 1
     has_consumer DOMAIN rule-alarm 'dom.alarm.instance.changed' || return 1
-    has_consumer DOMAIN rule-security 'dom.device.security.sampled,dom.iam.security.sampled,dom.pki.security.sampled' || return 1
+    has_consumer DOMAIN rule-security 'dom.data.security.sampled,dom.device.security.sampled,dom.iam.security.sampled,dom.pki.security.sampled' || return 1
     has_consumer DOMAIN rule-notify 'dom.notify.delivery.changed' || return 1
     has_consumer DOMAIN alarm-notify 'dom.notify.delivery.changed' || return 1
     has_consumer TASKS rule-task-publish 'task.rule.publish' || return 1

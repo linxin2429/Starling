@@ -178,15 +178,23 @@ func (s *Store) allowRemove(ctx context.Context, tenant, id, kind string) error 
 }
 
 // SaveRule 首次建立不可变类别，后续编辑以修订和未删除状态为条件。
-func (s *Store) SaveRule(ctx context.Context, r catalog.Rule, remove bool) error {
+func (s *Store) SaveRule(ctx context.Context, r catalog.Rule, remove bool, limit int64) error {
+	tx, ok := s.DB.Tx(ctx)
+	if !ok {
+		return catalog.ErrConflict
+	}
 	raw, err := encode(r.Draft)
 	if err != nil {
 		return err
 	}
 	digest := sha256.Sum256(raw)
 	owner := "user:" + r.Updater
-	tx := s.DB.Conn(ctx)
 	if r.Revision == 1 && !remove {
+		if r.Kind != "MANAGED" {
+			if err := checkRuleLimit(tx, r.TenantID, r.CreatedAt, limit); err != nil {
+				return err
+			}
+		}
 		return changed(tx.Exec(`INSERT INTO rule_definition
    (id,tenant_id,display_name,kind,description,revision,draft,draft_hash,
      policy_id,created_at,updated_at,created_by,updated_by)

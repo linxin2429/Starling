@@ -137,6 +137,7 @@ flowchart LR
 - **MQ-19 必须**：core NATS（非 JetStream）subject 只用于下行请求-应答、节点控制、同步调用应答和实时推送（下表中类型为 core 的行）。它们是「至多一次」语义，可靠性由上层的超时、重试与回执保证。
   - 受控例外（ADR-0026）：「缓存失效广播」可以对 JetStream subject 建立不带队列组的 core 订阅，让每个副本都收到同一条消息。只限幂等、可丢失、仅用于清除进程内缓存或撤销进程内已授予的推送授权（ADR-0045）的信号，丢失须有缓存 TTL 或令牌到期兜底；P2 共六项，登记在第 9 节：`dom.iam.permission.changed`（ADR-0026；使用 `pkg/authz` 的各服务副本经 `Authorizer.ObserveVersionBounded` 提升版本并清除部门展开缓存，TTL 5 分钟兜底；apigw 不订阅，ADR-0031）、`dom.iam.app.changed`（ADR-0026；apigw 各副本清除进程内 AK 缓存，TTL 60 秒兜底）、`dom.product.product.changed`（ADR-0033；使用产品缓存的各服务副本按产品 `revision` 失效产品配置缓存，TTL 5 分钟兜底）与 `dom.device.device.changed`（ADR-0035；connector 各副本经 `pkg/deviceclient` 按 `(device_id, revision)` 失效认证上下文缓存，TTL 5 分钟兜底，P2 起订阅），以及 `dom.iam.token.revoked` 与 `dom.iam.tenant.disabled`（ADR-0045；push 各副本据此关闭连接或要求换令牌，并在内存中保留吊销记录 20 分钟，以访问令牌到期兜底，P2 起订阅）。新增须经 ADR 并登记到第 9 节。
   - P3 按 [ADR-0052](../adr/0052-p3-access-and-isolation.md) 增加 `dom.device.device.updated`、`dom.device.group.members_changed` 两项。rule-eval 每个就绪副本只据此失效，另每 2 秒核对连续修订，超过 10 秒或缺段即暂停相应判断。断线、丢广播和慢消费者按变化日志恢复，无法追赶时重建基线并隔离缺口。IAM 失效广播不能授予权限或代替派发前的强校验。
+  - P4 按 [ADR-0066](../adr/0066-tenant-quota-and-usage.md) 增加第九项 `dom.iam.tenant.updated`。只在变更包含 `plan` 或 `quota_overrides` 时使限额缓存失效。原有 `data-dom-tenant` 可重放，重放只会触发复核，不能写入缓存值。
   - 使用该广播的组件必须在连接重连与发生 slow consumer 丢消息时处理断线期间可能丢失的消息：`dom.iam.permission.changed` 与 `dom.iam.app.changed` 清空全部相关缓存（`Authorizer.Purge()`、部门展开缓存、AK 缓存），订阅端对单次版本跳变设上限，没有已观测的基准或超出上限时只清缓存、不提升版本（`pkg/iamclient` 统一实现）；订阅、计数与重连 / slow consumer 时的重置由通用组件 `pkg/mq/broadcast` 完成，各客户端库只实现按 subject 的处理器；产品缓存由 `pkg/productclient` 实现，按键记录已观测的最大 `revision`（广播只提升不降低；回源结果小于它时不写入缓存并重新回源，只有重新回源的结果仍小于该次回源开始时的已观测值，才以权威结果为准并重置已观测值、计数告警，使权威库回退或伪造的超大 revision 不会造成持续不可用；回源期间到达更大的广播属于正常竞态，一次读取最多回源 3 次，第 3 次仍被超过时返回结果但不写缓存）；订阅确认、重连与 slow consumer 时把条目标记为待复核、在 TTL 内继续使用并限速回源（不清除已观测 `revision`），避免全部副本同时回源；没有重连信号的静默丢失由调用方按失败触发的限速复核补救（ADR-0033）；设备认证上下文缓存由 `pkg/deviceclient` 按同一协议实现（按 `(productKey, deviceName)` 记录已观测的 `(device_id, revision)`，`device_id` 不同即视为同名重建的另一台设备、直接替换且不计回退告警；正缓存、负缓存与已观测表都是有界 LRU；广播丢失不影响吊销，吊销由 connector 的吊销水位与在线会话按 TTL 的主动复核保证，ADR-0035）；push 的两项（ADR-0045）保存的是吊销记录而不是缓存，重置时**不得清空**，只计数并记录日志，丢失的消息以令牌到期兜底。
   - 发布方必须是 subject 的唯一属主：`dom.iam.>` 只允许 iam 的 NATS 用户发布，`dom.product.>` 只允许 product 的 NATS 用户发布，`dom.device.>` 只允许 device 的 NATS 用户发布（第 13 节），防止伪造的广播造成大面积令牌失效或缓存抖动。唯一例外是 data-api 的 DLQ 重放（第 13 节 MQ-65 的补充），它被显式拒绝发布前四项广播 subject；`dom.iam.token.revoked` 与 `dom.iam.tenant.disabled` 另有 apigw 的 durable 消费者、会进入 DLQ，因此仍可重放。
 - **MQ-20 必须**：新增 subject 前先在本节表格中登记，并同步更新账号授权（第 13 节）。
@@ -236,7 +237,7 @@ P3 上行转存与受控恢复保留 `Iot-Source-Epoch`、`Iot-Source-Partition`
 | 定时器到期 | `timer.{svc}.{kind}` | `iot.scheduler.timer.fired.v1` | `iot.event.v1.TimerFired`（ce-id 与 `Nats-Msg-Id` 为 `fire_id`，ADR-0040） |
 | 设备属性变化 | `dom.device.device.updated` | `iot.device.device.updated.v1` | `DomainEvent` + `devicev1.DeviceUpdatedPayload` |
 | 分组或成员变化 | `dom.device.group.members_changed` | `iot.device.group.members_changed.v1` | `DomainEvent` + `devicev1.GroupMembersChangedPayload` |
-| 安全采样 | `dom.{svc}.security.sampled` | `iot.{svc}.security.sampled.v1` | `DomainEvent` + `iot.event.v1.SecuritySample`，svc 仅 iam、device、pki |
+| 安全采样 | `dom.{svc}.security.sampled` | `iot.{svc}.security.sampled.v1` | `DomainEvent` + `iot.event.v1.SecuritySample`，svc 仅 iam、device、pki、data。data 的用量采样随 QT-8 启用 |
 | 告警联动 | `dom.alarm.instance.changed` | `iot.alarm.instance.changed.v1` | `DomainEvent` + `alarmv1.InstanceChanged` |
 | 通知结果 | `dom.notify.delivery.changed` | `iot.notify.delivery.changed.v1` | `DomainEvent` + `notifyv1.DeliveryChanged` |
 | 通知请求 | `notify.{tenant}.request` | `iot.notify.notification.requested.v1` | `iot.event.v1.NotificationRequested` |
@@ -467,6 +468,7 @@ func (r *deviceRepo) Delete(ctx context.Context, tenantID, id uuid.UUID) error {
 | apigw | `apigw-dom-token` | `DOMAIN` | `dom.iam.token.revoked` | 写 apigw 自有的令牌吊销表（ADR-0026）；`DeliverNew` 创建，durable 将新建或有序号缺口、消息转入 DLQ 时覆盖吊销表纪元，ack 前 `WAITAOF`（ADR-0031，apigw 设计第 9 节） |
 | apigw | `apigw-dom-tenant` | `DOMAIN` | `dom.iam.tenant.created`、`dom.iam.tenant.disabled`、`dom.iam.tenant.enabled` | 租户状态（封禁）表，按 `aggregate_version` 合并；`DeliverNew` 创建，durable 将新建或有序号缺口时使表失效，启动、未同步、DLQ 与周期对账时经 `ListTenantStates` 全量重建（ADR-0031） |
 | data（P2） | `data-dom-tenant` | `DOMAIN` | `dom.iam.tenant.created`、`dom.iam.tenant.updated` | 建立 TDengine 档位路由；更新事件不带档位，触发 `ListTenantStates` 对账；按 `aggregate_version` 条件更新，不使用 inbox；MaxDeliver 8 |
+| rule-eval（P4，每个副本） | core 订阅（无 durable、无队列组） | `DOMAIN` 的 subject | `dom.iam.tenant.updated` | `pkg/iamclient.QuotaCache` 按租户版本失效，重连或慢消费者时标记全部过期，丢失时按 TTL 复核（MQ-19 第九项，ADR-0066） |
 | data（P2） | `data-dom-tsl` | `DOMAIN` | `dom.product.tsl.published` | 按载荷中的累积存储 schema 幂等建超级表、加列、加宽（TD-27、TD-29；幂等手段为幂等 DDL，不需要 inbox；ADR-0033）；只在选主键 `schema.data` 的 leader 上运行；MaxDeliver 12（约 15 分钟，覆盖 PG 故障切换，TDengine 不可用由熔断处理、不计投递次数）；与 `data-writer-tdengine` 共用 TDengine 熔断，TDengine 不可用期间暂停拉取（ADR-0019 约定 11） |
 | device（P1） | `device-dom-product` | `DOMAIN` | `dom.product.product.deleted` | 先绕过缓存向 product 核实产品已不存在，再在 device 库写产品墓碑（建设备事务据此串行化拒绝），清理删除前竞态窗口内创建的设备（product 设计第 6.5 节）；幂等手段为状态比较（墓碑只写一次、只删除未删除的窗口内设备），不需要 inbox；MaxDeliver 12（以状态实现幂等，覆盖 product 分钟级的不可用，device 设计第 6.5、10 节） |
 | device（P1） | `device-task-import`、`device-task-export` | `TASKS` | `task.device.import`、`task.device.export` | 导入、导出任务的分步执行（`pkg/lro`，ADR-0036）；幂等手段为按状态条件更新（MQ-32，ADR-0036 约定 3），条件键（`task_id`, `step`）：任务行的 `step` 与消息一致才执行，检查点与下一步消息同事务 |
@@ -489,7 +491,7 @@ P3 停发、排空和核实切点后，原 `data-writer-tdengine` 扩为 `iot.ev
 |---|---|---|---|---|
 | rule（eval） | `rule-timer` | `TIMERS` | `timer.rule.>` | wait、delay、cron 与巡检 |
 | rule（eval） | `rule-alarm` | `DOMAIN` | `dom.alarm.instance.changed` | 按租户接管告警变化，连续追赶 |
-| rule（eval） | `rule-security` | `DOMAIN` | `dom.iam.security.sampled`、`dom.device.security.sampled`、`dom.pki.security.sampled` | 同一 durable 仅三个过滤项，验主体和窗口 |
+| rule（eval） | `rule-security` | `DOMAIN` | `dom.iam.security.sampled`、`dom.device.security.sampled`、`dom.pki.security.sampled`、`dom.data.security.sampled` | 同一 durable 四项精确过滤，校验来源、主体和窗口。混跑兼容见[配额设计第 14 节](../design/p4-quota.md#14-事件) |
 | rule（eval） | `rule-notify` | `DOMAIN` | `dom.notify.delivery.changed` | 仅推进 rule 已存在意图的结果 |
 | rule（eval） | `rule-task-publish` | `TASKS` | `task.rule.publish` | 按发布任务和步骤推进 |
 | rule（eval） | `rule-task-recompute` | `TASKS` | `task.rule.recompute` | 授权更正按检查点推进，只有结果修订 |

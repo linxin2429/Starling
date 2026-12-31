@@ -189,7 +189,7 @@ func (m *memory) Bindings(_ context.Context, q Query) ([]Binding, error) {
 	return slices.DeleteFunc(slices.Clone(m.bindings), func(b Binding) bool { return q.ID != "" && b.ID != q.ID }), nil
 }
 
-func (m *memory) SaveRule(_ context.Context, v Rule, remove bool) error {
+func (m *memory) SaveRule(_ context.Context, v Rule, remove bool, _ int64) error {
 	if remove {
 		m.rule = Rule{}
 	} else {

@@ -59,6 +59,7 @@ func (w *wiring) broadcasts() ([]<-chan struct{}, error) {
 	handlers := append(
 		w.leases.Handlers(),
 		iamclient.NewPermissionHandler(w.auth, nil, iamclient.DefaultMaxVersionJump),
+		w.quotas,
 	)
 	iam, err := iamclient.NewBroadcast(w.nats, a.Logger(), handlers, iamclient.WithRegisterer(a.Metrics()))
 	if err != nil {

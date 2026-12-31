@@ -11,8 +11,43 @@ import (
 
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	"github.com/linxin2429/Starling/pkg/pagination"
+	"github.com/linxin2429/Starling/pkg/quota"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
+
+func TestInternalBatchGetTenantQuotas(t *testing.T) {
+	t.Parallel()
+	e := newTenantSvcEnv(t)
+	svc := NewInternalService(nil)
+	svc.SetTenantStates(e.uc, e.pager)
+	ids, raw := make([]uuid.UUID, 100), make([]string, 100)
+	for i := range ids {
+		ids[i] = uuid.New()
+		raw[i] = ids[i].String()
+	}
+	for _, invalid := range [][]string{
+		{"x"}, {uuid.Nil.String()}, {raw[0], raw[0]}, {raw[0], strings.ToUpper(raw[0])},
+	} {
+		_, err := svc.BatchGetTenantQuotas(t.Context(), &iamv1.BatchGetTenantQuotasRequest{TenantIds: invalid})
+		require.Error(t, err)
+	}
+	rows := []biz.TenantQuotaInput{
+		{ID: ids[3], PlanCode: "basic", Revision: 11, QuotaOverrides: map[string]int64{quota.RulesPerTenant: 7}},
+		{ID: ids[1], PlanCode: "basic", Revision: 4},
+	}
+	e.repo.EXPECT().BatchQuotaInputs(gomock.Any(), ids).Return(rows, nil)
+	resp, err := svc.BatchGetTenantQuotas(t.Context(), &iamv1.BatchGetTenantQuotasRequest{TenantIds: raw})
+	require.NoError(t, err)
+	require.Len(t, resp.GetQuotas(), 2)
+	for i, snapshot := range resp.GetQuotas() {
+		assert.Equal(t, rows[i].ID.String(), snapshot.GetTenantId())
+		assert.Equal(t, "plans/basic", snapshot.GetPlan())
+		assert.Equal(t, rows[i].Revision, snapshot.GetRevision())
+		require.NoError(t, quota.ValidatePlan(snapshot.GetQuotas()))
+	}
+	assert.Equal(t, int64(7), resp.GetQuotas()[0].GetQuotas()[quota.RulesPerTenant])
+	assert.Equal(t, int64(100), resp.GetQuotas()[1].GetQuotas()[quota.RulesPerTenant])
+}
 
 func TestInternalListTenantStates(t *testing.T) {
 	t.Parallel()

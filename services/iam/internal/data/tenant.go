@@ -12,14 +12,15 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/listing"
+	"github.com/linxin2429/Starling/pkg/quota"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
-// tenantColumns 是 tenant 的全部列（读取与 RETURNING 共用）。
+// tenantColumns 是租户读写共用的列（含 RETURNING）。
 var tenantColumns = []string{
 	"id", "code", "display_name", "state", "plan_code", "storage_tier", "feature_overrides", "is_platform",
 	"disabled_at", "sessions_not_before", "tenant_epoch", "revision", "created_at", "updated_at",
-	"created_by", "updated_by",
+	"created_by", "updated_by", "quota_overrides",
 }
 
 // tenantUniqueConstraints 是写入租户行时表示「编码或平台租户已被占用」的唯一约束。
@@ -52,15 +53,14 @@ var _ biz.TenantRepo = (*TenantRepo)(nil)
 // NewTenantRepo 创建租户写仓储。
 func NewTenantRepo(d *Data) *TenantRepo { return &TenantRepo{d: d} }
 
-// encodeOverrides 把功能覆盖编码为 JSON 对象文本（nil 写为 {}，满足 ck_tenant_feature_overrides）。以字符串写入，
-// 避免 []byte 被编码为 bytea。
-func encodeOverrides(m map[string]bool) (string, error) {
+// encodeOverrides 将两类覆盖值编码为 JSON 对象，nil 写为 {}，以字符串写入避免被编码为 bytea。
+func encodeOverrides[V bool | int64](m map[string]V) (string, error) {
 	if m == nil {
 		return "{}", nil
 	}
 	raw, err := json.Marshal(m)
 	if err != nil {
-		return "", fmt.Errorf("编码功能覆盖: %w", err)
+		return "", fmt.Errorf("编码租户覆盖值: %w", err)
 	}
 	return string(raw), nil
 }
@@ -80,11 +80,16 @@ func (r *TenantRepo) InsertTenant(ctx context.Context, t *biz.Tenant) error {
 	if err != nil {
 		return err
 	}
+	limits, err := encodeOverrides(t.QuotaOverrides)
+	if err != nil {
+		return err
+	}
 	actor := biz.CreatedBy(ctx)
 	err = tx.Model(&tenantModel{}).Create(map[string]any{
 		"id": t.ID, "code": t.Code, "display_name": t.DisplayName, "state": string(t.State), "plan_code": t.PlanCode,
 		"storage_tier": t.StorageTier.String(), "feature_overrides": overrides, "is_platform": t.IsPlatform,
-		"revision": t.Revision, "created_at": t.CreatedAt.UTC(), "updated_at": t.UpdatedAt.UTC(),
+		"quota_overrides": limits,
+		"revision":        t.Revision, "created_at": t.CreatedAt.UTC(), "updated_at": t.UpdatedAt.UTC(),
 		"created_by": actor, "updated_by": actor,
 	}).Error
 	for _, c := range tenantUniqueConstraints {
@@ -133,7 +138,7 @@ func (r *TenantRepo) LockTenantRow(ctx context.Context, id uuid.UUID) (*biz.Tena
 	if err != nil {
 		return nil, wrap("锁定租户", err)
 	}
-	return tenantFromRow(&row)
+	return tenantFromRow(ctx, &row)
 }
 
 // update 更新租户行的列并 revision + 1，返回更新后的租户（RETURNING 全部列）。op 为错误说明。
@@ -154,7 +159,7 @@ func (r *TenantRepo) update(ctx context.Context, id uuid.UUID, cols map[string]a
 	if res.RowsAffected == 0 {
 		return nil, tenantNotFound(id)
 	}
-	return tenantFromRow(&row)
+	return tenantFromRow(ctx, &row)
 }
 
 // UpdateTenant 实现 biz.TenantRepo。
@@ -165,6 +170,19 @@ func (r *TenantRepo) UpdateTenant(ctx context.Context, id uuid.UUID, patch biz.T
 	}
 	if patch.PlanCode != nil {
 		cols["plan_code"] = *patch.PlanCode
+	}
+	if patch.StorageTier != nil {
+		cols["storage_tier"] = patch.StorageTier.String()
+	}
+	if patch.QuotaOverrides != nil {
+		overrides, err := encodeOverrides(*patch.QuotaOverrides)
+		if err != nil {
+			return nil, err
+		}
+		// 只替换当前版本认识的键，滚动升级期间保留新版本写入的键。
+		cols["quota_overrides"] = gorm.Expr(
+			"(quota_overrides - ?::text[]) || ?::jsonb", db.Array(quota.Keys()), overrides,
+		)
 	}
 	if patch.FeatureOverrides != nil {
 		overrides, err := encodeOverrides(*patch.FeatureOverrides)
@@ -215,7 +233,7 @@ func (r *TenantRepo) ListTenants(ctx context.Context, q listing.Query) ([]*biz.T
 	}
 	out := make([]*biz.Tenant, len(rows))
 	for i := range rows {
-		if out[i], err = tenantFromRow(&rows[i]); err != nil {
+		if out[i], err = tenantFromRow(ctx, &rows[i]); err != nil {
 			return nil, err
 		}
 	}

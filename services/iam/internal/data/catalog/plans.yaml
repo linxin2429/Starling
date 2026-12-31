@@ -1,4 +1,4 @@
-# 套餐与功能目录（iam 设计文档第 9.5 节）：套餐决定默认存储档位与默认开通的功能，租户可按功能覆盖（feature_overrides）。
+# 套餐默认功能、存储档位与配额。字节数按二进制单位换算，见 P4 配额设计第 5.4 节。
 # internal 套餐（平台租户使用的 platform）不出现在套餐列表中，也不能分配给普通租户。
 features:
   - {code: open_api, name: {zh: 开放平台（应用与 AK/SK）, en: "Open API (apps and AK/SK)"}}
@@ -10,19 +10,74 @@ plans:
     description: {zh: 设备数据保留 30 天, en: "30-day device data retention"}
     default_storage_tier: d30
     features: []
+    quotas:
+      devices_per_tenant: 10000
+      auto_registered_devices_per_product: 5000
+      sub_devices_per_gateway: 200
+      products_per_tenant: 100
+      tsl_bytes_per_tenant: 268435456
+      rules_per_tenant: 100
+      subscriptions_per_tenant: 5
+      file_storage_bytes_per_tenant: 10737418240
+      firmware_storage_bytes_per_tenant: 5368709120
+      queued_commands_per_tenant: 10000
+      online_connections_per_tenant: 10000
+      uplink_messages_per_day: 10000000
+      active_jobs_per_tenant: 10
+      continuous_jobs_per_tenant: 2
+      tenant_cas_per_tenant: 2
+      users_per_tenant: 100
+      apps_per_tenant: 5
   - code: standard
     name: {zh: 标准版, en: "Standard"}
     description: {zh: 设备数据保留 90 天，开通开放平台, en: "90-day retention with Open API"}
     default_storage_tier: d90
     features: [open_api]
+    quotas: &standard_quotas
+      devices_per_tenant: 100000
+      auto_registered_devices_per_product: 50000
+      sub_devices_per_gateway: 1500
+      products_per_tenant: 1000
+      tsl_bytes_per_tenant: 1073741824
+      rules_per_tenant: 1000
+      subscriptions_per_tenant: 20
+      file_storage_bytes_per_tenant: 107374182400
+      firmware_storage_bytes_per_tenant: 53687091200
+      queued_commands_per_tenant: 200000
+      online_connections_per_tenant: 100000
+      uplink_messages_per_day: 1000000000
+      active_jobs_per_tenant: 50
+      continuous_jobs_per_tenant: 10
+      tenant_cas_per_tenant: 10
+      users_per_tenant: 1000
+      apps_per_tenant: 50
   - code: enterprise
     name: {zh: 企业版, en: "Enterprise"}
     description: {zh: 设备数据保留 365 天，开通开放平台、OIDC 和 LDAP, en: "365-day retention with Open API, OIDC and LDAP"}
     default_storage_tier: d365
     features: [open_api, oidc, ldap]
+    quotas:
+      devices_per_tenant: 1000000
+      auto_registered_devices_per_product: 500000
+      sub_devices_per_gateway: 1500
+      products_per_tenant: 5000
+      tsl_bytes_per_tenant: 8589934592
+      rules_per_tenant: 5000
+      subscriptions_per_tenant: 100
+      file_storage_bytes_per_tenant: 1099511627776
+      firmware_storage_bytes_per_tenant: 536870912000
+      queued_commands_per_tenant: 2000000
+      online_connections_per_tenant: 1000000
+      uplink_messages_per_day: 10000000000
+      active_jobs_per_tenant: 200
+      continuous_jobs_per_tenant: 50
+      tenant_cas_per_tenant: 20
+      users_per_tenant: 10000
+      apps_per_tenant: 1000
   - code: platform
     name: {zh: 平台租户, en: "Platform"}
     description: {zh: 平台租户内部套餐（不开放应用，MFA 偏差的补偿控制）, en: "Internal plan of the platform tenant"}
     default_storage_tier: d30
     features: []
     internal: true
+    quotas: *standard_quotas

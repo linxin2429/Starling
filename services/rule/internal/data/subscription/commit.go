@@ -11,6 +11,8 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/quota"
 	biz "github.com/linxin2429/Starling/services/rule/internal/biz/subscription"
 )
 
@@ -18,45 +20,66 @@ import (
 func (s *Store) Commit(ctx context.Context, c biz.Command,
 	apply func(*biz.Snapshot) (biz.Reply, error),
 ) (biz.Reply, error) {
+	// 限额不进入请求摘要，调整套餐后同一请求仍能读回原结果。
+	var limit int64
+	var readErr error
+	if c.Method == "create_subscription" {
+		limit, readErr = s.TenantLimit(ctx, c.Key.Tenant, quota.SubscriptionsPerTenant)
+	}
 	var out biz.Reply
 	err := s.tx(ctx, c.Key.Tenant, true, func(ctx context.Context, tx *gorm.DB) error {
+		out = biz.Reply{}
 		now := s.now()
 		duplicate, err := request(tx, c, &out, now)
 		if err != nil || duplicate {
 			return err
 		}
-		if c.Method == "enable" || c.Method == "update_subscription" || c.Method == "delete_subscription" {
-			if err := lockBudget(tx, c.Key.Tenant, now); err != nil {
-				return err
-			}
+		if readErr != nil {
+			return readErr
 		}
-		st, err := s.load(ctx, tx, c.Query, true)
-		if err != nil {
+		if err := checkBudget(tx, c, now, limit); err != nil {
 			return err
 		}
-		old := *st
-		old.Leases = maps.Clone(st.Leases)
-		old.Gaps = slices.Clone(st.Gaps)
-		out, err = apply(st)
-		if err != nil {
-			return err
-		}
-		change := transition{
-			cmd: c, old: &old, next: st, reply: &out,
-			now: s.now(), by: actor(c.Actor), ref: c.RequestID,
-		}
-		if change.ref == "" {
-			change.ref = newID(now)
-		}
-		if err := s.persist(tx, &change); err != nil {
-			return err
-		}
-		if err := s.record(ctx, tx, &change); err != nil {
-			return err
-		}
-		return finish(tx, c, &out)
+		out, err = s.applyChange(ctx, tx, c, now, apply)
+		return err
 	})
 	if err != nil {
+		if limit > 0 && errorx.IsReason(err, errorx.ReasonQuotaExceeded) {
+			s.Metrics.QuotaRejected(ctx, quota.SubscriptionsPerTenant)
+		}
+		return biz.Reply{}, err
+	}
+	return out, nil
+}
+
+func (s *Store) applyChange(ctx context.Context, tx *gorm.DB, c biz.Command, now time.Time,
+	apply func(*biz.Snapshot) (biz.Reply, error),
+) (biz.Reply, error) {
+	st, err := s.load(ctx, tx, c.Query, true)
+	if err != nil {
+		return biz.Reply{}, err
+	}
+	old := *st
+	old.Leases = maps.Clone(st.Leases)
+	old.Gaps = slices.Clone(st.Gaps)
+	out, err := apply(st)
+	if err != nil {
+		return biz.Reply{}, err
+	}
+	change := transition{
+		cmd: c, old: &old, next: st, reply: &out,
+		now: s.now(), by: actor(c.Actor), ref: c.RequestID,
+	}
+	if change.ref == "" {
+		change.ref = newID(now)
+	}
+	if err := s.persist(tx, &change); err != nil {
+		return biz.Reply{}, err
+	}
+	if err := s.record(ctx, tx, &change); err != nil {
+		return biz.Reply{}, err
+	}
+	if err := finish(tx, c, &out); err != nil {
 		return biz.Reply{}, err
 	}
 	return out, nil

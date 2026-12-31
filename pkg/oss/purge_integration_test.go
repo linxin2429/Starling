@@ -44,6 +44,10 @@ func startDeployment(ctx context.Context) (*s3Deployment, error) {
 		testcontainers.WithEnv(secrets),
 		testcontainers.WithFiles(testcontainers.ContainerFile{
 			HostFilePath: "../../deploy/seaweedfs/start.sh", ContainerFilePath: script, FileMode: 0o644,
+		}, testcontainers.ContainerFile{
+			// 四个桶只写少量数据，默认每桶一次申请 7 个卷会耗尽小磁盘的可分配卷数。
+			Reader:            strings.NewReader("[master.volume_growth]\ncopy_1 = 1\n"),
+			ContainerFilePath: "/etc/seaweedfs/master.toml", FileMode: 0o644,
 		}),
 		testcontainers.WithEntrypoint("/bin/sh", script),
 		testcontainers.WithExposedPorts(testutil.SeaweedFSS3Port),

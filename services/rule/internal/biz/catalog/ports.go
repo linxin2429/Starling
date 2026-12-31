@@ -26,7 +26,7 @@ type Store interface {
 type Drafts interface {
 	Rules(ctx context.Context, q Query) ([]Rule, error)
 	Bindings(ctx context.Context, q Query) ([]Binding, error)
-	SaveRule(ctx context.Context, r Rule, remove bool) error
+	SaveRule(ctx context.Context, r Rule, remove bool, limit int64) error
 	SaveBinding(ctx context.Context, b Binding, remove bool) error
 	Protect(ctx context.Context, tenant, ruleID string, scripts []Script) ([]Protected, error)
 	SaveScripts(ctx context.Context, r Rule, scripts []Protected) error
@@ -97,6 +97,7 @@ type Lease interface {
 
 // Access 只在事务外调用，任何错误均不能解释为目标或对象不存在。
 type Access interface {
+	TenantLimit(ctx context.Context, tenant, key string) (int64, error)
 	CheckOrigins(ctx context.Context, tenant string, checks []Check) ([]bool, Lease, error)
 	Check(ctx context.Context, tenant string, checks []Check) ([]workflow.Grant, Lease, error)
 	Changes(ctx context.Context, m Mark) (Changes, error)
@@ -121,6 +122,7 @@ type Runtime interface {
 
 // Metrics 记录预检、覆盖、不完整范围和授权复核。
 type Metrics interface {
+	QuotaRejected(ctx context.Context, key string)
 	Engine(ctx context.Context, stage string, duration time.Duration)
 	Candidates(ctx context.Context, source string, n int)
 	ScopeLag(age time.Duration)

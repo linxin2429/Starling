@@ -82,6 +82,8 @@ type releasePeers struct {
 
 type releaseLease struct{}
 
+func (releasePeers) TenantLimit(context.Context, string, string) (int64, error) { return 100, nil }
+
 func (releaseLease) Valid() bool       { return true }
 func (releaseLease) CanDispatch() bool { return true }
 

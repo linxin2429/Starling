@@ -144,6 +144,33 @@ func TestMembership(t *testing.T) {
 	require.Equal(t, s.ActionID, run.Signals[0].ActionID)
 }
 
+func TestQuotaPreviewWindow(t *testing.T) {
+	f := testutil.New()
+	source := biz.Security{Source: "data", Kind: "QUOTA_NEAR_LIMIT", Scope: "QUOTA_RULES"}
+	d := f.Definition()
+	d.Spec = biz.Spec{Kind: biz.Platform, Platform: &source}
+	p := f.Publish(t, f.Create(t, biz.Policy, d))
+	observed := source
+	observed.SubjectID = p.TenantID
+	bucket := func(end time.Time, value float64) biz.Sample {
+		return biz.Sample{Platform: &observed, Value: value, Limit: 100, EventTime: end, ReceiveTime: end.Add(30 * time.Second)}
+	}
+	at := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	samples := []biz.Sample{bucket(at, 90), bucket(at.Add(10*time.Minute), 80)}
+	conn := fakeRPC(func(req any) proto.Message {
+		q, ok := req.(*rulev1.PreviewManagedRuleRequest)
+		require.True(t, ok)
+		require.Empty(t, q.GetSimulationInputs().GetObjects())
+		require.Equal(t, samples[0].ReceiveTime, q.GetSimulationInputs().GetStartTime().AsTime())
+		require.Equal(t, samples[1].ReceiveTime, q.GetSimulationInputs().GetEndTime().AsTime())
+		require.Equal(t, samples, contract.Map(q.GetSamples(), contract.ParseSample))
+		return &alarmv1.AlarmSimulation{}
+	})
+	c := Clients{Rule: rulev1.NewInternalServiceClient(conn)}
+	_, err := c.Simulate(caller(t), f.Releases[p.Active], samples, samples[1].ReceiveTime)
+	require.NoError(t, err)
+}
+
 func TestRoute(t *testing.T) {
 	f := testutil.New()
 	route := f.Definition().Route

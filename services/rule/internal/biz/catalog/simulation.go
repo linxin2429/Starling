@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"slices"
@@ -186,7 +187,7 @@ type ManagedSample struct {
 	ID, Identifier, DeviceID, Event, Status string
 	Value                                   float64
 	EventTime, ReceiveTime                  time.Time
-	Epoch                                   int64
+	Epoch, Limit                            int64
 	Simulated, Backfill                     bool
 	Parameters                              map[string]string
 	Platform                                Platform
@@ -282,6 +283,12 @@ func (p Policy) objectRun(
 	}
 	key := samples[0].Envelope.DeviceID
 	obj := in.Objects[key]
+	// 平台桶按窗口终点判定。首桶送达时已经闭合，只提前缺省状态下界，虚拟时钟仍按接收时间推进。
+	if p.Template.Kind == "PLATFORM" && obj.EffectiveTime.IsZero() {
+		if end := samples[0].Envelope.WindowEnd; end.Before(cmp.Or(in.Start, samples[0].Arrival)) {
+			obj.EffectiveTime = end
+		}
+	}
 	obj.Product, obj.Device = p.Selector.Values, p.Selector.Overrides[key]
 	in.Samples = samples
 	in.Objects = map[string]ruleengine.SampleObject{key: obj}
@@ -336,15 +343,19 @@ func (p Policy) sample(s ManagedSample) (ruleengine.Sample, error) {
 	switch t.Kind {
 	case "PLATFORM":
 		m := p.Draft.Managed.Platform
-		if !m.accepts(s.Platform) {
+		if !m.accepts(s.Platform) || m.Source != "pki" && s.Platform.SubjectID != p.TenantID {
 			return ruleengine.Sample{}, ErrDenied
 		}
 		e.SecurityKind, e.ObjectID, e.Complete = m.Kind, s.Platform.SubjectID, true
-		e.WindowEnd, e.WindowStart = s.EventTime, s.EventTime.Add(-time.Minute)
-		if m.Kind == "CERT_EXPIRING" {
-			e.WindowStart = s.EventTime.Add(-24 * time.Hour)
+		width := time.Minute
+		switch m.Kind {
+		case "CERT_EXPIRING":
+			width = 24 * time.Hour
+		case "QUOTA_NEAR_LIMIT", "REGISTRATION_ANOMALY":
+			width = 5 * time.Minute
 		}
-		e.Value, e.Resolved = int64(s.Value), s.Status == "RESOLVED"
+		e.WindowEnd, e.WindowStart = s.EventTime, s.EventTime.Add(-width)
+		e.Value, e.Resolved, e.Limit = int64(s.Value), s.Status == "RESOLVED", s.Limit
 	case "EVENT":
 		for key, text := range s.Parameters {
 			field := p.product.EventFields[s.Event][key]

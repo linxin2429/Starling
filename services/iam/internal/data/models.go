@@ -20,6 +20,7 @@ type tenantModel struct {
 	PlanCode          string     `gorm:"column:plan_code"`
 	StorageTier       string     `gorm:"column:storage_tier"`
 	FeatureOverrides  []byte     `gorm:"column:feature_overrides"`
+	QuotaOverrides    []byte     `gorm:"column:quota_overrides"`
 	IsPlatform        bool       `gorm:"column:is_platform"`
 	DisabledAt        *time.Time `gorm:"column:disabled_at"`
 	TenantEpoch       int64      `gorm:"column:tenant_epoch;default:1"`

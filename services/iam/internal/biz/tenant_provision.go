@@ -78,8 +78,11 @@ func (uc *TenantUsecase) provision(ctx context.Context, p tenantProvision) (*Ten
 	for i := range p.users {
 		users[i] = p.users[i].user
 	}
-	view := uc.view(t)
-	err := uc.d.Tx.InTx(ctx, t.ID, func(ctx context.Context) error {
+	view, err := uc.view(t)
+	if err != nil {
+		return nil, err
+	}
+	err = uc.d.Tx.InTx(ctx, t.ID, func(ctx context.Context) error {
 		if err := uc.d.Repo.InsertTenant(ctx, t); err != nil {
 			return err
 		}
@@ -96,10 +99,7 @@ func (uc *TenantUsecase) provision(ctx context.Context, p tenantProvision) (*Ten
 		if err := uc.d.Users.InsertUsers(ctx, users); err != nil {
 			return err
 		}
-		bindings := make(map[uuid.UUID][]uuid.UUID, len(p.users))
-		for _, pu := range p.users {
-			bindings[pu.user.ID] = []uuid.UUID{roles[pu.template]}
-		}
+		bindings := p.bindings(roles)
 		if err := uc.d.Roles.InsertSubjectBindings(ctx, t.ID, SubjectUser, bindings); err != nil {
 			return err
 		}
@@ -128,6 +128,14 @@ func (uc *TenantUsecase) provision(ctx context.Context, p tenantProvision) (*Ten
 		return nil, err
 	}
 	return view, nil
+}
+
+func (p tenantProvision) bindings(roles map[string]uuid.UUID) map[uuid.UUID][]uuid.UUID {
+	bindings := make(map[uuid.UUID][]uuid.UUID, len(p.users))
+	for _, pu := range p.users {
+		bindings[pu.user.ID] = []uuid.UUID{roles[pu.template]}
+	}
+	return bindings
 }
 
 // templateRoles 返回刚写入的内置角色中各用户模板对应的角色 ID（模板编码 → 角色 ID）。找不到时说明目录与模板不一致，

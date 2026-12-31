@@ -52,7 +52,20 @@ func runMigrate(ctx context.Context, cfg *conf.Migration, args []string, out io.
 		return fmt.Errorf("iam: 连接数据库执行分区维护: %w", err)
 	}
 	defer pool.Close()
-	specs := data.PartitionSpecs(cfg.Migrate.AppRole, cfg.Audit.Retention, cfg.LoginLog.Retention)
+	// 迁移账号没有归档能力，迁移命令只预建分区，不分离或清除过期数据。
+	specs := data.PartitionSpecs(roles, 0, 0)
+	if args[0] == db.MigrateUpTo || args[0] == db.MigrateRedo {
+		// 指定或重做较早版本时只维护已创建的分区表。
+		var tables []string
+		if err := pool.Conn(ctx).Raw(`SELECT relname FROM pg_catalog.pg_class
+ WHERE relnamespace='public'::regnamespace AND relkind='p'`).Scan(&tables).Error; err != nil {
+			return fmt.Errorf("iam: 读取分区父表: %w", err)
+		}
+		specs = slices.DeleteFunc(specs, func(s db.PartitionSpec) bool { return !slices.Contains(tables, s.Table) })
+		if len(specs) == 0 {
+			return nil
+		}
+	}
 	pm, err := db.NewPartman(pool, specs)
 	if err != nil {
 		return err

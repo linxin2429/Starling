@@ -13,6 +13,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 	"github.com/linxin2429/Starling/services/iam/internal/data"
+	"github.com/linxin2429/Starling/services/iam/internal/data/migrations"
 )
 
 // partmanInterval 是分区维护周期。
@@ -76,7 +77,8 @@ func components(w *wireCtx) ([]app.Component, error) {
 
 // newPartman 创建分区维护器（迁移账号连接，PartitionSpec 撤销应用账号对新分区的 UPDATE / DELETE / TRUNCATE）。
 func newPartman(w *wireCtx) (*db.Partman, error) {
-	pm, err := db.NewPartman(w.infra.dbMigrate, data.PartitionSpecs(w.cfg.Migrate.AppRole, w.cfg.Audit.Retention,
+	roles := migrations.Roles{App: w.cfg.Migrate.AppRole, Platform: w.cfg.Migrate.PlatformRole}
+	pm, err := db.NewPartman(w.infra.dbMigrate, data.PartitionSpecs(roles, w.cfg.Audit.Retention,
 		w.cfg.LoginLog.Retention))
 	if err != nil {
 		return nil, err

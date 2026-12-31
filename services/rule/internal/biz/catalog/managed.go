@@ -87,7 +87,7 @@ func (c *Catalog) applyPolicy(ctx context.Context, p Policy, prior Release) (Rel
 		return Release{}, err
 	}
 	_, err = mutate(ctx, c, p.Change, func(ctx context.Context) (string, string, error) {
-		if err := c.store.SaveRule(ctx, rule, false); err != nil {
+		if err := c.store.SaveRule(ctx, rule, false, 0); err != nil {
 			return "", "", err
 		}
 		if err := c.store.SaveBinding(ctx, b, false); err != nil {

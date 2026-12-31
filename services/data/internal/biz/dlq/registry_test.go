@@ -247,6 +247,7 @@ func TestExpectedDeliveries(t *testing.T) {
 		"sink.broker.t.s":               {"rule-sink"},
 		"timer.data.cron":               {"data-timer"},
 		"dom.notify.delivery.changed":   {"rule-notify", "alarm-notify"},
+		"dom.data.security.sampled":     {"rule-security"},
 		"ingest.receipt.1":              {"data-ingest-receipt"},
 		"rule.exec.t":                   {"data-rule-exec"},
 		"iot.up.0":                      {"processor-uplink", "processor-script"},

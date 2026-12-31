@@ -100,7 +100,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, req *iamv1.CreateTenan
 	return tenantToProto(v), nil
 }
 
-// UpdateTenant 实现 TenantService：可更新字段为 display_name、plan、feature_overrides。
+// UpdateTenant 实现 TenantService。改档只对生效之后接收的数据起作用，须显式选择更新路径。
 func (s *TenantService) UpdateTenant(ctx context.Context, req *iamv1.UpdateTenantRequest) (*iamv1.Tenant, error) {
 	if err := s.tenants.Authorize(ctx); err != nil {
 		return nil, err
@@ -109,6 +109,9 @@ func (s *TenantService) UpdateTenant(ctx context.Context, req *iamv1.UpdateTenan
 	id, err := parseTenantName(t.GetName())
 	if err != nil {
 		return nil, err
+	}
+	if len(req.GetUpdateMask().GetPaths()) == 0 && t.GetStorageTier() != iamv1.StorageTier_STORAGE_TIER_UNSPECIFIED {
+		return nil, biz.InvalidField("update_mask", "修改档位须指定 storage_tier")
 	}
 	mask, err := aip.ResolveMask(req.GetUpdateMask(), t, tenantUpdatableFields...)
 	if err != nil {

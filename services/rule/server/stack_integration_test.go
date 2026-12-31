@@ -29,6 +29,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/leader"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/principal"
+	"github.com/linxin2429/Starling/pkg/quota"
 	"github.com/linxin2429/Starling/pkg/testutil"
 	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 	"github.com/linxin2429/Starling/services/rule/conf"
@@ -37,6 +38,22 @@ import (
 type iamPeer struct {
 	iamv1.UnimplementedInternalServiceServer
 	revoked atomic.Bool
+}
+
+func (*iamPeer) BatchGetTenantQuotas(
+	_ context.Context, in *iamv1.BatchGetTenantQuotasRequest,
+) (*iamv1.BatchGetTenantQuotasResponse, error) {
+	out := &iamv1.BatchGetTenantQuotasResponse{}
+	for _, tenant := range in.GetTenantIds() {
+		limits := make(map[string]int64)
+		for _, key := range quota.Keys() {
+			limits[key] = 100
+		}
+		out.Quotas = append(out.Quotas, &iamv1.TenantQuota{
+			TenantId: tenant, Plan: "plans/standard", Revision: 1, Quotas: limits,
+		})
+	}
+	return out, nil
 }
 
 func (*iamPeer) ResolveRolePermissions(

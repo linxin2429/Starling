@@ -40,6 +40,9 @@ kms:
 cache:
   addrs: ["valkey:6379"]
   username: rule
+quota_cache:
+  ttl: 5m
+  capacity: 20000
 subscription:
   ws_addr: ":8080"
 

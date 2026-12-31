@@ -16,9 +16,10 @@
 ```yaml
 - alert: IotIamPartmanStalled
   expr: |
-    sum by (table) (increase(iot_db_partman_runs_total{table=~"audit_log|login_log", result="ok"}[3h])) == 0
+    sum by (table) (increase(iot_db_partman_runs_total{table=~"audit_log|login_log|log_seal", result="ok"}[3h])) == 0
     or absent(iot_db_partman_runs_total{table="audit_log", result="ok"})
     or absent(iot_db_partman_runs_total{table="login_log", result="ok"})
+    or absent(iot_db_partman_runs_total{table="log_seal", result="ok"})
   for: 2h
   labels:
     severity: warning
@@ -31,7 +32,7 @@
 
 ## 2. 含义
 
-- 触发条件：`audit_log` 或 `login_log` 连续 3 小时没有一次成功的分区维护（`iot_db_partman_runs_total{result="ok"}` 不增长），或该表的成功计数从未出现，持续 2 小时。列出分区、预建分区、分离过期分区任一步出错，本轮都计为 `result="error"`。
+- `audit_log`、`login_log`、`log_seal` 中任一表连续 3 小时没有成功维护分区（`iot_db_partman_runs_total{result="ok"}` 不增长），或该表缺少成功计数，持续 2 小时即触发告警。列出分区、预建分区、分离过期分区任一步出错，本轮都计为 `result="error"`。
 - 阈值依据：partman 只在 `partman.iam` 的 leader 上运行，当选后立即维护一次，之后每小时一次；3 小时窗口容忍偶发失败。首次部署时成功计数从第一次运行才出现，到第二次运行才有增长，`for: 2h` 避免这段时间误报。最后一次成功后约 5 小时内告警。
 - 常见原因：
   - partman 使用的迁移账号（`migrate.*`，`iam_migrator`）口令被轮换或权限被收回。
@@ -44,9 +45,9 @@
 
 | 维度 | 影响 | 判断方法 |
 |---|---|---|
-| 租户 | 告警时无影响。分区预建到之后 3 个月，维护停止约 2 个月后未来分区少于 2 个（触发 IotIamPartitionShortage），跨入没有分区的月份后审计与登录日志写入失败 | `iot_db_partman_future_partitions{table=~"audit_log\|login_log"}` |
+| 租户 | 分区预建到之后 3 个月，维护停止约 2 个月后未来分区少于 2 个。跨入没有分区的月份后，相应表的写入失败。仅 `log_seal` 停滞不影响审计和登录日志的写入 | `iot_db_partman_future_partitions{table=~"audit_log\|login_log\|log_seal"}` |
 | 设备 | 无 | — |
-| 数据 | 过期分区不再分离，`audit_log`、`login_log` 超出保留期的数据暂时保留 | 第 5 节查看已建分区 |
+| 数据 | 受影响的表无法按期分离过期分区。当前版本已维护 `log_seal` 分区，尚未启用封口写入 | 第 5 节查看已建分区 |
 | 外部系统 | 无 | — |
 
 ## 4. 严重级别与响应时限
@@ -77,9 +78,9 @@ flowchart TD
 1. **确认范围**：
 
    ```promql
-   sum by (table, result) (increase(iot_db_partman_runs_total{table=~"audit_log|login_log"}[6h]))
+   sum by (table, result) (increase(iot_db_partman_runs_total{table=~"audit_log|login_log|log_seal"}[6h]))
    sum by (election) (iot_leader_is_leader{service="iam", election="partman.iam"})
-   iot_db_partman_future_partitions{table=~"audit_log|login_log"}
+   iot_db_partman_future_partitions{table=~"audit_log|login_log|log_seal"}
    ```
 
    只有 `result="error"` 在增长说明维护在运行但失败；两种结果都不增长说明没有实例在运行维护。
@@ -100,7 +101,7 @@ flowchart TD
    ```sql
    SELECT inhparent::regclass AS parent, inhrelid::regclass AS partition
    FROM pg_inherits
-   WHERE inhparent IN ('audit_log'::regclass, 'login_log'::regclass)
+   WHERE inhparent IN ('audit_log'::regclass, 'login_log'::regclass, 'log_seal'::regclass)
    ORDER BY 1, 2;
    ```
 
@@ -108,7 +109,7 @@ flowchart TD
 
 ### 6.1 缓解
 
-- 手动执行一次分区维护：`iam migrate up` 在执行迁移（没有新迁移时为空操作）后用迁移账号运行一次 partman，输出每张表的 `created`、`dropped`、`future`，并以退出码反映维护是否成功。使用与 `iam serve` 相同的配置：
+- 用当前版本的 `iam migrate up` 执行待应用的迁移，并只预建当月和未来 3 个月的分区。确认退出码为 0，逐表核对 `created`、`dropped=[]` 和 `future=3`。
 
   ```bash
   # 本地 compose（iam-migrate 是 iam 镜像的一次性服务，所在 demo profile 依赖 infra profile，需同时启用）
@@ -118,7 +119,7 @@ flowchart TD
   iam migrate up -c /etc/iot/iam.yaml
   ```
 
-  手动执行成功只补齐当前分区，不会让告警恢复；告警以 leader 上的定时维护恢复成功为准。
+  手动预建不会清理过期分区，也不会解除维护停止告警。常驻 `iam serve` 的 leader 仍按原保留期处理过期分区，`log_seal` 与 `audit_log` 共用审计保留期，`login_log` 使用登录日志保留期。告警以 leader 定时维护恢复成功为准。
 
 ### 6.2 修复
 

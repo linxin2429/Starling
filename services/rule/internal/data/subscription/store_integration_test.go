@@ -113,7 +113,8 @@ func newHarness(t *testing.T, pools *testkit.DB, kv *testutil.Valkey) *harness {
 		Gate: biz.Gate{Internal: allow, External: allow},
 		DB:   pools.App, Clock: clk, Audit: recorder, Catalog: registry, Discovery: registry,
 		Authority: auth, Epoch: "sub-it",
-		Quotas: map[string]Quota{tenant: {Entries: 5000, BytesPerSecond: 4096}},
+		TenantLimit: func(context.Context, string, string) (int64, error) { return 100, nil },
+		Quotas:      map[string]Quota{tenant: {Entries: 5000, BytesPerSecond: 4096}},
 	}
 	locator := Locator{Client: &cache.Client{UniversalClient: kv.NewClient(t)}, Clock: clk}
 	h := &harness{

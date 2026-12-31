@@ -92,7 +92,8 @@ func domain() map[string]Consumer {
 		"data-dom-tenant":      existing("dom.iam.tenant.created", "dom.iam.tenant.updated"),
 		"rule-alarm":           managed(30, 5, 1024, "dom.alarm.instance.changed"),
 		"rule-security": managed(30, 5, 1024,
-			"dom.iam.security.sampled", "dom.device.security.sampled", "dom.pki.security.sampled"),
+			"dom.iam.security.sampled", "dom.device.security.sampled",
+			"dom.pki.security.sampled", "dom.data.security.sampled"),
 		"rule-notify":  managed(30, 5, 1024, "dom.notify.delivery.changed"),
 		"alarm-notify": managed(30, 5, 1024, "dom.notify.delivery.changed"),
 	}

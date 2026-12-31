@@ -77,6 +77,21 @@ func propertyEvent() mq.Event {
 	}
 }
 
+func TestSecurityConsumerFilters(t *testing.T) {
+	for _, spec := range (&Ingress{Partitions: 1}).Specs() {
+		if spec.Durable != "rule-security" {
+			continue
+		}
+		require.Equal(t, []string{mq.StreamDomain}, spec.Streams)
+		require.ElementsMatch(t, []string{
+			"dom.iam.security.sampled", "dom.device.security.sampled",
+			"dom.pki.security.sampled", "dom.data.security.sampled",
+		}, spec.FilterSubjects)
+		return
+	}
+	t.Fatal("未登记 rule-security")
+}
+
 func TestDeviceBatch(t *testing.T) {
 	c := &capture{}
 	s := &Ingress{Engine: c, Partitions: 8}

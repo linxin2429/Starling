@@ -13,6 +13,7 @@ type loginLogModel struct {
 	CreatedAt           time.Time  `gorm:"column:created_at;primaryKey;autoCreateTime:false"`
 	TenantID            uuid.UUID  `gorm:"column:tenant_id"`
 	UserID              *uuid.UUID `gorm:"column:user_id"`
+	ProviderID          *uuid.UUID `gorm:"column:provider_id"`
 	Username            string     `gorm:"column:username"`
 	Event               string     `gorm:"column:event"`
 	Result              string     `gorm:"column:result"`
@@ -32,5 +33,5 @@ func (loginLogModel) TableName() string { return "login_log" }
 // loginLogColumns 是 login_log 的全部列（写入与读取共用，禁止 SELECT *）。
 var loginLogColumns = []string{
 	"id", "created_at", "tenant_id", "user_id", "username", "event", "result", "failure_reason", "client_ip",
-	"user_agent", "session_id", "attempted_tenant_code", "updated_at", "created_by", "updated_by",
+	"user_agent", "session_id", "attempted_tenant_code", "updated_at", "created_by", "updated_by", "provider_id",
 }

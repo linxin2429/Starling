@@ -72,7 +72,6 @@ func pendingInternalMethods() map[string]bool {
 		devicev1.InternalService_SummarizeDevices_FullMethodName:            true,
 		devicev1.InternalService_WriteJobShadow_FullMethodName:              true,
 		devicev1.InternalService_WriteRuleShadow_FullMethodName:             true,
-		iamv1.InternalService_BatchGetTenantQuotas_FullMethodName:           true,
 		iamv1.InternalService_BatchGetTenantUsage_FullMethodName:            true,
 		iamv1.InternalService_ReportPurge_FullMethodName:                    true,
 		iamv1.InternalService_ResolvePurge_FullMethodName:                   true,

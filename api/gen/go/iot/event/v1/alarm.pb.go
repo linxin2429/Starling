@@ -33,10 +33,12 @@ const (
 	SecuritySample_KIND_AUTH_FAILURE SecuritySample_Kind = 1
 	// MQTT 短连接异常断开。
 	SecuritySample_KIND_CONNECTION_FLAP SecuritySample_Kind = 2
-	// 租户设备叶证书临期或过期。
+	// 设备叶证书或租户 CA 临期或过期。
 	SecuritySample_KIND_CERT_EXPIRING SecuritySample_Kind = 3
-	// 设备数量逼近生效配额。
+	// 资源用量逼近生效配额。
 	SecuritySample_KIND_QUOTA_NEAR_LIMIT SecuritySample_Kind = 4
+	// 激活前重复注册或异常来源。
+	SecuritySample_KIND_REGISTRATION_ANOMALY SecuritySample_Kind = 5
 )
 
 // Enum value maps for SecuritySample_Kind.
@@ -47,13 +49,15 @@ var (
 		2: "KIND_CONNECTION_FLAP",
 		3: "KIND_CERT_EXPIRING",
 		4: "KIND_QUOTA_NEAR_LIMIT",
+		5: "KIND_REGISTRATION_ANOMALY",
 	}
 	SecuritySample_Kind_value = map[string]int32{
-		"KIND_UNSPECIFIED":      0,
-		"KIND_AUTH_FAILURE":     1,
-		"KIND_CONNECTION_FLAP":  2,
-		"KIND_CERT_EXPIRING":    3,
-		"KIND_QUOTA_NEAR_LIMIT": 4,
+		"KIND_UNSPECIFIED":          0,
+		"KIND_AUTH_FAILURE":         1,
+		"KIND_CONNECTION_FLAP":      2,
+		"KIND_CERT_EXPIRING":        3,
+		"KIND_QUOTA_NEAR_LIMIT":     4,
+		"KIND_REGISTRATION_ANOMALY": 5,
 	}
 )
 
@@ -98,23 +102,63 @@ const (
 	SecuritySample_SCOPE_LEAF SecuritySample_Scope = 3
 	// device 的设备配额。
 	SecuritySample_SCOPE_DEVICE_COUNT SecuritySample_Scope = 4
+	// device 的动态注册异常。
+	SecuritySample_SCOPE_REGISTRATION SecuritySample_Scope = 5
+	// pki 的租户 CA。
+	SecuritySample_SCOPE_TENANT_CA SecuritySample_Scope = 6
+	// data 汇总的产品数量。
+	SecuritySample_SCOPE_QUOTA_PRODUCTS SecuritySample_Scope = 7
+	// 物模型占用字节数。
+	SecuritySample_SCOPE_QUOTA_TSL_BYTES SecuritySample_Scope = 8
+	// 规则数量。
+	SecuritySample_SCOPE_QUOTA_RULES SecuritySample_Scope = 9
+	// 设备文件占用字节数。
+	SecuritySample_SCOPE_QUOTA_FILE_BYTES SecuritySample_Scope = 10
+	// 升级包占用字节数。
+	SecuritySample_SCOPE_QUOTA_FIRMWARE_BYTES SecuritySample_Scope = 11
+	// 排队指令数。
+	SecuritySample_SCOPE_QUOTA_QUEUED_COMMANDS SecuritySample_Scope = 12
+	// 在线连接数。
+	SecuritySample_SCOPE_QUOTA_CONNECTIONS SecuritySample_Scope = 13
+	// 当日消息数。
+	SecuritySample_SCOPE_QUOTA_DAILY_MESSAGES SecuritySample_Scope = 14
 )
 
 // Enum value maps for SecuritySample_Scope.
 var (
 	SecuritySample_Scope_name = map[int32]string{
-		0: "SCOPE_UNSPECIFIED",
-		1: "SCOPE_IAM",
-		2: "SCOPE_MQTT",
-		3: "SCOPE_LEAF",
-		4: "SCOPE_DEVICE_COUNT",
+		0:  "SCOPE_UNSPECIFIED",
+		1:  "SCOPE_IAM",
+		2:  "SCOPE_MQTT",
+		3:  "SCOPE_LEAF",
+		4:  "SCOPE_DEVICE_COUNT",
+		5:  "SCOPE_REGISTRATION",
+		6:  "SCOPE_TENANT_CA",
+		7:  "SCOPE_QUOTA_PRODUCTS",
+		8:  "SCOPE_QUOTA_TSL_BYTES",
+		9:  "SCOPE_QUOTA_RULES",
+		10: "SCOPE_QUOTA_FILE_BYTES",
+		11: "SCOPE_QUOTA_FIRMWARE_BYTES",
+		12: "SCOPE_QUOTA_QUEUED_COMMANDS",
+		13: "SCOPE_QUOTA_CONNECTIONS",
+		14: "SCOPE_QUOTA_DAILY_MESSAGES",
 	}
 	SecuritySample_Scope_value = map[string]int32{
-		"SCOPE_UNSPECIFIED":  0,
-		"SCOPE_IAM":          1,
-		"SCOPE_MQTT":         2,
-		"SCOPE_LEAF":         3,
-		"SCOPE_DEVICE_COUNT": 4,
+		"SCOPE_UNSPECIFIED":           0,
+		"SCOPE_IAM":                   1,
+		"SCOPE_MQTT":                  2,
+		"SCOPE_LEAF":                  3,
+		"SCOPE_DEVICE_COUNT":          4,
+		"SCOPE_REGISTRATION":          5,
+		"SCOPE_TENANT_CA":             6,
+		"SCOPE_QUOTA_PRODUCTS":        7,
+		"SCOPE_QUOTA_TSL_BYTES":       8,
+		"SCOPE_QUOTA_RULES":           9,
+		"SCOPE_QUOTA_FILE_BYTES":      10,
+		"SCOPE_QUOTA_FIRMWARE_BYTES":  11,
+		"SCOPE_QUOTA_QUEUED_COMMANDS": 12,
+		"SCOPE_QUOTA_CONNECTIONS":     13,
+		"SCOPE_QUOTA_DAILY_MESSAGES":  14,
 	}
 )
 
@@ -218,7 +262,7 @@ func (AlarmUpdate_Change) EnumDescriptor() ([]byte, []int) {
 	return file_iot_event_v1_alarm_proto_rawDescGZIP(), []int{1, 0}
 }
 
-// SecuritySample 是 dom.{iam|device|pki}.security.sampled 的窗口证据。
+// SecuritySample 是 dom.{iam|device|pki|data}.security.sampled 的窗口证据。
 // DomainEvent 的 aggregate_type=security、aggregate_id=subject_id、aggregate_version=0，actor 为来源服务。
 // 按来源、租户、类型、范围、对象及窗口区分事实，不用单独的租户版本覆盖其他类型。
 type SecuritySample struct {
@@ -227,7 +271,7 @@ type SecuritySample struct {
 	Kind SecuritySample_Kind `protobuf:"varint,1,opt,name=kind,proto3,enum=iot.event.v1.SecuritySample_Kind" json:"kind,omitempty"`
 	// 样本所属范围。
 	Scope SecuritySample_Scope `protobuf:"varint,2,opt,name=scope,proto3,enum=iot.event.v1.SecuritySample_Scope" json:"scope,omitempty"`
-	// LEAF 为证书 ID，其他为真实租户 ID。
+	// LEAF、TENANT_CA 为对应的证书或 CA ID，其他为真实租户 ID。
 	SubjectId string `protobuf:"bytes,3,opt,name=subject_id,json=subjectId,proto3" json:"subject_id,omitempty"`
 	// UTC 窗口起点。
 	// (-- api-linter: core::0142::time-field-names=disabled
@@ -237,7 +281,7 @@ type SecuritySample struct {
 	// (-- api-linter: core::0142::time-field-names=disabled
 	//     aip.dev/not-precedent: 安全样本只用于内部领域事件，固定共享契约的窗口端点名称。 --)
 	WindowEnd *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=window_end,json=windowEnd,proto3" json:"window_end,omitempty"`
-	// 次数、设备数或证书剩余秒数，缺席不能解释为 0。
+	// 次数、资源用量或证书剩余秒数，缺席不能解释为 0。
 	Value *int64 `protobuf:"varint,6,opt,name=value,proto3,oneof" json:"value,omitempty"`
 	// 仅配额样本必填，使用有效正上限。
 	Limit *int64 `protobuf:"varint,7,opt,name=limit,proto3,oneof" json:"limit,omitempty"`
@@ -447,8 +491,7 @@ var File_iot_event_v1_alarm_proto protoreflect.FileDescriptor
 
 const file_iot_event_v1_alarm_proto_rawDesc = "" +
 	"\n" +
-	"\x18iot/event/v1/alarm.proto\x12\fiot.event.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x80\n" +
-	"\n" +
+	"\x18iot/event/v1/alarm.proto\x12\fiot.event.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xf5\f\n" +
 	"\x0eSecuritySample\x12A\n" +
 	"\x04kind\x18\x01 \x01(\x0e2!.iot.event.v1.SecuritySample.KindB\n" +
 	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\x04kind\x12D\n" +
@@ -462,13 +505,14 @@ const file_iot_event_v1_alarm_proto_rawDesc = "" +
 	"\x05value\x18\x06 \x01(\x03H\x00R\x05value\x88\x01\x01\x12\"\n" +
 	"\x05limit\x18\a \x01(\x03B\a\xbaH\x04\"\x02 \x00H\x01R\x05limit\x88\x01\x01\x12\x1a\n" +
 	"\bcomplete\x18\b \x01(\bR\bcomplete\x12\x1a\n" +
-	"\bresolved\x18\t \x01(\bR\bresolved\"\x80\x01\n" +
+	"\bresolved\x18\t \x01(\bR\bresolved\"\x9f\x01\n" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11KIND_AUTH_FAILURE\x10\x01\x12\x18\n" +
 	"\x14KIND_CONNECTION_FLAP\x10\x02\x12\x16\n" +
 	"\x12KIND_CERT_EXPIRING\x10\x03\x12\x19\n" +
-	"\x15KIND_QUOTA_NEAR_LIMIT\x10\x04\"e\n" +
+	"\x15KIND_QUOTA_NEAR_LIMIT\x10\x04\x12\x1d\n" +
+	"\x19KIND_REGISTRATION_ANOMALY\x10\x05\"\xf8\x02\n" +
 	"\x05Scope\x12\x15\n" +
 	"\x11SCOPE_UNSPECIFIED\x10\x00\x12\r\n" +
 	"\tSCOPE_IAM\x10\x01\x12\x0e\n" +
@@ -476,9 +520,20 @@ const file_iot_event_v1_alarm_proto_rawDesc = "" +
 	"SCOPE_MQTT\x10\x02\x12\x0e\n" +
 	"\n" +
 	"SCOPE_LEAF\x10\x03\x12\x16\n" +
-	"\x12SCOPE_DEVICE_COUNT\x10\x04:\xbc\x04\xbaH\xb8\x04\x1a\xbf\x01\n" +
-	"\x16security_sample.window\x12H样本窗口左闭右开，完整样本必须有观测值或解除证据\x1a[this.window_start < this.window_end && (!this.complete || has(this.value) || this.resolved)\x1a\xf3\x02\n" +
-	"\x16security_sample.origin\x12B安全样本的类型、对象、上限及解除证据必须匹配\x1a\x94\x02((this.kind == 1 && this.scope in [1,2]) || (this.kind == 2 && this.scope == 2) || (this.kind == 3 && this.scope == 3) || (this.kind == 4 && this.scope == 4)) && (has(this.limit) == (this.kind == 4)) && (!this.resolved || this.kind == 3) && (this.kind == 3 || this.value >= 0)B\b\n" +
+	"\x12SCOPE_DEVICE_COUNT\x10\x04\x12\x16\n" +
+	"\x12SCOPE_REGISTRATION\x10\x05\x12\x13\n" +
+	"\x0fSCOPE_TENANT_CA\x10\x06\x12\x18\n" +
+	"\x14SCOPE_QUOTA_PRODUCTS\x10\a\x12\x19\n" +
+	"\x15SCOPE_QUOTA_TSL_BYTES\x10\b\x12\x15\n" +
+	"\x11SCOPE_QUOTA_RULES\x10\t\x12\x1a\n" +
+	"\x16SCOPE_QUOTA_FILE_BYTES\x10\n" +
+	"\x12\x1e\n" +
+	"\x1aSCOPE_QUOTA_FIRMWARE_BYTES\x10\v\x12\x1f\n" +
+	"\x1bSCOPE_QUOTA_QUEUED_COMMANDS\x10\f\x12\x1b\n" +
+	"\x17SCOPE_QUOTA_CONNECTIONS\x10\r\x12\x1e\n" +
+	"\x1aSCOPE_QUOTA_DAILY_MESSAGES\x10\x0e:\xfe\x04\xbaH\xfa\x04\x1a\xbf\x01\n" +
+	"\x16security_sample.window\x12H样本窗口左闭右开，完整样本必须有观测值或解除证据\x1a[this.window_start < this.window_end && (!this.complete || has(this.value) || this.resolved)\x1a\xb5\x03\n" +
+	"\x16security_sample.origin\x12B安全样本的类型、对象、上限及解除证据必须匹配\x1a\xd6\x02((this.kind == 1 && this.scope in [1,2]) || (this.kind == 2 && this.scope == 2) || (this.kind == 3 && this.scope in [3,6]) || (this.kind == 4 && this.scope in [4,7,8,9,10,11,12,13,14]) || (this.kind == 5 && this.scope == 5)) && (has(this.limit) == (this.kind == 4)) && (!this.resolved || this.kind == 3) && (this.kind == 3 || this.value >= 0)B\b\n" +
 	"\x06_valueB\b\n" +
 	"\x06_limit\"\x80\x05\n" +
 	"\vAlarmUpdate\x12%\n" +

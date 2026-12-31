@@ -69,13 +69,17 @@ func ParseSignal(s *v1.AlarmSignal) biz.Signal {
 
 // Sample 转换一份明确的试跑输入，保留回填和模拟标记。
 func Sample(s biz.Sample) *v1.AlarmSample {
-	return &v1.AlarmSample{
+	out := &v1.AlarmSample{
 		DeviceId: s.DeviceID, EventTime: Stamp(s.EventTime), ReceiveTime: Stamp(s.ReceiveTime),
 		Identifier: s.Identifier,
 		Value:      s.Value, Event: s.Event, Status: s.Status, Epoch: s.Epoch,
 		Simulated: s.Simulated, Backfill: s.Backfill,
 		EventParameters: s.EventParameters, Platform: platform(s.Platform),
 	}
+	if s.Limit != 0 {
+		out.Limit = new(s.Limit)
+	}
+	return out
 }
 
 // ParseSample 将试跑样本转换为领域输入。
@@ -85,6 +89,6 @@ func ParseSample(s *v1.AlarmSample) biz.Sample {
 		Identifier: s.GetIdentifier(), Value: s.GetValue(), Event: s.GetEvent(),
 		Status: s.GetStatus(), Epoch: s.GetEpoch(),
 		Simulated: s.GetSimulated(), Backfill: s.GetBackfill(), EventParameters: s.GetEventParameters(),
-		Platform: security(s.GetPlatform()),
+		Platform: security(s.GetPlatform()), Limit: s.GetLimit(),
 	}
 }

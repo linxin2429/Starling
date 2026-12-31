@@ -9,6 +9,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/rollout"
+	shared "github.com/linxin2429/Starling/pkg/testutil"
 	"github.com/linxin2429/Starling/services/alarm/internal/biz"
 	"github.com/linxin2429/Starling/services/alarm/internal/testutil"
 )
@@ -90,14 +91,8 @@ func TestSecuritySilences(t *testing.T) {
 }
 
 func TestSecurityIncidents(t *testing.T) {
-	sources := []biz.Security{
-		{Kind: "AUTH_FAILURE", Scope: "IAM", Source: "iam"},
-		{Kind: "AUTH_FAILURE", Scope: "MQTT", Source: "device"},
-		{Kind: "CONNECTION_FLAP", Scope: "MQTT", Source: "device"},
-		{Kind: "QUOTA_NEAR_LIMIT", Scope: "DEVICE_COUNT", Source: "device"},
-		{Kind: "CERT_EXPIRING", Scope: "LEAF", Source: "pki"},
-	}
-	for _, source := range sources {
+	for _, tc := range shared.SecurityOrigins() {
+		source := biz.Security{Kind: tc.Kind, Scope: tc.Scope, Source: tc.Source}
 		t.Run(source.Kind+"_"+source.Scope, func(t *testing.T) {
 			f := testutil.New()
 			d := f.Definition()
@@ -107,7 +102,7 @@ func TestSecurityIncidents(t *testing.T) {
 			source.SubjectID = idgen.NewString()
 			s.Object = biz.Object{Platform: &source}
 			s.ScopeRevision, s.SegmentID = 0, ""
-			if source.Scope != "LEAF" {
+			if source.Source != "pki" {
 				require.ErrorIs(t, s.Envelope(), biz.ErrInvalid)
 				source.SubjectID = f.User.TenantID
 			}

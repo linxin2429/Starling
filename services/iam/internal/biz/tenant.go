@@ -39,6 +39,8 @@ type TenantView struct {
 	Tenant *Tenant
 	// Features 为生效的功能编码（升序）。
 	Features []string
+	// Quotas 为本次修订的全部有效配额。
+	Quotas map[string]int64
 }
 
 // TenantList 是 ListTenants 的结果。
@@ -71,6 +73,7 @@ type TenantCreate struct {
 	StorageTier StorageTier
 	// FeatureOverrides 为功能开关覆盖；nil 表示无覆盖。
 	FeatureOverrides map[string]bool
+	QuotaOverrides   map[string]int64
 	// Admin 为初始管理员（必填）。
 	Admin *TenantAdmin
 }
@@ -82,6 +85,8 @@ type TenantUpdate struct {
 	PlanCode    *string
 	// FeatureOverrides 非 nil 时整体替换。
 	FeatureOverrides *map[string]bool
+	QuotaOverrides   *map[string]int64
+	StorageTier      *StorageTier
 	// ExpectedRevision 为期望的 revision（etag）；0 表示不校验。
 	ExpectedRevision int64
 }
@@ -97,6 +102,7 @@ type TenantDeps struct {
 	Templates *CatalogSyncer
 	Roles     RoleRepo
 	Users     UserRepo
+	Apps      AppRepo
 	Passwords *Passwords
 	Sealer    PIISealer
 	Bounds    PolicyBounds
@@ -135,9 +141,24 @@ func (uc *TenantUsecase) Authorize(ctx context.Context) error {
 	return requirePlatformUser(ctx)
 }
 
-// view 返回租户的用例表示（生效功能按目录与平台开关计算）。
-func (uc *TenantUsecase) view(t *Tenant) *TenantView {
-	return &TenantView{Tenant: t, Features: uc.d.Features.TenantFeatures(t)}
+func (uc *TenantUsecase) view(t *Tenant) (*TenantView, error) {
+	limits, err := uc.effectiveQuotas(t.PlanCode, t.QuotaOverrides)
+	if err != nil {
+		return nil, err
+	}
+	return &TenantView{Tenant: t, Features: uc.d.Features.TenantFeatures(t), Quotas: limits}, nil
+}
+
+func (uc *TenantUsecase) changeViews(cur, updated *Tenant) (*TenantView, *TenantView, error) {
+	before, err := uc.view(cur)
+	if err != nil {
+		return nil, nil, err
+	}
+	after, err := uc.view(updated)
+	if err != nil {
+		return nil, nil, err
+	}
+	return before, after, nil
 }
 
 // checkPlan 校验可分配给普通租户的套餐：不存在返回 PLAN_NOT_FOUND（metadata plan），内部套餐返回字段错误。
@@ -179,6 +200,9 @@ func tenantAudit(id uuid.UUID, action string, before, after *TenantView, changed
 		TenantID: id, Entity: auditEntityTenant, Action: action, ResourceType: TenantResourceType,
 		ResourceName: "tenants/" + id.String(), ChangedFields: changed,
 	}
+	if before != nil && after != nil {
+		before, after = quotaAuditView(before, after), quotaAuditView(after, before)
+	}
 	if before != nil {
 		e.Old = before
 	}
@@ -202,7 +226,7 @@ func (uc *TenantUsecase) Get(ctx context.Context, id uuid.UUID) (*TenantView, er
 	if err != nil {
 		return nil, err
 	}
-	return uc.view(t), nil
+	return uc.view(t)
 }
 
 // List 分页列出租户（ListTenants）：本页与总数读自同一快照；q.Page 由 service 解析（多取 1 条判断下一页）。
@@ -227,7 +251,9 @@ func (uc *TenantUsecase) List(ctx context.Context, q listing.Query) (*TenantList
 	}
 	out := &TenantList{Tenants: make([]*TenantView, len(rows)), Total: total}
 	for i, t := range rows {
-		out.Tenants[i] = uc.view(t)
+		if out.Tenants[i], err = uc.view(t); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -296,17 +322,19 @@ func (uc *TenantUsecase) newTenant(in TenantCreate) (*Tenant, error) {
 	if err := uc.checkFeatures("tenant.feature_overrides", in.FeatureOverrides); err != nil {
 		return nil, err
 	}
+	overrides, err := normalizeQuotas(plan, in.QuotaOverrides)
+	if err != nil {
+		return nil, err
+	}
 	now := uc.d.Clock.Now()
 	return &Tenant{
 		ID: uc.d.IDs.New(), Code: in.Code, DisplayName: in.DisplayName, State: TenantActive, PlanCode: plan.Code,
-		StorageTier: tier, FeatureOverrides: maps.Clone(in.FeatureOverrides), Revision: 1, CreatedAt: now,
-		UpdatedAt: now,
+		StorageTier: tier, FeatureOverrides: maps.Clone(in.FeatureOverrides), QuotaOverrides: overrides,
+		Revision: 1, CreatedAt: now, UpdatedAt: now,
 	}, nil
 }
 
-// Update 按掩码更新租户（UpdateTenant）。必填检查在加锁之前；锁内校验 etag、计算实际变化：平台租户的套餐或功能
-// 覆盖有变化返回 PLATFORM_TENANT_PROTECTED（显示名可改），无变化幂等返回；有变化时 revision + 1、发布 tenant.updated，
-// open_api 因本次更新不再生效时另发布租户级 app.changed，并审计。
+// Update 按掩码更新租户。平台租户只允许改显示名，未变更时幂等返回。
 func (uc *TenantUsecase) Update(ctx context.Context, in TenantUpdate) (*TenantView, error) {
 	if err := requirePlatformUser(ctx); err != nil {
 		return nil, err
@@ -318,6 +346,9 @@ func (uc *TenantUsecase) Update(ctx context.Context, in TenantUpdate) (*TenantVi
 	}
 	if in.PlanCode != nil && *in.PlanCode == "" {
 		return nil, InvalidField("tenant.plan", "必填")
+	}
+	if in.StorageTier != nil && !in.StorageTier.Valid() {
+		return nil, InvalidField("tenant.storage_tier", "取值非法")
 	}
 	var out *TenantView
 	err := uc.d.Tx.InTx(ctx, in.ID, func(ctx context.Context) error {
@@ -340,18 +371,47 @@ func (uc *TenantUsecase) updateLocked(ctx context.Context, in TenantUpdate) (*Te
 	if err := checkRevision(in.ExpectedRevision, cur.Revision); err != nil {
 		return nil, err
 	}
+	if in.QuotaOverrides != nil {
+		code := cur.PlanCode
+		if in.PlanCode != nil {
+			code = *in.PlanCode
+		}
+		if cur.IsPlatform && !maps.Equal(cur.QuotaOverrides, *in.QuotaOverrides) {
+			return nil, ErrPlatformTenantProtected
+		}
+		plan, ok := uc.d.Catalog.Plan(code)
+		if !ok {
+			return nil, ErrPlanNotFound.WithMetadata("plan", code)
+		}
+		overrides, err := normalizeQuotas(plan, *in.QuotaOverrides)
+		if err != nil {
+			return nil, err
+		}
+		in.QuotaOverrides = &overrides
+	}
+	return uc.applyTenantUpdate(ctx, cur, in)
+}
+
+// applyTenantUpdate 供 Update 和存量限额保留命令在同一租户锁内提交，后者只能补缺。
+func (uc *TenantUsecase) applyTenantUpdate(ctx context.Context, cur *Tenant, in TenantUpdate) (*TenantView, error) {
+	if cur.ID != in.ID {
+		return nil, errorx.Internal(errorx.ReasonInternal, "更新目标与已锁定租户不一致")
+	}
 	patch, changed := tenantChanges(cur, in)
 	if err := uc.checkPatch(cur, patch); err != nil {
 		return nil, err
 	}
 	if len(changed) == 0 {
-		return uc.view(cur), nil
+		return uc.view(cur)
 	}
 	updated, err := uc.d.Repo.UpdateTenant(ctx, in.ID, patch)
 	if err != nil {
 		return nil, err
 	}
-	before, after := uc.view(cur), uc.view(updated)
+	before, after, err := uc.changeViews(cur, updated)
+	if err != nil {
+		return nil, err
+	}
 	if tenantGrantReduced(uc.d.Catalog, before, after) {
 		if err := uc.d.Versions.invalidateShared(ctx, uc.d.Auditor, in.ID, "tenant_features_reduced"); err != nil {
 			return nil, err
@@ -367,9 +427,10 @@ func (uc *TenantUsecase) updateLocked(ctx context.Context, in TenantUpdate) (*Te
 	return after, uc.d.Auditor.Record(ctx, tenantAudit(in.ID, "updated", before, after, changed))
 }
 
-// checkPatch 校验实际发生变化的字段：平台租户的套餐或功能覆盖不可修改，新套餐须可分配、功能编码须存在于目录。
+// checkPatch 校验实际发生变化的字段。
 func (uc *TenantUsecase) checkPatch(cur *Tenant, patch TenantPatch) error {
-	if cur.IsPlatform && (patch.PlanCode != nil || patch.FeatureOverrides != nil) {
+	if cur.IsPlatform && (patch.PlanCode != nil || patch.FeatureOverrides != nil ||
+		patch.QuotaOverrides != nil || patch.StorageTier != nil) {
 		return ErrPlatformTenantProtected
 	}
 	if patch.PlanCode != nil {
@@ -417,6 +478,14 @@ func tenantChanges(cur *Tenant, in TenantUpdate) (TenantPatch, []string) {
 		patch.PlanCode = in.PlanCode
 		changed = append(changed, "plan")
 	}
+	if in.QuotaOverrides != nil && !maps.Equal(*in.QuotaOverrides, cur.QuotaOverrides) {
+		patch.QuotaOverrides = in.QuotaOverrides
+		changed = append(changed, "quota_overrides")
+	}
+	if in.StorageTier != nil && *in.StorageTier != cur.StorageTier {
+		patch.StorageTier = in.StorageTier
+		changed = append(changed, "storage_tier")
+	}
 	return patch, changed
 }
 
@@ -451,8 +520,8 @@ func (uc *TenantUsecase) setState(ctx context.Context, id uuid.UUID, expected in
 			return ErrPlatformTenantProtected
 		}
 		if cur.Active() != disable {
-			out = uc.view(cur)
-			return nil
+			out, err = uc.view(cur)
+			return err
 		}
 		updated, change, err := uc.writeTenantState(ctx, cur, disable)
 		if err != nil {
@@ -463,9 +532,12 @@ func (uc *TenantUsecase) setState(ctx context.Context, id uuid.UUID, expected in
 			return err
 		}
 		_, action := ev.Payload.EventName()
-		before, after := uc.view(cur), uc.view(updated)
+		before, after, err := uc.changeViews(cur, updated)
+		if err != nil {
+			return err
+		}
 		out = after
-		entries := []AuditEntry{tenantAudit(id, action, before, after, []string{"state"})}
+		entries := []AuditEntry{tenantAudit(id, action, before, out, []string{"state"})}
 		if disable {
 			step := EpochStep{Kind: EpochTenant, ID: id, After: updated.TenantEpoch}
 			entries = append(entries, epochAudit(id, step, "tenant_disabled"))

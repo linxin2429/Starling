@@ -44,7 +44,11 @@ func newSampleEnv(t *testing.T) *sampleEnv {
 	j := outbox.NewWriter(outbox.WriterOptions{Service: data.ServiceName, Clock: e.clk, IDs: idgen.V7{}})
 	e.repo = data.NewSecurityRepo(d, j, e.db.Platform)
 	e.u = biz.NewSecurityUsecase(biz.SecurityDeps{
-		Tx: e.tx, Clock: e.clk, Repo: e.repo, Candidates: e.repo, Auditor: e, Metrics: e, QuotaLimit: 100,
+		Tx: e.tx, Clock: e.clk, Repo: e.repo, Candidates: e.repo, Auditor: e, Metrics: e,
+		Limits: func(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]int64, error) {
+			require.Equal(t, []uuid.UUID{e.tenant}, ids)
+			return map[uuid.UUID]int64{e.tenant: 100}, nil
+		},
 	})
 	return e
 }

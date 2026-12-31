@@ -14,7 +14,7 @@ const FeatureOpenAPI = "open_api"
 // EffectiveFeatures 按套餐默认值和租户覆盖计算生效功能，忽略目录中已移除的编码，结果按编码排序。
 func EffectiveFeatures(cat *Catalog, planCode string, overrides map[string]bool) []string {
 	on := map[string]bool{}
-	if plan, ok := cat.Plan(planCode); ok {
+	if plan := cat.planIdx[planCode]; plan != nil {
 		for _, f := range plan.Features {
 			on[f] = true
 		}

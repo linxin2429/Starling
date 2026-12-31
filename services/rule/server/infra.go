@@ -29,6 +29,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
 	"github.com/linxin2429/Starling/pkg/productclient"
+	"github.com/linxin2429/Starling/pkg/quota"
 	"github.com/linxin2429/Starling/pkg/scriptclient"
 	"github.com/linxin2429/Starling/services/rule/conf"
 )
@@ -161,6 +162,13 @@ func (w *wiring) clients(ctx context.Context, keys *authn.KeySet, source grpcx.T
 	}
 	a.OnStop("iam", w.iam.Close)
 	w.leases = iamclient.NewGrantLeases(w.iam, a.Clock())
+	w.quotas, err = iamclient.NewQuotaCache(w.iam, iamclient.QuotaCacheOptions{
+		Keys: []string{quota.RulesPerTenant, quota.SubscriptionsPerTenant}, Clock: a.Clock(), Registerer: a.Metrics(),
+		TTL: c.QuotaCache.TTL, Capacity: c.QuotaCache.Capacity,
+	})
+	if err != nil {
+		return fmt.Errorf("rule: 创建租户限额缓存: %w", err)
+	}
 	w.product, err = productclient.Dial(c.Product, source)
 	if err != nil {
 		return fmt.Errorf("rule: 创建产品客户端: %w", err)

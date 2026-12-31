@@ -6,6 +6,7 @@
 | 负责人与评审人 | 配额专题设计者 / 架构组、iam、data、connector、processor、运维 |
 | 状态与日期 | 设计已确定，2026-12-28 |
 | 实施阶段 | P4，批次 1 交付见[QT-1](../0277-p4-quota-contracts.md)、[QT-2](../0283-p4-quota-usage-libraries.md) |
+| 批次 2 | [QT-3、QT-5、QT-9](../0352-iam-quota.md)，存量环境见[保留限额手册](../ops/runbooks/iam/quota-preserve.md) |
 | 关联决策 | [ADR-0066](../adr/0066-tenant-quota-and-usage.md)、[ADR-0044](../adr/0044-scheduler-timer-quota-approximation.md)、[ADR-0026](../adr/0026-session-refresh-family-and-revocation-fanout.md) |
 | 契约 | [P4 跨服务契约](p4-contracts.md)第 4.4、8.1、9、10 节。配额键、权限码、内部方法、Valkey 键、开关与上线顺序以它为准 |
 | 相邻专题 | [设备凭据](p4-credentials.md)、[网关](p4-gateway.md)、[设备数据与文件](p4-device-ops.md)、[Jobs](p4-jobs.md)、[OTA](ota.md)、[IAM](p4-iam.md)、[数据面](p4-dataplane.md)、[清理与注销](p4-purge.md)、[部署与运维](p4-operations.md)、[验收](p4-acceptance.md) |
@@ -190,7 +191,7 @@ func (c *QuotaCache) Peek(tenant uuid.UUID) (Quotas, bool)
 | 回源失败 | 有旧值就继续用旧值，并按 1 秒、2 秒……30 秒退避。旧值不因时间过长而作废 |
 | 从未取到 | `Get` 返回 `UNAVAILABLE`。`Peek` 返回未知，由调用方放行并计数 |
 
-`BatchGetTenantQuotas` 直接读取 `tenant` 主库，一条语句最多 100 个主键，不经过 iam 的本地缓存，避免事件之后读到旧值。只有契约 §4.4 登记的调用方可以使用，iam 的 `internal.callers` 增加 `processor`、`ota`，并给其余服务增加权限码 `iam:tenantQuota:read`。
+`BatchGetTenantQuotas` 直接读取 `tenant` 主库，一条语句最多 100 个主键，不经过 iam 的本地缓存，避免事件之后读到旧值。契约 §4.4 登记的九个调用方是允许范围，`internal.callers` 随首次使用授予 `iam:tenantQuota:read`。批次 2 默认只给 rule 和 device。
 
 逐个遍历全部租户的后台任务（data 的用量采样、device 的设备数采样）每批最多 100 个租户直接调用 `BatchGetTenantQuotas`，不经过 `QuotaCache`。否则租户数超过缓存容量时，每轮都会把在线请求正在使用的条目淘汰掉。
 
@@ -255,6 +256,10 @@ iam quota preserve --before 2026-12-31T00:00:00Z [--set users_per_tenant=20000] 
 - 只影响生效之后接收的数据，写入新档位的库。已有数据留在原库，按原保留天数到期，查询自动合并两个库。跨越换档时刻的周期规则窗口按现有规则返回 `DATA_COVERAGE_INCOMPLETE`，直到窗口完全落入可信范围。
 - 降低档位与套餐收缩按同一规则处理：`tenantGrantReduced` 比较修改前后的 `storage_tier`，变短时递增 `grant_epoch`，长期授权需要重新复核。
 
+#### TLA+ 模型
+
+[Preserve](tla/tenant-quota/Preserve.tla) 在一个租户的一项覆盖上交错管理员写入、保留命令、回滚与提交后失联，共 27 个状态。锁内重读保证人工设置不会被旧快照覆盖，重跑只补缺失项，每次变更只写一次审计和事件。命令最多中断一次且继续重试时最终完成。略去分页、实际鉴权及套餐目录装载。
+
 ## 6. 各服务怎样扣减
 
 ### 6.1 三种写法
@@ -266,6 +271,10 @@ iam quota preserve --before 2026-12-31T00:00:00Z [--set users_per_tenant=20000] 
 | 带有效期的计数 | 单行计数会成为瓶颈：排队指令 | 见第 6.4 节 |
 
 限额在开启事务之前取得，由调用参数传入数据层。取到限额之后、提交之前限额被调低时，本次创建仍按旧值完成，误差不超过在途的请求数。
+
+#### TLA+ 模型
+
+[Admission](tla/tenant-quota/Admission.tla) 以同租户同类资源仅剩一个名额、两个新建请求建模，遍历 112 个状态。锁后另起语句计数，两个请求至多提交一条资源。每个请求至多中断一次且以相同身份重试时，最终只有一个占用名额，两个请求均得到结果。去掉串行锁或沿用等锁前的快照均会超发。模型固定本次请求使用的限额，略去受管资源过滤和授权判断。滚动发布期间，仍能接收新建请求的旧副本不执行此检查，所有写入副本升级后才能保证名额上限。
 
 ### 6.2 改造点
 
@@ -900,14 +909,21 @@ message TenantUsage {
 | `pkg/ruleengine` 的 `validSecurityKind` 与 `securityThreshold` | 增加 `REGISTRATION_ANOMALY`：窗口 5 分钟，单个窗口不小于 5 触发，连续 3 个窗口为 0 解除。配额的判断不变 |
 | `services/rule/internal/service/workflow/domain.go` 的 `trustedSample`，`biz/catalog/simulation.go` | `securitySource` 识别 `iot.data.security.sampled.v1`。范围 7～14 只来自 `data`，范围 4、5 只来自 `device`，范围 6 只来自 `pki` 且 `subject_id` 是租户 CA 的 ID，不与租户 ID 比较。末尾对未列出范围默认按 `device` 放行的分支改为拒绝。试算窗口按种类取值，配额与注册异常为 5 分钟 |
 
-生成样本的一侧，`services/device/internal/biz/security_round.go` 的 `QuotaLimit` 由固定值改为按租户取得：每批候选减为 100 个租户，在租户事务之外调用一次 `BatchGetTenantQuotas`，取不到限额的租户本轮不产生配额样本。
+配额试算通过 `AlarmSample.limit` 携带样本所在窗口的生效上限，`value` 为整数用量，省略值等同于 0。模拟缺测时省略整个样本。上限必须为正，只允许配额样本设置。旧客户端未给上限时，该桶按未知处理，不触发开警或解除。试算不查询当前套餐，避免历史样例受后续调额影响。真实消费仍使用 `SecuritySample.limit`。
 
-`rule-security` 的过滤由 iam、device、pki 三项增加 `dom.data.security.sampled` 变为四项，名称、投递参数与确认位置不变。它由 iotctl 预建并核对，过滤不符时 `nats init` 报错退出，本地环境中依赖它的 rule-eval 等服务随之无法启动。因此 QT-9 除 rule 的消费者声明（`services/rule/internal/service/workflow/consumer.go`）外，还修改 `apps/iotctl/internal/natsinit/consumers.go`：
+device 每批枚举至多 100 个候选租户，只为本轮需采样的租户在事务外调用一次 `BatchGetTenantQuotas`。缺少限额的租户本轮不发配额样本。在 45 秒轮次中等待 IAM 的预算合计为 10 秒，单次最多 3 秒。预算耗尽后跳过后续批查，失败计入审计，MQTT 窗口与清理仍执行。设备创建与导入的限额来源按 QT-4 切换。
 
-- `bindings()` 的期望过滤改为四项。
-- `ensure()` 把 P3 的三项过滤识别为可升级的旧值。`nats init` 用 `UpdateConsumer` 原地扩展，不删除重建，也不要求先排空。已激活来源代的环境经 `reconcileBindings()` 处理，它目前只扩展转发组，须把 `rule-security` 纳入。
-- `nats init` 写入之前的预检与 `nats status` 在 rule-eval 升级之前接受三项或四项，因为旧版 rule-eval 启动时会把过滤写回三项。其他取值仍然报错。
-- 同一提交更新 data 的 `internal/biz/dlq/registry.go`、`test/internal/p3check/consumers.go`、`deploy/compose/wait-data-consumers.sh` 与[消息规范](../standards/messaging-nats.md)中该消费者的过滤。rule 的 NATS 授权按 durable 名称给出，不需要修改。
+`rule-security` 在 iam、device、pki 三项精确过滤上增加 `dom.data.security.sampled`。首次部署直接创建四项。已激活来源代的环境中，`nats init` 复核身份和配置后用 `UpdateConsumer` 原地扩展，保留创建时间、投递参数、确认位置和未确认消息，无须停机排空。NATS 没有按消费者配置版本更新的接口，升级过程中不要并发手工修改消费者。
+
+旧版 rule-eval 启动时会把过滤写回三项。因此 `nats init` 预检和 `nats status` 接受上述两组过滤，其他组合一律报错。全部旧副本退出后，确认四项都存在再启用 data 的样本发送。Compose 和验收检查只接受四项。rule 的 NATS 授权按 durable 名称给出，无须新增权限。
+
+### TLA+ 模型
+
+- [QuotaConsumer](tla/quota-consumer/QuotaConsumer.tla) 检查一个消费者、一次升级和两条消息。默认 21 个状态，新旧副本混跑 41 个。原地更新保留确认进度和未决消息，配置异常时拒绝升级。最终放行要求旧副本退出，模型不保证并发人工修改可被检测。见[升级验证](tla/quota-consumer/README.md)。
+- [Registration](tla/quota-registration/Registration.tla) 在一个策略、六个窗口的 128 个状态中核对重投及乱序。完整且连续的三个零值窗口才能解除注册异常。模型省略生产端采样与通知投递，见[注册告警验证](tla/quota-registration/README.md)。
+- [QuotaSignal](tla/alarm/QuotaSignal.tla) 覆盖一个配额范围的四个窗口、11 个状态。断档保留当前告警，首个完整低值桶解除，迟到高值不重开。八个新范围及其来源分别用契约样本验证，data 实际发送留给 QT-8。
+- [QuotaPreview](tla/quota-preview/QuotaPreview.tla) 用一个对象和两个延迟接收的桶检查试算首桶与显式生效下界，共 6 个状态，不模拟真实投递。
+- [Sampling](tla/tenant-quota/Sampling.tla) 用三页候选、五个时间单位检查 IAM 故障下 MQTT 窗口仍能处理，共 17 个状态。若数据库也超时或调用方取消，本轮不保证处理完所有页。
 
 ## 15. 配置
 

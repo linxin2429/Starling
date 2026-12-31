@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/quota"
 	"github.com/linxin2429/Starling/pkg/ruleengine"
 )
 
@@ -76,17 +78,36 @@ func (c *Catalog) SaveRule(ctx context.Context, ch Change, r Rule, scripts []Scr
 	if err := scriptDigests(&r.Draft, scripts); err != nil {
 		return Rule{}, err
 	}
+	return c.commitDraft(ctx, ch, r, scripts)
+}
+
+func (c *Catalog) commitDraft(ctx context.Context, ch Change, r Rule, scripts []Script) (Rule, error) {
+	var limit int64
+	var err error
+	if r.Revision == 1 {
+		limit, err = c.access.TenantLimit(ctx, ch.TenantID, quota.RulesPerTenant)
+		if err != nil {
+			// Protect 可能独立提交首把租户数据密钥。取不到限额时只允许查重并返回旧响应。
+			return mutate(ctx, c, ch, func(context.Context) (Rule, string, error) {
+				return Rule{}, "", err
+			})
+		}
+	}
 	protected, err := c.store.Protect(ctx, ch.TenantID, r.ID, scripts)
 	if err != nil {
 		return Rule{}, err
 	}
 	_, r.Diagnostics = r.Draft.compile(ctx, ruleengine.Capabilities{}, c.engine)
-	return mutate(ctx, c, ch, func(ctx context.Context) (Rule, string, error) {
-		if err := c.store.SaveRule(ctx, r, false); err != nil {
+	saved, err := mutate(ctx, c, ch, func(ctx context.Context) (Rule, string, error) {
+		if err := c.store.SaveRule(ctx, r, false, limit); err != nil {
 			return Rule{}, "", err
 		}
 		return r, r.ID, c.store.SaveScripts(ctx, r, protected)
 	})
+	if limit > 0 && c.metrics != nil && errorx.IsReason(err, errorx.ReasonQuotaExceeded) {
+		c.metrics.QuotaRejected(ctx, quota.RulesPerTenant)
+	}
+	return saved, err
 }
 
 func (c *Catalog) draftStamp(ctx context.Context, ch Change, r Rule) (Stamp, error) {
@@ -162,7 +183,7 @@ func (c *Catalog) DeleteRule(ctx context.Context, ch Change, id string) error {
 		if err != nil {
 			return false, id, err
 		}
-		return true, id, c.store.SaveRule(ctx, r, true)
+		return true, id, c.store.SaveRule(ctx, r, true, 0)
 	})
 	return err
 }

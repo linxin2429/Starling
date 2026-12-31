@@ -69,6 +69,7 @@ type Sample struct {
 	Epoch                               int64
 	ReceiveTime, EventTime              time.Time
 	Value                               float64
+	Limit                               int64
 	Simulated, Backfill                 bool
 	EventParameters                     map[string]string
 	Platform                            *Security

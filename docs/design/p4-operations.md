@@ -209,16 +209,9 @@ NATS、Valkey、对象存储的授权，调用方向与验签公钥，以及 dur
 4. [消息规范](../standards/messaging-nats.md)的登记表。
 5. `deploy/nats/nats-server.conf` 的权限块。
 
-`rule-security` 是由 iotctl 预建并核对的既有消费者，增加过滤 `dom.data.security.sampled` 时还要改 `apps/iotctl/internal/natsinit/consumers.go`，归入 QT-9：
+保留 P3 数据卷执行 `make up` 时，`nats-init` 先于 rule-eval 运行，把 `rule-security` 的三项过滤原地扩展为四项。失败时 rule-eval 不会启动。混跑期间 `nats status` 接受三项或四项，详见[配额设计第 14 节](p4-quota.md#14-事件)。
 
-- `bindings()` 的期望过滤改为四项。`ensure()` 把 P3 的三项过滤当作可升级的旧值，`nats init` 用 `UpdateConsumer` 原地扩展，不删除重建，创建时间与确认位置不变。
-- 已激活来源代的环境经 `reconcileBindings()` 处理，它目前只扩展转发组，会跳过 `rule-security`，须把它纳入。
-- `nats status` 在 rule-eval 升级之前接受三项或四项。
-- `dlq/registry.go` 与 `p3check/consumers.go` 中该消费者的过滤同时更新。
-
-保留 P3 数据卷执行 `make up` 时，`nats-init` 先于 rule-eval 运行，它看到的正是三项过滤。不能原地扩展时它会报错退出，rule-eval 随之不能启动。
-
-本地另需更新 `deploy/compose/wait-data-consumers.sh`：`rule-security` 的期望过滤改为四项，并支持核对 P4 的 durable。后者由新增的一次性任务 `p4-consumers-ready` 执行，使用同一脚本与 `startup-check` 身份，等 device、pki、command、ota、iam、notify-api、data-writer 健康后运行，只由 processor 与 apigw 依赖。不能加入 `p3-consumers-ready`：command 等待它成功退出才启动，而 command 的三个 durable 由 command 启动时创建，两者会互相等待。
+本地 `deploy/compose/wait-data-consumers.sh` 核对 `rule-security` 的四项过滤。OP-1 另需支持核对 P4 新增的 durable。由新增的一次性任务 `p4-consumers-ready` 执行，使用同一脚本与 `startup-check` 身份，等 device、pki、command、ota、iam、notify-api、data-writer 健康后运行，只由 processor 与 apigw 依赖。不能加入 `p3-consumers-ready`，因为 command 等待它成功退出才启动，而 command 的三个 durable 由 command 启动时创建，两者会互相等待。
 
 **流不变**。不新增流，也不修改 UPLINK、EVENTS、SCRIPT_RETRY、INGEST_RECEIPTS 的配置。它们的配置计入来源代的拓扑摘要，修改会使全部检查点停止推进，只能随新的来源代调整，见[契约第 11 节](p4-contracts.md#11-events-预算)。
 
@@ -489,6 +482,16 @@ run_in() {
 | 取值核对 | 部署值与[契约第 13 节](p4-contracts.md#13-已确定的取值)的 Q3、Q6、Q12 一致，或部署方已书面给出自己的取值。清除证明文案已经法务审核 | 归档年限与锁定天数没有核对时不进入第 0 步，锁定桶在该步创建，保留天数之后不能缩短。套餐没有核对时不进入第 3 步。冷静期没有核对或文案没有审核时不打开 `features.tenant_purge` |
 | 通知 | 提前 3 个工作日告知全部管理员：iam 升级后 15 分钟内须重新登录并绑定验证器。告知租户维护窗口内不能新建规则与订阅 | 推迟第 3 步 |
 | 运维账号 | 至少两名平台管理员能登录，验证器可用，一人持有恢复码 | 先补齐，避免全部管理员同时无法登录 |
+
+#### 大型 IAM 库的预迁移
+
+第 3 步前，先在近期可恢复快照上按生产吞吐预演 `iam migrate up`。记录审计和登录日志校验、最大月份索引的耗时、锁等待、临时空间、WAL 增量与副本延迟。现有 Helm 迁移 Job 的时限为 300 秒，默认单条 SQL 上限 15 分钟。校验约束可能扫描所有月份，按 4.2 TB、1 GB/s 估计，一次顺序读取就需约 70 分钟。不得用此估算代替实测。
+
+若预演无法在上述时限内完成，先在维护窗口独立执行本次 IAM 扩展迁移。使用与第 3 步相同的 IAM 镜像摘要、迁移配置、网络策略、迁移账号和主库直连地址。不得使用业务账号、连接池代理或另一个版本的迁移工具。
+
+1. 单独启动一次性作业，复用 IAM 迁移 Job 的镜像入口、`args: [migrate, up]` 与挂载，去掉 Helm 钩子注解，使用独立作业名。将 Job 的 `activeDeadlineSeconds` 设为大于预演总耗时并留有重试余量的有限值。外层等待时限和集群另设的 Pod 时限要覆盖整个作业。暂停并行发布及人工 DDL。
+2. 仅给该作业设置 `IOT_IAM_MIGRATE__STATEMENT_TIMEOUT`，大于预演的最慢单条语句且小于作业时限。连接上限至少为 2，分别供 goose 的会话锁和无事务索引使用。保持 `lock_timeout=5s`，等锁超时后换低峰重试。旧服务可继续使用原有列。
+3. 观察数据库负载和复制延迟。中断后先确认旧作业已退出，用同版 `iam migrate status` 确认进度，再重新执行 `up`。遇到同名异构索引时停止升级，核对归属，禁止盲删。检查 `idx_role_binding_source` 和 `idx_audit_log_tenant_id_received_at_id` 有效、审计分区索引全部挂载、三个日志表的未来分区均已预建，再恢复正常 Helm 发布。常规钩子复用已登记的迁移版本，无须改长默认超时。回退应用时保留表、列和已有数据。
 
 ### 5.3 升级步骤
 
@@ -957,9 +960,9 @@ make smoke
 
 ### 9.6 配额临时调整
 
-1. 用 `ListTenantUsage` 确认当前用量与触发限额的键。区分真实增长与计数异常：前者调整限额，后者按第 8 节处理键。
-2. 调用 `PATCH /api/v1/tenants/{id}`，`update_mask=quota_overrides`。该字段整体替换，先读出现有覆盖值，合并后提交。变更单中写明原因与到期日。
-3. 约 5 秒后全部执行方生效，丢失广播时最迟 5.5 分钟。
+1. 按[调整租户限额与存储档位](../ops/runbooks/iam/tenant-quota-change.md)核对当前用量与配额键。QT-8 和 QT-10 交付后可用 `ListTenantUsage` 核查超额租户。区分真实增长与计数异常，后者按第 8 节处理。
+2. 调用 `PATCH /api/v1/tenants/{id}?updateMask=quotaOverrides`。该字段整体替换，先读出现有覆盖值，合并后携带最新 `If-Match` 提交。变更单中写明原因与到期日。
+3. 正常情况下约 5 秒后复核已接入执行方。广播丢失时默认缓存最长 5.5 分钟过期，下一次成功回源后生效。
 4. 平台总容量不随单租户限额变化。调高 `online_connections_per_tenant` 或 `uplink_messages_per_day` 前，先按第 4 节核对接入节点数与 EVENTS 余量。
 5. 到期后恢复。平台没有自动到期的覆盖值，由发起人登记日历提醒，每月复核全部覆盖值。
 

@@ -42,7 +42,7 @@
 | 4 | 依次消费样本 1、3 | 1 开警。若强制要求相邻，3 只推进水位，实例仍活动，违反 `CompleteLowClears` |
 | 5 | 第 4 桶及以后仍为 80 或以下 | 没有新样本可用于解除。重复投递 1、3 也不能推进水位 |
 
-默认配置遵循 [security 和 securityThreshold](../../../../pkg/ruleengine/evidence.go) 对完整 5 分钟配额桶的规则。验收时固定第 1、3 桶的投递顺序，确认第 2 桶未产生恢复、第 3 桶产生一次退出，重投两桶不追加动作。反序送达时第 1 桶过旧，不得重新开警。当前 [SecuritySample](../../../../api/proto/iot/event/v1/alarm.proto) 的配额范围只有设备数，[securitySource](../../../../services/rule/internal/service/workflow/domain.go) 尚不识别 data 来源。P4 的八个新增配额范围仍须接通和联验。
+默认配置遵循 [security 和 securityThreshold](../../../../pkg/ruleengine/evidence.go) 对完整 5 分钟配额桶的规则。验收时固定第 1、3 桶的投递顺序，确认第 2 桶未产生恢复、第 3 桶产生一次退出，重投两桶不追加动作。反序送达时第 1 桶过旧，不得重新开警。[SecuritySample](../../../../api/proto/iot/event/v1/alarm.proto) 和 [securitySource](../../../../services/rule/internal/service/workflow/domain.go) 按来源区分 device 的设备数与 data 的八个配额范围。QT-9 用契约样例验证消费，QT-8 补齐采样发布与联调。
 
 用 [QuotaSignal.gap.violation.cfg](QuotaSignal.gap.violation.cfg) 复现另一种解读。以下命令在仓库根目录执行，TLC 在第 6 个状态报告 `last=3`、`active=TRUE`，退出码 12。状态数包括初态和两个消费动作，第 4 桶无需到达就能观察到分歧。
 

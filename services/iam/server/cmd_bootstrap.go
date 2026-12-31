@@ -21,7 +21,7 @@ import (
 	"github.com/linxin2429/Starling/services/iam/internal/service"
 )
 
-// 运维子命令 bootstrap、seed demo、user unlock（设计文档第 4 节）与 dek rewrap（cmd_dek.go）：与 iam serve 使用相同的配置，
+// 运维子命令与 iam serve 使用相同的配置，
 // 直连数据库完成公共装配（newWireCtx），不连 NATS、不起 gRPC；事件与审计写入 mq_outbox，由运行中的 iam serve 发布。
 
 // maxSecretFileSize 是 secret 文件的大小上限（字节）。
@@ -30,9 +30,10 @@ const maxSecretFileSize = 4 << 10
 // configLoader 加载并校验配置（生产为 conf.LoadConfig，测试注入内存配置）。
 type configLoader func(path string) (conf.Config, error)
 
-// opsCommands 返回使用 load 加载配置的 bootstrap、seed（子命令 demo）、user（子命令 unlock）、dek（子命令 rewrap）。
 func opsCommands(load configLoader) []*cobra.Command {
-	return []*cobra.Command{bootstrapCommand(load), seedCommand(load), userCommand(load), dekCommand(load)}
+	return []*cobra.Command{
+		bootstrapCommand(load), seedCommand(load), userCommand(load), dekCommand(load), quotaCommand(load),
+	}
 }
 
 // loadToolConfig 取根命令持久标志 --config 的值并调用 load；校验只发生在 load 内。

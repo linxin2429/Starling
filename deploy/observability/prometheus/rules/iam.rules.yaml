@@ -492,7 +492,7 @@ groups:
           runbook_url: "docs/ops/runbooks/iam/iot-iam-audit-tenant-mismatch.md"
 
       - alert: IotIamPartitionShortage
-        expr: max by (table) (iot_db_partman_future_partitions{table=~"audit_log|login_log"}) < 2
+        expr: max by (table) (iot_db_partman_future_partitions{table=~"audit_log|login_log|log_seal"}) < 2
         for: 1h
         labels:
           severity: critical
@@ -507,9 +507,10 @@ groups:
       # 首次部署时计数序列从第一次运行才出现，到第二次运行（1 小时后）才有增长，for 取 2h 以免误报。
       - alert: IotIamPartmanStalled
         expr: |
-          sum by (table) (increase(iot_db_partman_runs_total{table=~"audit_log|login_log", result="ok"}[3h])) == 0
+          sum by (table) (increase(iot_db_partman_runs_total{table=~"audit_log|login_log|log_seal", result="ok"}[3h])) == 0
           or absent(iot_db_partman_runs_total{table="audit_log", result="ok"})
           or absent(iot_db_partman_runs_total{table="login_log", result="ok"})
+          or absent(iot_db_partman_runs_total{table="log_seal", result="ok"})
         for: 2h
         labels:
           severity: warning

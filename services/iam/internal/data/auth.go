@@ -55,7 +55,7 @@ func (r *AuthRepo) ShareTenant(ctx context.Context, id uuid.UUID) (*biz.Tenant, 
 	if err != nil {
 		return nil, wrap("共享锁定租户", err)
 	}
-	return tenantFromRow(&row)
+	return tenantFromRow(ctx, &row)
 }
 
 // RecordLoginFailure 实现 biz.AuthRepo：同一事务内两条语句（递增计数；达到上限时写锁定并清零）。

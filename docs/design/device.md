@@ -16,7 +16,9 @@
 
 [0248](../0248-p3-scope.md) 在租户事务中最后锁定 `device_scope_clock`。设备、分组和静态关系的每次实际变化都写入 `device_scope_change`，并在同一事务登记失效提示。广播允许丢失和乱序。rule 通过 [目录客户端](../../pkg/deviceclient/rule_scope.go) 先读三段快照，再追赶完整事务。签名游标从首次签发起最多使用 15 分钟，翻页不续期。水位回退、序号断裂或起点过旧都要求重建目录。
 
-`scope.change_retention` 默认 168 小时，配置不可低于该值。清理按租户逐批处理，每批最多 500 个连续序号。领导者 `security-sample.device` 在 UTC 分钟结束 30 秒后采集 MQTT 窗口，每五分钟还核实设备用量与 `quota.devices_per_tenant`。原始窗口保留至少 7 天，规范样本保留至少 30 天。`device_security_source` 按租户和启动实例保留未确认退场的最近窗口终点。只在显式退场且连续 5 个完整零桶得到验证时撤销参与记录。漏报及首次重入不能推导恢复。未确认退场的失联实例持续标记覆盖不完整，须核实原实例确已停止并对账，不能直接用另一实例的低值覆盖。通过 `iot_device_security_windows_total` 的 `complete`、`incomplete` 区分完整和缺失窗口，结合 `audit.device.security.collected` 核查失败轮次。
+`scope.change_retention` 默认 168 小时，配置不可低于该值。清理按租户逐批处理，每批最多 500 个连续序号。领导者 `security-sample.device` 在 UTC 分钟结束 30 秒后采集 MQTT 窗口，每五分钟向 IAM 批查[租户有效限额](p4-quota.md#14-事件)与实际设备数比较。限额缺失时跳过该租户的配额样本。QT-4 切换前，创建和导入仍使用 `quota.devices_per_tenant`。
+
+原始窗口保留至少 7 天，规范样本保留至少 30 天。`device_security_source` 按租户和启动实例保留未确认退场的最近窗口终点。只在显式退场且连续 5 个完整零桶得到验证时撤销参与记录。漏报及首次重入不能推导恢复。未确认退场的失联实例持续标记覆盖不完整，须核实原实例确已停止并对账，不能直接用另一实例的低值覆盖。通过 `iot_device_security_windows_total` 的 `complete`、`incomplete` 区分完整和缺失窗口，结合 `audit.device.security.collected` 核查失败轮次。
 
 ## 1. 背景
 

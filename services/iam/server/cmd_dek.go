@@ -26,8 +26,7 @@ const (
 // errNoPlatformConfig 表示执行平台任务却未配置 db_platform。
 var errNoPlatformConfig = errors.New("iam: dek rewrap 是平台任务，须配置 db_platform（iam_platform，allow_platform=true）")
 
-// Commands 返回 iam 的运维子命令（bootstrap、seed、user、dek）；配置经 conf.LoadConfig 加载并校验，配置文件路径取自根命令的
-// --config。
+// Commands 返回 iam 的运维子命令。配置文件路径取自根命令的 --config。
 func Commands() []*cobra.Command {
 	return opsCommands(func(p string) (conf.Config, error) { return conf.LoadConfig(p) })
 }

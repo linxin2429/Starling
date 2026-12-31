@@ -109,7 +109,7 @@ func (w *wiring) domain() error {
 		return err
 	}
 	w.access = &data.Access{
-		Leases: w.leases, Scope: w.device, Devices: w.devices, Products: w.product, Cache: w.products,
+		Leases: w.leases, Quotas: w.quotas, Scope: w.device, Devices: w.devices, Products: w.product, Cache: w.products,
 		Commands: commands, Notifications: w.notify, Alarms: w.alarm, Scripts: w.script,
 	}
 	w.catalog = catalog.NewWithRuntime(w.store, w.access, a.Clock(), w.identity, w.metrics,

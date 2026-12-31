@@ -44,14 +44,15 @@
 
 | 问题 | 来源 | 现状与下一步 |
 |---|---|---|
-| Docker 所在分区剩余空间不足约 28 GB 时，`pkg/oss` 集成测试返回 500，全仓集成随之失败 | 0307、0309、0341、0342、0347、0350 | 用例建 4 个桶，沿用 `deploy/seaweedfs/start.sh` 的 1 GB 卷和按剩余空间计算的卷数。减少测试夹具每个桶的初始卷数，再在剩余空间不足的机器上确认 |
 | 编译缓存为空时，`make ci` 可以耗尽 16 GB 主机的内存 | 0341 | 单元测试与 `lint-go` 并行，后者没有内存限制。设置 `GOMEMLIMIT` 与并行度，并比较前后耗时 |
 | 模拟器在 10 万连接时占用 15.8 GB，目标是 4 GiB，仓库自带的配置跑不通 `p2-baseline` | 0108、0243 | 通过那一轮使用的参数没有提交。降低占用或由仓库所有者调整 G5，并提交可用参数 |
 | scheduler 的 `TestRecovery` 偶发失败，登记或投递超过 1 秒，或取不到到期时延指标 | 0304、0310、0338、0347 | 待核实，根因未知。先让指标抓取区分失败原因 |
 | apigw 的 `TestRateLimitsValkey` 并行时出现过一次降级 | 0304、0310 | 待核实。在相同负载下记录 Valkey 时延 |
 | `pkg/db` 的 `TestMaintainer` 在高负载下超时 | 0041、0044 | 根因已确认：定时器先于首轮执行注册，用例可能在首轮判断领导者之前切换身份。切换前先等首轮检查完成 |
 | connector 的 `TestReaperRegistry/standalone` 过期节点数期望 1，实际为 0 | 0350 | 待核实。租约只有 100 毫秒，推测失去领导权后指标被清零。延长租约或轮询指标 |
-| IAM 用例沿用 250 毫秒的 Valkey 时限，机器过载时失败 | 0341 | `authValkeyCallTimeout` 是常量。参照 0326 对 connector 的处理，在测试中放宽 |
+| connector 的 `TestDomainRedeliveryAndReplay` 在启动节点写入代标记时偶发 Valkey 读超时 | 0352 | 待核实。全仓集成中启动失败，退出清理也超时，单独复测通过。采集并发负载下的写入、刷盘与调度时延，区分环境与实现原因 |
+| IAM 用例沿用 250 毫秒的 Valkey 时限，机器过载时失败 | 0341、0352 | `authValkeyCallTimeout` 是常量。参照 0326 对 connector 的处理，在测试中放宽 |
+| rule 集成与全仓静态分析并行时，`TestRuleDecisionCrash`、`TestCommandCutover` 和 `TestRuleService` 出现过失败 | 0352 | 待核实。分别未观察到提交、数据库连接超时和发布仍待处理。静态分析结束后同版三个用例均通过，需区分机器资源争用与用例时序问题 |
 | `TestSSESharedShutdown/TENANT_DISABLED` 关闭测试服务器超时一次 | 0311 | 待核实。加压复现，检查连接是否及时关闭 |
 | 在干净的工作树上执行 `make generate`，会改动 device 的 `mock_internal_targets.go`，只有导入顺序不同 | 0347 | 仓库中的文件与当前生成工具的输出不一致。重新生成并提交。`make check-generated` 只核对 proto 产物，把 mock 也纳入 |
 | `TestP3ExpandWriter` 失败过一次 | 0313 | 待核实，当时的输出没有保留 |

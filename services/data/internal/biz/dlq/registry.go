@@ -115,7 +115,8 @@ var (
 		{"rule.rule-timer", "TIMERS", ReplayTimer, []string{"timer.rule.>"}},
 		{"rule.rule-alarm", "DOMAIN", ReplayForbidden, []string{"dom.alarm.instance.changed"}},
 		{"rule.rule-security", "DOMAIN", ReplayForbidden, []string{
-			"dom.iam.security.sampled", "dom.device.security.sampled", "dom.pki.security.sampled",
+			"dom.iam.security.sampled", "dom.device.security.sampled",
+			"dom.pki.security.sampled", "dom.data.security.sampled",
 		}},
 		{"rule.rule-notify", "DOMAIN", ReplayForbidden, []string{"dom.notify.delivery.changed"}},
 		{"rule.rule-task-publish", "TASKS", ReplayForbidden, []string{"task.rule.publish"}},

@@ -58,6 +58,7 @@ type Tenant struct {
 	PlanCode          string
 	StorageTier       StorageTier
 	FeatureOverrides  map[string]bool
+	QuotaOverrides    map[string]int64
 	IsPlatform        bool
 	DisabledAt        *time.Time
 	SessionsNotBefore *time.Time
@@ -71,6 +72,7 @@ type Tenant struct {
 func (t *Tenant) Clone() *Tenant {
 	c := *t
 	c.FeatureOverrides = maps.Clone(t.FeatureOverrides)
+	c.QuotaOverrides = maps.Clone(t.QuotaOverrides)
 	return &c
 }
 

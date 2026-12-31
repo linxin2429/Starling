@@ -47,6 +47,7 @@ func TestCheckConfiguration(t *testing.T) {
 		{"at_most_once", func(c *jetstream.ConsumerConfig) { c.AckPolicy = jetstream.AckNonePolicy }},
 		{"late_join", func(c *jetstream.ConsumerConfig) { c.DeliverPolicy = jetstream.DeliverNewPolicy }},
 		{"missing_filter", func(c *jetstream.ConsumerConfig) { c.FilterSubjects = c.FilterSubjects[:2] }},
+		{"legacy_filter", func(c *jetstream.ConsumerConfig) { c.FilterSubjects = c.FilterSubjects[:3] }},
 		{"excess_filter", func(c *jetstream.ConsumerConfig) { c.FilterSubject = "dom.>" }},
 		{"push", func(c *jetstream.ConsumerConfig) { c.DeliverSubject = "inbox" }},
 		{"ack_wait", func(c *jetstream.ConsumerConfig) { c.AckWait++ }},
@@ -57,7 +58,10 @@ func TestCheckConfiguration(t *testing.T) {
 			cfg := jetstream.ConsumerConfig{
 				AckPolicy: jetstream.AckExplicitPolicy, DeliverPolicy: jetstream.DeliverAllPolicy,
 				AckWait: 30 * time.Second, MaxDeliver: 5, MaxAckPending: 1024,
-				FilterSubjects: []string{"dom.device.security.sampled", "dom.pki.security.sampled", "dom.iam.security.sampled"},
+				FilterSubjects: []string{
+					"dom.device.security.sampled", "dom.pki.security.sampled",
+					"dom.iam.security.sampled", "dom.data.security.sampled",
+				},
 			}
 			require.NoError(t, spec.Check(cfg))
 			tc.change(&cfg)

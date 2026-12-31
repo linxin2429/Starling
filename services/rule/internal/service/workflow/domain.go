@@ -66,6 +66,8 @@ func securitySource(typ string) string {
 		return "device"
 	case "iot.pki.security.sampled.v1":
 		return "pki"
+	case mq.CETypeDataSecuritySampled:
+		return "data"
 	default:
 		return ""
 	}
@@ -105,14 +107,20 @@ func trustedSample(m *eventv1.DomainEvent, p *eventv1.SecuritySample) bool {
 		m.GetActor().GetType() != commonv1.PrincipalType_PRINCIPAL_TYPE_SERVICE {
 		return false
 	}
-	if p.GetScope() == eventv1.SecuritySample_SCOPE_LEAF {
+	switch p.GetScope() {
+	case eventv1.SecuritySample_SCOPE_LEAF, eventv1.SecuritySample_SCOPE_TENANT_CA:
 		return m.GetSource() == "pki"
-	}
-	if p.GetSubjectId() != m.GetTenantId() {
+	case eventv1.SecuritySample_SCOPE_IAM:
+		return m.GetSource() == "iam" && p.GetSubjectId() == m.GetTenantId()
+	case eventv1.SecuritySample_SCOPE_MQTT, eventv1.SecuritySample_SCOPE_DEVICE_COUNT,
+		eventv1.SecuritySample_SCOPE_REGISTRATION:
+		return m.GetSource() == "device" && p.GetSubjectId() == m.GetTenantId()
+	case eventv1.SecuritySample_SCOPE_QUOTA_PRODUCTS, eventv1.SecuritySample_SCOPE_QUOTA_TSL_BYTES,
+		eventv1.SecuritySample_SCOPE_QUOTA_RULES, eventv1.SecuritySample_SCOPE_QUOTA_FILE_BYTES,
+		eventv1.SecuritySample_SCOPE_QUOTA_FIRMWARE_BYTES, eventv1.SecuritySample_SCOPE_QUOTA_QUEUED_COMMANDS,
+		eventv1.SecuritySample_SCOPE_QUOTA_CONNECTIONS, eventv1.SecuritySample_SCOPE_QUOTA_DAILY_MESSAGES:
+		return m.GetSource() == "data" && p.GetSubjectId() == m.GetTenantId()
+	default:
 		return false
 	}
-	if p.GetScope() == eventv1.SecuritySample_SCOPE_IAM {
-		return m.GetSource() == "iam"
-	}
-	return m.GetSource() == "device"
 }

@@ -104,6 +104,7 @@ func (c Config) validateEval() error {
 		c.DBPlatform.Validate(),
 		c.DEKDB.Validate(),
 		c.Cache.Validate(),
+		c.QuotaCache.validate(),
 		c.KMS.Validate(c.IsProd()),
 		c.Outbox.Validate(),
 		c.ArchiveOutbox.Validate(),
@@ -116,6 +117,16 @@ func (c Config) validateEval() error {
 		c.Workflow.validate(),
 		c.Telemetry.validate(cmp.Or(c.NATS.Partitions, mq.DefaultPartitions)),
 	)
+}
+
+func (c QuotaCacheConfig) validate() error {
+	if c.TTL < time.Minute || c.TTL > 10*time.Minute {
+		return errors.New("rule: quota_cache.ttl 必须在 1 至 10 分钟之间")
+	}
+	if c.Capacity < 1000 || c.Capacity > 200_000 {
+		return errors.New("rule: quota_cache.capacity 必须在 1000 至 200000 之间")
+	}
+	return nil
 }
 
 func (c Config) validateAccess() error {

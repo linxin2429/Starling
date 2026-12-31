@@ -7,10 +7,32 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/quota"
+	domain "github.com/linxin2429/Starling/services/rule/internal/biz"
 	biz "github.com/linxin2429/Starling/services/rule/internal/biz/subscription"
 )
 
 const burst int64 = 1 << 20
+
+func checkBudget(tx *gorm.DB, c biz.Command, now time.Time, limit int64) error {
+	switch c.Method {
+	case "enable", "update_subscription", "delete_subscription":
+		return lockBudget(tx, c.Key.Tenant, now)
+	case "create_subscription":
+		if err := lockBudget(tx, c.Key.Tenant, now); err != nil {
+			return err
+		}
+		// 与部署容量分开，未启用的订阅也占套餐名额。
+		var used int64
+		if err := tx.Raw(`SELECT count(*) FROM rule_subscription WHERE tenant_id=? AND deleted_at IS NULL`,
+			c.Key.Tenant).Scan(&used).Error; err != nil {
+			return db.MapError(err)
+		}
+		return domain.CheckQuota(quota.SubscriptionsPerTenant, used, limit)
+	default:
+		return nil
+	}
+}
 
 // 订阅配置和发布准入以预算行为第一把锁，随后才锁订阅头。只读和结算不占用预算锁。
 func lockBudget(tx *gorm.DB, tenant string, now time.Time) error {

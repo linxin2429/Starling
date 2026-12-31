@@ -275,6 +275,7 @@ sequenceDiagram
 | `event/v1/trace.proto`，`ConnectionTrace` | `gateway_id = 18` | data-writer 先识别 |
 | `event/v1/alarm.proto`，`SecuritySample` | `KIND_REGISTRATION_ANOMALY = 5`；`SCOPE_REGISTRATION = 5`、`SCOPE_TENANT_CA = 6`、`SCOPE_QUOTA_PRODUCTS = 7`、`SCOPE_QUOTA_TSL_BYTES = 8`、`SCOPE_QUOTA_RULES = 9`、`SCOPE_QUOTA_FILE_BYTES = 10`、`SCOPE_QUOTA_FIRMWARE_BYTES = 11`、`SCOPE_QUOTA_QUEUED_COMMANDS = 12`、`SCOPE_QUOTA_CONNECTIONS = 13`、`SCOPE_QUOTA_DAILY_MESSAGES = 14` | 组合约束的 CEL、alarm 与 rule 的来源校验同时更新，凭据与配额两个专题合并为一次提交 |
 | `alarm/v1/types.proto`，`AlarmPlatform` | 来源增加 `data`，种类增加 `REGISTRATION_ANOMALY`，范围增加上一行的全部取值 | rule、alarm 先升级 |
+| `alarm/v1/types.proto`，`AlarmSample` | `optional int64 limit = 13`，配额试跑时由样本给出正的生效上限，其他样本禁止设置 | 旧客户端省略时该桶判定为未知。旧版 alarm 或 rule 不使用这一字段，两端升级后才启用配额试跑 |
 | `alarm/v1/alarm_policy_service.proto`，`AlarmInhibition` | `by_gateway = 4`，父子设备列表改为按该字段判定是否必填 | 缺省为假，沿用显式列表 |
 | `event/v1/audit_record.proto`，`AuditRecord` | `repeat_count = 22` | 缺省按 1 |
 | `iam/v1/audit_service.proto`，`AuditLog` | `repeat_count = 26` | 旧行为 1 |
@@ -335,7 +336,7 @@ data-api 的死信重放账号持有 `dom.>` 发布权，须显式拒绝 `dom.pk
 
 - 既有 `data-writer-tdengine`、`rule-security` 分别增加可写类型与 `dom.data.security.sampled` 过滤，不新建同名消费者。`connector-dom-device` 改为批量处理，一批 ≤ 50 条共用一次 `WAITAOF`，`MaxAckPending` 600：实测逐条约 54 ms，删除一个满载网关会让其他租户的吊销等待约 81 秒。
 - 每个 durable 同时登记五处：`apps/iotctl/internal/natsinit/topology.go` 的 `legacyConsumer()`、data 的 `dlq` 登记表、`test/internal/p3check/consumers.go`、[消息规范](../standards/messaging-nats.md)登记表、`deploy/nats/nats-server.conf` 的权限块。
-- `rule-security` 由 iotctl 预建并核对，另须修改 `apps/iotctl/internal/natsinit/consumers.go`：`bindings()` 的期望过滤改为四项；`ensure()` 把 P3 的三项过滤视为可升级的旧值，`nats init` 用 `UpdateConsumer` 原地扩展，不删除重建，确认位置不变；已激活来源代的环境经 `reconcileBindings()` 处理，它目前只扩展转发组，须把 `rule-security` 纳入；`nats status` 在 rule-eval 升级之前接受三项或四项。归入 QT-9。
+- iotctl 预建并核对 `rule-security` 的四项过滤。混跑期间 `nats status` 兼容 P3 的三项过滤，`nats init` 原地扩展并保留确认位置，详见[配额设计第 14 节](p4-quota.md#14-事件)。
 
 ## 8. 存储与身份
 

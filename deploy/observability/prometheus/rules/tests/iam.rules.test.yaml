@@ -67,17 +67,46 @@ tests:
           - labels: '{check="allowlist", caller="unknown", method="/iot.iam.v1.InternalService/ResolveAccessKey"}'
             value: 1
 
-  # 分区维护：audit_log 持续成功；login_log 首次部署后第一小时计数不变，之后每小时成功一次，4h 起停止。
+  # log_seal 只剩一个未来分区，持续一小时后告警。补齐至两个立即解除，其他表不受影响。
+  - interval: 1m
+    input_series:
+      - series: 'iot_db_partman_future_partitions{table="audit_log"}'
+        values: '3x130'
+      - series: 'iot_db_partman_future_partitions{table="login_log"}'
+        values: '2x130'
+      - series: 'iot_db_partman_future_partitions{table="log_seal"}'
+        values: '1x119 2x10'
+    promql_expr_test:
+      - expr: count by (table) (ALERTS{alertstate="firing", alertname="IotIamPartitionShortage"})
+        eval_time: 59m
+        exp_samples: []
+      - expr: count by (table) (ALERTS{alertstate="firing", alertname="IotIamPartitionShortage"})
+        eval_time: 1h1m
+        exp_samples:
+          - labels: '{table="log_seal"}'
+            value: 1
+      - expr: count by (table) (ALERTS{alertstate="firing", alertname="IotIamPartitionShortage"})
+        eval_time: 2h1m
+        exp_samples: []
+
+  # audit_log 持续成功，login_log 每小时成功一次、4h 起停止。log_seal 首次成功后停滞，6h 起恢复。
   - interval: 1m
     input_series:
       - series: 'iot_db_partman_runs_total{table="audit_log",result="ok"}'
         values: '1+1x720'
       - series: 'iot_db_partman_runs_total{table="login_log",result="ok"}'
         values: '1x59 2x59 3x59 4x59 5x480'
+      - series: 'iot_db_partman_runs_total{table="log_seal",result="ok"}'
+        values: '1x359 2+1x360'
     promql_expr_test:
       - expr: count by (table) (ALERTS{alertstate="firing", alertname="IotIamPartmanStalled"})
         eval_time: 1h30m
         exp_samples: []
+      - expr: count by (table) (ALERTS{alertstate="firing", alertname="IotIamPartmanStalled"})
+        eval_time: 5h30m
+        exp_samples:
+          - labels: '{table="log_seal"}'
+            value: 1
       - expr: count by (table) (ALERTS{alertstate="firing", alertname="IotIamPartmanStalled"})
         eval_time: 8h
         exp_samples: []
@@ -87,7 +116,7 @@ tests:
           - labels: '{table="login_log"}'
             value: 1
 
-  # 分区维护从未成功：成功计数缺失 2 小时后两张表都告警。
+  # 分区维护从未成功：成功计数缺失 2 小时后三张表都告警。
   - interval: 1m
     input_series:
       - series: 'iot_db_partman_runs_total{table="audit_log",result="error"}'
@@ -102,6 +131,8 @@ tests:
           - labels: '{table="audit_log"}'
             value: 1
           - labels: '{table="login_log"}'
+            value: 1
+          - labels: '{table="log_seal"}'
             value: 1
 
   # 燃烧率：Login 错误比例 0.4%（4 倍预算）只触发 warning（1d/2h 超过 3 倍）。

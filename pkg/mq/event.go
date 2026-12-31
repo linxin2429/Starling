@@ -75,6 +75,7 @@ const (
 	CETypeSinkRequested         = "iot.rule.sink.requested.v1"
 	CETypeSubscriptionPublished = "iot.rule.subscription.published.v1"
 	CETypeAlarmUpdated          = "iot.alarm.instance.updated.v1"
+	CETypeDataSecuritySampled   = "iot.data.security.sampled.v1"
 	CETypeInboxUpdated          = "iot.notify.inbox.updated.v1"
 	CETypeDownlinkRequested     = "iot.connector.downlink.requested.v1"
 	CETypeDownlinkAcknowledged  = "iot.connector.downlink.acknowledged.v1"

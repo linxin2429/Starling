@@ -35,12 +35,18 @@ func partitionedTableColumns(t *testing.T) map[string][]string {
 	for _, f := range files {
 		b, err := fs.ReadFile(migrations.FS, f)
 		require.NoError(t, err)
-		for _, m := range partitionedTablePattern.FindAllStringSubmatch(string(b), -1) {
+		up, _, _ := strings.Cut(string(b), "-- +goose Down")
+		for _, m := range partitionedTablePattern.FindAllStringSubmatch(up, -1) {
 			for line := range strings.SplitSeq(m[2], "\n") {
 				c := partitionedColumnPattern.FindStringSubmatch(line)
 				if len(c) == 2 && c[1] != "CONSTRAINT" {
 					out[m[1]] = append(out[m[1]], c[1])
 				}
+			}
+		}
+		for _, m := range addColumnPattern.FindAllStringSubmatch(up, -1) {
+			if _, ok := out[m[1]]; ok {
+				out[m[1]] = append(out[m[1]], m[2])
 			}
 		}
 	}

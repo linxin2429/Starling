@@ -167,6 +167,9 @@ func (p *appUpdatePlan) interrupted() bool {
 }
 
 func tenantGrantReduced(c *Catalog, before, after *TenantView) bool {
+	if after.Tenant.StorageTier < before.Tenant.StorageTier {
+		return true
+	}
 	if slices.ContainsFunc(before.Features, func(f string) bool { return !slices.Contains(after.Features, f) }) {
 		return true
 	}

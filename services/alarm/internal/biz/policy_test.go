@@ -10,6 +10,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/cronexpr"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/testutil"
 )
 
 func coldRoom() Definition {
@@ -128,14 +129,14 @@ func TestKinds(t *testing.T) {
 }
 
 func TestSecuritySubjects(t *testing.T) {
-	for _, src := range []Security{
-		{Source: "iam", Kind: "AUTH_FAILURE", Scope: "IAM"},
-		{Source: "device", Kind: "AUTH_FAILURE", Scope: "MQTT"},
-		{Source: "device", Kind: "CONNECTION_FLAP", Scope: "MQTT"},
-		{Source: "device", Kind: "QUOTA_NEAR_LIMIT", Scope: "DEVICE_COUNT"},
-		{Source: "pki", Kind: "CERT_EXPIRING", Scope: "LEAF"},
-	} {
+	for tc, valid := range testutil.SecurityMatrix() {
+		src := Security{Source: tc.Source, Kind: tc.Kind, Scope: tc.Scope}
 		spec := Spec{Kind: Platform, Platform: &src}
+		require.Equal(t, valid, src.Valid(), tc)
+		if !valid {
+			require.ErrorIs(t, spec.validate(), ErrPolicy, tc)
+			continue
+		}
 		require.NoError(t, spec.validate())
 		require.Contains(t, (Definition{Spec: spec}).Permissions(), "alarm:security:read")
 		tenant := idgen.NewString()
@@ -145,6 +146,23 @@ func TestSecuritySubjects(t *testing.T) {
 		src.Source = "unknown"
 		require.False(t, src.Valid())
 	}
+}
+
+func TestSecurityPreviewArrivalBounds(t *testing.T) {
+	at := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	source := Security{Source: "data", Kind: "QUOTA_NEAR_LIMIT", Scope: "QUOTA_RULES"}
+	spec := Spec{Kind: Platform, Platform: &source}
+	observed := source
+	observed.SubjectID = idgen.NewString()
+	first := Sample{Platform: &observed, EventTime: at, ReceiveTime: at.Add(30 * time.Second), Value: 90, Limit: 100}
+	last := Sample{Platform: &observed, EventTime: at.Add(10 * time.Minute), ReceiveTime: first.ReceiveTime.Add(24 * time.Hour), Value: 80, Limit: 100}
+	end, err := sampleWindow([]Sample{first, last}, time.Time{}, spec)
+	require.NoError(t, err)
+	require.Equal(t, last.ReceiveTime, end)
+	_, err = sampleWindow([]Sample{first, last}, end.Add(time.Millisecond), spec)
+	require.ErrorIs(t, err, ErrInvalid)
+	_, err = sampleWindow([]Sample{last, first}, time.Time{}, spec)
+	require.ErrorIs(t, err, ErrInvalid)
 }
 
 func TestTuple(t *testing.T) {

@@ -129,6 +129,7 @@ func TestWorkflowIntegration(t *testing.T) {
 		{"nestedFlow", nestedFlow},
 		{"parallelFlow", parallelFlow},
 		{"platformFlow", platformFlow},
+		{"quotaSignals", quotaSignalFlow},
 		{"scriptFailureFlow", scriptFailureFlow},
 		{"revokeFlow", revokeFlow},
 		{"manifestFlow", manifestFlow},

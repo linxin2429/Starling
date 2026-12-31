@@ -21,8 +21,8 @@ const (
 	planNamePrefix   = "plans/"
 )
 
-// tenantUpdatableFields 是 UpdateTenant 可更新的字段（storage_tier 创建后不可修改；feature_overrides 整体替换）。
-var tenantUpdatableFields = []string{"display_name", "plan", "feature_overrides"}
+// 两类覆盖值均只允许整体替换。
+var tenantUpdatableFields = []string{"display_name", "plan", "feature_overrides", "quota_overrides", "storage_tier"}
 
 // tenantFilterFields 是 ListTenants 的可过滤字段（proto 方法注释）。
 var tenantFilterFields = map[string]listing.FilterField{
@@ -61,6 +61,7 @@ func tenantToProto(v *biz.TenantView) *iamv1.Tenant {
 		Name: tenantNamePrefix + t.ID.String(), Code: t.Code, DisplayName: t.DisplayName, State: tenantStates[t.State],
 		Plan: planNamePrefix + t.PlanCode, StorageTier: storageTiers[t.StorageTier],
 		FeatureOverrides: maps.Clone(t.FeatureOverrides), Features: slices.Clone(v.Features), Platform: t.IsPlatform,
+		QuotaOverrides: maps.Clone(t.QuotaOverrides), Quotas: maps.Clone(v.Quotas),
 		CreateTime: timestamppb.New(t.CreatedAt), UpdateTime: timestamppb.New(t.UpdatedAt), Etag: aip.Etag(t.Revision),
 	}
 	if t.DisabledAt != nil {
@@ -74,6 +75,7 @@ func planToProto(p *biz.Plan, lang string) *iamv1.Plan {
 	return &iamv1.Plan{
 		Name: planNamePrefix + p.Code, DisplayName: p.Name.In(lang), Description: p.Description.In(lang),
 		DefaultStorageTier: storageTiers[p.DefaultStorageTier], Features: slices.Clone(p.Features),
+		Quotas: maps.Clone(p.Quotas),
 	}
 }
 
@@ -113,6 +115,7 @@ func tenantCreateFromProto(t *iamv1.Tenant) (biz.TenantCreate, error) {
 	return biz.TenantCreate{
 		Code: t.GetCode(), DisplayName: t.GetDisplayName(), PlanCode: plan,
 		StorageTier: biz.StorageTier(t.GetStorageTier()), FeatureOverrides: maps.Clone(t.GetFeatureOverrides()),
+		QuotaOverrides: maps.Clone(t.GetQuotaOverrides()),
 		Admin: &biz.TenantAdmin{
 			Username: admin.GetUsername(), DisplayName: admin.GetDisplayName(), Password: admin.GetPassword(),
 			Email: admin.GetEmail(),
@@ -140,6 +143,14 @@ func tenantUpdateFromProto(t *iamv1.Tenant, mask []string) (biz.TenantUpdate, er
 			overrides = map[string]bool{}
 		}
 		out.FeatureOverrides = &overrides
+	}
+	if aip.MaskHas(mask, "quota_overrides") {
+		overrides := maps.Clone(t.GetQuotaOverrides())
+		out.QuotaOverrides = &overrides
+	}
+	if aip.MaskHas(mask, "storage_tier") {
+		tier := biz.StorageTier(t.GetStorageTier())
+		out.StorageTier = &tier
 	}
 	return out, nil
 }

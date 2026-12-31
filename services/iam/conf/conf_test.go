@@ -61,12 +61,12 @@ func TestDefaultsAndValid(t *testing.T) {
 	assert.Equal(t, map[string][]string{
 		"apigw":     {PermResolveAccessKey, PermListTenantStates},
 		"product":   {PermResolveRolePermissions},
-		"device":    {PermResolveRolePermissions, PermExpandDepartments},
+		"device":    {PermResolveRolePermissions, PermExpandDepartments, PermBatchGetTenantQuotas},
 		"pki":       {PermResolveRolePermissions, PermExpandDepartments},
 		"connector": {PermListTenantStates, PermResolveRolePermissions},
 		"command":   {PermResolveRolePermissions, PermBatchCheckGrants},
 		"data":      {PermListTenantStates, PermResolveRolePermissions, PermBatchCheckGrants},
-		"rule":      {PermResolveRolePermissions, PermBatchCheckGrants},
+		"rule":      {PermResolveRolePermissions, PermBatchCheckGrants, PermBatchGetTenantQuotas},
 		"alarm":     {PermResolveRolePermissions, PermBatchCheckGrants},
 		"notify":    {PermResolveRolePermissions, PermBatchCheckGrants, PermResolveNotificationRecipients},
 		"push":      {PermResolveRolePermissions},
@@ -99,6 +99,7 @@ func TestValidateErrors(t *testing.T) {
 		"验证码密钥过短":        func(c *Config) { c.Captcha.Key = "x" },
 		"密钥复用":           func(c *Config) { c.PII.HMACKey = c.Captcha.Key },
 		"未知内部权限码":        func(c *Config) { c.Internal.Callers["device"] = []string{"iam:user:read"} },
+		"网关越权读取限额":       func(c *Config) { c.Internal.Callers["apigw"] = []string{PermBatchGetTenantQuotas} },
 		"AK 解析授予非 apigw": func(c *Config) { c.Internal.Callers["device"] = []string{PermResolveAccessKey} },
 		"外发进程越权复核":       func(c *Config) { c.Internal.Callers["notify-egress"] = []string{PermBatchCheckGrants} },
 		"告警越权读取联系方式":     func(c *Config) { c.Internal.Callers["alarm"] = []string{PermResolveNotificationRecipients} },
@@ -360,6 +361,18 @@ func TestMigrationConfig(t *testing.T) {
 		_, err = LoadMigration(iamYAMLPath, conf2Environ(map[string]string{EnvPrefix + key: "invalid-value"}))
 		require.Error(t, err, key)
 	}
+}
+
+func TestMigrationConnectionBudget(t *testing.T) {
+	t.Parallel()
+	_, err := LoadMigration(iamYAMLPath, conf2Environ(map[string]string{EnvPrefix + "MIGRATE__MAX_CONNS": "1"}))
+	require.ErrorContains(t, err, "migrate.max_conns")
+	cfg, err := LoadMigration(iamYAMLPath, conf2Environ(map[string]string{
+		EnvPrefix + "MIGRATE__STATEMENT_TIMEOUT": "2h",
+	}))
+	require.NoError(t, err)
+	require.Equal(t, 2*time.Hour, cfg.Migrate.StatementTimeout)
+	require.Equal(t, 5*time.Second, cfg.Migrate.LockTimeout)
 }
 
 func TestMigrationRetention(t *testing.T) {

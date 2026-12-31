@@ -61,6 +61,24 @@ func TestTenantRepoWrapsDriverErrors(t *testing.T) {
 	_, err := repo.ListTenantStates(t.Context(), uuid.Nil, 10)
 	require.ErrorIs(t, err, boom, "ListTenantStates 可在事务外调用")
 	assert.Contains(t, err.Error(), "列出租户状态")
+	_, err = repo.BatchQuotaInputs(t.Context(), []uuid.UUID{id})
+	require.ErrorIs(t, err, boom)
+}
+
+func TestTenantQuotaOverrideRead(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{
+		"{", `{"apps_per_tenant":null}`, `{"apps_per_tenant":-1}`, `{"rules_per_tenant":1.5}`,
+		`{"rules_per_tenant":"1"}`, `{"sub_devices_per_gateway":1501}`,
+	} {
+		row := &tenantModel{QuotaOverrides: []byte(raw), StorageTier: "d30"}
+		_, err := tenantFromRow(t.Context(), row)
+		require.Error(t, err, raw)
+	}
+	row := &tenantModel{QuotaOverrides: []byte(`{"future":{},"users_per_tenant":42}`)}
+	got, err := readQuotaOverrides(t.Context(), row)
+	require.NoError(t, err)
+	require.Equal(t, map[string]int64{"users_per_tenant": 42}, got)
 }
 
 // 功能覆盖以 JSON 对象文本写入：nil 写为 {}（满足 ck_tenant_feature_overrides）。
@@ -100,7 +118,7 @@ func TestTenantRepoRowErrors(t *testing.T) {
 	id := idgen.New()
 	badRow := []driver.Value{
 		id.String(), "acme", "Acme", "active", "basic", "d7", []byte("{}"), false, nil, nil, int64(1), int64(1), testStart,
-		testStart, "s", "s",
+		testStart, "s", "s", []byte("{}"),
 	}
 
 	repo, fake, run := fakeTenantRepo(t)

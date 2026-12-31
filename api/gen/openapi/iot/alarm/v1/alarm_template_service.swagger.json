@@ -395,7 +395,7 @@
       "properties": {
         "source": {
           "type": "string",
-          "title": "来源服务，限 iam、device、pki。"
+          "title": "来源服务。"
         },
         "kind": {
           "type": "string",
@@ -407,7 +407,7 @@
         },
         "subjectId": {
           "type": "string",
-          "title": "租户或证书 UUID。策略模板不填，由实际样本给出。"
+          "title": "租户、证书或租户 CA 的 UUID。策略模板不填，由实际样本给出。"
         }
       },
       "title": "AlarmPlatform 只能引用已登记的平台安全来源。",

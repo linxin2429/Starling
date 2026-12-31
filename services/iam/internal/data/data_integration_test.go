@@ -115,7 +115,7 @@ WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT c.relispartition 
 	require.NoError(t, rows.Err())
 	assert.Empty(t, missing, "PG-19：全部表与列都有 COMMENT")
 
-	// 每张带 tenant_id 的表（含分区）都 ENABLE + FORCE RLS；平台级表 tenant 与基础设施表不启用。
+	// 每张带 tenant_id 的业务表（含分区）都 ENABLE + FORCE RLS，平台级与基础设施表不启用。
 	rows, err = admin.Query(ctx, `
 SELECT c.relname, c.relrowsecurity AND c.relforcerowsecurity,
        EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped)
@@ -129,7 +129,10 @@ WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname <> 'goose_d
 		require.NoError(t, rows.Scan(&name, &rls, &hasTenant))
 		seen++
 		switch name {
-		case "tenant", "mq_outbox", "mq_inbox":
+		case "tenant", "seal_manifest", "platform_stat":
+			assert.False(t, hasTenant, name)
+			assert.False(t, rls, name)
+		case "mq_outbox", "mq_inbox":
 			assert.False(t, rls, name)
 		default:
 			assert.True(t, hasTenant, "%s 缺少 tenant_id", name)

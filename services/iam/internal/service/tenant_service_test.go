@@ -204,15 +204,45 @@ func TestTenantServiceUpdate(t *testing.T) {
 
 	for label, req := range map[string]*iamv1.UpdateTenantRequest{
 		"资源名非法": {Tenant: &iamv1.Tenant{Name: "tenants/x"}},
-		"掩码非法": {
+		"档位清空": {
 			Tenant: &iamv1.Tenant{Name: name}, UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"storage_tier"}},
 		},
+		"隐式换档":    {Tenant: &iamv1.Tenant{Name: name, StorageTier: iamv1.StorageTier_STORAGE_TIER_D365}},
+		"掩码非法":    {Tenant: &iamv1.Tenant{Name: name}, UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"quotas"}}},
 		"套餐引用非法":  {Tenant: &iamv1.Tenant{Name: name, Plan: "basic"}},
 		"etag 非法": {Tenant: &iamv1.Tenant{Name: name, DisplayName: "x", Etag: "abc"}},
 	} {
 		_, err := e.svc.UpdateTenant(e.ctx, req)
 		assert.Error(t, err, label)
 	}
+}
+
+func TestTenantUpdateWildcardRequiresTierAndClearsOmittedOverrides(t *testing.T) {
+	t.Parallel()
+	e := newTenantSvcEnv(t)
+	cur := tenantSvcRow(userTestTenant, "acme")
+	cur.QuotaOverrides = map[string]int64{"rules_per_tenant": 2}
+	req := &iamv1.UpdateTenantRequest{
+		Tenant: &iamv1.Tenant{
+			Name: "tenants/" + cur.ID.String(), DisplayName: cur.DisplayName, Plan: "plans/standard",
+		},
+		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"*"}},
+	}
+	_, err := e.svc.UpdateTenant(e.ctx, req)
+	require.Equal(t, errorx.ReasonInvalidArgument, errorx.ReasonOf(err))
+	require.Contains(t, errorx.From(err).Metadata(), "field.tenant.storage_tier")
+
+	req.Tenant.StorageTier = iamv1.StorageTier_STORAGE_TIER_D90
+	updated := cur.Clone()
+	updated.QuotaOverrides = nil
+	updated.Revision++
+	e.repo.EXPECT().LockTenantRow(gomock.Any(), cur.ID).Return(cur, nil)
+	e.repo.EXPECT().UpdateTenant(gomock.Any(), cur.ID,
+		biz.TenantPatch{QuotaOverrides: &updated.QuotaOverrides}).Return(updated, nil)
+	got, err := e.svc.UpdateTenant(e.ctx, req)
+	require.NoError(t, err)
+	require.Empty(t, got.GetQuotaOverrides())
+	require.Equal(t, int64(1000), got.GetQuotas()["rules_per_tenant"])
 }
 
 func TestTenantServiceDisableEnable(t *testing.T) {

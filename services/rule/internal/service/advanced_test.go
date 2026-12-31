@@ -108,7 +108,7 @@ func (*ruleDraftStore) SaveScripts(context.Context, catalog.Rule, []catalog.Prot
 
 func (*ruleDraftStore) Audit(context.Context, catalog.Change, string) error { return nil }
 
-func (s *ruleDraftStore) SaveRule(_ context.Context, rule catalog.Rule, _ bool) error {
+func (s *ruleDraftStore) SaveRule(_ context.Context, rule catalog.Rule, _ bool, _ int64) error {
 	s.rule = rule
 	s.writes++
 	return nil
@@ -121,15 +121,17 @@ func (s *ruleDraftStore) Rules(_ context.Context, q catalog.Query) ([]catalog.Ru
 	return []catalog.Rule{s.rule}, nil
 }
 
+func (*trialAccess) TenantLimit(context.Context, string, string) (int64, error) { return 100, nil }
+
 func TestAdvancedDraftRPC(t *testing.T) {
-	ctx, s, _, _ := trialService(t)
+	ctx, s, _, access := trialService(t)
 	req := &rulev1.CreateRuleRequest{Rule: &rulev1.Rule{
 		DisplayName: "测试", Kind: rulev1.Rule_KIND_SCENE, AdvancedDefinition: advancedGraph(),
 	}}
 	_, err := s.CreateRule(ctx, req)
 	require.ErrorIs(t, err, catalog.ErrDenied)
 	db := new(ruleDraftStore)
-	s.Catalog = catalog.NewWithRuntime(db, nil, s.Clock, "unit", nil, re.Runtime{Advanced: true})
+	s.Catalog = catalog.NewWithRuntime(db, access, s.Clock, "unit", nil, re.Runtime{Advanced: true})
 	got, err := s.CreateRule(ctx, req)
 	require.NoError(t, err)
 	require.Nil(t, got.Definition)

@@ -390,10 +390,10 @@ WHERE b.subject_id = ? AND r.template_code = 'tenant_admin'`, adminID), "管理�
 	assert.Equal(t, `"2"`, same.GetEtag(), "同值更新不递增版本")
 	assert.Len(t, x.outbox(t, id), before, "同值更新无 outbox 增量")
 	_, err = x.tenants.UpdateTenant(op, &iamv1.UpdateTenantRequest{
-		Tenant:     &iamv1.Tenant{Name: name, StorageTier: iamv1.StorageTier_STORAGE_TIER_D365},
+		Tenant:     &iamv1.Tenant{Name: name, StorageTier: iamv1.StorageTier_STORAGE_TIER_UNSPECIFIED},
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"storage_tier"}},
 	})
-	assert.Equal(t, errorx.CodeInvalidArgument, userITCode(err), "storage_tier 不可修改")
+	assert.Equal(t, errorx.CodeInvalidArgument, userITCode(err), "不能把 storage_tier 改为未指定")
 
 	// 停用与启用：tenant.disabled 经 relay 发布到 NATS。
 	nc, err := nats.Connect(natsURL)

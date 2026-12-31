@@ -220,7 +220,7 @@ func TestAuditConsumerIngest(t *testing.T) {
 	// 29 天前的记录（DLQ 重放）正常落库。部署中 iam 持续运行，上月分区早已建好；测试库只预建了当前月起的分区，
 	// 先以记录的发生时间为时钟执行一次分区维护，补上记录所在月份的分区（与运行日期无关）。
 	replayAt := now.Add(-29 * 24 * time.Hour)
-	pm, err := db.NewPartman(e.db.Migrator, data.PartitionSpecs(e.db.Roles.App, e.cfg.Audit.Retention,
+	pm, err := db.NewPartman(e.db.Migrator, data.PartitionSpecs(e.db.Roles, e.cfg.Audit.Retention,
 		e.cfg.LoginLog.Retention), db.WithPartmanClock(clock.NewFake(replayAt)))
 	require.NoError(t, err)
 	_, err = pm.Maintain(t.Context())

@@ -79,6 +79,7 @@ type wiring struct {
 	identity                         string
 	metrics                          *observe.Metrics
 	leases                           *iamclient.GrantLeases
+	quotas                           *iamclient.QuotaCache
 	products                         *productclient.Cache
 	tasks                            *lro.Store
 	recomputeTerminal                lro.OnTerminal

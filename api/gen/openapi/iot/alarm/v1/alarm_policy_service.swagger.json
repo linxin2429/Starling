@@ -890,7 +890,7 @@
       "properties": {
         "source": {
           "type": "string",
-          "title": "来源服务，限 iam、device、pki。"
+          "title": "来源服务。"
         },
         "kind": {
           "type": "string",
@@ -902,7 +902,7 @@
         },
         "subjectId": {
           "type": "string",
-          "title": "租户或证书 UUID。策略模板不填，由实际样本给出。"
+          "title": "租户、证书或租户 CA 的 UUID。策略模板不填，由实际样本给出。"
         }
       },
       "title": "AlarmPlatform 只能引用已登记的平台安全来源。",
@@ -1319,6 +1319,11 @@
         "platform": {
           "$ref": "#/definitions/iot.alarm.v1.AlarmPlatform",
           "title": "安全对象。"
+        },
+        "limit": {
+          "type": "string",
+          "format": "int64",
+          "title": "配额试跑使用的有效上限，缺省时该样本无法判定是否越过阈值。"
         }
       },
       "title": "AlarmSample 供托管预演使用的单条模拟输入。",

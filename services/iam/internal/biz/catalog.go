@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -125,8 +126,16 @@ type Plan struct {
 	DefaultStorageTier StorageTier
 	// Features 为默认开通的功能。
 	Features []string
+	// Quotas 为完整的套餐默认限额。
+	Quotas map[string]int64
 	// Internal 为 true 表示内部套餐（平台租户使用），不出现在套餐列表中，不能分配给普通租户。
 	Internal bool
+}
+
+func (p Plan) clone() Plan {
+	p.Quotas = maps.Clone(p.Quotas)
+	p.Features = slices.Clone(p.Features)
+	return p
 }
 
 // Feature 是功能编码。
@@ -287,8 +296,9 @@ func (c *Catalog) addTemplates(templates []RoleTemplate) error {
 }
 
 func (c *Catalog) addPlans(plans []Plan) error {
-	c.plans = slices.Clone(plans)
+	c.plans = make([]Plan, len(plans))
 	for i := range c.plans {
+		c.plans[i] = plans[i].clone()
 		p := &c.plans[i]
 		if !codePattern.MatchString(p.Code) || c.planIdx[p.Code] != nil {
 			return fmt.Errorf("catalog: 套餐编码 %q 非法或重复", p.Code)
@@ -349,7 +359,7 @@ func (c *Catalog) Plans(includeInternal bool) []Plan {
 	var out []Plan
 	for i := range c.plans {
 		if includeInternal || !c.plans[i].Internal {
-			out = append(out, c.plans[i])
+			out = append(out, c.plans[i].clone())
 		}
 	}
 	return out
@@ -361,7 +371,7 @@ func (c *Catalog) Plan(code string) (Plan, bool) {
 	if !ok {
 		return Plan{}, false
 	}
-	return *p, true
+	return p.clone(), true
 }
 
 // Features 返回全部功能。

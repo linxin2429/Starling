@@ -19,7 +19,7 @@ type InternalService struct {
 	roles *biz.RoleResolver
 	// departments 供 ExpandDepartments 使用（SetDepartments 设置）。
 	departments *biz.DepartmentUsecase
-	// tenants 与 tenantPager 供 ListTenantStates 使用（SetTenantStates 设置）。
+	// 租户状态和配额查询的依赖（SetTenantStates 设置）。
 	tenants     *biz.TenantUsecase
 	tenantPager *pagination.Pager
 	// accessKeys 供 ResolveAccessKey 使用（SetAccessKeys 设置）。

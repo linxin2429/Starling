@@ -28,6 +28,8 @@ import (
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/principal"
 	"github.com/linxin2429/Starling/services/iam/conf"
+	"github.com/linxin2429/Starling/services/iam/internal/data"
+	"github.com/linxin2429/Starling/services/iam/internal/data/migrations"
 	"github.com/linxin2429/Starling/services/iam/internal/testutil"
 )
 
@@ -189,10 +191,52 @@ func TestMigrationJob(t *testing.T) {
 	var n int
 	require.NoError(t, appDB.Conn(ctx).Raw("SELECT count(id) FROM mq_outbox").Row().Scan(&n))
 	assert.Zero(t, n)
-	for _, parent := range []string{"audit_log", "login_log"} {
+	for _, parent := range []string{"audit_log", "login_log", "log_seal"} {
 		err := appDB.Conn(ctx).Raw("SELECT count(*) FROM pg_inherits WHERE inhparent = ?::regclass", parent).Row().Scan(&n)
 		require.NoError(t, err)
 		assert.GreaterOrEqual(t, n, 4, parent)
+	}
+}
+
+func TestIAMExpansionMigrationJob(t *testing.T) {
+	d := pg.NewDatabase(t)
+	cfg := conf.DefaultConfig()
+	cfg.Migrate.Config = testutil.Config(d.MigratorDSN, d.Password, nil)
+	cfg.Migrate.AppRole, cfg.Migrate.PlatformRole = d.AppRole(), d.PlatformRole()
+	ctx := t.Context()
+	var out bytes.Buffer
+	for _, version := range []string{"20261111010100", "20261227052301"} {
+		out.Reset()
+		require.NoError(t, RunMigrate(ctx, &cfg, []string{db.MigrateUpTo, version}, &out))
+		require.NotContains(t, out.String(), "partman log_seal")
+	}
+	require.Contains(t, out.String(), "partman audit_log")
+	out.Reset()
+	require.NoError(t, RunMigrate(ctx, &cfg, []string{db.MigrateRedo}, &out))
+	require.Contains(t, out.String(), "partman audit_log")
+	require.NotContains(t, out.String(), "partman log_seal")
+	out.Reset()
+	require.NoError(t, RunMigrate(ctx, &cfg, []string{db.MigrateUp}, &out))
+	require.Contains(t, out.String(), "partman log_seal")
+
+	// 构造已过保留期的分区。迁移命令没有归档能力，重复执行后它们仍须挂载。
+	pool, err := db.Open(ctx, cfg.Migrate.Config)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	roles := migrations.Roles{App: d.AppRole(), Platform: d.PlatformRole()}
+	specs := data.PartitionSpecs(roles, 0, 0)
+	past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	pm, err := db.NewPartman(pool, specs, db.WithPartmanClock(clock.NewFake(past)))
+	require.NoError(t, err)
+	_, err = pm.Maintain(ctx)
+	require.NoError(t, err)
+	require.NoError(t, RunMigrate(ctx, &cfg, []string{db.MigrateUp}, &out))
+	for _, spec := range specs {
+		var attached bool
+		require.NoError(t, pool.Conn(ctx).Raw(`SELECT EXISTS(SELECT 1 FROM pg_inherits
+ WHERE inhparent=?::regclass AND inhrelid=to_regclass(?))`, spec.Table, db.PartitionName(spec.Table, past)).
+			Row().Scan(&attached))
+		require.True(t, attached, spec.Table)
 	}
 }
 

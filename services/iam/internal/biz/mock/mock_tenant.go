@@ -44,6 +44,21 @@ func (m *MockTenantRepo) EXPECT() *MockTenantRepoMockRecorder {
 	return m.recorder
 }
 
+// BatchQuotaInputs mocks base method.
+func (m *MockTenantRepo) BatchQuotaInputs(ctx context.Context, ids []uuid.UUID) ([]biz.TenantQuotaInput, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "BatchQuotaInputs", ctx, ids)
+	ret0, _ := ret[0].([]biz.TenantQuotaInput)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// BatchQuotaInputs indicates an expected call of BatchQuotaInputs.
+func (mr *MockTenantRepoMockRecorder) BatchQuotaInputs(ctx, ids any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BatchQuotaInputs", reflect.TypeOf((*MockTenantRepo)(nil).BatchQuotaInputs), ctx, ids)
+}
+
 // CountTenants mocks base method.
 func (m *MockTenantRepo) CountTenants(ctx context.Context, filter []listing.FilterCondition) (int64, error) {
 	m.ctrl.T.Helper()

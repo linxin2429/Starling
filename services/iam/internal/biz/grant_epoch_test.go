@@ -72,4 +72,11 @@ func TestTenantGrantContinuity(t *testing.T) {
 	assert.True(t, tenantGrantReduced(cat, view("standard", FeatureOpenAPI), view("standard")))
 	assert.True(t, tenantGrantReduced(cat, view("standard"), view("basic")))
 	assert.True(t, tenantGrantReduced(cat, view("retired"), view("standard")))
+	before, after := view("basic"), view("basic")
+	before.Tenant.StorageTier, after.Tenant.StorageTier = StorageTierD365, StorageTierD365
+	after.Tenant.QuotaOverrides = map[string]int64{"rules_per_tenant": 1}
+	assert.False(t, tenantGrantReduced(cat, before, after))
+	after.Tenant.StorageTier = StorageTierD90
+	assert.True(t, tenantGrantReduced(cat, before, after))
+	assert.False(t, tenantGrantReduced(cat, after, before))
 }

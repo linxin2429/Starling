@@ -90,16 +90,17 @@ func securityThreshold(e Envelope, active bool) (Truth, int) {
 	switch e.SecurityKind {
 	case "CERT_EXPIRING":
 		hit = e.certificateCondition(active)
-	case "QUOTA_NEAR_LIMIT":
-		if width != 5*time.Minute || e.Limit <= 0 || e.Value < 0 {
+	case "REGISTRATION_ANOMALY":
+		if width != 5*time.Minute || e.Value < 0 {
 			return Unknown, 0
 		}
-		// 先商后余，阈值向上或向下取整，不会因接近 int64 上限溢出。
 		if active {
-			hit = e.Value <= e.Limit/5*4+e.Limit%5*4/5
+			hit, count = e.Value == 0, 3
 		} else {
-			hit = e.Value >= e.Limit/10*9+(e.Limit%10*9+9)/10
+			hit = e.Value >= 5
 		}
+	case "QUOTA_NEAR_LIMIT":
+		return e.quotaThreshold(width, active)
 	case "AUTH_FAILURE", "CONNECTION_FLAP":
 		if width != time.Minute || e.Value < 0 {
 			return Unknown, 0
@@ -120,6 +121,21 @@ func securityThreshold(e Envelope, active bool) (Truth, int) {
 		return True, count
 	}
 	return False, count
+}
+
+func (e Envelope) quotaThreshold(width time.Duration, active bool) (Truth, int) {
+	if width != 5*time.Minute || e.Limit <= 0 || e.Value < 0 {
+		return Unknown, 0
+	}
+	// 先商后余，阈值向上或向下取整，不会因接近 int64 上限溢出。
+	if active {
+		if e.Value <= e.Limit/5*4+e.Limit%5*4/5 {
+			return True, 1
+		}
+	} else if e.Value >= e.Limit/10*9+(e.Limit%10*9+9)/10 {
+		return True, 1
+	}
+	return False, 1
 }
 
 func (e Envelope) certificateCondition(active bool) bool {

@@ -80,7 +80,7 @@ func NewDB(t *testing.T, pg *pkgtestutil.Postgres, clk clock.Clock) *DB {
 	out.DEK = open("dek", Config(d.AppDSN, d.Password, func(c *db.Config) { c.MaxConns = 4 }))
 	out.Platform = open("platform", Config(d.PlatformDSN, d.Password, func(c *db.Config) { c.AllowPlatform = true }))
 	out.Migrator = open("migrator", Config(d.MigratorDSN, d.Password, nil))
-	pm, err := db.NewPartman(out.Migrator, data.PartitionSpecs(roles.App, 365*24*time.Hour, 180*24*time.Hour),
+	pm, err := db.NewPartman(out.Migrator, data.PartitionSpecs(roles, 365*24*time.Hour, 180*24*time.Hour),
 		db.WithPartmanClock(clk))
 	if err != nil {
 		t.Fatal(err)

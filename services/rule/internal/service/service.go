@@ -52,6 +52,7 @@ type Service struct {
 // RegisterMessages 注册稳定的英文原因。内部依赖的详细报错不直接输出给北向调用方。
 func RegisterMessages(c *errorx.Catalog) {
 	c.Register(errorx.LangEnUS, map[string]string{
+		errorx.ReasonQuotaExceeded:  "Quota exceeded",
 		"RULE_DEFINITION_INVALID":   "Invalid rule definition",
 		"RULE_NOT_FOUND":            "Rule resource not found",
 		"RULE_EXECUTION_NOT_FOUND":  "Rule execution not found",

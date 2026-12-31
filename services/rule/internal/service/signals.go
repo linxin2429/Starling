@@ -130,7 +130,7 @@ func sample(i int, x *alarmv1.AlarmSample) catalog.ManagedSample {
 		ID: strconv.Itoa(i + 1), DeviceID: x.GetDeviceId(), Identifier: x.GetIdentifier(), Value: x.GetValue(),
 		EventTime: x.GetEventTime().AsTime(), ReceiveTime: x.GetReceiveTime().AsTime(), Event: x.GetEvent(),
 		Status: x.GetStatus(), Epoch: x.GetEpoch(), Simulated: x.GetSimulated(), Backfill: x.GetBackfill(),
-		Parameters: x.GetEventParameters(), Platform: platform(x.GetPlatform()),
+		Parameters: x.GetEventParameters(), Platform: platform(x.GetPlatform()), Limit: x.GetLimit(),
 	}
 }
 

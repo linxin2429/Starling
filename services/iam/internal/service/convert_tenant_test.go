@@ -189,6 +189,8 @@ func TestTenantUpdateRequestsValidate(t *testing.T) {
 		{"display_name", &iamv1.Tenant{Name: name, DisplayName: "新名"}},
 		{"plan", &iamv1.Tenant{Name: name, Plan: "plans/basic"}},
 		{"feature_overrides", &iamv1.Tenant{Name: name, FeatureOverrides: map[string]bool{"open_api": true}}},
+		{"storage_tier", &iamv1.Tenant{Name: name, StorageTier: iamv1.StorageTier_STORAGE_TIER_D365}},
+		{"quota_overrides", &iamv1.Tenant{Name: name, QuotaOverrides: map[string]int64{"devices_per_tenant": 5}}},
 	} {
 		req := &iamv1.UpdateTenantRequest{Tenant: tc.tenant, UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{tc.field}}}
 		require.NoError(t, v.Validate(req), tc.field)
@@ -196,7 +198,7 @@ func TestTenantUpdateRequestsValidate(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{tc.field}, mask)
 	}
-	for _, path := range []string{"storage_tier", "code", "feature_overrides.open_api"} {
+	for _, path := range []string{"quotas", "code", "feature_overrides.open_api", "quota_overrides.devices_per_tenant"} {
 		_, err := aip.ResolveMask(&fieldmaskpb.FieldMask{Paths: []string{path}}, &iamv1.Tenant{}, tenantUpdatableFields...)
 		assert.Contains(t, errorx.From(err).Metadata(), "field.update_mask", path)
 	}

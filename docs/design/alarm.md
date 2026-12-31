@@ -448,6 +448,10 @@ sequenceDiagram
 | P4，device / `REGISTRATION_ANOMALY / REGISTRATION` | 每 5 min 一个窗口，值为激活前重复注册数加新来源数，见[设备凭据](p4-credentials.md)第 14.1 节 | 单个窗口 ≥ 5 | 连续 3 个窗口为 0 |
 | P4，pki / `CERT_EXPIRING / TENANT_CA` | 每日对启用与停用状态的租户 CA 采样，值为剩余整秒，按租户 CA 的 ID 隔离，见[设备凭据](p4-credentials.md)第 14.2 节 | 剩余 30 d 以内 | 进入删除中时发送 `resolved=true` |
 
+试跑使用与正式输入相同的窗口宽度。配额样本的 `AlarmSample.value` 为整数用量，`AlarmSample.limit` 为正的有效上限。旧客户端省略上限时不能判断占比，保留原有告警状态。[跨服务契约 §7.1](p4-contracts.md#71-字段编号)列出字段和升级次序。
+
+虚拟时钟从首个接收时刻启动，按接收顺序推进，跨度最多 24 小时。平台样本按桶末判定，桶末通常早于接收时刻。对象未指定状态生效时间时，取虚拟起点与该对象首桶终点中较早的时刻作状态下界。显式指定的生效时间保持不变。
+
 **汇总的可靠性边界**
 
 1. connector 在认证或会话边界只做有界内存计数，按启动实例 `boot_id` 和租户隔离。后台用稳定 `request_id` 调 `device.ReportSecurityWindow`，同租户、`boot_id` 和窗口只接受一个不可变计数。保留连续活跃租户的零桶。device 汇总到窗口结束后 30 s，同一来源、类型、对象和时间窗只提交一条最终样本。
@@ -458,6 +462,10 @@ sequenceDiagram
 #### TLA+ 模型
 
 [QuotaSignal](tla/alarm/QuotaSignal.tla) 的一个配额范围有四个窗口，第 2 桶缺测。默认配置遍历 11 个状态，检查旧桶不能倒退水位、第 3 桶完整回落可解除。若忽略断档后的首桶，[最后一次回落](tla/alarm/README.md#配额告警的解除条件)就可能失效。模型允许重投与乱序，未覆盖变更限额、缺失的回落消息最终能否送达或实际通知。
+
+[Registration](tla/quota-registration/Registration.tla) 对单租户的一个注册异常策略检查六个窗口，默认配置遍历 128 个状态。重投或乱序不倒退水位，断档、非零值和不完整桶均中断连续计数。开警后，接纳三个相邻完整零桶即解除。模型不假定样本一定送达，不涉及样本生成或实际通知。
+
+[QuotaPreview](tla/quota-preview/QuotaPreview.tla) 用一个试算对象和两个迟到的完整桶检查首桶生效边界。默认配置遍历 6 个状态，未指定生效时间时先开警再解除，指定生效时间晚于首桶终点时不触发。未覆盖真实通知或不同对象的隔离。
 
 ### 6.10 启停和接管
 

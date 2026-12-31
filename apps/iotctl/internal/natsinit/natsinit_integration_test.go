@@ -40,6 +40,7 @@ func TestP3ClusterActivation(t *testing.T) {
 		_, err := natsinit.Status(ctx, js, p)
 		assert.NoError(c, err)
 	}, 30*time.Second, 250*time.Millisecond)
+	testSecurityUpgrade(t, js, p)
 	p.Replicas = 1
 	results, err := natsinit.Status(ctx, js, p)
 	require.ErrorContains(t, err, "副本数")

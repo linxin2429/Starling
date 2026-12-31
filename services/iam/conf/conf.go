@@ -35,6 +35,7 @@ const (
 	PermExpandDepartments             = "iam:department:expand"
 	PermResolveAccessKey              = "iam:accessKey:resolve"
 	PermListTenantStates              = "iam:tenantState:read"
+	PermBatchGetTenantQuotas          = "iam:tenantQuota:read"
 	PermBatchCheckGrants              = "iam:grant:batchCheck"
 	PermResolveNotificationRecipients = "iam:notificationRecipient:resolve"
 )
@@ -350,13 +351,13 @@ func DefaultConfig() Config {
 			"apigw": {PermResolveAccessKey, PermListTenantStates},
 			// product 不受部门数据范围约束（product 设计 D15），不调用 ExpandDepartments（最小权限）
 			"product": {PermResolveRolePermissions},
-			"device":  {PermResolveRolePermissions, PermExpandDepartments},
+			"device":  {PermResolveRolePermissions, PermExpandDepartments, PermBatchGetTenantQuotas},
 			"pki":     {PermResolveRolePermissions, PermExpandDepartments},
 			// 数据面服务的部门范围交由 device 展开；仅 connector 与 data 需要全量租户状态。
 			"connector": {PermListTenantStates, PermResolveRolePermissions},
 			"command":   {PermResolveRolePermissions, PermBatchCheckGrants},
 			"data":      {PermListTenantStates, PermResolveRolePermissions, PermBatchCheckGrants},
-			"rule":      {PermResolveRolePermissions, PermBatchCheckGrants},
+			"rule":      {PermResolveRolePermissions, PermBatchCheckGrants, PermBatchGetTenantQuotas},
 			"alarm":     {PermResolveRolePermissions, PermBatchCheckGrants},
 			"notify":    {PermResolveRolePermissions, PermBatchCheckGrants, PermResolveNotificationRecipients},
 			"push":      {PermResolveRolePermissions},
@@ -512,9 +513,12 @@ func (c Config) validateSecrets() error {
 // validateInternal 校验内部方法的调用方白名单，敏感读取只能授权给指定的逻辑服务身份。
 func (c Config) validateInternal() error {
 	known := map[string][]string{
-		PermResolveRolePermissions:        nil,
-		PermExpandDepartments:             nil,
-		PermListTenantStates:              nil,
+		PermResolveRolePermissions: nil,
+		PermExpandDepartments:      nil,
+		PermListTenantStates:       nil,
+		PermBatchGetTenantQuotas: {
+			"device", "product", "connector", "processor", "rule", "command", "ota", "data", "pki",
+		},
 		PermResolveAccessKey:              {"apigw"},
 		PermBatchCheckGrants:              {"rule", "alarm", "notify", "command", "data"},
 		PermResolveNotificationRecipients: {"notify"},
@@ -647,6 +651,10 @@ func (c Migration) IsProd() bool { return c.App.IsProd() }
 
 // Validate 校验作业所需的进程和迁移配置。
 func (c Migration) Validate() error {
+	// goose 持有迁移会话锁时，无事务的分区索引迁移还需借用一条连接。
+	if c.Migrate.MaxConns < 2 {
+		return errors.New("iam: migrate.max_conns 至少为 2")
+	}
 	return errors.Join(c.App.Validate(), c.Migrate.Validate(),
 		validateLogRetention(c.Audit.Retention, c.LoginLog.Retention))
 }

@@ -21,7 +21,7 @@ import (
 	"github.com/linxin2429/Starling/services/iam/internal/testutil"
 )
 
-// partmanITFuture 断言 iot_db_partman_future_partitions 两张日志表的取值。
+// partmanITFuture 断言三张分区表的未来分区数。
 func partmanITFuture(t *testing.T, reg *prometheus.Registry, audit, login int) {
 	t.Helper()
 	const name = "iot_db_partman_future_partitions"
@@ -29,6 +29,7 @@ func partmanITFuture(t *testing.T, reg *prometheus.Registry, audit, login int) {
 # TYPE %[1]s gauge
 %[1]s{table="audit_log"} %[2]d
 %[1]s{table="login_log"} %[3]d
+%[1]s{table="log_seal"} %[2]d
 `, name, audit, login)
 	require.NoError(t, promtestutil.GatherAndCompare(reg, strings.NewReader(want), name))
 }
@@ -58,15 +59,16 @@ func TestPartitionRetention(t *testing.T) {
 	clk := clock.NewFake(testNow) // 2026-11-15：已建 2026-11～2027-02 的分区
 	d := testutil.NewDB(t, pg, clk)
 	cfg := conf.DefaultConfig()
-	specs := data.PartitionSpecs(d.Roles.App, cfg.Audit.Retention, cfg.LoginLog.Retention)
+	specs := data.PartitionSpecs(d.Roles, cfg.Audit.Retention, cfg.LoginLog.Retention)
 
 	// 2027-06-05：login_log 的截止时间为 2026-12-07，2026-11 分区（上界 12-01）过期；audit_log 的截止时间为 2026-06-05，不删。
 	clk.Set(time.Date(2027, 6, 5, 0, 0, 0, 0, time.UTC))
 	reg := prometheus.NewRegistry()
 	reps, err := partmanITRun(t, d.Migrator, specs, clk, reg)
 	require.NoError(t, err)
-	require.Len(t, reps, 2)
+	require.Len(t, reps, 3)
 	assert.Empty(t, reps[0].Dropped)
+	assert.Empty(t, reps[2].Dropped)
 	assert.Equal(t, []string{"login_log_p202611"}, reps[1].Dropped)
 	assert.False(t, partmanITExists(t, d, "login_log_p202611"))
 	assert.True(t, partmanITExists(t, d, "login_log_p202612"), "保留期内的分区保留")
@@ -78,6 +80,7 @@ func TestPartitionRetention(t *testing.T) {
 	reps, err = partmanITRun(t, d.Migrator, specs, clk, prometheus.NewRegistry())
 	require.NoError(t, err)
 	assert.Equal(t, []string{"audit_log_p202611"}, reps[0].Dropped)
+	assert.Equal(t, []string{"log_seal_p202611"}, reps[2].Dropped)
 	assert.False(t, partmanITExists(t, d, "audit_log_p202611"))
 	assert.True(t, partmanITExists(t, d, "audit_log_p202612"))
 	assert.False(t, partmanITExists(t, d, "login_log_p202612"), "login_log 截止时间为 2027-06-08")
@@ -89,7 +92,7 @@ func TestPartitionShortageMetric(t *testing.T) {
 	clk := clock.NewFake(testNow) // 已建 2026-11～2027-02 的分区
 	d := testutil.NewDB(t, pg, clk)
 	cfg := conf.DefaultConfig()
-	specs := data.PartitionSpecs(d.Roles.App, cfg.Audit.Retention, cfg.LoginLog.Retention)
+	specs := data.PartitionSpecs(d.Roles, cfg.Audit.Retention, cfg.LoginLog.Retention)
 	reg := prometheus.NewRegistry()
 	pm, err := db.NewPartman(d.App, specs, db.WithPartmanClock(clk))
 	require.NoError(t, err)

@@ -705,6 +705,7 @@ deny_publish writer '$JS.API.STREAM.MSG.GET.PROC_PLAN_7'
 deny_publish maintain '$JS.API.STREAM.MSG.GET.PROC_GUARD'
 deny_publish maintain ingest.receipt.7
 deny_publish eval_unit '$JS.API.STREAM.MSG.GET.SINK_default'
+deny_publish eval_unit dom.iam.tenant.updated
 deny_publish eval_unit sink.unlisted.smoke
 deny_publish eval_unit sub.unlisted.smoke
 deny_publish sink '$JS.API.STREAM.MSG.GET.SUB'

@@ -533,6 +533,12 @@ func eventSamples() map[string]eventSample {
 		"iot.device.import.step_scheduled.v1": taskStepSample("import"),
 		"iot.device.export.step_scheduled.v1": taskStepSample("export"),
 		"iot.ota.verify.step_scheduled.v1":    taskStepSample("verify"),
+		"iot.data.security.sampled.v1": serviceSample("data.security.sampled", "security", sampleTenantID, 0,
+			&eventv1.SecuritySample{
+				Kind: eventv1.SecuritySample_KIND_QUOTA_NEAR_LIMIT, Scope: eventv1.SecuritySample_SCOPE_QUOTA_PRODUCTS,
+				SubjectId: sampleTenantID, WindowStart: timestamppb.New(sampleTime.Add(-5 * time.Minute)),
+				WindowEnd: timestamppb.New(sampleTime), Complete: true, Value: new(int64(90)), Limit: new(int64(100)),
+			}),
 		"iot.device.status.changed.v1": deviceEventSample(eventv1.DeviceEventType_DEVICE_EVENT_TYPE_STATUS,
 			func(ev *eventv1.DeviceEvent) {
 				ev.Payload = &eventv1.DeviceEvent_Connectivity{Connectivity: &eventv1.ConnectivityChange{

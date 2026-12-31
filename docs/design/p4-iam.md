@@ -8,6 +8,7 @@
 | 状态 | 评审中 |
 | 日期 | 2026-12-27 |
 | 批次 1 | [IA-01](../0285-p4-iam-contracts-and-catalog.md)、[IA-02](../0282-p4-mfa-primitives.md) |
+| 批次 2 | [IA-03 扩展迁移](../0352-iam-quota.md)，限额和存量保留见[配额设计](p4-quota.md) |
 | 实施阶段 | P4 |
 | 关联 ADR | [0063](../adr/0063-mfa-and-external-identity.md) 多因素认证与外部身份、[0064](../adr/0064-officers-and-resource-grants.md) 三员与资源授权、[0065](../adr/0065-audit-integrity-and-failure-audit.md) 审计完整性，另引用 [0025](../adr/0025-iam-login-identity-and-tenant-routing.md)～[0028](../adr/0028-business-audit-pipeline.md)、[0036](../adr/0036-long-running-task-framework.md)、[0052](../adr/0052-p3-access-and-isolation.md) |
 | 关联改动记录 | [0265](../0265-p4-detailed-design.md) |
@@ -687,6 +688,8 @@ erDiagram
 - 删除用户时同事务物理删除其 `user_mfa` 与以其为主体的 `resource_grant`。删除角色时删除以其为主体的 `resource_grant` 并递增 `resource_grant_version`。
 - 加密列的附加数据沿用 `{tenant_id, 表名, 列名, 行 ID}`。挑战中的临时密钥以 `{tenant_id, "mfa_challenge", "secret", user_id}` 绑定。
 
+**索引方向**（PG-34）。`session.identity_provider_id` 只在按会话 ID 获取会话后用于核对身份源，`identity_provider.default_department_id` 在开通时查部门主键，每租户至多五个身份源。这两项与第 7 节清单一致，不建反向索引。登录记录的 `provider_id` 与导入结果的 `user_id` 属于当时的快照。引入反向巡检或按身份源批量撤销时须重审索引。
+
 **全局锁顺序**扩展为：`tenant_setting` → `tenant` → `role` / `department` → `identity_provider` → `iam_user` → `user_identity` → `user_mfa` → `session` → `app` / `app_access_key`。登录事务对 `identity_provider` 加共享锁，与停用、删除身份源串行。
 
 **Valkey**：`iot:iam:mfa:{tenant32}:{hash}`（哈希，300 秒）与 `iot:iam:oidc:{tenant32}:{hash}`（字符串，600 秒），只有 iam 读写，现有 ACL `~iot:iam:*` 已覆盖。
@@ -701,6 +704,10 @@ erDiagram
 | `iot-audit-seal/audit-seal/{yyyy}/{mm}/{dd}/{hh}.json` | 封口清单 | 桶默认保留天数 |
 
 `iot-iam` 身份的动作为：`iot-exports` 与 `iot-archive` 上限定 `{tenantId}/iam/` 前缀的读写、删除与列举，`iot-audit-seal` 的读写与列举。`iot-archive` 的列举只用于恢复后核对清除证明（见[清理与注销](p4-purge.md)第 12.4 节）。不授予保留期修改、桶配置与绕过保留的权限。各服务共用的 `iot-app` 身份同时移除 `iot-archive`，否则持有它的进程可以改写审计归档与清除证明。选主任务每天按租户列举 `iot-exports/{tenantId}/iam/`，删除超过上表时限的对象，不依赖桶生命周期。
+
+### TLA+ 模型
+
+[AuditIndex](tla/iam-index/AuditIndex.tla) 在一个迁移者、两个旧分区和一个可选新分区上遍历 50 个状态。完成迁移前，每个分区的有效索引都必须挂入父索引。中断后重试须能接续建成未挂载的索引或重建无效索引。模型不覆盖锁等待时长和人工 DDL，真实数据库另验。见[验证附录](tla/iam-index/README.md)。
 
 ## 8. API
 

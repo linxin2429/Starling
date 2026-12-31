@@ -133,12 +133,26 @@ func (s Security) Valid() bool {
 		return s.Source == "iam" && s.Scope == "IAM" || s.Source == "device" && s.Scope == "MQTT"
 	case "CONNECTION_FLAP":
 		return s.Source == "device" && s.Scope == "MQTT"
+	case "REGISTRATION_ANOMALY":
+		return s.Source == "device" && s.Scope == "REGISTRATION"
 	case "QUOTA_NEAR_LIMIT":
-		return s.Source == "device" && s.Scope == "DEVICE_COUNT"
+		return s.validQuotaScope()
 	case "CERT_EXPIRING":
-		return s.Source == "pki" && s.Scope == "LEAF"
+		return s.Source == "pki" && (s.Scope == "LEAF" || s.Scope == "TENANT_CA")
 	}
 	return false
+}
+
+func (s Security) validQuotaScope() bool {
+	switch s.Scope {
+	case "DEVICE_COUNT":
+		return s.Source == "device"
+	case "QUOTA_PRODUCTS", "QUOTA_TSL_BYTES", "QUOTA_RULES", "QUOTA_FILE_BYTES",
+		"QUOTA_FIRMWARE_BYTES", "QUOTA_QUEUED_COMMANDS", "QUOTA_CONNECTIONS", "QUOTA_DAILY_MESSAGES":
+		return s.Source == "data"
+	default:
+		return false
+	}
 }
 
 func (s Spec) validSource() bool {

@@ -35,6 +35,8 @@ iam 的告警规则在 `deploy/observability/prometheus/rules/iam.rules.yaml`（
 | 手册 | 用途 |
 |---|---|
 | [首次引导](first-bootstrap.md) | 发布顺序 `iotctl nats init` → `iam migrate up` → `iam bootstrap` → `iam serve`，超级管理员首次改密 |
+| [保留存量租户限额](quota-preserve.md) | 升级 IAM 后核对并补齐旧上限，排查仍超额的用户与应用 |
+| [调整租户限额与存储档位](tenant-quota-change.md) | 核对超额、替换覆盖值、换套餐、确认换档生效与回退 |
 | [break-glass 解锁](break-glass-unlock.md) | 无法经 API 解锁时执行 `iam user unlock` |
 | [平台租户白名单恢复](platform-allowlist-recovery.md) | 平台租户登录白名单误配后直连数据库修正 |
 | [密钥轮换](key-rotation.md) | 用户令牌、内部主体令牌、refresh、分页、HMAC、KEK / DEK |

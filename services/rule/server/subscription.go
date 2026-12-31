@@ -30,7 +30,7 @@ func wireSubscription(_ context.Context, w *wiring) error {
 	store := &data.Store{
 		Gate: gate,
 		DB:   w.db, Clock: clk, Audit: recorder, Catalog: w.catalog, Discovery: &w.tenantSources.Subscription,
-		Actions: w.workflow, Authority: authority,
+		Actions: w.workflow, Authority: authority, TenantLimit: w.access.TenantLimit,
 		Envelope: w.env, Bus: w.nats, Publisher: w.publisher,
 		Epoch: cfg.StreamEpoch, Quotas: subQuotas(cfg), Metrics: w.metrics,
 	}

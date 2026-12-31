@@ -1385,7 +1385,7 @@
     {
       "type": "timeseries",
       "title": "分区余量",
-      "description": "audit_log、login_log 已预建的未来分区数，少于 2 个持续 1 小时告警；数值由最近一次成功列出分区的 leader 写入，维护停止时停在旧值，以「分区维护」面板为准",
+      "description": "audit_log、login_log、log_seal 已预建的未来分区数，少于 2 个持续 1 小时告警。数值由最近一次成功列出分区的 leader 写入，维护停止时停在旧值，以「分区维护」面板为准",
       "id": 29,
       "datasource": {
         "type": "prometheus",
@@ -1426,7 +1426,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "max by (table) (iot_db_partman_future_partitions{table=~\"audit_log|login_log\"})",
+          "expr": "max by (table) (iot_db_partman_future_partitions{table=~\"audit_log|login_log|log_seal\"})",
           "legendFormat": "{{table}}"
         }
       ]
@@ -1475,7 +1475,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "sum by (table, result) (increase(iot_db_partman_runs_total{table=~\"audit_log|login_log\"}[1h]))",
+          "expr": "sum by (table, result) (increase(iot_db_partman_runs_total{table=~\"audit_log|login_log|log_seal\"}[1h]))",
           "legendFormat": "{{table}} {{result}}"
         }
       ]

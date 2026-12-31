@@ -13,25 +13,26 @@ import (
 // sessionModel 对应 session（T4；表结构见迁移 20261111010400_create_session.sql）。经 database/sql 读取时 text[] 与 inet
 // 以文本格式返回：auth_methods 用 textArray 解码，client_ip 读为字符串（写入时同样传字符串，由 PostgreSQL 转换）。
 type sessionModel struct {
-	ID                uuid.UUID  `gorm:"column:id;primaryKey"`
-	TenantID          uuid.UUID  `gorm:"column:tenant_id"`
-	UserID            uuid.UUID  `gorm:"column:user_id"`
-	State             string     `gorm:"column:state"`
-	AuthMethods       textArray  `gorm:"column:auth_methods"`
-	ClientIP          *string    `gorm:"column:client_ip"`
-	UserAgent         string     `gorm:"column:user_agent"`
-	RefreshSalt       []byte     `gorm:"column:refresh_salt"`
-	RefreshGeneration int64      `gorm:"column:refresh_generation"`
-	RefreshedAt       time.Time  `gorm:"column:refreshed_at"`
-	IdleExpireAt      time.Time  `gorm:"column:idle_expire_at"`
-	AbsoluteExpireAt  time.Time  `gorm:"column:absolute_expire_at"`
-	RevokedAt         *time.Time `gorm:"column:revoked_at"`
-	RevokeReason      *string    `gorm:"column:revoke_reason"`
-	Revision          int64      `gorm:"column:revision"`
-	CreatedAt         time.Time  `gorm:"column:created_at;autoCreateTime:false"`
-	UpdatedAt         time.Time  `gorm:"column:updated_at;autoUpdateTime:false"`
-	CreatedBy         string     `gorm:"column:created_by"`
-	UpdatedBy         string     `gorm:"column:updated_by"`
+	ID                 uuid.UUID  `gorm:"column:id;primaryKey"`
+	TenantID           uuid.UUID  `gorm:"column:tenant_id"`
+	UserID             uuid.UUID  `gorm:"column:user_id"`
+	IdentityProviderID *uuid.UUID `gorm:"column:identity_provider_id"`
+	State              string     `gorm:"column:state"`
+	AuthMethods        textArray  `gorm:"column:auth_methods"`
+	ClientIP           *string    `gorm:"column:client_ip"`
+	UserAgent          string     `gorm:"column:user_agent"`
+	RefreshSalt        []byte     `gorm:"column:refresh_salt"`
+	RefreshGeneration  int64      `gorm:"column:refresh_generation"`
+	RefreshedAt        time.Time  `gorm:"column:refreshed_at"`
+	IdleExpireAt       time.Time  `gorm:"column:idle_expire_at"`
+	AbsoluteExpireAt   time.Time  `gorm:"column:absolute_expire_at"`
+	RevokedAt          *time.Time `gorm:"column:revoked_at"`
+	RevokeReason       *string    `gorm:"column:revoke_reason"`
+	Revision           int64      `gorm:"column:revision"`
+	CreatedAt          time.Time  `gorm:"column:created_at;autoCreateTime:false"`
+	UpdatedAt          time.Time  `gorm:"column:updated_at;autoUpdateTime:false"`
+	CreatedBy          string     `gorm:"column:created_by"`
+	UpdatedBy          string     `gorm:"column:updated_by"`
 }
 
 // TableName 实现 GORM 的 Tabler。
@@ -41,7 +42,7 @@ func (sessionModel) TableName() string { return "session" }
 var sessionColumns = []string{
 	"id", "tenant_id", "user_id", "state", "auth_methods", "client_ip", "user_agent", "refresh_salt",
 	"refresh_generation", "refreshed_at", "idle_expire_at", "absolute_expire_at", "revoked_at", "revoke_reason",
-	"revision", "created_at", "updated_at", "created_by", "updated_by",
+	"revision", "created_at", "updated_at", "created_by", "updated_by", "identity_provider_id",
 }
 
 // sessionToRow 把领域会话转换为模型（时间统一为 UTC）。

@@ -39,6 +39,7 @@ type auditLogModel struct {
 	ClientIP         *string    `gorm:"column:client_ip"`
 	SourceID         *uuid.UUID `gorm:"column:source_id"`
 	OriginTenantID   *uuid.UUID `gorm:"column:origin_tenant_id"`
+	RepeatCount      int32      `gorm:"column:repeat_count"`
 	UpdatedAt        time.Time  `gorm:"column:updated_at;autoUpdateTime:false"`
 	CreatedBy        string     `gorm:"column:created_by"`
 	UpdatedBy        string     `gorm:"column:updated_by"`
@@ -52,7 +53,7 @@ var auditLogColumns = []string{
 	"id", "created_at", "tenant_id", "received_at", "source", "actor_type", "actor_id", "actor_display_name",
 	"actor_tenant_id", "session_id", "method", "permission", "action", "resource_type", "resource_name", "old_value",
 	"new_value", "changed_fields", "is_truncated", "result", "error_reason", "request_id", "trace_id", "client_ip",
-	"source_id", "origin_tenant_id", "updated_at", "created_by", "updated_by",
+	"source_id", "origin_tenant_id", "updated_at", "created_by", "updated_by", "repeat_count",
 }
 
 // auditLogToRow 把领域审计记录转换为模型（时间统一为 UTC；零值的可空字段写 NULL）。
@@ -66,7 +67,7 @@ func auditLogToRow(r *biz.AuditRecord) auditLogModel {
 		Result: string(r.Result), ErrorReason: r.ErrorReason, RequestID: r.RequestID, TraceID: r.TraceID,
 		ClientIP: sessionIPColumn(r.ClientIP), SourceID: nullableID(r.SourceID),
 		OriginTenantID: nullableID(r.OriginTenantID), UpdatedAt: r.UpdatedAt.UTC(), CreatedBy: r.CreatedBy,
-		UpdatedBy: r.UpdatedBy,
+		UpdatedBy: r.UpdatedBy, RepeatCount: 1,
 	}
 }
 

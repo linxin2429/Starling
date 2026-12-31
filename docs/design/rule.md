@@ -831,7 +831,7 @@ JetStream 使用 `pkg/mq` 的 durable pull、`AckExplicit`、按流独立建消�
 | `rule-eval-retry` | `TELEMETRY_RETRY` / `iot.telretry.rule-eval.*` | 4 / 1 / 1 | 256 | 只在启用遥测日志时运行，`AckWait=60s, HandlerTimeout=40s`，不限投递次数。只处理 `rule-eval` 的死信重放，次数由重放任务控制，inbox 键仍为 `(rule-eval,ce-id)`，见 §10.2 |
 | `rule-timer` | `TIMERS` / `timer.rule.>` | 64 / 2 / 32 | 4096 | inbox 加等待代次、cron 提示或按日巡检待办，禁止直接以载荷参数下发 |
 | `rule-alarm` | `DOMAIN` / `dom.alarm.instance.changed` | 32 / 4 / 1 | 1024 | `DomainEvent` 子体 `iot.alarm.v1.InstanceChanged`，inbox 加原事件与连续序号待办，按 §6.8 逐项完成决定 |
-| `rule-security` | `DOMAIN` / `dom.iam.security.sampled`、`dom.device.security.sampled`、`dom.pki.security.sampled` | 32 / 4 / 1 | 1024 | `iot.event.v1.SecuritySample`，inbox 加主体和桶水位，受托策略独占 |
+| `rule-security` | `DOMAIN` / `dom.iam.security.sampled`、`dom.device.security.sampled`、`dom.pki.security.sampled`、`dom.data.security.sampled` | 32 / 4 / 1 | 1024 | `iot.event.v1.SecuritySample`，inbox 加主体和桶水位，受托策略独占 |
 | `rule-notify` | `DOMAIN` / `dom.notify.delivery.changed` | 32 / 4 / 1 | 1024 | `iot.notify.v1.DeliveryChanged`，inbox 加 `notification_id,action_id,revision`。其他来源跳过 |
 | `rule-task-recompute` | `TASKS` / `task.rule.recompute` | 8 / 2 / 1 | 512 | `TaskStep` 以 `task_id + step` 条件更新。等待分片以固定批次推进，取消不发布结果 |
 | `rule-task-publish` | `TASKS` / `task.rule.publish` | 8 / 2 / 1 | 512 | `TaskStep` 按 `task_id + step` 条件推进，ADR-0036 例外，不另写 inbox |

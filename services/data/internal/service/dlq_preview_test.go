@@ -28,18 +28,19 @@ func dlqSample(t testing.TB, typ string) []byte {
 }
 
 func TestDLQPreviewWhitelist(t *testing.T) {
-	types := make([]string, 0, 22)
+	types := make([]string, 0, 23)
 	types = append(types,
 		mq.CETypeIngestConfirmed, mq.CETypeRuleExecutionRecorded, mq.CETypeNotificationRequested,
 		mq.CETypeSinkRequested, mq.CETypeSubscriptionPublished, mq.CETypeAlarmUpdated, mq.CETypeInboxUpdated,
 		"iot.alarm.instance.changed.v1", "iot.notify.delivery.changed.v1", "iot.device.device.updated.v1",
 		"iot.iam.security.sampled.v1", "iot.device.security.sampled.v1", "iot.pki.security.sampled.v1",
+		"iot.data.security.sampled.v1",
 		"iot.device.group.members_changed.v1",
 	)
 	for _, kind := range []string{"rule.publish", "rule.recompute", "data.export", "alarm.export"} {
 		types = append(types, "iot."+kind+".step_scheduled.v1", "iot."+kind+".task_updated.v1")
 	}
-	require.Len(t, types, 22)
+	require.Len(t, types, 23)
 	for _, typ := range types {
 		t.Run(typ, func(t *testing.T) {
 			// 即使把 P3 载荷放在旧消费者下，仍必须走标识摘要，不能按完整 protobuf 展示。

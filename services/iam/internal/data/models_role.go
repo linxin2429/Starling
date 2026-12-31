@@ -26,15 +26,16 @@ func (roleDepartmentModel) TableName() string { return "role_department" }
 
 // roleBindingModel 对应 role_binding（用户或应用 ↔ 角色）。
 type roleBindingModel struct {
-	ID          uuid.UUID `gorm:"column:id;primaryKey"`
-	TenantID    uuid.UUID `gorm:"column:tenant_id"`
-	SubjectType string    `gorm:"column:subject_type"`
-	SubjectID   uuid.UUID `gorm:"column:subject_id"`
-	RoleID      uuid.UUID `gorm:"column:role_id"`
-	CreatedAt   time.Time `gorm:"column:created_at;autoCreateTime:false"`
-	UpdatedAt   time.Time `gorm:"column:updated_at;autoUpdateTime:false"`
-	CreatedBy   string    `gorm:"column:created_by"`
-	UpdatedBy   string    `gorm:"column:updated_by"`
+	ID               uuid.UUID  `gorm:"column:id;primaryKey"`
+	TenantID         uuid.UUID  `gorm:"column:tenant_id"`
+	SubjectType      string     `gorm:"column:subject_type"`
+	SubjectID        uuid.UUID  `gorm:"column:subject_id"`
+	RoleID           uuid.UUID  `gorm:"column:role_id"`
+	SourceProviderID *uuid.UUID `gorm:"column:source_provider_id"`
+	CreatedAt        time.Time  `gorm:"column:created_at;autoCreateTime:false"`
+	UpdatedAt        time.Time  `gorm:"column:updated_at;autoUpdateTime:false"`
+	CreatedBy        string     `gorm:"column:created_by"`
+	UpdatedBy        string     `gorm:"column:updated_by"`
 }
 
 // TableName 实现 GORM 的 Tabler。

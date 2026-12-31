@@ -119,6 +119,7 @@ CREATE POLICY rls_device_tenant ON device
 - **PG-26 必须**：查询仍然显式带 `tenant_id = $1` 条件：既让索引生效，也让意图可审查。
 - **PG-27 必须**：平台级表（如 iam 的 `tenant`、全局字典、标准品类模板）不启用 RLS、不含 `tenant_id` 列（PG-12），须在表 COMMENT 中注明「平台级」，清单写入服务设计文档并经评审；只允许平台级接口写入。受控例外（ADR-0034）：「平台级路由表」（`<领域>_<键名>_route`，如 product 的 `product_key_route`）只保存全平台唯一的设备侧业务键、所属租户、资源 ID 与删除墓碑，由租户接口在创建 / 删除业务对象的同一租户事务内写入，只供服务自身的内部接口按业务键定位租户。路由表启用只约束写入的 RLS（读取 `USING (true)`；插入要求所属租户等于 `app.tenant_id`；更新只允许所属租户对尚无墓碑的行写墓碑，墓碑写入后不能清除或改写），应用账号只授予 `SELECT`、`INSERT` 与 `UPDATE (deleted_at, updated_at, updated_by)`，不授予 `DELETE`、`TRUNCATE`。
   - P3 在 `iot_data` 登记 `ingest_health`、`ingest_progress`、`ingest_bitmap`、`ingest_checkpoint`、`ingest_plan_gc`。只存健康、序号、位图、截点和关闭意图，禁止存上行原文或设备明细。`ingest_health.recovery_tenant` 仅在恢复期间临时记录 `tenant_storage` 按主键分页的 UUID 游标，恢复结束清空，不进入退役快照。日常只允许 writer 内部平台组件经 `data_writer_app` 写入。双签离线恢复作业可按核准动作更新接入进度和冻结状态。api 按[数据设计](../design/p3-data.md)只读所需列。跨租户的业务扫描仍受 PG-28 限制。
+  - P4 在 `iot_iam` 登记 `seal_manifest` 和 `platform_stat`（[IAM 设计](../design/p4-iam.md)第 7 节）。前者保存平台小时清单的摘要链与复核信息，应用账号不能删除清单或修改摘要。后者只记录逐租户汇总后的用户数、应用数与统计时间。
   - `iot_data` 另有两张无设备明细的[离线恢复](../design/p3-ingest-recovery.md)平台表。`ingest_recovery_audit` 保存双人审批动作、代次、摘要、时间线和 WAL 水位。`ingest_retired_epoch` 保存封存代、分区健康快照和下一代。仅离线作业可写。运行中的 `data_writer_app` 只可从后一张表读取 `source_epoch` 来拒绝已退役来源。离线凭据不得挂载到常驻进程。
 - **PG-28 必须**：跨租户访问只能由 `<svc>_platform` 账号执行，且只限设计文档登记过的平台任务；代码中通过 `pkg/db` 的平台模式显式获取连接；每次执行写业务审计（执行主体、时间、范围、结果）。
   - 受控例外：持续运行的平台任务按执行周期汇总审计，不逐次扫描审计。清单：

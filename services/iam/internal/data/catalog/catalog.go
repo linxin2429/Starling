@@ -11,6 +11,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/linxin2429/Starling/pkg/quota"
 	"github.com/linxin2429/Starling/services/iam/internal/biz"
 )
 
@@ -63,12 +64,23 @@ type templatesFile struct {
 }
 
 type plan struct {
-	Code               string   `yaml:"code"`
-	Name               text     `yaml:"name"`
-	Description        text     `yaml:"description"`
-	DefaultStorageTier string   `yaml:"default_storage_tier"`
-	Features           []string `yaml:"features"`
-	Internal           bool     `yaml:"internal"`
+	Code               string                `yaml:"code"`
+	Name               text                  `yaml:"name"`
+	Description        text                  `yaml:"description"`
+	DefaultStorageTier string                `yaml:"default_storage_tier"`
+	Features           []string              `yaml:"features"`
+	Internal           bool                  `yaml:"internal"`
+	Quotas             map[string]quotaValue `yaml:"quotas"`
+}
+
+type quotaValue int64
+
+// YAML 解码到 int64 会截断浮点数，目录只接受整数。
+func (q *quotaValue) UnmarshalYAML(n *yaml.Node) error {
+	if n.ShortTag() != "!!int" {
+		return fmt.Errorf("第 %d 行的限额须为整数", n.Line)
+	}
+	return n.Decode((*int64)(q))
 }
 
 type feature struct {
@@ -172,9 +184,16 @@ func convertPlans(in []plan) ([]biz.Plan, error) {
 		if !ok {
 			return nil, fmt.Errorf("catalog: 套餐 %s 的默认档位 %q 非法", p.Code, p.DefaultStorageTier)
 		}
+		limits := make(map[string]int64, len(p.Quotas))
+		for k, v := range p.Quotas {
+			limits[k] = int64(v)
+		}
+		if err := quota.ValidatePlan(limits); err != nil {
+			return nil, fmt.Errorf("catalog: 套餐 %s 的配额非法: %w", p.Code, err)
+		}
 		out = append(out, biz.Plan{
 			Code: p.Code, Name: p.Name.biz(), Description: p.Description.biz(), DefaultStorageTier: tier,
-			Features: p.Features, Internal: p.Internal,
+			Features: p.Features, Internal: p.Internal, Quotas: limits,
 		})
 	}
 	return out, nil
