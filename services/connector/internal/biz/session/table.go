@@ -95,11 +95,12 @@ func (s set) snapshot() []*link {
 
 func index[K comparable](m map[K]set, k K, l *link, add bool) {
 	s := m[k]
-	if add {
+	switch {
+	case add:
 		s.add(l)
-	} else if s.latest == l {
+	case s.latest == l:
 		s.latest = nil
-	} else {
+	default:
 		delete(s.others, l)
 		if len(s.others) == 0 {
 			s.others = nil
