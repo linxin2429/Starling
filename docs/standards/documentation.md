@@ -23,6 +23,7 @@
 | `.claude/settings.json`、`.codex/` | Claude Code 与 Codex 的命令审批规则，以及提示目录规则的 Codex hook。两边的命令规则同步修改 | — |
 | `README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CHANGELOG.md` | 项目简介、贡献流程、漏洞报告、版本变更说明 | — |
 | `docs/NNNN-*.md` | 改动记录，每次修改一份 | [change-record.md](../templates/change-record.md) |
+| `docs/open-issues.md` | [未解决的问题](../open-issues.md)，用法见第 3.7 节 | — |
 | `docs/adr/` | 架构决策记录与 [索引](../adr/README.md) | [adr.md](../templates/adr.md) |
 | `docs/architecture/` | 总体设计与 C4 各层级视图 | — |
 | `docs/design/<svc>.md` | 服务（或跨服务专题）设计文档 | [design-doc.md](../templates/design-doc.md) |
@@ -46,6 +47,7 @@
 | 设计文档 | 系统现在是什么样、为什么这样设计 | 随系统演进持续更新 |
 | ADR | 某个关键决策为什么这样做、放弃了什么 | 接受后不可修改，只能被取代 |
 | 改动记录 | 这一次修改计划做什么、实际做了什么、怎么验证的 | 修改完成后归档，不再改动 |
+| 未解决的问题 | 仓库里还有哪些已核实、尚未处理的问题 | 发现时登记，解决后删除 |
 | CHANGELOG | 某个版本对使用者有哪些变化 | 发布时整理 |
 | runbook | 某个告警触发后怎么排查和处置 | 随告警规则更新 |
 
@@ -80,7 +82,7 @@
 | 2.1 变更文件 | 完成后 | 按新增 / 修改 / 删除列出路径与说明 |
 | 2.2 与计划的偏差 | 完成后 | 偏差及原因，没有偏差写「无」 |
 | 2.3 验证结果 | 完成后 | 实际执行的命令与结果摘要，不能只写「通过」 |
-| 2.4 遗留问题与后续事项 | 完成后 | 未完成事项、已知问题、后续计划 |
+| 2.4 遗留问题与后续事项 | 完成后 | 本次未完成、未验证的内容。需要后续处理的同时登记到未解决的问题（第 3.7 节） |
 
 引入第三方依赖时，在「方案要点」中写明依赖名称、版本、许可证和选择理由（见 [依赖管理规范](dependency-management.md)）。
 
@@ -112,6 +114,17 @@ stateDiagram-v2
 | `scripts/check-change-record.sh --names` | 检查命名规则与编号唯一性（`make docs-lint`） |
 | `scripts/check-change-record.sh --staged` | 提交钩子：检查暂存区是否新增了记录 |
 | `scripts/check-change-record.sh --range <base>..<head>` | CI：检查提交区间内是否新增了记录 |
+
+### 3.7 未解决的问题
+
+[未解决的问题](../open-issues.md)只列当前仍然存在、需要处理的问题。改动记录完成后不再修改，从中看不出问题后来是否解决，要查现状时看这份清单。
+
+- **登记**：在当前代码上核实后，写明问题、来源编号、现状和下一步。先查有没有同一问题，有则只补充来源编号，便于看出哪些问题反复出现。
+- **不登记**：总体设计中尚未开始的阶段功能、设计文档或 ADR 已接受的限制、只存在于某台开发机的环境问题。
+- **删除**：修复、确认不成立或决定不处理时，在同一提交中删除该条，原因写进改动记录。决定不处理的限制写进对应的设计文档或 ADR。
+- **安全缺陷**：仓库是公开的，尚未修复的可利用缺陷只写影响和处理方向，不写利用方法。
+- 引用文件、标识符和规则编号时用反引号，不写行号。`make docs-lint` 会核对它们仍然存在，失败时先确认问题是否已经随代码消失。
+- 两个分支同时增删条目而冲突时，保留双方的增删。
 
 ## 4. 架构决策记录（ADR）
 
@@ -401,7 +414,7 @@ gantt
 2. `npx --yes markdownlint-cli2@0.24.0`：按 `.markdownlint-cli2.yaml` 检查全部 `**/*.md`，排除 `node_modules`、`bin`、`gen`、`third_party`、`deploy/compose/data`、`.cache`、`tools`。
 3. `./scripts/check-mermaid.sh`：提取全部 Markdown 中以单独一行 ```` ```mermaid ```` 开头的代码块，由 `scripts/render-mermaid.mjs` 用 mermaid-cli 12.0.1 自带的 mermaid 与 Chromium 逐个渲染，同一浏览器页面连续渲染多张图。优先使用 Docker 镜像 `minlag/mermaid-cli:12.0.1`；没有 Docker 时回退到镜像内同版本的 npm 包 `npx @mermaid-js/mermaid-cli@12.0.0`（需要本机能运行 Chromium）。渲染失败、空图或围栏未闭合时输出「文件:行号」与原因。
 4. `./scripts/check-change-record.sh --names`：检查改动记录的命名与编号唯一性。
-5. `./scripts/agent-rules.sh --check`：检查 `.claude/rules/` 的 `paths` 能匹配到文件，以及这些规则和 `AGENTS.md` 引用的路径、make 目标、代码标识符、规则编号、ADR 与改动记录仍然存在。
+5. `./scripts/agent-rules.sh --check`：检查 `.claude/rules/` 的 `paths` 能匹配到文件，以及这些规则、`AGENTS.md` 和 `docs/open-issues.md` 引用的路径、make 目标、代码标识符、规则编号、ADR 与改动记录仍然存在。
 
 开发时的 `make ci-incremental` 仍枚举实际工作区（含未跟踪文件），仅第 2、3 步可复用成功记录。同一仓库的工作树共用 Git 公共目录下的 `starling-cache/docs/`，无 Git 元数据的源码副本使用本地 `.cache/docs/`。Markdown 按路径、内容、根配置、Node.js 版本和 npm 安装的工具及依赖锁定信息匹配。没有锁定信息、使用嵌套配置或外部规则时，交给原 CLI 全量检查。Mermaid 每次重新核对围栏，按图源码、检查及渲染脚本和 Docker 镜像 ID 匹配。没有本地镜像或使用 npx 时全量渲染。
 

@@ -2,7 +2,7 @@
 # 按目录加载的代理规则（.claude/rules/*.md）的查询与检查。
 #   scripts/agent-rules.sh <路径>...  列出适用于这些路径的规则文件。Claude Code 会自动加载，其他工具用它查找
 #   scripts/agent-rules.sh --hook     Codex 的 PreToolUse hook（.codex/hooks.json），提示补丁涉及的文件适用哪些规则
-#   scripts/agent-rules.sh --check    检查 paths 能匹配到文件，且规则与 AGENTS.md 引用的内容仍然存在（make docs-lint）
+#   scripts/agent-rules.sh --check    检查 paths 能匹配到文件，且规则、AGENTS.md 与 docs/open-issues.md 引用的内容仍然存在（make docs-lint）
 set -euo pipefail
 shopt -s nullglob
 
@@ -241,8 +241,9 @@ case "${1:-}" in
       check_refs "$rule"
     done
     check_refs AGENTS.md
+    check_refs docs/open-issues.md
     [[ $failed == 0 ]] || exit 1
-    echo "✓ 代理规则检查通过（${#rules[@]} 份规则与 AGENTS.md）"
+    echo "✓ 代理规则检查通过（${#rules[@]} 份规则、AGENTS.md 与未解决的问题）"
     ;;
   --hook) hook ;;
   --messaging)

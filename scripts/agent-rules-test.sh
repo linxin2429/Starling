@@ -18,6 +18,7 @@ printf 'package db\n\nfunc InTx() {}\n' >pkg/db/tx.go
 printf -- '- **PG-55 必须**：示例。\n' >docs/standards/pg.md
 touch docs/adr/0017-valkey.md docs/0263-queue.md services/iam/internal/data/migrations/1.sql services/iam/internal/data/repo.go
 printf '# 约定\n\n运行 `make ci`。\n' >AGENTS.md
+printf '# 未解决的问题\n\n`InTx`（0263）。\n' >docs/open-issues.md
 
 # rule <正文> [paths 中的通配]...
 rule() {
@@ -176,3 +177,6 @@ expect fail "改动记录 0299 不存在" "改动记录不存在"
 rule "$good" 'pkg/db/**'
 printf '# 约定\n\n运行 `make gone`。\n' >AGENTS.md
 expect fail "AGENTS.md" "AGENTS.md 中的引用失效"
+printf '# 约定\n\n运行 `make ci`。\n' >AGENTS.md
+printf '# 未解决的问题\n\n`InOldTx`（0263）。\n' >docs/open-issues.md
+expect fail "docs/open-issues.md：代码中找不到 InOldTx" "清单中的问题已随代码消失"

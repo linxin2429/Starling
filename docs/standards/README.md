@@ -68,13 +68,7 @@ flowchart LR
 
 ## 5. 待补齐的自动化
 
-以下规则目前只能靠评审保证，或依赖的实现尚未完成，计划在后续改动记录中补齐：
-
-| 规则 | 现状 | 计划 |
-|---|---|---|
-| AIP 标准方法可以直接返回资源（API 规范第 1.1 节） | `api/buf.yaml` 未排除 `RPC_REQUEST_RESPONSE_UNIQUE`、`RPC_RESPONSE_STANDARD_NAME`；`api/api-linter.yaml` 未禁用 `core::0133::request-id-field` | 第一个业务服务的 proto 落地时同步修改 |
-| 禁止 `init()` 副作用与全局可变状态（GO-70、GO-71） | gochecknoinits、gochecknoglobals 未启用 | 评估启用并配置豁免 |
-| service 不得直接依赖 data、biz 不得依赖基础设施类 `pkg` 包（LAY-22、LAY-23） | 无检查 | 扩展 depguard 或 archcheck |
+能用工具检查、目前只靠评审保证的规则，登记在[未解决的问题](../open-issues.md)的「缺少检查」一节。
 
 ## 6. 修改规范
 
