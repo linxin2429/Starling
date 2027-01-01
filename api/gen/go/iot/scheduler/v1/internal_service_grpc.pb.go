@@ -19,14 +19,13 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	InternalService_ScheduleTimers_FullMethodName       = "/iot.scheduler.v1.InternalService/ScheduleTimers"
-	InternalService_ScheduleTimerIntents_FullMethodName = "/iot.scheduler.v1.InternalService/ScheduleTimerIntents"
-	InternalService_CancelTimers_FullMethodName         = "/iot.scheduler.v1.InternalService/CancelTimers"
-	InternalService_GetTimer_FullMethodName             = "/iot.scheduler.v1.InternalService/GetTimer"
-	InternalService_UpsertCron_FullMethodName           = "/iot.scheduler.v1.InternalService/UpsertCron"
-	InternalService_DisableCron_FullMethodName          = "/iot.scheduler.v1.InternalService/DisableCron"
-	InternalService_GetCron_FullMethodName              = "/iot.scheduler.v1.InternalService/GetCron"
-	InternalService_ListCronOccurrences_FullMethodName  = "/iot.scheduler.v1.InternalService/ListCronOccurrences"
+	InternalService_ScheduleTimers_FullMethodName      = "/iot.scheduler.v1.InternalService/ScheduleTimers"
+	InternalService_CancelTimers_FullMethodName        = "/iot.scheduler.v1.InternalService/CancelTimers"
+	InternalService_GetTimer_FullMethodName            = "/iot.scheduler.v1.InternalService/GetTimer"
+	InternalService_UpsertCron_FullMethodName          = "/iot.scheduler.v1.InternalService/UpsertCron"
+	InternalService_DisableCron_FullMethodName         = "/iot.scheduler.v1.InternalService/DisableCron"
+	InternalService_GetCron_FullMethodName             = "/iot.scheduler.v1.InternalService/GetCron"
+	InternalService_ListCronOccurrences_FullMethodName = "/iot.scheduler.v1.InternalService/ListCronOccurrences"
 )
 
 // InternalServiceClient is the client API for InternalService service.
@@ -66,22 +65,6 @@ type InternalServiceClient interface {
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ScheduleTimers(ctx context.Context, in *ScheduleTimersRequest, opts ...grpc.CallOption) (*ScheduleTimersResponse, error)
-	// ScheduleTimerIntents 按逐条登记意图去重。与 ScheduleTimers 共用配额。调用方须单独授予 scheduler:timer:scheduleIntents，
-	// 只允许对 processor、command、rule、alarm 显式授权，默认均不授权。只有旧登记权限的服务返回 PERMISSION_DENIED。
-	// 不逐次写业务审计（SEC-120）。本方法只承载高频内部定时状态，上游负责用户操作审计。按调用方、方法与结果计数，
-	// 对拒绝和调用量突增告警。owner 取自服务主体，tenant_id 仅用于确定租户事务、配额和到期消息归属。
-	// 按租户分组提交，同组按输入顺序裁决。每个租户事务在锁齐定时器后以 PG 主库时刻裁决到期。
-	// 新意图的 fire_time 截断到 UTC 微秒后，晚于裁决时刻加 7 天再加 1 小时即拒绝（field.intents[i].timer.fire_time）。
-	// 在受理窗口内以相同内容重试已提交意图，按回执处理，不再判定到期上限。
-	// 替换已到期且尚未结束的行时，包括同版改内容，在同一事务为原 fire_id 补投。不同 ID 可能均投递，消费方须复核业务状态。
-	// 本方法不再计划启用，ADR-0076 已否决，由 ADR-0083 代替。逐条意图标识代替批级 request_id。按（tenant_id, owner, intent_id）
-	// 与定时器、补投一起持久化回执。同一意图重试不再写定时器或补投。原 fire_id 仍为当前待投行时返回 UNCHANGED，
-	// 否则返回 SUPERSEDED。QUOTA_EXCEEDED 不写回执，允许重新申请。
-	// 标识超出受理窗口或同标识内容不符返回 INVALID_ARGUMENT，存储失败返回 UNAVAILABLE。其他租户组可能已提交，
-	// 对仍可受理的条目重试须沿用原意图。禁止将超窗的未决操作换号重发。旧服务不支持时不得退回 ScheduleTimers。
-	// (-- api-linter: core::0127::http-annotation=disabled
-	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
-	ScheduleTimerIntents(ctx context.Context, in *ScheduleTimerIntentsRequest, opts ...grpc.CallOption) (*ScheduleTimerIntentsResponse, error)
 	// CancelTimers 批量取消定时器，逐条按版本条件处理，结果与请求同序。
 	// processor、command 不带 max_version 时无条件取消该身份未结束的定时器；带 max_version 时只取消版本不大于 max_version 的定时器，并把最高版本
 	// 提升到不小于 max_version（之后版本不大于 max_version 的登记返回 SUPERSEDED），存在更高版本的定时器时保留它。
@@ -138,16 +121,6 @@ func (c *internalServiceClient) ScheduleTimers(ctx context.Context, in *Schedule
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ScheduleTimersResponse)
 	err := c.cc.Invoke(ctx, InternalService_ScheduleTimers_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *internalServiceClient) ScheduleTimerIntents(ctx context.Context, in *ScheduleTimerIntentsRequest, opts ...grpc.CallOption) (*ScheduleTimerIntentsResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ScheduleTimerIntentsResponse)
-	err := c.cc.Invoke(ctx, InternalService_ScheduleTimerIntents_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -251,22 +224,6 @@ type InternalServiceServer interface {
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ScheduleTimers(context.Context, *ScheduleTimersRequest) (*ScheduleTimersResponse, error)
-	// ScheduleTimerIntents 按逐条登记意图去重。与 ScheduleTimers 共用配额。调用方须单独授予 scheduler:timer:scheduleIntents，
-	// 只允许对 processor、command、rule、alarm 显式授权，默认均不授权。只有旧登记权限的服务返回 PERMISSION_DENIED。
-	// 不逐次写业务审计（SEC-120）。本方法只承载高频内部定时状态，上游负责用户操作审计。按调用方、方法与结果计数，
-	// 对拒绝和调用量突增告警。owner 取自服务主体，tenant_id 仅用于确定租户事务、配额和到期消息归属。
-	// 按租户分组提交，同组按输入顺序裁决。每个租户事务在锁齐定时器后以 PG 主库时刻裁决到期。
-	// 新意图的 fire_time 截断到 UTC 微秒后，晚于裁决时刻加 7 天再加 1 小时即拒绝（field.intents[i].timer.fire_time）。
-	// 在受理窗口内以相同内容重试已提交意图，按回执处理，不再判定到期上限。
-	// 替换已到期且尚未结束的行时，包括同版改内容，在同一事务为原 fire_id 补投。不同 ID 可能均投递，消费方须复核业务状态。
-	// 本方法不再计划启用，ADR-0076 已否决，由 ADR-0083 代替。逐条意图标识代替批级 request_id。按（tenant_id, owner, intent_id）
-	// 与定时器、补投一起持久化回执。同一意图重试不再写定时器或补投。原 fire_id 仍为当前待投行时返回 UNCHANGED，
-	// 否则返回 SUPERSEDED。QUOTA_EXCEEDED 不写回执，允许重新申请。
-	// 标识超出受理窗口或同标识内容不符返回 INVALID_ARGUMENT，存储失败返回 UNAVAILABLE。其他租户组可能已提交，
-	// 对仍可受理的条目重试须沿用原意图。禁止将超窗的未决操作换号重发。旧服务不支持时不得退回 ScheduleTimers。
-	// (-- api-linter: core::0127::http-annotation=disabled
-	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
-	ScheduleTimerIntents(context.Context, *ScheduleTimerIntentsRequest) (*ScheduleTimerIntentsResponse, error)
 	// CancelTimers 批量取消定时器，逐条按版本条件处理，结果与请求同序。
 	// processor、command 不带 max_version 时无条件取消该身份未结束的定时器；带 max_version 时只取消版本不大于 max_version 的定时器，并把最高版本
 	// 提升到不小于 max_version（之后版本不大于 max_version 的登记返回 SUPERSEDED），存在更高版本的定时器时保留它。
@@ -322,9 +279,6 @@ type UnimplementedInternalServiceServer struct{}
 func (UnimplementedInternalServiceServer) ScheduleTimers(context.Context, *ScheduleTimersRequest) (*ScheduleTimersResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ScheduleTimers not implemented")
 }
-func (UnimplementedInternalServiceServer) ScheduleTimerIntents(context.Context, *ScheduleTimerIntentsRequest) (*ScheduleTimerIntentsResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method ScheduleTimerIntents not implemented")
-}
 func (UnimplementedInternalServiceServer) CancelTimers(context.Context, *CancelTimersRequest) (*CancelTimersResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CancelTimers not implemented")
 }
@@ -378,24 +332,6 @@ func _InternalService_ScheduleTimers_Handler(srv interface{}, ctx context.Contex
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(InternalServiceServer).ScheduleTimers(ctx, req.(*ScheduleTimersRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _InternalService_ScheduleTimerIntents_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ScheduleTimerIntentsRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(InternalServiceServer).ScheduleTimerIntents(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: InternalService_ScheduleTimerIntents_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(InternalServiceServer).ScheduleTimerIntents(ctx, req.(*ScheduleTimerIntentsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -518,10 +454,6 @@ var InternalService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ScheduleTimers",
 			Handler:    _InternalService_ScheduleTimers_Handler,
-		},
-		{
-			MethodName: "ScheduleTimerIntents",
-			Handler:    _InternalService_ScheduleTimerIntents_Handler,
 		},
 		{
 			MethodName: "CancelTimers",

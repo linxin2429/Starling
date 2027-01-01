@@ -1,7 +1,7 @@
 --------------------------- MODULE TimerReplacement ---------------------------
-\* scheduler §5.3、§6.3，ADR-0070 提议。对照 services/scheduler/internal/biz/{decide,register,dispatch}.go
-\* 和 internal/data/due.go。只跟踪同版改内容时被替换的一个旧 ID，允许两任持有者各有一页。
-\* 新 ID、升版、取消与水位由 TimerDispatch 覆盖。主库时钟单调，省略批内其他身份与流去重。
+\* scheduler §5.3、§6.3，ADR-0070。对照 services/scheduler/internal/biz/{decide,register,dispatch}.go
+\* 和 internal/data/due.go。只跟踪升版时被替换的一个旧 ID（oldWriter 反例为旧版同版替换），允许两任持有者各有一页。
+\* 新 ID、取消与水位由 TimerDispatch 覆盖。主库时钟单调，省略批内其他身份与流去重。
 EXTENDS Integers
 CONSTANT Fault
 Workers == {1, 2}

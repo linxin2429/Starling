@@ -96,8 +96,7 @@ func (w *CronWorker) Run(ctx context.Context, shard int, lease Lease) ShardStats
 	scanned := w.dispatchCron(ctx, shard, lease)
 	// 任期子循环只在上下文取消时退出，临时故障均由各自的重试预算处理。
 	_ = g.Wait()
-	stats.CronScanned = scanned
-	stats.RequestsPurged += purged
+	stats.CronScanned, stats.RequestsPurged = scanned, purged
 	return stats
 }
 

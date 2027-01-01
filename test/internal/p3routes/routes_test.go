@@ -48,7 +48,7 @@ func TestP3RPCInventory(t *testing.T) {
 	require.Equal(t, map[string]int{"alarm": 46, "data": 12, "notify": 67, "rule": 89}, public)
 	require.Equal(t, map[string]int{
 		"alarm": 6, "command": 4, "data": 3, "device": 24, "iam": 11, "notify": 7,
-		"product": 8, "rule": 12, "scheduler": 8, "script": 6,
+		"product": 8, "rule": 12, "scheduler": 7, "script": 6,
 	}, internal)
 }
 

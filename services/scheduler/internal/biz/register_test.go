@@ -311,6 +311,92 @@ func TestBatchQuotaIsolationAndRelease(t *testing.T) {
 	require.Equal(t, 4, b.countCalls)
 }
 
+// partialTx 让首个租户提交后，其余租户的事务才因连接中断失败。
+type partialTx struct {
+	*testBook
+	first     uuid.UUID
+	committed chan struct{}
+}
+
+func (tx partialTx) InTx(ctx context.Context, tenant uuid.UUID, fn func(context.Context) error) error {
+	if tenant == tx.first {
+		defer close(tx.committed)
+		return tx.testBook.InTx(ctx, tenant, fn)
+	}
+	<-tx.committed
+	return errors.New("连接中断")
+}
+
+// 一个租户提交后整批报错，期间该身份又升版。原批迟到的重试不能覆盖新版本，也不能漏掉未提交的租户。
+func TestPartialCommitRetry(t *testing.T) {
+	b := newBook()
+	c := clock.NewFake(time.Unix(1700000000, 0))
+	r := b.registrar(c, 10)
+	first := Spec{TenantID: idgen.New(), Key: Key{"k", "a"}, Version: 1, FireAt: c.Now().Add(time.Second), Payload: []byte("old")}
+	second := first
+	second.TenantID = idgen.New()
+	items := []Spec{first, second}
+	r.opts.Tx = partialTx{b, first.TenantID, make(chan struct{})}
+	_, err := r.Schedule(t.Context(), "one", items)
+	require.ErrorIs(t, err, ErrUnavailable)
+	require.Len(t, b.rows, 1)
+	r.opts.Tx = b
+
+	k := identity{account{"one", first.TenantID}, first.Key}
+	committed := b.rows[k].FireID
+	got, err := r.Schedule(t.Context(), "one", []Spec{first})
+	require.NoError(t, err)
+	require.Equal(t, []Result{{Outcome: Unchanged, CurrentVersion: 1, FireID: committed}}, got)
+	newer := first
+	newer.Version, newer.Payload = 2, []byte("new")
+	_, err = r.Schedule(t.Context(), "one", []Spec{newer})
+	require.NoError(t, err)
+	got, err = r.Schedule(t.Context(), "one", items)
+	require.NoError(t, err)
+	require.Equal(t, Result{Outcome: Superseded, CurrentVersion: 2}, got[0])
+	require.Equal(t, Created, got[1].Outcome)
+	require.Equal(t, newer.Payload, b.rows[k].Payload)
+	require.Len(t, b.rows, 2)
+	require.Empty(t, b.supplement)
+}
+
+// slowLock 模拟登记事务排队等锁，锁齐时已过去 wait。
+type slowLock struct {
+	*testBook
+	clk  *clock.Fake
+	wait time.Duration
+}
+
+func (b slowLock) Lock(ctx context.Context, tenant uuid.UUID, owner string, keys []Key) ([]*Timer, error) {
+	b.clk.Advance(b.wait)
+	return b.testBook.Lock(ctx, tenant, owner, keys)
+}
+
+// 是否到期以锁齐后的时刻为准。等锁期间到期的定时器被升版或取消时，原消息仍须补投。
+func TestDecisionAfterLock(t *testing.T) {
+	for _, wait := range []time.Duration{time.Second - time.Microsecond, time.Second} {
+		c := clock.NewFake(time.Unix(1700000000, 0))
+		b := newBook()
+		r := b.registrar(c, 10)
+		a := Spec{TenantID: idgen.New(), Key: Key{"k", "a"}, FireAt: c.Now().Add(time.Second)}
+		first, err := r.Schedule(t.Context(), "one", []Spec{a})
+		require.NoError(t, err)
+		r.opts.Repo = slowLock{b, c, wait}
+		a.Version, a.FireAt = 1, a.FireAt.Add(wait)
+		second, err := r.Schedule(t.Context(), "one", []Spec{a})
+		require.NoError(t, err)
+		_, err = r.Cancel(t.Context(), "one", []Ref{{TenantID: a.TenantID, Key: a.Key}})
+		require.NoError(t, err)
+		if wait < time.Second {
+			require.Empty(t, b.supplement)
+			continue
+		}
+		require.Len(t, b.supplement, 2)
+		require.Equal(t, first[0].FireID, b.supplement[0].FireID)
+		require.Equal(t, second[0].FireID, b.supplement[1].FireID)
+	}
+}
+
 func TestRegistrationRollback(t *testing.T) {
 	for _, phase := range []string{"lock", "count", "insert", "update", "enqueue", "commit"} {
 		t.Run(phase, func(t *testing.T) {

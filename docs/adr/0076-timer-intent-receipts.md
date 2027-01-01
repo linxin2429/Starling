@@ -8,7 +8,7 @@ decision-makers: 仓库所有者 + 架构组
 
 ## 评审意见（2027-01-01）
 
-**否决。** 2027-01-01 首次评审时退回修改，列出以下五个问题。随后按第 1 项完成建模与比较，更简单的做法成立，由 [ADR-0083](0083-timer-first-content.md) 规定。服务端实现保持未授权，另行删除。以下保留原提议。
+**否决。** 2027-01-01 首次评审时退回修改，列出以下五个问题。随后按第 1 项完成建模与比较，更简单的做法成立，由 [ADR-0083](0083-timer-first-content.md) 规定。服务端实现从未授权，已由 [0395](../0395-remove-timer-intents.md) 删除。以下保留原提议。
 
 1. **先比较更简单的做法。** rule、alarm 每代内容不可变，processor 重投的字节相同，只有 command 的续批时间会变化。「同版首个内容生效，不同内容返回 `SUPERSEDED`」可能在版本水位保留期内消除同版覆盖和重复 ID，不需要回执，也不需要改造调用方。须建模，并核对 command 续批在 PubAck 与标记之间是否漏触发。
 2. **processor 做不到决策第 1 项。** 它没有 PostgreSQL，无法把意图与业务决定一同持久化。至少要允许由已持久且不可变的事实确定性派生标识，派生输入包含会变化的规格。
@@ -52,7 +52,7 @@ decision-makers: 仓库所有者 + 架构组
 
 ### 确认方式
 
-用 [TimerRetry](../design/tla/command/TimerRetry.tla)、[IntentExpiry](../design/tla/command/IntentExpiry.tla) 和 PostgreSQL、TIMERS 验证同批 A/B 后重试、异参、回滚、回执清理与迟到重试。切换另需验证各调用方持久化、跨主库授时和故障恢复，以及 scheduler G1、G2、G3、G5、G6。任一前提未满足时维持旧调用路径。
+用 TLA+ 模型 `TimerRetry`、`IntentExpiry`（随实现一并删除）和 PostgreSQL、TIMERS 验证同批 A/B 后重试、异参、回滚、回执清理与迟到重试。切换另需验证各调用方持久化、跨主库授时和故障恢复，以及 scheduler G1、G2、G3、G5、G6。任一前提未满足时维持旧调用路径。
 
 ## 各方案优缺点
 

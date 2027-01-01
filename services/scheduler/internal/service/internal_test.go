@@ -20,7 +20,6 @@ import (
 type recorder struct {
 	caller  string
 	specs   []biz.Spec
-	intents []biz.Intent
 	refs    []biz.Ref
 	results []biz.Result
 	err     error
@@ -28,11 +27,6 @@ type recorder struct {
 
 func (r *recorder) Schedule(_ context.Context, caller string, items []biz.Spec) ([]biz.Result, error) {
 	r.caller, r.specs = caller, items
-	return r.results, r.err
-}
-
-func (r *recorder) ScheduleIntents(_ context.Context, caller string, items []biz.Intent) ([]biz.Result, error) {
-	r.caller, r.intents = caller, items
 	return r.results, r.err
 }
 
@@ -105,8 +99,6 @@ func TestInvalidInput(t *testing.T) {
 		ctx := principal.WithPrincipal(t.Context(), p)
 		_, err := s.ScheduleTimers(ctx, nil)
 		require.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(err))
-		_, err = s.ScheduleTimerIntents(ctx, nil)
-		require.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(err))
 		_, err = s.CancelTimers(ctx, nil)
 		require.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(err))
 	}
@@ -118,61 +110,4 @@ func TestInvalidInput(t *testing.T) {
 	item := &schedulerv1.TimerSpec{TenantId: idgen.NewString()}
 	_, err = s.ScheduleTimers(ctx, &schedulerv1.ScheduleTimersRequest{Timers: []*schedulerv1.TimerSpec{item}})
 	require.Contains(t, errorx.From(err).Metadata(), "field.timers[0].fire_time")
-}
-
-func TestScheduleTimerIntents(t *testing.T) {
-	ctx := principal.WithPrincipal(t.Context(), &principal.Principal{
-		Type: principal.TypeService, ID: "command", IssuedBy: "command",
-	})
-	tenant, id, fire := idgen.New(), idgen.New(), idgen.New()
-	at := time.Unix(1700000000, 123456789).UTC()
-	timer := &schedulerv1.TimerSpec{
-		TenantId: tenant.String(), Kind: "rrpc", Key: "k", FireTime: timestamppb.New(at), Payload: []byte{1, 2}, Version: 4,
-	}
-	intent := &schedulerv1.TimerIntent{IntentId: id.String(), Timer: timer}
-	req := &schedulerv1.ScheduleTimerIntentsRequest{Intents: []*schedulerv1.TimerIntent{intent}}
-	r := &recorder{results: []biz.Result{{Outcome: biz.Unchanged, FireID: fire, CurrentVersion: 4}}}
-	s := NewInternalService(r, nil, nil, nil)
-	resp, err := s.ScheduleTimerIntents(ctx, req)
-	require.NoError(t, err)
-	require.Equal(t, "command", r.caller)
-	require.Empty(t, r.specs)
-	require.Equal(t, []biz.Intent{{
-		IntentID: id, TenantID: tenant, Key: biz.Key{Kind: "rrpc", Name: "k"}, Version: 4, FireAt: at, Payload: []byte{1, 2},
-	}}, r.intents)
-	require.Equal(t, schedulerv1.ScheduleResult_OUTCOME_UNCHANGED, resp.GetResults()[0].GetOutcome())
-	require.Equal(t, fire.String(), resp.GetResults()[0].GetFireId())
-	require.EqualValues(t, 4, resp.GetResults()[0].GetCurrentVersion())
-
-	r.err = biz.ErrUnavailable
-	_, err = s.ScheduleTimerIntents(ctx, req)
-	require.ErrorIs(t, err, biz.ErrUnavailable)
-	r.err, r.results = nil, []biz.Result{{}}
-	_, err = s.ScheduleTimerIntents(ctx, req)
-	require.ErrorIs(t, err, biz.ErrUnavailable)
-}
-
-func TestIntentFieldPaths(t *testing.T) {
-	ctx := principal.WithPrincipal(t.Context(), &principal.Principal{
-		Type: principal.TypeService, ID: "command", IssuedBy: "command",
-	})
-	s := NewInternalService(nil, nil, nil, nil)
-	valid := &schedulerv1.TimerIntent{IntentId: idgen.NewString(), Timer: &schedulerv1.TimerSpec{
-		TenantId: idgen.NewString(), Kind: "rrpc", Key: "k", FireTime: timestamppb.Now(),
-	}}
-	for _, tc := range []struct {
-		item *schedulerv1.TimerIntent
-		path string
-	}{
-		{nil, "intent_id"},
-		{&schedulerv1.TimerIntent{IntentId: uuid.Nil.String()}, "intent_id"},
-		{&schedulerv1.TimerIntent{IntentId: idgen.NewString()}, "timer.tenant_id"},
-		{&schedulerv1.TimerIntent{
-			IntentId: idgen.NewString(), Timer: &schedulerv1.TimerSpec{TenantId: idgen.NewString()},
-		}, "timer.fire_time"},
-	} {
-		req := &schedulerv1.ScheduleTimerIntentsRequest{Intents: []*schedulerv1.TimerIntent{valid, tc.item}}
-		_, err := s.ScheduleTimerIntents(ctx, req)
-		require.Contains(t, errorx.From(err).Metadata(), "field.intents[1]."+tc.path)
-	}
 }

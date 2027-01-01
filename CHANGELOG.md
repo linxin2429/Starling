@@ -117,6 +117,10 @@
 - P1 iam 设计收尾（改动记录 `docs/0025-iam-design-finalization.md`）：ADR-0025～0028 改为「已接受」，`docs/design/iam.md` 状态改为「已批准」，实现任务编号顺延为 0026～0034；Q3：PG-12 / PG-27 写明平台级表不含 `tenant_id`；Q8：API-121 规定 `principal_types` 为空时 internal 方法只允许 SERVICE、其他方法只允许 USER 与 APP（`pkg/grpcx` 收紧在 P-A1）；Q9：P1 菜单目录集中在 iam；API-121 与 AGENTS.md §6 新增「本人自助方法」形态（关闭 0024 登记的偏差）；新增 API-113（资源消息零值校验）并修正 Device 模板；`api-design.md` 的 `buf.yaml` / `api-linter.yaml` 摘录与仓库文件一致、注解摘录补 `sensitivity`；PG-15 改为 `app:<应用 ID>`。
 - 全仓 `go` 指令由 `go 1.27.0` + `toolchain go1.27.3` 改为 `go 1.27.3`，删除多余的 `toolchain` 行；ADR-0024 取代 ADR-0003（0022）。`sdk/device-go` 外部使用者的最低 Go 版本相应提高到 1.27.3。
 
+### Removed
+
+- scheduler 删除从未启用的内部接口 `ScheduleTimerIntents`、权限码 `scheduler:timer:scheduleIntents` 和登记回执表 `timer_receipt`。配置中授予过该权限码的部署须先移除，否则 scheduler 拒绝启动。见 [0395](docs/0395-remove-timer-intents.md)。
+
 ### Fixed
 
 - 离线时长告警从本版本起真正发出。此前规则服务在发出告警之前用断开时刻核对设备是否仍然离线，而设备服务与规则服务保存的时间精度不同，绝大多数告警因此被跳过，执行记录显示 `CONNECTIVITY_CHANGED`。现在按会话代与连接状态核对，设备服务的记录落后时稍后重试。以前跳过的告警不会补发，升级时已经离线、告警又被跳过的设备，要等下次重新上线再离线才会告警，见 [0390](docs/0390-rule-gap-reset.md)。

@@ -1229,7 +1229,6 @@ data 的 writer 与 api 是同一服务（`data`）的两个部署单元，使�
 | 方法 | 权限码 | 调用方白名单 | 请求 → 响应 | 语义 |
 |---|---|---|---|---|
 | `ScheduleTimers` | `scheduler:timer:schedule` | processor、command、rule、alarm | `{timers: TimerSpec[1..500]}` → `{results: ScheduleResult[]}`（与请求同序） | 逐条按定时器身份 upsert，见下 |
-| `ScheduleTimerIntents` | `scheduler:timer:scheduleIntents` | 仅限 processor、command、rule、alarm，默认均未授权 | `{intents: TimerIntent[1..500]}` → `{results: ScheduleResult[]}`（与请求同序） | 按逐条意图判重，不再计划启用，等待删除 |
 | `CancelTimers` | `scheduler:timer:cancel` | processor、command、rule、alarm | `{timers: TimerRef[1..500]}` → `{results: CancelResult[]}` | 逐条按版本条件取消 |
 
 - 定时器身份为（owner, `tenant_id`, `kind`, `key`），owner 取调用方服务身份（主体令牌的 `IssuedBy`），不接受请求指定，因此一个服务不能登记或取消其他服务的定时器，到期消息只发往 `timer.{owner}.{kind}`。
@@ -1242,12 +1241,11 @@ data 的 writer 与 api 是同一服务（`data`）的两个部署单元，使�
   - 配额逐条判定：该（owner, 租户）未结束定时器达到上限（默认 1,000,000）后，需要新增定时器的条目结果为 `QUOTA_EXCEEDED`，不生效；同批其他条目照常处理。上限按有时限的计数近似判定（[ADR-0044](../adr/0044-scheduler-timer-quota-approximation.md)），接近默认上限时计数的有效期约 3.2 秒：超出上限的条数不大于该（owner, 租户）在这段时间内的登记量，第 13 节负载下不超过上限的 0.6%；释放额度后，最多约 3.2 秒内仍可能得到 `QUOTA_EXCEEDED`，调用方按既有的降级与退避处理。
 - `TimerRef`：`tenant_id`、`kind`、`key`、可选 `max_version`。未给 `max_version` 时无条件取消；给出时只取消版本 ≤ `max_version` 的定时器，并把 `high_version` 提升到 `max_version`。结果 `CANCELED`、`NOT_FOUND`、`KEPT_NEWER`。
 - **到期裁决**。每组在锁齐后读取 PG 主库时刻。取消或升版取代已到期的待投行，原 `fire_id` 的消息同事务进入 outbox。见 [ADR-0070](../adr/0070-matured-timer-replacement.md)。同版本再次登记不改行，原 ID 由扫描投递。升版后新旧两个 ID 可能都投递，登记方须按业务状态复核，处理两个 ID 的乱序及同 ID 的重投。无条件取消的迟到重试仍可能取消后继。
-- **逐条意图**。新入口的 `TimerIntent` 包含完整的 `timer` 和调用前持久化的小写 UUIDv7 `intent_id`。以标识时间 T 为基准，主库裁决时刻必须落在 `[T−1h,T+25h)`。相同租户、owner、意图的规范化内容须一致。回执、定时器与补投同事务，重试时原 ID 仍待投返回 `UNCHANGED`，否则返回 `SUPERSEDED`。配额拒绝无回执，未知结果重试前须核实仍需登记。禁止回退旧方法或将超窗未决操作换号重发。详见 [ADR-0076](../adr/0076-timer-intent-receipts.md)，该提议已否决，接口没有调用方，等待删除。
 - 投递：到期后发布 `TimerFired` 到 `timer.{owner}.{kind}`（`Nats-Msg-Id` = `fire_id`），收到 PubAck 后结束；发布与结束之间崩溃会以同一 `fire_id` 重发。到期时延目标 P99 < 1 s。
 - 持久化：`ScheduleTimers` 返回前定时器已写入 PG（事实来源，ADR-0017 约定 6）；Valkey `iot:sch:*` 只作近端到期索引，丢失后从 PG 重建。
 - 错误：整批请求非法返回 `INVALID_ARGUMENT`（`field.timers[i].…`，含 `fire_time` 超过上限；它只用来拦截调用方的编程错误，调用方按 `field.timers[i]` 定位并隔离出错的条目，第 5.5 节）；存储不可用返回 `UNAVAILABLE`。配额不作为整批错误，以逐条结果 `QUOTA_EXCEEDED` 返回，一个租户超限不影响同批的其他租户；调用方的处理见第 5.5 节（command 定时器登记者）与第 6.4 节（processor 降级为立即 OFFLINE）。
-- **审计**。表中三个方法不设 `audit`，按 SEC-120 只接受 SERVICE 主体、`internal: true`，分别授权并校验 `internal.callers`。仅承载高频内部定时状态，上游审计用户操作。按调用方、方法与结果计数（`iot_scheduler_internal_calls_total{caller,method,result}`），对拒绝和突增告警。
-- **提交与错误**。按 PG-24 每个租户单独执行 `db.WithTenant`。租户来自上游 ce-tenant 或已认证主体，用于 RLS 与配额。任一组存储失败返回 `UNAVAILABLE`。旧入口在分组前按本地时间检查到期上限。新入口对新意图按锁内主库时刻检查 UTC 微秒上限，超出时定位 `field.intents[i].timer.fire_time`。与超窗、回执冲突一样，返回 `INVALID_ARGUMENT` 时其他租户也可能已提交。
+- **审计**。表中两个方法不设 `audit`，按 SEC-120 只接受 SERVICE 主体、`internal: true`，分别授权并校验 `internal.callers`。仅承载高频内部定时状态，上游审计用户操作。按调用方、方法与结果计数（`iot_scheduler_internal_calls_total{caller,method,result}`），对拒绝和突增告警。
+- **提交与错误**。按 PG-24 每个租户单独执行 `db.WithTenant`。租户来自上游 ce-tenant 或已认证主体，用于 RLS 与配额。任一组存储失败返回 `UNAVAILABLE`。返回时其他租户组可能已经提交。到期上限在分组前按本地时间检查，超出时整批不写入。
 - **重试幂等**。登记和取消按 ADR-0040 登记 API-80 例外，不带 `request_id`。同一身份同一版本只有首次登记生效，整批、拆批或乱序重试都不生成新 ID。原行为的反例见[模型说明](tla/command/README.md#定时器同版本替换的两条承诺冲突)。
 - 到期扫描与 Valkey 索引重建按分片跨租户访问定时器表，登记为 PG-28 的平台任务：使用 `scheduler_platform` 账号与 `pkg/db` 的平台模式，按分片租约周期汇总审计（ADR-0040 约定 4，PG-28 受控例外）。
 
@@ -1631,7 +1629,7 @@ P2 接受上述窗口，不承诺掉电零丢失（TD-08、ADR-0019 约定 7）�
 - 第 5.3 节的立碑确认与续约限制见 [LeaseFailover](tla/access/LeaseFailover.tla)，租约分片一主一从，23,884 个不同状态。
 - 第 5.3 节的一个节点、一个回收者、一次登记见 [NodeWriteLease](tla/access/NodeWriteLease.tla)。22,044 个不同状态覆盖在途写入超期、长暂停续约及持续可用后的清理。[SessionIndex](tla/access/SessionIndex.tla) 增加同节点重连，192 个不同状态检查旧命令与索引可达性。未模拟真实时差和主从复制。
 - [TimerDispatch](tla/command/TimerDispatch.tla) 检查一个身份、两个版本和两个扫描者的到期证据与条件标记，共 1554 个状态。滚动升级期间旧副本仍允许同版改内容，[混跑配置](tla/command/TimerDispatch.mixed.cfg)单独检查，2718 个状态。[TimerResend](tla/command/TimerResend.tla) 检查同版再登记的返回值能否让 command 不漏发新入队的指令，共 94 个状态。[TimerReplacement](tla/command/TimerReplacement.tla) 对同一旧 ID 拆开锁内裁决和提交，检查 ADR-0070 的补投与到期前替换，288 个状态。未覆盖真实锁等待与跨身份批次。
-- [TimerRetry](tla/command/TimerRetry.tla) 用同版两个意图和一次重试核对登记幂等与补投，共 11 个状态，未模拟跨租户事务的并行调度。[TimerScan](tla/command/TimerScan.tla) 用两个同页候选检查扫描进展与水位，共 32 个状态，未模拟真实 PG 排队。
+- [TimerScan](tla/command/TimerScan.tla) 用两个同页候选检查扫描进展与水位，共 32 个状态，未模拟真实 PG 排队。
 - [DownlinkWindow](tla/command/DownlinkWindow.tla) 检查一次执行后的一次补发，16 个状态。只有同时排除容量淘汰与跨窗口到达的对照才保证该模型中只执行一次。它描述可以重发的属性操作，未估算真实网络延迟。
 - [ServiceOnce](tla/command/ServiceOnce.tla) 检查服务调用在回执丢失、报文晚到、崩溃、停顿和新旧版本混跑下至多写出一次，结论不依赖设备去重。
 

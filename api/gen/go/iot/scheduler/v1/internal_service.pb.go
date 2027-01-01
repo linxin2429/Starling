@@ -33,12 +33,11 @@ const (
 	ScheduleResult_OUTCOME_UNSPECIFIED ScheduleResult_Outcome = 0
 	// 该身份无记录，已创建定时器。
 	ScheduleResult_OUTCOME_CREATED ScheduleResult_Outcome = 1
-	// 已用本次登记替换未结束或已结束的旧版本定时器，生成新的 fire_id。按意图登记时同版本改内容也返回此结果。
+	// 已用本次登记替换未结束或已结束的旧版本定时器，生成新的 fire_id。
 	ScheduleResult_OUTCOME_REPLACED ScheduleResult_Outcome = 2
 	// 同版本的定时器仍在等待且未到期，沿用原 fire_id，还会触发一次。到期时间和载荷以首次登记为准，可能与本次请求不同。
-	// 按意图登记时，要求 fire_time、payload 都相同。
 	ScheduleResult_OUTCOME_UNCHANGED ScheduleResult_Outcome = 3
-	// 版本低于最高版本，或同版已到期、已取消，不会因本次登记而触发。按意图重试时，原 fire_id 已被替换也返回此结果。
+	// 版本低于最高版本，或同版已到期、已取消，不会因本次登记而触发。
 	ScheduleResult_OUTCOME_SUPERSEDED ScheduleResult_Outcome = 4
 	// 登记会使该（owner, tenant_id）未结束定时器超过上限（默认 1,000,000），本条不生效；同批其他条目不受影响。上限按有时限
 	// 的计数近似判定（ADR-0044），误差见 docs/design/data-plane.md 第 8.2 节。调用方隔离该租户的登记并告警（同文第 5.5、
@@ -163,7 +162,7 @@ type TimerSpec struct {
 	// 版本，如会话 epoch、尝试次数。rule、alarm 须带正数，processor、command 不需要版本时取 0。与该身份的最高版本比较决定登记结果。
 	Version int64 `protobuf:"varint,4,opt,name=version,proto3" json:"version,omitempty"`
 	// 计划到期时间。早于现在则立即到期，晚于现在加 7 天再加 1 小时返回 INVALID_ARGUMENT。
-	// ScheduleTimers 在分组前用服务本地时间校验，ScheduleTimerIntents 只对新意图用锁内主库时刻校验。
+	// 上限在分组前用服务本地时间校验。
 	// 登记方的业务上限必须严格小于这一上限（如异步指令有效期最多 7 天），余下的 1 小时吸收时钟偏差与登记延迟。
 	FireTime *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=fire_time,json=fireTime,proto3" json:"fire_time,omitempty"`
 	// 登记方自定义的载荷，最多 4096 字节；scheduler 不解析，原样随 TimerFired 返回。不得包含密钥等敏感信息。
@@ -621,154 +620,6 @@ func (x *CancelResult) GetCurrentVersion() int64 {
 	return 0
 }
 
-// TimerIntent 是一次逻辑登记，调用方在首次发送前持久固定标识与内容。
-type TimerIntent struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// 小写 UUIDv7，拆批、重试、重投和换副本时保持不变。主动改回先前内容需用新标识。
-	// 设 T 为 UUIDv7 内的毫秒时间戳，仅在主库裁决时刻位于 [T-1h, T+25h) 时受理。
-	IntentId string `protobuf:"bytes,1,opt,name=intent_id,json=intentId,proto3" json:"intent_id,omitempty"`
-	// 同一租户与调用方内，重试时种类、键、版本、按微秒截断的到期时间及载荷必须一致。
-	Timer         *TimerSpec `protobuf:"bytes,2,opt,name=timer,proto3" json:"timer,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *TimerIntent) Reset() {
-	*x = TimerIntent{}
-	mi := &file_iot_scheduler_v1_internal_service_proto_msgTypes[8]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *TimerIntent) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*TimerIntent) ProtoMessage() {}
-
-func (x *TimerIntent) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_scheduler_v1_internal_service_proto_msgTypes[8]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use TimerIntent.ProtoReflect.Descriptor instead.
-func (*TimerIntent) Descriptor() ([]byte, []int) {
-	return file_iot_scheduler_v1_internal_service_proto_rawDescGZIP(), []int{8}
-}
-
-func (x *TimerIntent) GetIntentId() string {
-	if x != nil {
-		return x.IntentId
-	}
-	return ""
-}
-
-func (x *TimerIntent) GetTimer() *TimerSpec {
-	if x != nil {
-		return x.Timer
-	}
-	return nil
-}
-
-// ScheduleTimerIntentsRequest 批量提交一次性定时器的登记意图。
-type ScheduleTimerIntentsRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// 待登记意图，1～500 条，可跨租户。
-	Intents       []*TimerIntent `protobuf:"bytes,1,rep,name=intents,proto3" json:"intents,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ScheduleTimerIntentsRequest) Reset() {
-	*x = ScheduleTimerIntentsRequest{}
-	mi := &file_iot_scheduler_v1_internal_service_proto_msgTypes[9]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ScheduleTimerIntentsRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ScheduleTimerIntentsRequest) ProtoMessage() {}
-
-func (x *ScheduleTimerIntentsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_scheduler_v1_internal_service_proto_msgTypes[9]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ScheduleTimerIntentsRequest.ProtoReflect.Descriptor instead.
-func (*ScheduleTimerIntentsRequest) Descriptor() ([]byte, []int) {
-	return file_iot_scheduler_v1_internal_service_proto_rawDescGZIP(), []int{9}
-}
-
-func (x *ScheduleTimerIntentsRequest) GetIntents() []*TimerIntent {
-	if x != nil {
-		return x.Intents
-	}
-	return nil
-}
-
-// ScheduleTimerIntentsResponse 批量登记的结果。
-type ScheduleTimerIntentsResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// 与请求的 intents 同序。
-	Results       []*ScheduleResult `protobuf:"bytes,1,rep,name=results,proto3" json:"results,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ScheduleTimerIntentsResponse) Reset() {
-	*x = ScheduleTimerIntentsResponse{}
-	mi := &file_iot_scheduler_v1_internal_service_proto_msgTypes[10]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ScheduleTimerIntentsResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ScheduleTimerIntentsResponse) ProtoMessage() {}
-
-func (x *ScheduleTimerIntentsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_iot_scheduler_v1_internal_service_proto_msgTypes[10]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ScheduleTimerIntentsResponse.ProtoReflect.Descriptor instead.
-func (*ScheduleTimerIntentsResponse) Descriptor() ([]byte, []int) {
-	return file_iot_scheduler_v1_internal_service_proto_rawDescGZIP(), []int{10}
-}
-
-func (x *ScheduleTimerIntentsResponse) GetResults() []*ScheduleResult {
-	if x != nil {
-		return x.Results
-	}
-	return nil
-}
-
 var File_iot_scheduler_v1_internal_service_proto protoreflect.FileDescriptor
 
 const file_iot_scheduler_v1_internal_service_proto_rawDesc = "" +
@@ -815,20 +666,10 @@ const file_iot_scheduler_v1_internal_service_proto_rawDesc = "" +
 	"\x13OUTCOME_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10OUTCOME_CANCELED\x10\x01\x12\x15\n" +
 	"\x11OUTCOME_NOT_FOUND\x10\x02\x12\x16\n" +
-	"\x12OUTCOME_KEPT_NEWER\x10\x03\"\xbb\x01\n" +
-	"\vTimerIntent\x12m\n" +
-	"\tintent_id\x18\x01 \x01(\tBP\xe2A\x01\x02\xbaHIrG2E^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$R\bintentId\x12=\n" +
-	"\x05timer\x18\x02 \x01(\v2\x1b.iot.scheduler.v1.TimerSpecB\n" +
-	"\xe2A\x01\x02\xbaH\x03\xc8\x01\x01R\x05timer\"g\n" +
-	"\x1bScheduleTimerIntentsRequest\x12H\n" +
-	"\aintents\x18\x01 \x03(\v2\x1d.iot.scheduler.v1.TimerIntentB\x0f\xe2A\x01\x02\xbaH\b\x92\x01\x05\b\x01\x10\xf4\x03R\aintents\"Z\n" +
-	"\x1cScheduleTimerIntentsResponse\x12:\n" +
-	"\aresults\x18\x01 \x03(\v2 .iot.scheduler.v1.ScheduleResultR\aresults2\xba\b\n" +
+	"\x12OUTCOME_KEPT_NEWER\x10\x032\x96\a\n" +
 	"\x0fInternalService\x12\x88\x01\n" +
 	"\x0eScheduleTimers\x12'.iot.scheduler.v1.ScheduleTimersRequest\x1a(.iot.scheduler.v1.ScheduleTimersResponse\"#\xc2\xf3\x18\x1f\n" +
-	"\x18scheduler:timer:schedule\"\x01\x03(\x01\x12\xa1\x01\n" +
-	"\x14ScheduleTimerIntents\x12-.iot.scheduler.v1.ScheduleTimerIntentsRequest\x1a..iot.scheduler.v1.ScheduleTimerIntentsResponse\"*\xc2\xf3\x18&\n" +
-	"\x1fscheduler:timer:scheduleIntents\"\x01\x03(\x01\x12\x80\x01\n" +
+	"\x18scheduler:timer:schedule\"\x01\x03(\x01\x12\x80\x01\n" +
 	"\fCancelTimers\x12%.iot.scheduler.v1.CancelTimersRequest\x1a&.iot.scheduler.v1.CancelTimersResponse\"!\xc2\xf3\x18\x1d\n" +
 	"\x16scheduler:timer:cancel\"\x01\x03(\x01\x12r\n" +
 	"\bGetTimer\x12!.iot.scheduler.v1.GetTimerRequest\x1a\".iot.scheduler.v1.GetTimerResponse\"\x1f\xc2\xf3\x18\x1b\n" +
@@ -857,65 +698,57 @@ func file_iot_scheduler_v1_internal_service_proto_rawDescGZIP() []byte {
 }
 
 var file_iot_scheduler_v1_internal_service_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_iot_scheduler_v1_internal_service_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_iot_scheduler_v1_internal_service_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_iot_scheduler_v1_internal_service_proto_goTypes = []any{
-	(ScheduleResult_Outcome)(0),          // 0: iot.scheduler.v1.ScheduleResult.Outcome
-	(CancelResult_Outcome)(0),            // 1: iot.scheduler.v1.CancelResult.Outcome
-	(*TimerSpec)(nil),                    // 2: iot.scheduler.v1.TimerSpec
-	(*ScheduleTimersRequest)(nil),        // 3: iot.scheduler.v1.ScheduleTimersRequest
-	(*ScheduleTimersResponse)(nil),       // 4: iot.scheduler.v1.ScheduleTimersResponse
-	(*ScheduleResult)(nil),               // 5: iot.scheduler.v1.ScheduleResult
-	(*TimerRef)(nil),                     // 6: iot.scheduler.v1.TimerRef
-	(*CancelTimersRequest)(nil),          // 7: iot.scheduler.v1.CancelTimersRequest
-	(*CancelTimersResponse)(nil),         // 8: iot.scheduler.v1.CancelTimersResponse
-	(*CancelResult)(nil),                 // 9: iot.scheduler.v1.CancelResult
-	(*TimerIntent)(nil),                  // 10: iot.scheduler.v1.TimerIntent
-	(*ScheduleTimerIntentsRequest)(nil),  // 11: iot.scheduler.v1.ScheduleTimerIntentsRequest
-	(*ScheduleTimerIntentsResponse)(nil), // 12: iot.scheduler.v1.ScheduleTimerIntentsResponse
-	(*timestamppb.Timestamp)(nil),        // 13: google.protobuf.Timestamp
-	(*GetTimerRequest)(nil),              // 14: iot.scheduler.v1.GetTimerRequest
-	(*UpsertCronRequest)(nil),            // 15: iot.scheduler.v1.UpsertCronRequest
-	(*DisableCronRequest)(nil),           // 16: iot.scheduler.v1.DisableCronRequest
-	(*GetCronRequest)(nil),               // 17: iot.scheduler.v1.GetCronRequest
-	(*ListCronOccurrencesRequest)(nil),   // 18: iot.scheduler.v1.ListCronOccurrencesRequest
-	(*GetTimerResponse)(nil),             // 19: iot.scheduler.v1.GetTimerResponse
-	(*UpsertCronResponse)(nil),           // 20: iot.scheduler.v1.UpsertCronResponse
-	(*DisableCronResponse)(nil),          // 21: iot.scheduler.v1.DisableCronResponse
-	(*GetCronResponse)(nil),              // 22: iot.scheduler.v1.GetCronResponse
-	(*ListCronOccurrencesResponse)(nil),  // 23: iot.scheduler.v1.ListCronOccurrencesResponse
+	(ScheduleResult_Outcome)(0),         // 0: iot.scheduler.v1.ScheduleResult.Outcome
+	(CancelResult_Outcome)(0),           // 1: iot.scheduler.v1.CancelResult.Outcome
+	(*TimerSpec)(nil),                   // 2: iot.scheduler.v1.TimerSpec
+	(*ScheduleTimersRequest)(nil),       // 3: iot.scheduler.v1.ScheduleTimersRequest
+	(*ScheduleTimersResponse)(nil),      // 4: iot.scheduler.v1.ScheduleTimersResponse
+	(*ScheduleResult)(nil),              // 5: iot.scheduler.v1.ScheduleResult
+	(*TimerRef)(nil),                    // 6: iot.scheduler.v1.TimerRef
+	(*CancelTimersRequest)(nil),         // 7: iot.scheduler.v1.CancelTimersRequest
+	(*CancelTimersResponse)(nil),        // 8: iot.scheduler.v1.CancelTimersResponse
+	(*CancelResult)(nil),                // 9: iot.scheduler.v1.CancelResult
+	(*timestamppb.Timestamp)(nil),       // 10: google.protobuf.Timestamp
+	(*GetTimerRequest)(nil),             // 11: iot.scheduler.v1.GetTimerRequest
+	(*UpsertCronRequest)(nil),           // 12: iot.scheduler.v1.UpsertCronRequest
+	(*DisableCronRequest)(nil),          // 13: iot.scheduler.v1.DisableCronRequest
+	(*GetCronRequest)(nil),              // 14: iot.scheduler.v1.GetCronRequest
+	(*ListCronOccurrencesRequest)(nil),  // 15: iot.scheduler.v1.ListCronOccurrencesRequest
+	(*GetTimerResponse)(nil),            // 16: iot.scheduler.v1.GetTimerResponse
+	(*UpsertCronResponse)(nil),          // 17: iot.scheduler.v1.UpsertCronResponse
+	(*DisableCronResponse)(nil),         // 18: iot.scheduler.v1.DisableCronResponse
+	(*GetCronResponse)(nil),             // 19: iot.scheduler.v1.GetCronResponse
+	(*ListCronOccurrencesResponse)(nil), // 20: iot.scheduler.v1.ListCronOccurrencesResponse
 }
 var file_iot_scheduler_v1_internal_service_proto_depIdxs = []int32{
-	13, // 0: iot.scheduler.v1.TimerSpec.fire_time:type_name -> google.protobuf.Timestamp
+	10, // 0: iot.scheduler.v1.TimerSpec.fire_time:type_name -> google.protobuf.Timestamp
 	2,  // 1: iot.scheduler.v1.ScheduleTimersRequest.timers:type_name -> iot.scheduler.v1.TimerSpec
 	5,  // 2: iot.scheduler.v1.ScheduleTimersResponse.results:type_name -> iot.scheduler.v1.ScheduleResult
 	0,  // 3: iot.scheduler.v1.ScheduleResult.outcome:type_name -> iot.scheduler.v1.ScheduleResult.Outcome
 	6,  // 4: iot.scheduler.v1.CancelTimersRequest.timers:type_name -> iot.scheduler.v1.TimerRef
 	9,  // 5: iot.scheduler.v1.CancelTimersResponse.results:type_name -> iot.scheduler.v1.CancelResult
 	1,  // 6: iot.scheduler.v1.CancelResult.outcome:type_name -> iot.scheduler.v1.CancelResult.Outcome
-	2,  // 7: iot.scheduler.v1.TimerIntent.timer:type_name -> iot.scheduler.v1.TimerSpec
-	10, // 8: iot.scheduler.v1.ScheduleTimerIntentsRequest.intents:type_name -> iot.scheduler.v1.TimerIntent
-	5,  // 9: iot.scheduler.v1.ScheduleTimerIntentsResponse.results:type_name -> iot.scheduler.v1.ScheduleResult
-	3,  // 10: iot.scheduler.v1.InternalService.ScheduleTimers:input_type -> iot.scheduler.v1.ScheduleTimersRequest
-	11, // 11: iot.scheduler.v1.InternalService.ScheduleTimerIntents:input_type -> iot.scheduler.v1.ScheduleTimerIntentsRequest
-	7,  // 12: iot.scheduler.v1.InternalService.CancelTimers:input_type -> iot.scheduler.v1.CancelTimersRequest
-	14, // 13: iot.scheduler.v1.InternalService.GetTimer:input_type -> iot.scheduler.v1.GetTimerRequest
-	15, // 14: iot.scheduler.v1.InternalService.UpsertCron:input_type -> iot.scheduler.v1.UpsertCronRequest
-	16, // 15: iot.scheduler.v1.InternalService.DisableCron:input_type -> iot.scheduler.v1.DisableCronRequest
-	17, // 16: iot.scheduler.v1.InternalService.GetCron:input_type -> iot.scheduler.v1.GetCronRequest
-	18, // 17: iot.scheduler.v1.InternalService.ListCronOccurrences:input_type -> iot.scheduler.v1.ListCronOccurrencesRequest
-	4,  // 18: iot.scheduler.v1.InternalService.ScheduleTimers:output_type -> iot.scheduler.v1.ScheduleTimersResponse
-	12, // 19: iot.scheduler.v1.InternalService.ScheduleTimerIntents:output_type -> iot.scheduler.v1.ScheduleTimerIntentsResponse
-	8,  // 20: iot.scheduler.v1.InternalService.CancelTimers:output_type -> iot.scheduler.v1.CancelTimersResponse
-	19, // 21: iot.scheduler.v1.InternalService.GetTimer:output_type -> iot.scheduler.v1.GetTimerResponse
-	20, // 22: iot.scheduler.v1.InternalService.UpsertCron:output_type -> iot.scheduler.v1.UpsertCronResponse
-	21, // 23: iot.scheduler.v1.InternalService.DisableCron:output_type -> iot.scheduler.v1.DisableCronResponse
-	22, // 24: iot.scheduler.v1.InternalService.GetCron:output_type -> iot.scheduler.v1.GetCronResponse
-	23, // 25: iot.scheduler.v1.InternalService.ListCronOccurrences:output_type -> iot.scheduler.v1.ListCronOccurrencesResponse
-	18, // [18:26] is the sub-list for method output_type
-	10, // [10:18] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	3,  // 7: iot.scheduler.v1.InternalService.ScheduleTimers:input_type -> iot.scheduler.v1.ScheduleTimersRequest
+	7,  // 8: iot.scheduler.v1.InternalService.CancelTimers:input_type -> iot.scheduler.v1.CancelTimersRequest
+	11, // 9: iot.scheduler.v1.InternalService.GetTimer:input_type -> iot.scheduler.v1.GetTimerRequest
+	12, // 10: iot.scheduler.v1.InternalService.UpsertCron:input_type -> iot.scheduler.v1.UpsertCronRequest
+	13, // 11: iot.scheduler.v1.InternalService.DisableCron:input_type -> iot.scheduler.v1.DisableCronRequest
+	14, // 12: iot.scheduler.v1.InternalService.GetCron:input_type -> iot.scheduler.v1.GetCronRequest
+	15, // 13: iot.scheduler.v1.InternalService.ListCronOccurrences:input_type -> iot.scheduler.v1.ListCronOccurrencesRequest
+	4,  // 14: iot.scheduler.v1.InternalService.ScheduleTimers:output_type -> iot.scheduler.v1.ScheduleTimersResponse
+	8,  // 15: iot.scheduler.v1.InternalService.CancelTimers:output_type -> iot.scheduler.v1.CancelTimersResponse
+	16, // 16: iot.scheduler.v1.InternalService.GetTimer:output_type -> iot.scheduler.v1.GetTimerResponse
+	17, // 17: iot.scheduler.v1.InternalService.UpsertCron:output_type -> iot.scheduler.v1.UpsertCronResponse
+	18, // 18: iot.scheduler.v1.InternalService.DisableCron:output_type -> iot.scheduler.v1.DisableCronResponse
+	19, // 19: iot.scheduler.v1.InternalService.GetCron:output_type -> iot.scheduler.v1.GetCronResponse
+	20, // 20: iot.scheduler.v1.InternalService.ListCronOccurrences:output_type -> iot.scheduler.v1.ListCronOccurrencesResponse
+	14, // [14:21] is the sub-list for method output_type
+	7,  // [7:14] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_iot_scheduler_v1_internal_service_proto_init() }
@@ -931,7 +764,7 @@ func file_iot_scheduler_v1_internal_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_iot_scheduler_v1_internal_service_proto_rawDesc), len(file_iot_scheduler_v1_internal_service_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   11,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

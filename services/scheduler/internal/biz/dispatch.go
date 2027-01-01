@@ -33,7 +33,6 @@ type DispatchOptions struct {
 	Index     NearIndex
 	Repo      interface {
 		DeleteEnded(context.Context, uuid.UUID, []uuid.UUID, time.Time) (int64, error)
-		DeleteReceipts(context.Context, uuid.UUID, []uuid.UUID) (int64, error)
 	}
 	Tx                     Transactor
 	BatchSize, Concurrency int
@@ -115,7 +114,7 @@ func (d *Dispatcher) Run(ctx context.Context, shard int, l Lease) ShardStats {
 	d.mu.Lock()
 	d.wake[shard] = wake
 	d.mu.Unlock()
-	var purged ShardStats
+	var purged int64
 	var g errgroup.Group
 	g.Go(func() error { purged = d.cleanup(ctx, shard); return nil })
 	g.Go(func() error { d.stats(ctx, shard); return nil })
@@ -125,7 +124,7 @@ func (d *Dispatcher) Run(ctx context.Context, shard int, l Lease) ShardStats {
 	d.mu.Lock()
 	delete(d.wake, shard)
 	d.mu.Unlock()
-	stats.Purged, stats.RequestsPurged = purged.Purged, purged.RequestsPurged
+	stats.Purged = purged
 	return stats
 }
 

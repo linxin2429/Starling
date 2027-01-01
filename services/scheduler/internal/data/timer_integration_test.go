@@ -99,6 +99,41 @@ func (d *pgFixture) registrar(quota int64) *biz.Registrar {
 	})
 }
 
+func explainTimerQuery(t *testing.T, tx *gorm.DB, query string, args ...any) string {
+	t.Helper()
+	var plan []string
+	require.NoError(t, tx.Raw("EXPLAIN (ANALYZE, BUFFERS) "+query, args...).Scan(&plan).Error)
+	for _, line := range plan {
+		if prefix, _, ok := strings.Cut(line, "ANY ("); ok {
+			line = prefix + "ANY (…)"
+		}
+		t.Log(line)
+	}
+	return strings.Join(plan, "\n")
+}
+
+// 副本时钟慢一分钟时，到期仍以主库为准，被升版和取消的到期消息都要补投。
+func TestMaturityUsesPrimaryClock(t *testing.T) {
+	d := openDatabase(t, deps.Postgres)
+	ctx := t.Context()
+	var now time.Time
+	require.NoError(t, d.admin.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now))
+	d.clk.Set(now.Add(-time.Minute))
+	reg := d.registrar(10)
+	s := biz.Spec{TenantID: idgen.New(), Key: biz.Key{Kind: "debounce", Name: "a"}, FireAt: now}
+	first, err := reg.Schedule(ctx, "processor", []biz.Spec{s})
+	require.NoError(t, err)
+	s.Version++
+	second, err := reg.Schedule(ctx, "processor", []biz.Spec{s})
+	require.NoError(t, err)
+	_, err = reg.Cancel(ctx, "processor", []biz.Ref{{TenantID: s.TenantID, Key: s.Key}})
+	require.NoError(t, err)
+	var n int
+	require.NoError(t, d.admin.QueryRow(ctx, "SELECT count(*) FROM mq_outbox WHERE id IN ($1,$2)",
+		first[0].FireID, second[0].FireID).Scan(&n))
+	require.Equal(t, 2, n)
+}
+
 func TestPostgres(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -267,6 +302,10 @@ func checkPurge(t *testing.T, d *pgFixture, first biz.Spec, reg *biz.Registrar, 
 
 func checkLockOrder(t *testing.T, d *pgFixture) {
 	tenant := idgen.New()
+	// 到期以主库时刻为准，夹具时钟须与它一致，各版本才都处于未到期。
+	var now time.Time
+	require.NoError(t, d.admin.QueryRow(t.Context(), "SELECT clock_timestamp()").Scan(&now))
+	d.clk.Set(now.UTC())
 	reg := d.registrar(1000)
 	specs := make([]biz.Spec, 32)
 	for i := range specs {
@@ -280,6 +319,7 @@ func checkLockOrder(t *testing.T, d *pgFixture) {
 		if round == 2 {
 			raceCleanup(t, d, reg, specs, &g)
 		}
+		var results [8][]biz.Result
 		for i := range 8 {
 			g.Go(func() error {
 				items := slices.Clone(specs)
@@ -288,11 +328,26 @@ func checkLockOrder(t *testing.T, d *pgFixture) {
 				}
 				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 				defer cancel()
-				_, err := reg.Schedule(ctx, "svc", items)
+				got, err := reg.Schedule(ctx, "svc", items)
+				if i%2 == 0 {
+					slices.Reverse(got)
+				}
+				results[i] = got
 				return err
 			})
 		}
 		require.NoError(t, g.Wait())
+		for j := range specs {
+			// 同一版本并发登记时只有一方生效，各方得到同一个 ID。
+			var applied int
+			for i := range results {
+				require.Equal(t, results[0][j].FireID, results[i][j].FireID)
+				if results[i][j].Outcome != biz.Unchanged {
+					applied++
+				}
+			}
+			require.Equal(t, 1, applied)
+		}
 	}
 	var n int
 	require.NoError(t, d.admin.QueryRow(t.Context(), "SELECT count(*) FROM timer WHERE version=2").Scan(&n))

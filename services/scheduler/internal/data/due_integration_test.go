@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -42,41 +41,6 @@ func TestDueWaitTimeout(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, page.Rows, 1)
 	require.Equal(t, registered[0].FireID, page.Rows[0].FireID)
-}
-
-func TestDueReadBeforeIntent(t *testing.T) {
-	d, a := intentFixture(t)
-	ctx := t.Context()
-	reg := d.registrar(10)
-	shard := a.Key.Shard("command", a.TenantID)
-	first, err := reg.ScheduleIntents(ctx, "command", []biz.Intent{a})
-	require.NoError(t, err)
-	page, err := d.due.ListDue(ctx, shard, time.Time{}, biz.Cursor{}, 10)
-	require.NoError(t, err)
-	require.Len(t, page.Rows, 1)
-	old := page.Rows[0]
-	require.Equal(t, first[0].FireID, old.FireID)
-
-	// 旧页已在副本内。替换使用新 ID，补投沿用旧 ID，迟到的标记不能结束新行。
-	b := a
-	b.IntentID, b.Payload = idgen.New(), []byte("b")
-	second, err := reg.ScheduleIntents(ctx, "command", []biz.Intent{b})
-	require.NoError(t, err)
-	require.Equal(t, biz.Replaced, second[0].Outcome)
-	require.NotEqual(t, old.FireID, second[0].FireID)
-	var supplement uuid.UUID
-	require.NoError(t, d.admin.QueryRow(ctx, "SELECT id FROM mq_outbox").Scan(&supplement))
-	require.Equal(t, old.FireID, supplement)
-	marked, err := d.due.MarkFired(ctx, []biz.FiredRef{{ID: old.ID, FireID: old.FireID}}, d.clk.Now())
-	require.NoError(t, err)
-	require.Empty(t, marked)
-	next, err := d.due.ListDue(ctx, shard, time.Time{}, biz.Cursor{}, 10)
-	require.NoError(t, err)
-	require.Len(t, next.Rows, 1)
-	require.Equal(t, second[0].FireID, next.Rows[0].FireID)
-	require.Equal(t, b.Payload, next.Rows[0].Payload)
-	require.Equal(t, a.Payload, old.Payload)
-	checkReceiptCounts(t, d, 1, 2, 1)
 }
 
 func TestDueRechecksLockedVersion(t *testing.T) {

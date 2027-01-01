@@ -36,7 +36,7 @@
 | [04](tla/command/TimerDispatch.matured.violation.cfg) | 同版本替换先提交，丢失已到期且尚未扫描的旧 ID | 已修复。同一版本以首次登记为准，已到期后再登记返回 `SUPERSEDED`，旧 ID 照常投递 |
 | [05](tla/command/TimerDispatch.replacement.violation.cfg) | 扫描先取到旧页，同版本替换提交后新旧 ID 都可能投递 | 已修复。同版本不再分配新 ID。升版后新旧两个 ID 仍可能都投递，由登记方按业务状态复核 |
 
-规则与各登记方的影响见 [ADR-0083](../adr/0083-timer-first-content.md)，验证见 [0385](../0385-timer-first-content.md)。全部 scheduler 副本升级后才具备上述保证。逐条意图的 `ScheduleTimerIntents` 已否决，尚待删除，登记在[未解决的问题](../open-issues.md)。
+规则与各登记方的影响见 [ADR-0083](../adr/0083-timer-first-content.md)，验证见 [0385](../0385-timer-first-content.md)。全部 scheduler 副本升级后才具备上述保证。
 
 ## 2. 指令、消息和归档
 
@@ -68,7 +68,7 @@
 
 | 编号 | 功能及任务 | 待实施与验收证据 |
 |---|---|---|
-| [11](tla/purge/TenantProof.current.violation.cfg) | 注销证明 [PG4-02、PG4-03、PG4-09、PG4-12](p4-purge.md) | 按 [ADR-0069](../adr/0069-purge-completion-evidence.md) 核对 [purge.proto](../../api/proto/iot/common/v1/purge.proto) 的 `zero_deletion_verified`。逐批登记删除许可，结清后才能跨轮，切换主库后不能证明许可仍在时从首轮重做。E24 覆盖删除已提交但计数丢失、旧回执缺证明位。只有第二轮或第三轮阶段 1、2 全部参与方在同轮证明零删除才能推进，第三轮仍缺证则挂起。另验未到期的定时器回执和在途登记 |
+| [11](tla/purge/TenantProof.current.violation.cfg) | 注销证明 [PG4-02、PG4-03、PG4-09、PG4-12](p4-purge.md) | 按 [ADR-0069](../adr/0069-purge-completion-evidence.md) 核对 [purge.proto](../../api/proto/iot/common/v1/purge.proto) 的 `zero_deletion_verified`。逐批登记删除许可，结清后才能跨轮，切换主库后不能证明许可仍在时从首轮重做。E24 覆盖删除已提交但计数丢失、旧回执缺证明位。只有第二轮或第三轮阶段 1、2 全部参与方在同轮证明零删除才能推进，第三轮仍缺证则挂起。另验在途的定时器登记 |
 | [12](tla/purge/PurgeFence.current.violation.cfg) | 清理后重建 [PG4-07、PG4-08、PG4-16](p4-purge.md) | E24 让一个副本持续漏读墓碑直到复查，分别延迟旧快照和旧写。全部写入者确认墓碑版本或被可靠隔离、存储结清旧写后才可删表。验证已确认的版本不回退，完成后重放不重建。失联后无法自动结清旧删除或旧写时，G5 不通过 |
 | [13](tla/ota/UpgradeStage.current.violation.cfg) | OTA 灰度 [JB-3、JB-6、JB-8、JB-13](p4-jobs.md) 和 [OT-6～OT-8、OT-13](ota.md) | 按 [ADR-0071](../adr/0071-ota-stage-admission.md)，通知和主动查询覆盖的设备按并集占名额，准备结果未知时不提前退还，通知未写出时从 30 秒起退避补发。JB-3 现有代码把下次通知推到截止时刻，由 JB-6 修改。E15 仅给一个名额，让 A 准备后掉线、B 在线查询，核对两台设备、阶段占用、熔断与超时失败率 |
 | [14](tla/edge/ReplayPage.deploy.violation.cfg) | 历史重算 [DP-8](p4-dataplane.md) | 写前核对结果摘要，变化即停。E08 更换脚本、写后退出、阻塞旧写直到修复开始，逐个核对实际影响的小时和日窗口，证明最终汇总修复晚于最后一次落盘 |

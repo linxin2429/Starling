@@ -9,7 +9,6 @@ tables:
   - {name: cron_request, tenant: delete}
   - {name: cron_schedule, tenant: delete}
   - {name: timer, tenant: delete}
-  - {name: timer_receipt, tenant: delete}
   - {name: cron_inspection_progress, tenant: {action: none, reason: 仅平台租户}}
 valkey:
   - {pattern: "iot:sch:*", tenant: {action: expires, retention: 24h, reason: 调度缓存}}

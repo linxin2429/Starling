@@ -45,6 +45,17 @@ func (s *Store) tenantTx(ctx context.Context, tenant uuid.UUID) (*gorm.DB, error
 	return tx, nil
 }
 
+// DecisionTime 必须在登记事务锁齐现有定时器之后执行，不使用事务开始时间。
+func (s *Store) DecisionTime(ctx context.Context, tenant uuid.UUID) (time.Time, error) {
+	tx, err := s.tenantTx(ctx, tenant)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var t time.Time
+	err = tx.Raw("SELECT clock_timestamp()").Row().Scan(&t)
+	return t.UTC(), db.MapError(err)
+}
+
 func (s *Store) batchTx(ctx context.Context, ts []*biz.Timer) (*gorm.DB, error) {
 	if len(ts) == 0 {
 		return nil, errors.New("scheduler: 写入批次不能为空")

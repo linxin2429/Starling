@@ -313,13 +313,41 @@ func (f *fixture) checkRPC(t *testing.T, r *replica) {
 	require.NoError(t, err)
 	_, err = r.client.CancelTimers(restricted, cancel)
 	require.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(err))
+	// 权限码允许登记，但这个登记方不能使用该种类。拒绝同样记在登记方名下。
+	item.Kind = "rrpc"
+	_, err = r.client.ScheduleTimers(restricted, req)
+	require.Equal(t, errorx.CodePermissionDenied, errorx.CodeOf(err))
+	require.Equal(t, map[string]float64{"command": 0, "processor": 0, "alarm": 1, "unknown": 4}, r.scheduleDenials(t))
 	item.FireTime = timestamppb.New(time.Now().Add(8 * 24 * time.Hour))
 	_, err = r.client.ScheduleTimers(ctx, req)
 	require.Contains(t, errorx.From(err).Metadata(), "field.timers[0].fire_time")
 	item.Kind = "*"
 	_, err = r.client.ScheduleTimers(ctx, req)
 	require.Contains(t, errorx.From(err).Metadata(), "field.timers[0].kind")
-	require.Equal(t, 9., r.metric("iot_scheduler_internal_calls_total", "denied"))
+	require.Equal(t, 10., r.metric("iot_scheduler_internal_calls_total", "denied"))
+}
+
+// scheduleDenials 返回登记方法按调用方统计的拒绝数。
+func (r *replica) scheduleDenials(t *testing.T) map[string]float64 {
+	t.Helper()
+	families, err := r.h.app.Metrics().Gather()
+	require.NoError(t, err)
+	calls := make(map[string]float64)
+	for _, family := range families {
+		if family.GetName() != "iot_scheduler_internal_calls_total" {
+			continue
+		}
+		for _, m := range family.GetMetric() {
+			labels := make(map[string]string)
+			for _, label := range m.GetLabel() {
+				labels[label.GetName()] = label.GetValue()
+			}
+			if labels["method"] == schedulerv1.InternalService_ScheduleTimers_FullMethodName && labels["result"] == "denied" {
+				calls[labels["caller"]] = m.GetCounter().GetValue()
+			}
+		}
+	}
+	return calls
 }
 
 func (f *fixture) checkDelivery(t *testing.T, r *replica) {

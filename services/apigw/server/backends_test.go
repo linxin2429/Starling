@@ -481,7 +481,6 @@ func internalMethods(t *testing.T) []string {
 	require.Contains(t, rpcs, "/iot.device.v1.InternalService/ReportSecurityWindow")
 	require.Contains(t, rpcs, "/iot.iam.v1.InternalService/ResolveAccessKey")
 	require.Contains(t, rpcs, "/iot.scheduler.v1.InternalService/ScheduleTimers")
-	require.Contains(t, rpcs, "/iot.scheduler.v1.InternalService/ScheduleTimerIntents")
 	require.Contains(t, rpcs, "/iot.script.v1.InternalService/BatchTransformRule")
 	require.Contains(t, rpcs, "/iot.iam.egress.v1.InternalService/ExchangeOidcCode")
 	require.Contains(t, rpcs, "/iot.ota.v1.InternalService/PrepareUpgrades")

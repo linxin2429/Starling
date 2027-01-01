@@ -36,6 +36,21 @@ func TestUpgradeFromOneShotSchema(t *testing.T) {
 		VALUES ($1,$2,'processor','debounce','legacy',0,9,'pending',$3,now(),now(),'system:processor','system:processor')`,
 		id, tenant, idgen.New())
 	require.NoError(t, err)
+	// 登记回执表已删除。逐步回退须先恢复空表及原有授权，再由更早的迁移删除。
+	receipts := func() (exists, granted bool) {
+		require.NoError(t, admin.QueryRow(ctx, `SELECT to_regclass('timer_receipt') IS NOT NULL,
+			COALESCE(has_column_privilege($1, to_regclass('timer_receipt'), 'expires_at', 'SELECT')
+			  AND NOT has_column_privilege($1, to_regclass('timer_receipt'), 'digest', 'SELECT'), false)`,
+			d.PlatformRole()).Scan(&exists, &granted))
+		return exists, granted
+	}
+	require.NoError(t, RunMigrate(ctx, &cfg, []string{db.MigrateUp}, io.Discard))
+	exists, _ := receipts()
+	require.False(t, exists)
+	require.NoError(t, RunMigrate(ctx, &cfg, []string{db.MigrateDown}, io.Discard))
+	exists, granted := receipts()
+	require.True(t, exists && granted)
+	require.NoError(t, RunMigrate(ctx, &cfg, []string{db.MigrateDownTo, "20261224161002"}, io.Discard))
 	var output bytes.Buffer
 	require.NoError(t, RunMigrate(ctx, &cfg, []string{db.MigrateUp}, &output))
 	require.Contains(t, output.String(), "future=3")

@@ -7,6 +7,8 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/pressly/goose/v3"
 
@@ -54,19 +56,20 @@ func GoMigrations(r Roles) ([]*goose.Migration, error) {
 	if err != nil {
 		return nil, err
 	}
-	receipts, err := receiptAccess(r)
+	receipts, err := receiptMigrations(r)
 	if err != nil {
 		return nil, err
 	}
-	return []*goose.Migration{
+	return slices.Concat([]*goose.Migration{
 		goose.NewGoMigration(20261224161000, exec(outbox.SchemaUp), exec(outbox.SchemaDown)),
 		goose.NewGoMigration(20261224161002, exec(up), exec(down)),
 		cron,
-		receipts,
-	}, nil
+	}, receipts), nil
 }
 
-func receiptAccess(r Roles) (*goose.Migration, error) {
+// receiptMigrations 先授权登记回执表，再删除它。该表没有调用方写入（ADR-0083），已合入的迁移不能删改（PG-52）。
+// 回退删表时按建表迁移的原文恢复空表与授权，更早的迁移仍能逐个回退。
+func receiptMigrations(r Roles) ([]*goose.Migration, error) {
 	policy, err := db.EnableRLS("timer_receipt", db.RLSOptions{PlatformRole: r.Platform})
 	if err != nil {
 		return nil, err
@@ -80,7 +83,15 @@ func receiptAccess(r Roles) (*goose.Migration, error) {
 	down := revoke + `
  DROP POLICY IF EXISTS rls_timer_receipt_platform ON timer_receipt;
  DROP POLICY IF EXISTS rls_timer_receipt_tenant ON timer_receipt;`
-	return goose.NewGoMigration(20261229141001, exec(up), exec(down)), nil
+	table, err := FS.ReadFile("20261229141000_create_timer_receipt.sql")
+	if err != nil {
+		return nil, err
+	}
+	create, _, _ := strings.Cut(string(table), "-- +goose Down")
+	return []*goose.Migration{
+		goose.NewGoMigration(20261229141001, exec(up), exec(down)),
+		goose.NewGoMigration(20270101111241, exec("DROP TABLE timer_receipt"), exec(create+up)),
+	}, nil
 }
 
 func exec(stmt string) *goose.GoFunc {
