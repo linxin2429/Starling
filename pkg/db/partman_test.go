@@ -295,11 +295,12 @@ func TestMaintainer(t *testing.T) {
 	pm, fake, clk := newTestPartmanClock(t, nil, PartitionSpec{Table: "audit_log"})
 	var logs bytes.Buffer
 	var mu sync.Mutex
-	leader := false
+	leader, checks := false, 0
 	m, err := NewMaintainer(pm, time.Hour, slog.New(slog.NewJSONHandler(&lockedWriter{w: &logs, mu: &mu}, nil)),
 		WithLeaderCheck(func(context.Context) bool {
 			mu.Lock()
 			defer mu.Unlock()
+			checks++
 			return leader
 		}))
 	require.NoError(t, err)
@@ -309,8 +310,12 @@ func TestMaintainer(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- m.Run(ctx) }()
 
-	// 非 leader：启动时的那一轮被跳过。
-	require.Eventually(t, func() bool { return clk.Waiters() > 0 }, 5*time.Second, time.Millisecond)
+	// 非 leader：启动时的那一轮被跳过。定时器先于这一轮注册，须等它判断过身份再切换。
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return checks == 1 && clk.Waiters() > 0
+	}, 5*time.Second, time.Millisecond)
 	assert.Empty(t, fake.Calls())
 
 	mu.Lock()

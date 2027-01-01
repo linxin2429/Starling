@@ -94,6 +94,10 @@ func testRetire(t *testing.T, d *testutil.DB) {
 	p := &retirementProbe{t: t, j: j, guards: b.Guards}
 	var actions []string
 	var recovery *proof.GuardRecovery
+	// 核实结果须晚于待核实的意图。意图每次更新后重新采集，不能依赖用例的执行速度。
+	capture := func() {
+		recovery = &proof.GuardRecovery{CapturedAt: time.Now().Add(time.Second), Guards: p.guards}
+	}
 	run := func(version int64) error {
 		// 每项模拟独立的维护轮次。跨副本共享速率另由 testRetireBudget 验证。
 		require.NoError(t, d.Writer.Conn(ctx).Exec("UPDATE ingest_health SET maintenance_times=NULL").Error)
@@ -121,7 +125,7 @@ func testRetire(t *testing.T, d *testutil.DB) {
 	require.NoError(t, err)
 	require.Greater(t, replacement, lease)
 	require.Error(t, run(lease))
-	recovery = &proof.GuardRecovery{CapturedAt: time.Now().Add(time.Second), Guards: p.guards}
+	capture()
 	require.NoError(t, run(replacement))
 	require.Equal(t, []int64{2, 2}, p.attempts)
 	require.Empty(t, p.purges)
@@ -145,6 +149,7 @@ func testRetire(t *testing.T, d *testutil.DB) {
 	require.ErrorIs(t, run(replacement), context.DeadlineExceeded)
 	p.guards[0].RetiredThrough = 12287
 	p.guards[0].GuardSeq++
+	capture()
 	require.ErrorIs(t, run(replacement), coverage.ErrIdentity)
 	p.guards[0].RetiredThrough++
 	require.NoError(t, run(replacement))

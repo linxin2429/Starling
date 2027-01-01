@@ -50,7 +50,6 @@
 | scheduler 的 `TestRecovery` 偶发失败，登记或投递超过 1 秒，或取不到到期时延指标 | 0304、0310、0338、0347 | 待核实，根因未知。先让指标抓取区分失败原因 |
 | apigw 的 `TestIdempotencyAccessLog/后端超时` 偶发记录 `released`，预期为 `unknown` | 0361 | CI 中 HTTP 状态为 504，单独启用竞态检测重跑 5 次均通过。需核对 300 毫秒时限到达时是否已转发给后端 |
 | apigw 的 `TestRateLimitsValkey` 并行时出现过一次降级 | 0304、0310 | 待核实。在相同负载下记录 Valkey 时延 |
-| `pkg/db` 的 `TestMaintainer` 在高负载下超时 | 0041、0044 | 根因已确认：定时器先于首轮执行注册，用例可能在首轮判断领导者之前切换身份。切换前先等首轮检查完成 |
 | connector 的 `TestReaperRegistry/standalone` 过期节点数期望 1，实际为 0 | 0350 | 待核实。租约只有 100 毫秒，推测失去领导权后指标被清零。延长租约或轮询指标 |
 | connector 的 `TestDomainRedeliveryAndReplay` 在启动节点写入代标记时偶发 Valkey 读超时 | 0352 | 待核实。全仓集成中启动失败，退出清理也超时，单独复测通过。采集并发负载下的写入、刷盘与调度时延，区分环境与实现原因 |
 | IAM 用例沿用 250 毫秒的 Valkey 时限，机器过载时失败 | 0341、0352 | `authValkeyCallTimeout` 是常量。参照 0326 对 connector 的处理，在测试中放宽 |
