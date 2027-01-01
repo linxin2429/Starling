@@ -56,13 +56,15 @@ type wireCtx struct {
 	ids   biz.IDGenerator
 	pager *pagination.Pager
 
-	// data 与三个池上的 Transactor：仓储须与所用的 Transactor 绑定同一个池（data.New 的连接池）。
+	// data 与各个池上的 Transactor：仓储须与所用的 Transactor 绑定同一个池（data.New 的连接池）。
 	// data / tx 为业务池（消费者、北向点查询与写操作）；queryData / queryTx 为查询池（DSL 列表与计数、设备集合解析，
 	// queryTx 的每个事务把语句超时设为 query.statement_timeout）；internalData / internalTx 为内部池（计数、认证上下文、
 	// 设备身份）。
 	data         *data.Data
 	queryData    *data.Data
 	internalData *data.Data
+	requestData  *data.Data
+	requestTx    biz.Transactor
 	tx           biz.Transactor
 	queryTx      biz.Transactor
 	internalTx   biz.Transactor
@@ -95,6 +97,7 @@ type wireCtx struct {
 	products *data.ProductCatalog
 
 	// batch、secret 与 debug 为批量操作、密钥操作与调试的按租户限流（每副本，D16）；queryLimiter 为按租户的范围查询并发。
+	requestLimit ratelimit.Limiter
 	batch        biz.RateLimiter
 	secret       biz.RateLimiter
 	debug        biz.RateLimiter
@@ -117,6 +120,7 @@ var registers = []func(w *wireCtx) ([]app.Component, error){
 	registerTask,
 	registerInternal,
 	registerConsumers,
+	registerRequests,
 }
 
 // wire 在公共装配之上创建 gRPC 服务端并调用各子领域钩子，返回钩子提供的组件。
@@ -153,6 +157,8 @@ func newWireCtx(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*
 	w.data = data.New(in.db, a.Clock(), w.ids)
 	w.queryData = data.New(in.dbQuery, a.Clock(), w.ids)
 	w.internalData = data.New(in.dbInternal, a.Clock(), w.ids)
+	w.requestData = data.New(in.dbRequest, a.Clock(), w.ids)
+	w.requestTx = data.NewTransactor(w.requestData)
 	w.tx, w.internalTx = data.NewTransactor(w.data), data.NewTransactor(w.internalData)
 	w.queryTx = data.NewQueryTransactor(w.queryData, cfg.Query.StatementTimeout)
 	w.auditCodec = aip.NewCodec("审计值")
@@ -179,6 +185,12 @@ func newWireCtx(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*
 		return nil, err
 	}
 	w.batch = newTenantLimiter(rlMetrics, limiterBatch, cfg.RateLimit.Batch, a.Clock())
+	shared := ratelimit.NewValkey(in.cache, ratelimit.WithKeyPrefix("iot:rl:device:"))
+	local := ratelimit.NewLocal(100000, ratelimit.WithClock(w.clock))
+	w.requestLimit = ratelimit.Fallback(
+		ratelimit.Instrument(shared, rlMetrics, "device_requests"),
+		ratelimit.Instrument(local, rlMetrics, "device_requests_local"), nil,
+	)
 	w.secret = newTenantLimiter(rlMetrics, limiterSecret, cfg.RateLimit.SecretDevices, a.Clock())
 	w.debug = newTenantLimiter(rlMetrics, limiterDebug, cfg.RateLimit.Debug, a.Clock())
 	w.queryLimiter = data.NewQueryLimiter(cfg.Query.ConcurrencyPerTenant, cfg.Query.StatementTimeout, in.metrics)

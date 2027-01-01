@@ -89,7 +89,11 @@ func TestSamplerDoesNotReinject(t *testing.T) {
 func TestReplayMatrix(t *testing.T) {
 	plan := replayPlan()
 	require.NotContains(t, plan, mq.StreamDLQ)
-	require.Len(t, plan["EVENTS_7"], 8)
+	require.Len(t, plan["EVENTS_7"], 11)
+	for name, spec := range plan["EVENTS_7"] {
+		request := name == "device-shadow" || name == "device-request" || name == "device-file"
+		require.Equal(t, !request, needsSample("EVENTS_7", name, spec), name)
+	}
 	require.Len(t, plan[mq.StreamTimers], 6)
 	require.Len(t, plan["UPLINK_0"], 1)
 	require.Equal(t, []string{"iot.evt.*.>"}, plan["EVENTS_7"][tdWriter].Filters)
@@ -98,6 +102,7 @@ func TestReplayMatrix(t *testing.T) {
 		"timer.rule.orphan_check", "timer.notify.orphan_check", "timer.alarm.storm",
 		"timer.data.cron", "iot.evt.0.alarm.t.p", "iot.up.0.sim", "ingest.receipt.0", "sub.t.s", "notify.t.request",
 		"rule.exec.t", "task.rule.recompute", "dom.alarm.instance.changed",
+		"iot.evt.0.req.shadow.t.p", "iot.evt.0.req.file.t.p",
 	} {
 		require.False(t, duplicateAllowed(forbidden), forbidden)
 	}

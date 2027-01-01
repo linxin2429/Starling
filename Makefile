@@ -96,6 +96,7 @@ COMPOSE_SECRET_VARS := \
 	valkey_connector_password=IOT_VALKEY_CONNECTOR_PASSWORD \
 	valkey_rule_password=IOT_VALKEY_RULE_PASSWORD \
 	valkey_command_password=IOT_VALKEY_COMMAND_PASSWORD \
+	valkey_device_password=IOT_VALKEY_DEVICE_PASSWORD \
 	valkey_scheduler_password=IOT_VALKEY_SCHEDULER_PASSWORD \
 	valkey_data_writer_password=IOT_VALKEY_DATA_WRITER_PASSWORD \
 	valkey_iam_password=IOT_VALKEY_IAM_PASSWORD \

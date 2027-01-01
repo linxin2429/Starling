@@ -89,6 +89,11 @@ var (
 		{"data.data-writer-latest", "EVENTS_{p}", ReplayDevice, []string{"iot.evt.*.prop.>"}},
 		{"data.data-writer-trace", "TRACE_{p}", ReplayForbidden, []string{"iot.trace.*"}},
 		{"device.device-status", "EVENTS_{p}", ReplayDevice, []string{"iot.evt.*.status.>"}},
+		{"device.device-shadow", "EVENTS_{p}", ReplayDevice, []string{"iot.evt.*.req.shadow.>"}},
+		{"device.device-request", "EVENTS_{p}", ReplayDevice, []string{
+			"iot.evt.*.req.config.>", "iot.evt.*.req.tag.>", "iot.evt.*.req.topo.>",
+		}},
+		{"device.device-file", "EVENTS_{p}", ReplayForbidden, []string{"iot.evt.*.req.file.>"}},
 		{"command.command-reply", "EVENTS_{p}", ReplayDevice, []string{"iot.evt.*.reply.>"}},
 		{"command.command-delivery", "EVENTS_{p}", ReplayDevice, []string{"iot.evt.*.delivery.>"}},
 		{"command.command-status", "EVENTS_{p}", ReplayDevice, []string{"iot.evt.*.status.>"}},

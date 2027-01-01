@@ -16,7 +16,7 @@
 ```yaml
 - alert: IotMqPipelineConsumerAbsent
   expr: |
-    stream_consumer:iot_mq_backlog_messages:max{consumer_name=~"rule-.+|alarm-.+|notify-.+|data-(rule-exec|ingest-receipt|timer|task-export|writer-(tdengine|latest)-retry)"}
+    stream_consumer:iot_mq_backlog_messages:max{consumer_name=~"device-(shadow|request|file)|rule-.+|alarm-.+|notify-.+|data-(rule-exec|ingest-receipt|timer|task-export|writer-(tdengine|latest)-retry)"}
     unless on (stream_name, consumer_name) stream_consumer:iot_mq_paused:min
   for: 2m
   labels:
@@ -51,7 +51,7 @@ stream_consumer:iot_mq_paused:min
 在 Loki 限定相同时间窗，按结构化字段关联对应服务。经 exemplar 定位 Tempo，再由追踪关联授权业务查询。
 
 ```logql
-{service_name=~"rule.*|alarm|notify.*|processor|data.*"} | level=~"WARN|ERROR"
+{service_name=~"rule.*|alarm|notify.*|processor|data.*|device"} | level=~"WARN|ERROR"
 ```
 
 ## 6. 处置

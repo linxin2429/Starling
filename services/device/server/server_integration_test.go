@@ -475,16 +475,16 @@ func implemented(method string) bool {
 	}, method)
 }
 
-// expectedDurables 是 device 创建的 durable（stream → durable 名）。T3 追加 device-dom-product 与 device-status，
-// T5 追加 device-task-import 与 device-task-export。
-var expectedDurables = map[string][]string{
-	// T3：device-dom-product（DOMAIN）与 device-status（每个 EVENTS_{p}）
-	mq.StreamDomain: {"device-dom-product"},
-	"EVENTS_0":      {"device-status"}, "EVENTS_1": {"device-status"}, "EVENTS_2": {"device-status"},
-	"EVENTS_3": {"device-status"}, "EVENTS_4": {"device-status"}, "EVENTS_5": {"device-status"},
-	"EVENTS_6": {"device-status"}, "EVENTS_7": {"device-status"},
-	// T5：device-task-import 与 device-task-export（TASKS）
-	mq.StreamTasks: {"device-task-import", "device-task-export"},
+// expectedDurables 是 device 创建的 durable，每个 EVENTS 分区使用相同的名字。
+func expectedDurables(stream string) []string {
+	switch stream {
+	case mq.StreamDomain:
+		return []string{"device-dom-product"}
+	case mq.StreamTasks:
+		return []string{"device-task-import", "device-task-export"}
+	default:
+		return []string{"device-status", "device-shadow", "device-request", "device-file"}
+	}
 }
 
 // businessCodes 是已实现的方法对随机 ID 的合法请求可能得到的业务结果（成功、资源不存在、参数或前置条件不满足等）；
@@ -709,8 +709,11 @@ func (e *testEnv) internalCaller(method string) *testutil.Signer {
 		devicev1.InternalService_ReportSecurityWindow_FullMethodName:
 		return e.connector
 	case devicev1.InternalService_ListRuleScope_FullMethodName,
+		devicev1.InternalService_WriteRuleShadow_FullMethodName, devicev1.InternalService_GetRuleShadowWrite_FullMethodName,
 		devicev1.InternalService_ListRuleScopeChanges_FullMethodName, devicev1.InternalService_BatchGetRuleScope_FullMethodName:
 		return e.rule
+	case devicev1.InternalService_WriteJobShadow_FullMethodName, devicev1.InternalService_BuildConfigPush_FullMethodName:
+		return e.command
 	case devicev1.InternalService_ResolveDeviceIdentity_FullMethodName:
 		return e.pki
 	case devicev1.InternalService_ResolveDeviceTargets_FullMethodName:
@@ -894,12 +897,12 @@ func TestComponentsOutboxRelayAndBroadcasts(t *testing.T) {
 				got = append(got, name)
 			}
 		}
-		assert.ElementsMatch(t, expectedDurables[stream], got, stream)
+		assert.ElementsMatch(t, expectedDurables(stream), got, stream)
 	}
 }
 
-// TestPoolsWiring 验证五个连接池与三组 Data / Transactor 的装配（第 12、16 节）：三个 Transactor 各自运行在自己的池上，
-// 查询池的事务内语句超时为 query.statement_timeout、其余为 db.statement_timeout；平台池以平台账号连接；五个池都输出
+// TestPoolsWiring 验证六个连接池与四组 Data / Transactor 的装配：各自运行在自己的池上，
+// 查询池的事务内语句超时为 query.statement_timeout、其余为 db.statement_timeout；平台池以平台账号连接；各池都输出
 // iot_db_pool_* 指标。
 func TestPoolsWiring(t *testing.T) {
 	d := testutil.NewDB(t, pg, clock.Real())
@@ -918,6 +921,9 @@ func TestPoolsWiring(t *testing.T) {
 	assert.Same(t, in.db, w.data.DB())
 	assert.Same(t, in.dbQuery, w.queryData.DB())
 	assert.Same(t, in.dbInternal, w.internalData.DB())
+	assert.Same(t, in.dbRequest, w.requestData.DB())
+	assert.NotSame(t, in.db, in.dbRequest)
+	assert.NotNil(t, in.sessions)
 	assert.Same(t, in.dbPlatform, w.platform)
 
 	seconds := func(d time.Duration) string { return fmt.Sprintf("%ds", int(d.Seconds())) }
@@ -931,6 +937,7 @@ func TestPoolsWiring(t *testing.T) {
 		{"business", w.tx, w.data, seconds(cfg.DB.StatementTimeout)},
 		{"query", w.queryTx, w.queryData, seconds(cfg.Query.StatementTimeout)},
 		{"internal", w.internalTx, w.internalData, seconds(cfg.DB.StatementTimeout)},
+		{"request", w.requestTx, w.requestData, seconds(cfg.DB.StatementTimeout)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			run := func(ctx context.Context) error {
@@ -974,7 +981,7 @@ func TestPoolsWiring(t *testing.T) {
 		}
 	}
 	assert.ElementsMatch(t, []string{
-		"postgres", "postgres-query", "postgres-internal", "postgres-dek", "postgres-platform",
+		"postgres", "postgres-query", "postgres-internal", "postgres-request", "postgres-dek", "postgres-platform",
 	}, pools)
 }
 

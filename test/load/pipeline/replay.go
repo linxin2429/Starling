@@ -78,6 +78,17 @@ func replayPlan() map[string]map[string]p3check.Consumer {
 	return replay
 }
 
+// needsSample 报告消费者是否须有重复投递样本。其余消费者只核对配置：SIM-6 不产生其他服务的业务定时器，
+// 也不产生设备请求，请求的重投由 device 的集成测试验收。
+func needsSample(stream, name string, spec p3check.Consumer) bool {
+	if stream == mq.StreamTimers {
+		return name == "processor-timer" || name == "command-timer"
+	}
+	return slices.ContainsFunc(spec.Filters, func(filter string) bool {
+		return !strings.HasPrefix(filter, "iot.evt.*.req.")
+	})
+}
+
 func (b bus) consumers(ctx context.Context) ([]*durable, error) {
 	plan := replayPlan()
 	if err := p3check.VerifyConsumers(ctx, b.js, plan); err != nil {
@@ -89,7 +100,7 @@ func (b bus) consumers(ctx context.Context) ([]*durable, error) {
 	group := map[string]*durable{}
 	for name, consumers := range plan {
 		for consumer, spec := range consumers {
-			if name == mq.StreamTimers && consumer != "processor-timer" && consumer != "command-timer" {
+			if !needsSample(name, consumer, spec) {
 				continue
 			}
 			d := group[consumer]

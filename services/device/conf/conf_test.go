@@ -101,9 +101,9 @@ func TestDefaultsAndValid(t *testing.T) {
 	assert.Equal(t, map[string][]string{
 		"product":   {PermCountProductDevices},
 		"connector": {PermResolveDeviceAuthContext, PermResolveDeviceTargets, PermReportSecurity},
-		"rule":      {PermResolveDeviceTargets, PermReadRuleScope},
+		"rule":      {PermResolveDeviceTargets, PermReadRuleScope, PermWriteRuleShadow, PermGetRuleShadowWrite},
 		"alarm":     {PermResolveDeviceTargets},
-		"command":   {PermResolveDeviceTargets},
+		"command":   {PermResolveDeviceTargets, PermWriteJobShadow, PermBuildConfigPush},
 		"data":      {PermResolveDeviceTargets},
 		"push":      {PermResolveDeviceTargets},
 		"pki":       {PermResolveDeviceIdentity},
@@ -198,6 +198,14 @@ func TestValidateErrors(t *testing.T) {
 		{"query_pool_zero", func(c *Config) { c.QueryDB.MaxConns = 0 }, "query_db: db.max_conns 取值 1～1000"},
 		{"short_scope_history", func(c *Config) { c.Scope.ChangeRetention = 167 * time.Hour }, "scope.change_retention"},
 		{"scope_only_rule", func(c *Config) { c.Internal.Callers["alarm"] = []string{PermReadRuleScope} }, "只允许 rule"},
+		{"shadow_only_rule", func(c *Config) { c.Internal.Callers["command"] = []string{PermWriteRuleShadow} }, "只允许 rule"},
+		{"job_only_command", func(c *Config) { c.Internal.Callers["rule"] = []string{PermWriteJobShadow} }, "只允许 command"},
+		{"request_pool_low", func(c *Config) { c.RequestDB.MaxConns = 11 }, "request_db.max_conns"},
+		{"request_pool_high", func(c *Config) { c.RequestDB.MaxConns = 65 }, "request_db.max_conns"},
+		{"request_partitions", func(c *Config) { c.NATS.Partitions = 16 }, "request_db.max_conns"},
+		{"shadow_limit", func(c *Config) { c.Shadow.WriteLimit.Rate = 11 }, "shadow.write_limit"},
+		{"file_limit", func(c *Config) { c.File.InitLimit.Burst = 0 }, "file.init_limit"},
+		{"cache_retries", func(c *Config) { c.Cache.MaxRetries = 2 }, "max_retries"},
 		{"windows_only_connector", func(c *Config) { c.Internal.Callers["data"] = []string{PermReportSecurity} }, "只允许 connector"},
 		{"internal_pool_zero", func(c *Config) { c.InternalDB.MaxConns = 0 }, "internal_db: db.max_conns 取值 1～1000"},
 		{"query_timeout_zero", func(c *Config) { c.Query.StatementTimeout = 0 }, "query.statement_timeout 须在 (0, 5s) 内"},
@@ -398,6 +406,7 @@ const (
 
 // devSecretVars 是 .env.example 中注入 device 的固定开发值（与 DevSecretFingerprints 一一对应）。
 var devSecretVars = []string{
+	"IOT_VALKEY_DEVICE_PASSWORD",
 	"IOT_PG_APP_PASSWORD", "IOT_PG_PLATFORM_PASSWORD", "IOT_PG_MIGRATOR_PASSWORD", "IOT_NATS_DEVICE_PASSWORD",
 	"IOT_DEVICE_KEK", "IOT_DEVICE_PAGINATION_KEY", "IOT_S3_DEVICE_SECRET_KEY",
 }
@@ -406,7 +415,7 @@ var devSecretVars = []string{
 var devPlainVars = []string{"IOT_DEVICE_GRPC_PORT", "IOT_DEVICE_ADMIN_PORT", "IOT_S3_DEVICE_ACCESS_KEY"}
 
 // devicePrefixes 是 device 段变量的前缀：服务前缀之外，NATS 口令与 S3 身份也只属于 device。
-var devicePrefixes = []string{"IOT_DEVICE_", "IOT_NATS_DEVICE_", "IOT_S3_DEVICE_"}
+var devicePrefixes = []string{"IOT_DEVICE_", "IOT_NATS_DEVICE_", "IOT_S3_DEVICE_", "IOT_VALKEY_DEVICE_"}
 
 // readEnvExample 解析 .env.example 的 KEY=VALUE 行（忽略注释与空行）。
 func readEnvExample(t *testing.T) map[string]string {
@@ -466,6 +475,7 @@ func composeEnviron(t *testing.T) map[string]string {
 		"DB_PLATFORM__PASSWORD": vals["IOT_PG_PLATFORM_PASSWORD"],
 		"MIGRATE__PASSWORD":     vals["IOT_PG_MIGRATOR_PASSWORD"],
 		"NATS__PASSWORD":        vals["IOT_NATS_DEVICE_PASSWORD"],
+		"CACHE__PASSWORD":       vals["IOT_VALKEY_DEVICE_PASSWORD"],
 		"KMS__LOCAL__KEYS":      vals["IOT_DEVICE_KEK"],
 		"PAGINATION__KEY":       vals["IOT_DEVICE_PAGINATION_KEY"],
 		"OSS__SECRET_KEY":       vals["IOT_S3_DEVICE_SECRET_KEY"],
@@ -500,6 +510,10 @@ func TestComposeConfigAndDevSecretsRejectedInProd(t *testing.T) {
 	cfg, err := LoadConfig(deviceYAMLPath, conf2Environ(vars))
 	require.NoError(t, err, "configs/device.yaml 与 compose 注入的 secret 应能通过开发环境校验")
 	assert.False(t, cfg.IsProd())
+	assert.Equal(t, []string{"valkey:6379"}, cfg.Cache.Addrs)
+	assert.Equal(t, "device", cfg.Cache.Username)
+	assert.Equal(t, "dev-valkey-device", cfg.Cache.Password)
+	assert.Equal(t, int32(16), cfg.RequestPoolConfig().MaxConns)
 	vars[EnvPrefix+"APP__ENV"] = "staging"
 	_, err = LoadConfig(deviceYAMLPath, conf2Environ(vars))
 	require.ErrorContains(t, err, "预发布环境密钥检查未通过")

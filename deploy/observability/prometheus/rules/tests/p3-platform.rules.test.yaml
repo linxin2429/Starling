@@ -203,6 +203,18 @@ tests:
         values: '_x12 0x12'
       - series: 'jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_3",consumer_name="rule-eval"}'
         values: '_x12 0x12'
+      - series: 'jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_3",consumer_name="device-shadow"}'
+        values: '_x12 0x12'
+      - series: 'jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_3",consumer_name="device-shadow"}'
+        values: '_x12 0x12'
+      - series: 'jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_3",consumer_name="device-request"}'
+        values: '_x12 0x12'
+      - series: 'jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_3",consumer_name="device-request"}'
+        values: '_x12 0x12'
+      - series: 'jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_3",consumer_name="device-file"}'
+        values: '_x12 0x12'
+      - series: 'jetstream_consumer_num_ack_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="EVENTS_3",consumer_name="device-file"}'
+        values: '_x12 0x12'
       - series: 'jetstream_stream_limit_bytes{job="nats",account_name="IOT",is_stream_leader="true",stream_name="SINK_lab-3"}'
         values: '100x24'
       - series: 'jetstream_consumer_num_pending{job="nats",account_name="IOT",is_consumer_leader="true",stream_name="SINK_lab-3",consumer_name="rule-sink-lab-3"}'
@@ -223,7 +235,7 @@ tests:
         eval_time: 2m15s
         exp_samples:
           - labels: '{alertname="IotMqPipelineDurableMissing",service="mq",severity="critical"}'
-            value: 3
+            value: 6
       - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotMqPipelineDurableMissing"})'
         eval_time: 4m
         exp_samples: []

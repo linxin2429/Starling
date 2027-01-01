@@ -210,6 +210,9 @@ product 的业务指标在 `services/product/internal/data/metrics.go` 集中定
 | 指标 | 类型 | 标签 | 说明 |
 |---|---|---|---|
 | `iot_device_devices_created_total` | counter | `source`（`api`、`batch`、`import`） | 创建的设备数 |
+| `iot_device_requests_total` | counter | `method`、`code` | 设备请求处理结果，包含限速拒绝 |
+| `iot_device_request_replies_total` | counter | `method`、`result`（`sent`、`late`、`failed`） | 要求应答的请求按发送结果计数 |
+| `iot_device_request_duration_seconds` | histogram | `method` | 从接入到发出应答的耗时 |
 | `iot_device_devices_deleted_total` | counter | `cause`（`user`、`product_deleted`） | 删除的设备数（软删除行的增长，device 设计第 12 节） |
 | `iot_device_secret_operations_total` | counter | `op`（`reveal`、`reset`） | 按设备计 |
 | `iot_device_status_events_total` | counter | `result`（`applied`、`stale`、`ignored`、`invalid`）、`state`（`online`、`offline`、`sleeping`、`unknown`） | 非法状态事件标为 `invalid`、`unknown`，重复事件计为 `stale`。接管或回收引起的过期离线事件不参与上线告警 |

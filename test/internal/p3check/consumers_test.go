@@ -27,7 +27,10 @@ func TestConsumerInventory(t *testing.T) {
 	delete(newItems, "data-writer-latest")
 	delete(newItems, "data-writer-tdengine")
 	require.Len(t, newItems, 19) // 18 项，第二个分组增加一个 sink。
-	require.Len(t, plan["EVENTS_7"], 8)
+	require.Len(t, plan["EVENTS_7"], 11)
+	require.Equal(t, existing("iot.evt.*.req.config.>", "iot.evt.*.req.tag.>", "iot.evt.*.req.topo.>"), plan["EVENTS_7"]["device-request"])
+	require.Equal(t, existing("iot.evt.*.req.shadow.>"), plan["EVENTS_7"]["device-shadow"])
+	require.Equal(t, existing("iot.evt.*.req.file.>"), plan["EVENTS_7"]["device-file"])
 	require.Len(t, plan["TIMERS"], 6)
 	require.Equal(t, []string{"timer.notify.orphan_check"}, plan["TIMERS"]["notify-timer"].Filters)
 	require.Equal(t, []string{"task.rule.recompute"}, plan["TASKS"]["rule-task-recompute"].Filters)

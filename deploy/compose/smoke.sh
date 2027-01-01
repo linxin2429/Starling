@@ -404,6 +404,12 @@ expect '^OK$' command "$IOT_VALKEY_COMMAND_PASSWORD" SET iot:rl:command:smoke 1 
 expect '^1$' command "$IOT_VALKEY_COMMAND_PASSWORD" GET iot:sess:smoke
 expect 'NOPERM' command "$IOT_VALKEY_COMMAND_PASSWORD" SET iot:node:smoke 1
 expect 'NOPERM' command "$IOT_VALKEY_COMMAND_PASSWORD" SET iot:rl:connector:smoke 1
+expect '^OK$' device "$IOT_VALKEY_DEVICE_PASSWORD" SET iot:rl:device:smoke 1 EX 60
+expect '^OK$' device "$IOT_VALKEY_DEVICE_PASSWORD" SET iot:nonce:device:smoke 1 EX 60
+expect '^1$' device "$IOT_VALKEY_DEVICE_PASSWORD" GET iot:sess:smoke
+expect 'NOPERM' device "$IOT_VALKEY_DEVICE_PASSWORD" SET iot:sess:smoke 2
+expect 'NOPERM' device "$IOT_VALKEY_DEVICE_PASSWORD" GET iot:node:smoke
+expect 'NOPERM' device "$IOT_VALKEY_DEVICE_PASSWORD" SET iot:nonce:apigw:smoke 1
 expect '^1$' data-api "$IOT_VALKEY_DATA_API_PASSWORD" GET iot:dp:smoke
 expect 'NOPERM' data-api "$IOT_VALKEY_DATA_API_PASSWORD" SET iot:dp:smoke 2
 expect 'NOPERM' data-api "$IOT_VALKEY_DATA_API_PASSWORD" GET iot:sess:smoke
@@ -479,6 +485,7 @@ replay() { nats --user data-api --password "$IOT_NATS_DATA_API_PASSWORD" "$@"; }
 shared pub "$subject" "from-ota" >/dev/null 2>&1
 shared req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
 device req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
+device pub "iot.down.smoke" "device" >/dev/null
 replay req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
 echo "ok   ota、device、data-api 连接成功"
 
@@ -649,6 +656,9 @@ done
 deny_publish connector iot.up.0.sim
 deny_publish connector audit.iam.smoke
 deny_publish device iot.up.0
+deny_publish device 'iot.evt.0.req.shadow.smoke'
+deny_publish device '$JS.API.CONSUMER.CREATE.EVENTS_0.device-other'
+deny_publish device '$JS.API.CONSUMER.INFO.EVENTS_0.command-status'
 deny_publish processor iot.up.0
 deny_publish writer iot.evt.0.prop.smoke
 deny_publish cmdsvc iot.evt.0.reply.smoke
@@ -656,7 +666,7 @@ deny_publish push rt.smoke.task
 deny_publish shared '$JS.ACK.EVENTS_7.data-writer-cmdlog.1.1.1.1.1'
 deny_publish shared '$KV.iot_leader.shard-15.scheduler'
 deny_publish writer '$KV.iot_leader.task-cleanup.data'
-for principal in shared connector processor writer replay cmdsvc scheduler push; do
+for principal in shared connector processor writer replay cmdsvc scheduler push device; do
   topic="iot.down.smoke"
   if [ "$principal" = connector ]; then topic='rt.>'; fi
   case "$principal" in
@@ -667,6 +677,7 @@ for principal in shared connector processor writer replay cmdsvc scheduler push;
     connector) user=connector; password=$IOT_NATS_CONNECTOR_PASSWORD ;;
     processor) user=processor; password=$IOT_NATS_PROCESSOR_PASSWORD ;;
     scheduler) user=scheduler; password=$IOT_NATS_SCHEDULER_PASSWORD ;;
+    device) user=device; password=$IOT_NATS_DEVICE_PASSWORD ;;
     push) user=push; password=$IOT_NATS_PUSH_PASSWORD ;;
   esac
   out=$(timeout 5 nats --user "$user" --password "$password" sub "$topic" 2>&1 || true)

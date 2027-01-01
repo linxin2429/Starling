@@ -35,6 +35,9 @@
       or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"RULE_EXEC"} + 1, "consumer_name", "data-rule-exec", "", "")
       or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"EVENTS_[0-9]+"} + 1, "consumer_name", "data-writer-tdengine", "", "")
       or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"EVENTS_[0-9]+"} + 1, "consumer_name", "rule-eval", "", "")
+      or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"EVENTS_[0-9]+"} + 1, "consumer_name", "device-shadow", "", "")
+      or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"EVENTS_[0-9]+"} + 1, "consumer_name", "device-request", "", "")
+      or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"EVENTS_[0-9]+"} + 1, "consumer_name", "device-file", "", "")
       or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"SINK_[a-z][a-z0-9-]*"} + 1, "consumer_name", "rule-sink-$1", "stream_name", "SINK_(.+)")
       or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"TELEMETRY_RETRY"} + 1, "consumer_name", "data-writer-tdengine-retry", "", "")
       or label_replace(0 * stream:iot_mq_limit_bytes:max{stream_name=~"TELEMETRY_RETRY"} + 1, "consumer_name", "data-writer-latest-retry", "", "")
@@ -75,7 +78,7 @@ count by (stream_name,consumer_name) (jetstream_consumer_num_ack_pending{job="na
 在 Loki 限定相同时间窗，按结构化字段关联对应服务。经 exemplar 定位 Tempo，再由追踪关联授权业务查询。
 
 ```logql
-{service_name=~"rule.*|alarm|notify.*|processor|data.*"} | level=~"WARN|ERROR"
+{service_name=~"rule.*|alarm|notify.*|processor|data.*|device"} | level=~"WARN|ERROR"
 ```
 
 ## 6. 处置

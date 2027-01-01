@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -110,10 +111,11 @@ func TestReplayRegistryMatchesNATS(t *testing.T) {
 }
 
 func TestP3Policy(t *testing.T) {
-	// 登记消费和允许重放分别校验。新增业务只有以下四个入口可受控重放。
+	// 登记消费和允许重放分别校验。新增业务只有以下入口可受控重放。
 	allowed := map[Consumer]ReplayMode{
 		"rule.rule-eval": ReplayDevice, "rule.rule-timer": ReplayTimer,
 		"alarm.alarm-timer": ReplayTimer, "data.data-timer": ReplayTimer,
+		"device.device-shadow": ReplayDevice, "device.device-request": ReplayDevice,
 	}
 	restricted := 0
 	for _, entry := range registry {
@@ -135,7 +137,7 @@ func TestP3Policy(t *testing.T) {
 			require.NoError(t, c.CheckReplay())
 		}
 	}
-	require.Equal(t, 21, restricted)
+	require.Equal(t, 24, restricted)
 	require.Equal(t, "SINK_broker", Consumer("rule.rule-sink-broker").OriginStream(0))
 	require.Equal(t, "EVENTS_3", Consumer("rule.rule-eval").OriginStream(3))
 	for _, unknown := range []Consumer{"rule.rule-sink-app", "rule.rule-sink-confirmed", "rule.rule-sink--", "other.other-reader"} {
@@ -166,6 +168,23 @@ func TestP3Policy(t *testing.T) {
 			require.ErrorIs(t, m.CheckReplay(), biz.ErrDLQMessageNotReplayable)
 			m.Verified = true
 			require.Equal(t, kind != "orphan_check" && kind != "unknown", m.CheckReplay() == nil, m.Subject)
+		}
+	}
+}
+
+func TestRequestReplayPolicy(t *testing.T) {
+	t.Parallel()
+	for c, kinds := range map[Consumer][]string{
+		"device.device-shadow":  {"shadow"},
+		"device.device-request": {"tag", "config", "topo"},
+		"device.device-file":    {},
+	} {
+		require.True(t, c.Restricted())
+		for _, kind := range []string{"shadow", "config", "tag", "topo", "file", "job", "firmware"} {
+			m := &Message{Metadata: Metadata{Consumer: c, Subject: "iot.evt.0.req." + kind + ".t.p"}}
+			require.ErrorIs(t, m.CheckReplay(), biz.ErrDLQMessageNotReplayable)
+			m.Verified = true
+			require.Equal(t, slices.Contains(kinds, kind), m.CheckReplay() == nil, "%s %s", c, kind)
 		}
 	}
 }

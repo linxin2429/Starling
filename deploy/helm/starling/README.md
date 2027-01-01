@@ -6,7 +6,7 @@
 |---|---|---|
 | iam | gRPC 9000、JWKS 8080 | 独立的应用池、DEK 池与分区维护直连池，Valkey、Transit，JWT、刷新令牌与内部公钥策略 |
 | product | gRPC 9000 | PgBouncer、Transit、iam、device 和产品脚本池 |
-| device | gRPC 9000 | PgBouncer、Transit、S3、iam、product。将 `oss.access_key` 设为授权的访问标识，`oss.secret_key` 由凭据卷提供 |
+| device | gRPC 9000 | PgBouncer、Transit、Valkey、S3、iam、product。配置 `cache.addrs` 与 `device` 账号，`CACHE__PASSWORD` 由凭据卷提供。将 `oss.access_key` 设为授权的访问标识，`oss.secret_key` 由凭据卷提供 |
 | pki | gRPC 9000 | PgBouncer、Transit、iam、device。先用隔离作业导入 CA 密封包，签发进程不挂载根私钥或导入凭据 |
 | apigw | HTTP 8080 | Valkey、iam 的 JWKS 和十一个 gRPC 后端。data、rule、notify 分别只指向 data-api、rule-eval、notify-api |
 | connector | gRPC 9000 | Valkey、iam、product、device、pki。另有四层设备入口和单独的 TLS 卷 |

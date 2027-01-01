@@ -13,6 +13,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/authn"
+	"github.com/linxin2429/Starling/pkg/cache"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/conf"
 	"github.com/linxin2429/Starling/pkg/crypto"
@@ -41,12 +42,17 @@ const (
 	PermResolveDeviceIdentity    = "device:deviceIdentity:resolve"
 	PermReadRuleScope            = "device:ruleScope:read"
 	PermReportSecurity           = "device:security:report"
+	PermWriteRuleShadow          = "device:ruleShadow:write"
+	PermGetRuleShadowWrite       = "device:ruleShadow:read"
+	PermWriteJobShadow           = "device:jobShadow:write"
+	PermBuildConfigPush          = "device:configPush:build"
 )
 
 // internalPermissions 是全部内部权限码。
 var internalPermissions = []string{
 	PermCountProductDevices, PermResolveDeviceAuthContext, PermResolveDeviceTargets, PermResolveDeviceIdentity,
 	PermReadRuleScope, PermReportSecurity,
+	PermWriteRuleShadow, PermGetRuleShadowWrite, PermWriteJobShadow, PermBuildConfigPush,
 }
 
 // exclusiveCallers 是只能授予单个调用方的内部权限码（配置校验强制，第 9.4 节）：认证上下文含明文密钥，只给 connector；
@@ -56,6 +62,10 @@ var exclusiveCallers = map[string]string{
 	PermResolveDeviceIdentity:    "pki",
 	PermReadRuleScope:            "rule",
 	PermReportSecurity:           "connector",
+	PermWriteRuleShadow:          "rule",
+	PermGetRuleShadowWrite:       "rule",
+	PermWriteJobShadow:           "command",
+	PermBuildConfigPush:          "command",
 }
 
 // 每副本的消费者并发（设计第 10、12 节）：T3、T5 构造 ConsumerSpec 时引用这些常量，业务池的连接预算据此校验。
@@ -95,6 +105,11 @@ const (
 // kidPattern 是 kid 的格式：pkg/conf 把环境变量键转为小写，kid 只能是小写字母数字。
 var kidPattern = regexp.MustCompile(`^[a-z0-9]{1,32}$`)
 
+// RequestWrites 是按设备计算的写入限额。
+type RequestWrites struct {
+	WriteLimit ratelimit.Limit `koanf:"write_limit"`
+}
+
 // Config 是 device 的完整配置。
 type Config struct {
 	// App 为进程级配置（日志、追踪、管理端口、优雅退出），默认 name=device。
@@ -110,6 +125,14 @@ type Config struct {
 	DBPlatform db.Config `koanf:"db_platform"`
 	// InternalDB 为内部点查询（计数、认证上下文、设备身份）的独立连接池。
 	InternalDB PoolConfig `koanf:"internal_db"`
+	// 设备请求单独使用连接池，避免挤占状态落库、北向与内部查询。
+	RequestDB   PoolConfig    `koanf:"request_db"`
+	Cache       cache.Config  `koanf:"cache"`
+	Shadow      RequestWrites `koanf:"shadow"`
+	ReportedTag RequestWrites `koanf:"reported_tag"`
+	File        struct {
+		InitLimit ratelimit.Limit `koanf:"init_limit"`
+	} `koanf:"file"`
 	// QueryDB 为范围查询（DSL 列表与计数、设备集合解析）的独立连接池。
 	QueryDB PoolConfig `koanf:"query_db"`
 	// Query 为范围查询的语句超时与按租户的并发。
@@ -311,13 +334,17 @@ type BroadcastConfig struct {
 func DefaultConfig() Config {
 	cacheDefaults := productclient.DefaultOptions()
 	c := Config{
-		App:        app.DefaultConfig(Name),
-		GRPC:       grpcx.DefaultServerConfig(),
-		DB:         db.DefaultConfig(Name),
-		DBPlatform: db.DefaultConfig(Name + "-platform"),
-		InternalDB: PoolConfig{MaxConns: 8},
-		QueryDB:    PoolConfig{MaxConns: 8},
-		Query:      QueryConfig{StatementTimeout: 3 * time.Second, ConcurrencyPerTenant: 2},
+		App:         app.DefaultConfig(Name),
+		GRPC:        grpcx.DefaultServerConfig(),
+		DB:          db.DefaultConfig(Name),
+		DBPlatform:  db.DefaultConfig(Name + "-platform"),
+		InternalDB:  PoolConfig{MaxConns: 8},
+		RequestDB:   PoolConfig{MaxConns: 16},
+		Cache:       cache.DefaultConfig(Name),
+		Shadow:      RequestWrites{WriteLimit: ratelimit.Limit{Rate: 1, Burst: 20, Period: time.Second}},
+		ReportedTag: RequestWrites{WriteLimit: ratelimit.Limit{Rate: 10, Burst: 20, Period: time.Minute}},
+		QueryDB:     PoolConfig{MaxConns: 8},
+		Query:       QueryConfig{StatementTimeout: 3 * time.Second, ConcurrencyPerTenant: 2},
 		Migrate: MigrateConfig{
 			Config: db.DefaultMigrateConfig(Name), AppRole: "device_app", PlatformRole: "device_platform",
 		},
@@ -342,9 +369,9 @@ func DefaultConfig() Config {
 		Internal: InternalConfig{Callers: map[string][]string{
 			"product":   {PermCountProductDevices},
 			"connector": {PermResolveDeviceAuthContext, PermResolveDeviceTargets, PermReportSecurity},
-			"rule":      {PermResolveDeviceTargets, PermReadRuleScope},
+			"rule":      {PermResolveDeviceTargets, PermReadRuleScope, PermWriteRuleShadow, PermGetRuleShadowWrite},
 			"alarm":     {PermResolveDeviceTargets},
-			"command":   {PermResolveDeviceTargets},
+			"command":   {PermResolveDeviceTargets, PermWriteJobShadow, PermBuildConfigPush},
 			"data":      {PermResolveDeviceTargets},
 			"push":      {PermResolveDeviceTargets},
 			"pki":       {PermResolveDeviceIdentity},
@@ -364,6 +391,8 @@ func DefaultConfig() Config {
 		Broadcast: BroadcastConfig{MaxVersionJump: 1000},
 	}
 	c.DB.MaxConns = 24
+	c.Cache.Username, c.Cache.MaxRetries = Name, -1
+	c.File.InitLimit = ratelimit.Limit{Rate: 6, Burst: 10, Period: time.Minute}
 	c.DBPlatform.MaxConns = platformPoolMaxConns
 	c.DBPlatform.AllowPlatform = true
 	c.NATS.Name, c.NATS.User = Name, Name
@@ -387,6 +416,9 @@ func (c Config) QueryPoolConfig() db.Config { return derivePool(c.DB, c.QueryDB.
 
 // InternalPoolConfig 返回内部池配置：由业务池派生，上限取 internal_db.max_conns，min_conns 置 0。
 func (c Config) InternalPoolConfig() db.Config { return derivePool(c.DB, c.InternalDB.MaxConns) }
+
+// RequestPoolConfig 派生设备请求池，不复用平台账号。
+func (c Config) RequestPoolConfig() db.Config { return derivePool(c.DB, c.RequestDB.MaxConns) }
 
 // DEKPoolConfig 返回 DEKStore 专用连接池配置：由业务池派生，上限固定为 4，min_conns 置 0。
 func (c Config) DEKPoolConfig() db.Config { return derivePool(c.DB, dekPoolMaxConns) }
@@ -426,6 +458,7 @@ func (c Config) Validate() error {
 	errs := []error{
 		c.App.Validate(), c.validatePools(), c.Migrate.Validate(), c.NATS.Validate(), c.Outbox.Validate(),
 		c.KMS.Validate(prod), c.OSS.Validate(), c.validateTokens(), c.validateInternal(), c.validateLimits(),
+		c.validateRequests(),
 	}
 	if c.GRPC.Addr == "" {
 		errs = append(errs, errors.New("grpc.addr 不能为空"))
@@ -442,7 +475,29 @@ func (c Config) Validate() error {
 	return errors.Join(errs...)
 }
 
-// validatePools 校验五个连接池：只有平台池启用平台模式；业务池不小于消费者并发合计加北向保留（第 12 节）；
+func (c Config) validateRequests() error {
+	errs := []error{c.Cache.Validate(), c.RequestPoolConfig().Validate()}
+	if n := int(c.RequestDB.MaxConns); n < max(12, c.Partitions()+4) || n > 64 {
+		errs = append(errs, errors.New("request_db.max_conns 须在 12～64 且不小于分区数 + 4"))
+	}
+	if c.Cache.ReadOnly || c.Cache.RouteRandomly || c.Cache.RouteByLatency || c.Cache.MaxRetries != -1 {
+		errs = append(errs, errors.New("cache 须直读主节点且 max_retries 为 -1，防止会话读旧值或重复扣减"))
+	}
+	for name, limit := range map[string]ratelimit.Limit{
+		"shadow.write_limit": c.Shadow.WriteLimit, "reported_tag.write_limit": c.ReportedTag.WriteLimit,
+		"file.init_limit": c.File.InitLimit,
+	} {
+		if err := limit.Validate(); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+		}
+	}
+	if l := c.Shadow.WriteLimit; l.Rate > 10 || l.Period != time.Second {
+		errs = append(errs, errors.New("shadow.write_limit 须为 1～10 次/秒"))
+	}
+	return errors.Join(errs...)
+}
+
+// validatePools 校验既有连接池：只有平台池启用平台模式；业务池不小于消费者并发合计加北向保留（第 12 节）；
 // 查询池的语句超时低于北向截止时间，按租户的并发不超过查询池。
 func (c Config) validatePools() error {
 	errs := []error{c.DB.Validate()}
@@ -604,6 +659,7 @@ func SecretPolicy() conf.SecretPolicy {
 // 由 conf_test 与 .env.example 逐项比对。make env 随机生成的材料由 app.dev_secret_sha256 追加；
 // S3 的 access key 是标识而不是密钥（不带 secret 标签），不登记。
 var DevSecretFingerprints = []string{
+	"40596c00509f59edceb4cf560cf382af8cb784b822de06305bb67a5bba37a247", // IOT_VALKEY_DEVICE_PASSWORD
 	"b4749ad69caa0bf7b4c3e25144340eff8cfe3fa90b9b5ead3a8d9e6e208d7169", // IOT_PG_APP_PASSWORD（db.password）
 	"68f9c993f2c0456c746090f3746231fd1086f27a96021dded78cee817dbff930", // IOT_PG_PLATFORM_PASSWORD（db_platform）
 	"70cfd531597dffc57d227c8fc43b87e69fe205bc28e812c09e89ca17fb82a4bb", // IOT_PG_MIGRATOR_PASSWORD（migrate.password）

@@ -34,15 +34,20 @@ func TestConsumerReadiness(t *testing.T) {
 	const blocker = "reserved"
 	streams := requiredStreams(8)
 	for i := range streams {
-		if streams[i].Name == last || streams[i].Name == mq.StreamDomain {
+		switch streams[i].Name {
+		case last:
+			streams[i].MaxConsumers = len(expectedDurables(last))
+		case mq.StreamDomain:
 			streams[i].MaxConsumers = 1
 		}
 	}
 	require.NoError(t, mq.EnsureStreams(ctx, js, streams...))
-	for _, name := range []string{last, mq.StreamDomain} {
-		_, err := js.CreateConsumer(ctx, name, jetstream.ConsumerConfig{Durable: blocker, AckPolicy: jetstream.AckExplicitPolicy})
+	for _, durable := range expectedDurables(last) {
+		_, err := js.CreateConsumer(ctx, last, jetstream.ConsumerConfig{Durable: blocker + durable, AckPolicy: jetstream.AckExplicitPolicy})
 		require.NoError(t, err)
 	}
+	_, err = js.CreateConsumer(ctx, mq.StreamDomain, jetstream.ConsumerConfig{Durable: blocker, AckPolicy: jetstream.AckExplicitPolicy})
+	require.NoError(t, err)
 
 	d := testutil.NewDB(t, pg, clock.Real())
 	cfg, pub := testConfig(t, d.Database, testutil.NewSigner(t, "apigw", []string{"user"}, "iot-internal"))
@@ -71,11 +76,15 @@ func TestConsumerReadiness(t *testing.T) {
 	pause, err := js.PauseConsumer(ctx, mq.StreamDomain, productDeletedDurable, time.Now().Add(time.Minute))
 	require.NoError(t, err)
 	require.True(t, pause.Paused)
-	require.NoError(t, js.DeleteConsumer(ctx, last, blocker))
+	for _, durable := range expectedDurables(last) {
+		require.NoError(t, js.DeleteConsumer(ctx, last, blocker+durable))
+	}
 	checkConsumerReport(t, env, http.StatusOK, health.StatusUp, health.StatusUp)
 	for _, stream := range mq.EventsStreamNames(8) {
-		_, err := js.Consumer(ctx, stream, statusDurable)
-		require.NoError(t, err, stream)
+		for _, durable := range expectedDurables(stream) {
+			_, err := js.Consumer(ctx, stream, durable)
+			require.NoError(t, err, stream, durable)
+		}
 	}
 	_, err = js.ResumeConsumer(ctx, mq.StreamDomain, productDeletedDurable)
 	require.NoError(t, err)
@@ -92,6 +101,8 @@ func checkConsumerReport(t *testing.T, e *testEnv, code int, product, status str
 		assert.Equal(check, health.StatusUp, report.Checks["nats"].Status)
 		assert.Equal(check, health.StatusUp, report.Checks["postgres:postgres"].Status)
 		assert.Equal(check, product, report.Checks[productDeletedDurable].Status)
-		assert.Equal(check, status, report.Checks[statusDurable].Status)
+		for _, durable := range expectedDurables("EVENTS_7") {
+			assert.Equal(check, status, report.Checks[durable].Status, durable)
+		}
 	}, 20*time.Second, 100*time.Millisecond)
 }

@@ -43,7 +43,7 @@ podSelector:
     "iam"         (list "pool" "postgres" "transit" "valkey")
     "apigw"       (list "valkey")
     "product"     (list "pool" "transit")
-    "device"      (list "pool" "transit" "s3")
+    "device"      (list "pool" "transit" "s3" "valkey")
     "pki"         (list "pool" "transit")
     "connector"   (list "valkey")
     "processor"   (list "valkey")

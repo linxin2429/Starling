@@ -99,6 +99,8 @@ func (m *Message) allowedInput(mode ReplayMode) bool {
 	case m.Consumer == "rule.rule-eval":
 		return m.Verified && matches(m.Subject, "iot.evt.*.prop.>", "iot.evt.*.event.>", "iot.evt.*.status.>",
 			"iot.evt.*.reply.>", "iot.evt.*.delivery.>", "iot.evt.*.raw.>", "iot.evt.*.cmd.>")
+	case m.Consumer == "device.device-request", m.Consumer == "device.device-shadow":
+		return m.Verified
 	case mode == ReplayTimer:
 		return m.Verified && matches(m.Subject, "timer.rule.wait", "timer.rule.delay", "timer.rule.cron",
 			"timer.alarm.escalation", "timer.alarm.storm", "timer.data.cron")

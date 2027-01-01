@@ -7,6 +7,7 @@
 #   data-writer   读写 iot:dp:*、iot:dp-proof:*（最新值与逐点来源证明）
 #   data-api      只读 iot:dp:*（最新值）
 #   command       读写 iot:cq:*、iot:rl:command:*（离线指令队列与限流），只读会话与节点
+#   device        读写 iot:rl:device:*、iot:nonce:device:*，只读会话
 #   rule          读写 iot:rs:*、iot:rl:rule:*（规则状态、票据与限流），只读最新值及其证明
 #   scheduler     读写 iot:sch:*（定时器）
 #   reader        只读会话、节点、最新值（其他服务经 pkg/session、pkg/latest 访问）
@@ -25,6 +26,7 @@ set -eu
 : "${IOT_VALKEY_DATA_WRITER_PASSWORD:?缺少 IOT_VALKEY_DATA_WRITER_PASSWORD}"
 : "${IOT_VALKEY_DATA_API_PASSWORD:?缺少 IOT_VALKEY_DATA_API_PASSWORD}"
 : "${IOT_VALKEY_COMMAND_PASSWORD:?缺少 IOT_VALKEY_COMMAND_PASSWORD}"
+: "${IOT_VALKEY_DEVICE_PASSWORD:?缺少 IOT_VALKEY_DEVICE_PASSWORD}"
 : "${IOT_VALKEY_RULE_PASSWORD:?缺少 IOT_VALKEY_RULE_PASSWORD}"
 : "${IOT_VALKEY_SCHEDULER_PASSWORD:?缺少 IOT_VALKEY_SCHEDULER_PASSWORD}"
 : "${IOT_VALKEY_READER_PASSWORD:?缺少 IOT_VALKEY_READER_PASSWORD}"
@@ -59,6 +61,7 @@ user processor on >${IOT_VALKEY_PROCESSOR_PASSWORD} resetkeys ~iot:proc:* %R~iot
 user data-writer on >${IOT_VALKEY_DATA_WRITER_PASSWORD} resetkeys ~iot:dp:* ~iot:dp-proof:* ${APP_CMDS}
 user data-api on >${IOT_VALKEY_DATA_API_PASSWORD} resetkeys %R~iot:dp:* resetchannels -@all +@read +@connection -@dangerous ${NO_KEYSPACE_SCAN}
 user command on >${IOT_VALKEY_COMMAND_PASSWORD} resetkeys ~iot:cq:* ~iot:rl:command:* %R~iot:sess:* %R~iot:node:* ${APP_CMDS}
+user device on >${IOT_VALKEY_DEVICE_PASSWORD} resetkeys ~iot:rl:device:* ~iot:nonce:device:* %R~iot:sess:* resetchannels -@all +@connection +cluster|slots +cluster|shards +hgetall +get +set +eval +evalsha +time
 user rule on >${IOT_VALKEY_RULE_PASSWORD} resetkeys ~iot:rs:* ~iot:rl:rule:* %R~iot:dp:* %R~iot:dp-proof:* ${APP_CMDS}
 user scheduler on >${IOT_VALKEY_SCHEDULER_PASSWORD} resetkeys ~iot:sch:* ${APP_CMDS}
 user iam on >${IOT_VALKEY_IAM_PASSWORD} resetkeys ~iot:iam:* ~iot:rl:iam:* ${APP_CMDS}

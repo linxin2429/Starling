@@ -245,6 +245,8 @@ iam、product、device、pki、scheduler、command、data、rule、alarm 和 not
 
 ### 6.2 Valkey
 
+升级已有环境时，在 `deploy/compose/.env` 补充独立的 `IOT_VALKEY_DEVICE_PASSWORD`，执行 `make env` 更新凭据文件。先更新 Valkey ACL，再启动 device。
+
 | 用户 | 口令变量 | key 权限 | 命令权限 |
 |---|---|---|---|
 | `default` | `IOT_VALKEY_PASSWORD` | 全部 | 全部（`requirepass`，只用于运维与 iotctl） |
@@ -255,6 +257,7 @@ iam、product、device、pki、scheduler、command、data、rule、alarm 和 not
 | `command` | `IOT_VALKEY_COMMAND_PASSWORD` | 读写 `iot:cq:*`、`iot:rl:command:*`（广播频率）；只读 `iot:sess:*`、`iot:node:*` | 同上 |
 | `rule` | `IOT_VALKEY_RULE_PASSWORD` | 读写 `iot:rs:*` 和 `iot:rl:rule:*`，仅可读取 `iot:dp:*` 和 `iot:dp-proof:*` | 同上 |
 | `scheduler` | `IOT_VALKEY_SCHEDULER_PASSWORD` | 读写 `iot:sch:*` | 同上 |
+| `device` | `IOT_VALKEY_DEVICE_PASSWORD` | 读写 `iot:rl:device:*`、`iot:nonce:device:*`，只读 `iot:sess:*` | 建连、集群槽查询、`HGETALL`、`GET`、`SET`、`EVAL`、`EVALSHA`、`TIME` |
 | `reader` | `IOT_VALKEY_READER_PASSWORD` | 只读 `iot:sess:*`、`iot:node:*`、`iot:dp:*` | 只有 `@read`、`@connection`，去掉 `@dangerous` 与 `KEYS`、`SCAN`、`RANDOMKEY` |
 | `iam` | `IOT_VALKEY_IAM_PASSWORD` | 读写 `iot:iam:*`（登录失败计数、锁定标记、验证码）、`iot:rl:iam:*`（登录限流） | 同 `connector` |
 | `apigw` | `IOT_VALKEY_APIGW_PASSWORD` | 读写 `iot:apigw:*`（吊销表与纪元、租户封禁哈希、幂等记录）、`iot:rl:apigw:*`（分层限流与幂等预算）、`iot:nonce:apigw:*`（AK/SK 防重放） | 同 `connector`；吊销与封禁写入在 ack 前执行 `WAITAOF`（属于 `@slow @connection`，可用） |

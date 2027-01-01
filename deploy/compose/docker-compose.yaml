@@ -182,6 +182,7 @@ x-device: &device
     IOT_DEVICE_PURGE__DB__PASSWORD_FILE: /run/secrets/pg_purge_password
     IOT_DEVICE_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
     IOT_DEVICE_NATS__PASSWORD_FILE: /run/secrets/nats_device_password
+    IOT_DEVICE_CACHE__PASSWORD_FILE: /run/secrets/valkey_device_password
     IOT_DEVICE_KMS__LOCAL__KEYS_FILE: /run/secrets/device_kek
     IOT_DEVICE_PAGINATION__KEY_FILE: /run/secrets/device_pagination_key
     IOT_DEVICE_OSS__ACCESS_KEY: ${IOT_S3_DEVICE_ACCESS_KEY:?缺少 IOT_S3_DEVICE_ACCESS_KEY}
@@ -203,6 +204,7 @@ x-device: &device
     - pg_purge_password
     - pg_platform_password
     - nats_device_password
+    - valkey_device_password
     - device_kek
     - device_pagination_key
     - s3_device_secret_key
@@ -343,6 +345,7 @@ services:
       IOT_VALKEY_CONNECTOR_PASSWORD: ${IOT_VALKEY_CONNECTOR_PASSWORD:?缺少 IOT_VALKEY_CONNECTOR_PASSWORD}
       IOT_VALKEY_DATA_WRITER_PASSWORD: ${IOT_VALKEY_DATA_WRITER_PASSWORD:?缺少 IOT_VALKEY_DATA_WRITER_PASSWORD}
       IOT_VALKEY_COMMAND_PASSWORD: ${IOT_VALKEY_COMMAND_PASSWORD:?缺少 IOT_VALKEY_COMMAND_PASSWORD}
+      IOT_VALKEY_DEVICE_PASSWORD: ${IOT_VALKEY_DEVICE_PASSWORD:?缺少 IOT_VALKEY_DEVICE_PASSWORD}
       IOT_VALKEY_RULE_PASSWORD: ${IOT_VALKEY_RULE_PASSWORD:?缺少 IOT_VALKEY_RULE_PASSWORD}
       IOT_VALKEY_SCHEDULER_PASSWORD: ${IOT_VALKEY_SCHEDULER_PASSWORD:?缺少 IOT_VALKEY_SCHEDULER_PASSWORD}
       IOT_VALKEY_READER_PASSWORD: ${IOT_VALKEY_READER_PASSWORD:?缺少 IOT_VALKEY_READER_PASSWORD}
@@ -993,6 +996,8 @@ services:
         condition: service_completed_successfully
       device-migrate:
         condition: service_completed_successfully
+      valkey:
+        condition: service_healthy
       iam:
         condition: service_healthy
       seaweedfs:
@@ -2544,6 +2549,8 @@ secrets:
     file: ./data/secrets/nats_command_password
   valkey_command_password:
     file: ./data/secrets/valkey_command_password
+  valkey_device_password:
+    file: ./data/secrets/valkey_device_password
   data_pagination_key:
     file: ./data/secrets/data_pagination_key
   nats_data_api_password:

@@ -9,6 +9,7 @@
 #     db_platform.password                       IOT_DEVICE_DB_PLATFORM__PASSWORD_FILE（IOT_PG_PLATFORM_PASSWORD）
 #     migrate.password                           IOT_DEVICE_MIGRATE__PASSWORD_FILE（IOT_PG_MIGRATOR_PASSWORD）
 #     nats.password                              IOT_DEVICE_NATS__PASSWORD_FILE（IOT_NATS_DEVICE_PASSWORD）
+#     cache.password                             IOT_DEVICE_CACHE__PASSWORD_FILE（IOT_VALKEY_DEVICE_PASSWORD）
 #     kms.local.keys                             IOT_DEVICE_KMS__LOCAL__KEYS_FILE（IOT_DEVICE_KEK）
 #     pagination.key                             IOT_DEVICE_PAGINATION__KEY_FILE（IOT_DEVICE_PAGINATION_KEY）
 #     oss.access_key                             IOT_DEVICE_OSS__ACCESS_KEY（IOT_S3_DEVICE_ACCESS_KEY，标识，不是密钥）
@@ -46,6 +47,12 @@ query_db:
   max_conns: 8
 internal_db:
   max_conns: 8
+request_db:
+  max_conns: 16
+cache:
+  addrs: ["valkey:6379"]
+  username: device
+  max_retries: -1
 query:
   statement_timeout: 3s
   concurrency_per_tenant: 2

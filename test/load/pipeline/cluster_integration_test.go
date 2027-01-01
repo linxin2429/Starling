@@ -203,6 +203,12 @@ func TestReplayObservation(t *testing.T) {
 	require.ErrorIs(t, err, errInvalid)
 	require.ErrorContains(t, err, "EVENTS_7")
 	require.ErrorContains(t, err, "command-delivery")
+	// 设备请求没有重放样本，缺少消费者时仍要报告。
+	require.NoError(t, js.DeleteConsumer(t.Context(), "EVENTS_6", "device-request"))
+	_, err = b.consumers(t.Context())
+	require.ErrorIs(t, err, errInvalid)
+	require.ErrorContains(t, err, "EVENTS_6")
+	require.ErrorContains(t, err, "device-request")
 }
 
 func heldReplay(t *testing.T, b bus) {

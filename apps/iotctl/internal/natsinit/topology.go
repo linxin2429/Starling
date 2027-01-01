@@ -199,6 +199,7 @@ func legacyConsumer(stream, durable string) bool {
 	case strings.HasPrefix(stream, mq.StreamEvents+"_"):
 		return slices.Contains([]string{
 			"command-reply", "command-delivery", "command-status", "device-status",
+			"device-shadow", "device-request", "device-file",
 			"data-writer-cmdlog",
 		}, durable)
 	case strings.HasPrefix(stream, mq.StreamUplink+"_"):

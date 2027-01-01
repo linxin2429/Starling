@@ -10,6 +10,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/authn"
+	"github.com/linxin2429/Starling/pkg/cache"
 	"github.com/linxin2429/Starling/pkg/crypto"
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/iamclient"
@@ -18,6 +19,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/oss"
 	"github.com/linxin2429/Starling/pkg/productclient"
+	"github.com/linxin2429/Starling/pkg/session"
 	"github.com/linxin2429/Starling/services/device/conf"
 	"github.com/linxin2429/Starling/services/device/internal/data"
 )
@@ -27,7 +29,11 @@ const ExportsBucket = "iot-exports"
 
 // infra 是 device 依赖的基础设施连接与密钥集（创建后立即登记到 app 的生命周期，LAY-32）。
 type infra struct {
-	// 五个连接池（设计第 12 节）：业务池（消费者、北向点查询与写操作）、查询池（范围查询，语句超时 3s）、
+	// 请求池与业务池隔离，会话仅经只读接口访问。
+	dbRequest *db.DB
+	cache     *cache.Client
+	sessions  *session.Reader
+	// 业务池（消费者、北向点查询与写操作）、查询池（范围查询，语句超时 3s）、
 	// 内部池（内部点查询）、DEKStore 专用池（绝不加入业务事务）、平台池（device_platform，只供任务清理的只读列出）。
 	db, dbQuery, dbInternal, dbDEK, dbPlatform *db.DB
 	nats                                       *mq.Conn
@@ -66,6 +72,14 @@ func openInfra(ctx context.Context, a *app.App, cfg *conf.Config) (*infra, error
 	}
 	a.OnStop("nats", in.nats.Close)
 	a.Health().Register(in.nats.Checker())
+	in.cache, err = cache.Open(cfg.Cache, cache.WithName(conf.Name),
+		cache.WithRegisterer(a.Metrics()), cache.WithContextTimeout())
+	if err != nil {
+		return nil, fmt.Errorf("device: 创建 Valkey 客户端: %w", err)
+	}
+	a.OnStop("valkey", func(context.Context) error { return in.cache.Close() })
+	data.ProtectRequestWrites(in.cache)
+	in.sessions = session.NewReaderWithClock(in.cache, a.Clock())
 	if in.kms, err = crypto.NewKMS(cfg.KMS, nil); err != nil {
 		return nil, fmt.Errorf("device: 创建 KMS: %w", err)
 	}
@@ -84,7 +98,7 @@ func openInfra(ctx context.Context, a *app.App, cfg *conf.Config) (*infra, error
 	return in, nil
 }
 
-// openPools 建立五个连接池（各自注册 iot_db_pool_*{pool=…}）；只有业务池加入就绪检查（其余池与它同库）。
+// openPools 建立连接池（各自注册 iot_db_pool_*{pool=…}）；只有业务池加入就绪检查（其余池与它同库）。
 func (in *infra) openPools(ctx context.Context, a *app.App, cfg *conf.Config) error {
 	pools := []struct {
 		name string
@@ -94,6 +108,7 @@ func (in *infra) openPools(ctx context.Context, a *app.App, cfg *conf.Config) er
 		{"postgres", cfg.DB, &in.db},
 		{"postgres-query", cfg.QueryPoolConfig(), &in.dbQuery},
 		{"postgres-internal", cfg.InternalPoolConfig(), &in.dbInternal},
+		{"postgres-request", cfg.RequestPoolConfig(), &in.dbRequest},
 		{"postgres-dek", cfg.DEKPoolConfig(), &in.dbDEK},
 		{"postgres-platform", cfg.DBPlatform, &in.dbPlatform},
 	}

@@ -65,7 +65,7 @@ helm.sh/chart: {{ printf "%s-%s" .root.Chart.Name .root.Chart.Version | quote }}
   {{- else if and (ne $svc "script") (not (has .name (list "processor" "notify-egress"))) -}}
     {{- $keys = append $keys "NATS__PASSWORD" -}}
   {{- end -}}
-  {{- if or (has $svc (list "iam" "apigw" "connector" "processor" "scheduler" "data" "command")) (eq .name "rule-eval") -}}
+  {{- if or (has $svc (list "iam" "apigw" "connector" "processor" "scheduler" "data" "command" "device")) (eq .name "rule-eval") -}}
     {{- $keys = append $keys "CACHE__PASSWORD" -}}
   {{- end -}}
   {{- if and (has $svc (include "starling.migrations" .root | fromJsonArray)) (ne .name "notify-egress") }}{{ $keys = append $keys "DB__PASSWORD" }}{{ end -}}
