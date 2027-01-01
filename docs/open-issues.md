@@ -55,6 +55,7 @@
 | IAM 用例沿用 250 毫秒的 Valkey 时限，机器过载时失败 | 0341、0352 | `authValkeyCallTimeout` 是常量。参照 0326 对 connector 的处理，在测试中放宽 |
 | rule 集成与全仓静态分析并行时，`TestRuleDecisionCrash`、`TestCommandCutover` 和 `TestRuleService` 出现过失败 | 0352 | 待核实。分别未观察到提交、数据库连接超时和发布仍待处理。静态分析结束后同版三个用例均通过，需区分机器资源争用与用例时序问题 |
 | `TestSSESharedShutdown/TENANT_DISABLED` 关闭测试服务器超时一次 | 0311 | 待核实。加压复现，检查连接是否及时关闭 |
+| 改动涉及只含集成测试或 Helm 用例的包时，不指定包的 `make test-focus` 报「Go 包枚举失败」，其余改动包的单测也不执行 | 0368 | `scripts/test-focus.mjs` 把带构建标签的包一并传给 `go list`。排除当前标签下没有文件的包并提示，显式指定时仍报错 |
 | 在干净的工作树上执行 `make generate`，会改动 device 的 `mock_internal_targets.go`，只有导入顺序不同 | 0347 | 仓库中的文件与当前生成工具的输出不一致。重新生成并提交。`make check-generated` 只核对 proto 产物，把 mock 也纳入 |
 | `TestP3ExpandWriter` 失败过一次 | 0313 | 待核实，当时的输出没有保留 |
 | TDengine 停机压测要求每条追踪都有淘汰通告，遇到 0328 查明的竞争时会误判失败 | 0328 | `test/load/pipeline/outage_proof.go`。重跑停机场景前改用流首序号 |
