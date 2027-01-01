@@ -217,6 +217,10 @@ sequenceDiagram
 
 ### 5.3 参与侧执行器
 
+[PG4-02](../0364-purge-participant.md) 在 `pkg/purge` 提供参与方。每个任务串行持有至多一个删除许可。通用 PG 删除和接管撤销用相同的操作 ID 获取主库事务锁。前者持锁期间经独立应用事务重读许可，确认仍匹配后才在持锁事务中执行 DELETE。接管者取得锁说明原事务已结束或还没获取许可锁，结清和撤销写入任务表后才释放锁。旧请求此后再进入事务也读不到许可。两种连接池必须访问同一主库，恢复备份与主库切换仍遵循第 12.4 节。
+
+自定义步骤用只读探测返回本批操作。外部删除在执行器登记许可后才能发出，非正常结束后由存储适配器提供终局证据。用量退还等一次性状态变更通过 `Work.Once` 加入应用事务，与跨轮标记一起提交。核实时发现编排方轮次倒退，将回退前的轮号记为不可信上界。此后重用的轮号均放弃零删除资格。同一轮已冻结的回执经过等待也保持冻结。选择性重开时，若编排方已复制本服务的完成回执，原本已清除的任务只能重核并确认，不能再次删除。
+
 执行器每 `purge.poll_interval` 取到期的 `purge_job`。两个执行槽，一个给租户级任务，一个给设备与产品任务，避免一个大租户的注销让日常设备清理停下来。等待时写 `next_attempt_at` 并让出执行槽，不计入失败次数。等待有五种：data 等墓碑生效与复查时间，rule 等未决动作的引用结束，device 等 `file-cleanup.device` 删完对象与行，ota 等升级包的上传地址过期。除等墓碑生效外都上报 `VERIFYING`。编排方回到较早阶段时的等待另按下文处理，不上报。
 
 一个任务由有序的步骤组成，顺序固定：
@@ -754,7 +758,7 @@ erDiagram
 | `reported_at`、`cleared_at`、`completed_at` | `timestamptz NULL` | `cleared_at` 为最近一次核零通过的时间 |
 | `revision` | `bigint NOT NULL DEFAULT 1` | 每次更新加一，作为更新条件 |
 
-索引：`idx_purge_job_open_next_attempt_at (next_attempt_at) WHERE state <> 'done'`，`idx_purge_job_open_tenant_id (tenant_id) WHERE state <> 'done'`，`idx_purge_job_done_completed_at (completed_at) WHERE state = 'done'`。完成 90 天后删除。
+索引有 `idx_purge_job_open_next_attempt_at (next_attempt_at) WHERE state <> 'done'`，`idx_purge_job_open_tenant_id (tenant_id) WHERE state <> 'done'`，`idx_purge_job_done_completed_at (completed_at) WHERE state = 'done'`，以及覆盖已完成任务的 `idx_purge_job_tenant_scope (tenant_id,scope)`。唯一索引 `uk_purge_job_open_tenant` 限制同租户只能有一个未结束的租户级任务，允许取证保留期内按第 12.4 节再次发起注销。完成 90 天后删除。
 
 **`purge_run`**（device、product、iam）
 

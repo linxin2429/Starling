@@ -78,18 +78,19 @@ func (p *Postgres) AdminDSNFor(t testing.TB, database string) string {
 	return p.dsnFor(t, "", database)
 }
 
-// Database 是一个独立的测试库与三类账号（PG-03）：
+// Database 是一个独立的测试库与四类账号（PG-03）：
 //
 //   - <库>_migrator：库与全部对象的 owner，NOBYPASSRLS；
 //   - <库>_app：非 owner，NOBYPASSRLS，通过默认权限获得 DML；
 //   - <库>_platform：非 owner，NOBYPASSRLS，配合平台策略验证 AsPlatform。
+//   - <库>_purge：非 owner，NOBYPASSRLS，无默认表授权。
 type Database struct {
 	// Name 为数据库名，同时是角色名前缀。
 	Name string
-	// Password 为三个账号共用的随机口令（每次运行随机生成，不入库）。
+	// Password 为测试账号共用的随机口令（每次运行随机生成，不入库）。
 	Password string
 	// MigratorDSN、AppDSN、PlatformDSN 为不含口令的连接串。
-	MigratorDSN, AppDSN, PlatformDSN string
+	MigratorDSN, AppDSN, PlatformDSN, PurgeDSN string
 }
 
 // MigratorRole 返回迁移账号名。
@@ -100,6 +101,9 @@ func (d *Database) AppRole() string { return d.Name + "_app" }
 
 // PlatformRole 返回平台账号名。
 func (d *Database) PlatformRole() string { return d.Name + "_platform" }
+
+// PurgeRole 返回只删账号名。
+func (d *Database) PurgeRole() string { return d.Name + "_purge" }
 
 // NewDatabase 创建独立的测试库与账号，测试结束时删除（TEST-26）。
 func (p *Postgres) NewDatabase(t testing.TB) *Database {
@@ -112,6 +116,7 @@ func (p *Postgres) NewDatabase(t testing.TB) *Database {
 		fmt.Sprintf("CREATE ROLE %s LOGIN NOBYPASSRLS PASSWORD '%s'", d.MigratorRole(), d.Password),
 		fmt.Sprintf("CREATE ROLE %s LOGIN NOBYPASSRLS PASSWORD '%s'", d.AppRole(), d.Password),
 		fmt.Sprintf("CREATE ROLE %s LOGIN NOBYPASSRLS PASSWORD '%s'", d.PlatformRole(), d.Password),
+		fmt.Sprintf("CREATE ROLE %s LOGIN NOINHERIT NOBYPASSRLS PASSWORD '%s'", d.PurgeRole(), d.Password),
 		fmt.Sprintf("CREATE DATABASE %s OWNER %s", d.Name, d.MigratorRole()),
 	}
 	for _, s := range stmts {
@@ -124,7 +129,7 @@ func (p *Postgres) NewDatabase(t testing.TB) *Database {
 	inDB := p.connect(ctx, t, p.dsnFor(t, "", d.Name))
 	defer inDB.Close(ctx)
 	grants := []string{
-		fmt.Sprintf("GRANT USAGE ON SCHEMA public TO %s, %s", d.AppRole(), d.PlatformRole()),
+		fmt.Sprintf("GRANT USAGE ON SCHEMA public TO %s, %s, %s", d.AppRole(), d.PlatformRole(), d.PurgeRole()),
 		fmt.Sprintf("ALTER DEFAULT PRIVILEGES FOR ROLE %s IN SCHEMA public "+
 			"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %s, %s",
 			d.MigratorRole(), d.AppRole(), d.PlatformRole()),
@@ -137,6 +142,7 @@ func (p *Postgres) NewDatabase(t testing.TB) *Database {
 	d.MigratorDSN = p.dsnFor(t, d.MigratorRole(), d.Name)
 	d.AppDSN = p.dsnFor(t, d.AppRole(), d.Name)
 	d.PlatformDSN = p.dsnFor(t, d.PlatformRole(), d.Name)
+	d.PurgeDSN = p.dsnFor(t, d.PurgeRole(), d.Name)
 	return d
 }
 
@@ -149,6 +155,7 @@ func (p *Postgres) dropDatabase(t testing.TB, d *Database) {
 		fmt.Sprintf("DROP DATABASE IF EXISTS %s WITH (FORCE)", d.Name),
 		fmt.Sprintf("DROP ROLE IF EXISTS %s", d.AppRole()),
 		fmt.Sprintf("DROP ROLE IF EXISTS %s", d.PlatformRole()),
+		fmt.Sprintf("DROP ROLE IF EXISTS %s", d.PurgeRole()),
 		fmt.Sprintf("DROP ROLE IF EXISTS %s", d.MigratorRole()),
 	} {
 		if _, err := admin.Exec(ctx, s); err != nil {

@@ -97,7 +97,7 @@
   - P3 的 `orphan_check` 使用预置平台计划。UTC 每天 02:00、02:05、02:10、02:15 分别唤醒 rule、alarm、data、notify。scheduler 在本服务按分片巡检。按服务与计划日去重，漏日合并，记录未覆盖区间。权限不足和无法确认归属时只报告，不级联删除。详见[调度设计](../design/p3-scheduler.md)。
 - **PG-19 必须**：每张表、每个列都写中文 `COMMENT`，说明含义、单位、取值范围、可空原因；新增表或列与其 `COMMENT` 写在同一个迁移文件中。
 - **PG-20 禁止**：用触发器、存储过程、`RULE` 承载业务逻辑。
-- **PG-21 必须**：基础设施表例外清单固定为 `goose_db_version`（goose 维护）、`mq_outbox`、`mq_inbox`（`pkg/mq` 维护，见 [NATS 消息规范](messaging-nats.md)）。它们不受 PG-12、PG-22 约束，结构以对应组件为准；`mq_*` 表仍须写 COMMENT。新增例外须经 ADR。
+- **PG-21 必须**：基础设施表例外包括 `goose_db_version`（goose 维护）、`mq_outbox`、`mq_inbox`（`pkg/mq` 维护，见 [NATS 消息规范](messaging-nats.md)）与 `purge_job`、`purge_run`、`purge_receipt`（`pkg/purge` 维护，见 [ADR-0067](../adr/0067-cascading-purge.md)）。它们不受 PG-12、PG-22 约束，结构以对应组件为准。`mq_*` 与 `purge_*` 表仍须写 COMMENT。新增例外须经 ADR。
   - P3 在 `iot_rule` 库只为支持分组访问加固 `mq_inbox`，不改共享表字段与主键。按 [ADR-0052](../adr/0052-p3-access-and-isolation.md) 启用并强制 RLS，明确 `rule_app` 的正常写入与清理策略。sink 只获 `consumer,mid` 所需列的 INSERT 与 SELECT，读写均校验本组、原 dispatch 归属与允许的接管或外发确认阶段。禁止 DELETE、清理及其他消费者代写。
   - 遥测日志的读者位置表 `telemetry_reader`、`telemetry_open`、`telemetry_member`（`pkg/mq/telemetry` 维护）按 [ADR-0080](../adr/0080-telemetry-log.md) 列为例外。一行描述整个分区或副本，不属于某个租户，读者必须跨租户推进位置。`telemetry_open.tenants` 只列出未决记录涉及的租户。三张表只授权给对应的读者账号，API、只读与平台账号均无权限。
 
@@ -306,7 +306,9 @@ if res.RowsAffected == 0 {
 
 ## 8. 迁移
 
-- **PG-48 必须**：迁移用 goose v3 管理，文件放在 `services/<svc>/internal/data/migrations/`，命名 `YYYYMMDDHHMMSS_<desc>.sql`（UTC 时间戳），通过 `embed.FS` 编进二进制，由 `<svc> migrate` 子命令执行。受控例外：以下两类改用 goose Go 迁移（`goose.NewGoMigration`，经 `db.WithGoMigrations` 登记），由 `services/<svc>/internal/data/migrations/` 注册、版本号取服务自己的版本段：① 引用部署角色名的语句（平台策略、`GRANT` / `REVOKE`，角色名经 `db.ValidateIdentifier` 校验，PG-03）；② 由 `pkg` 提供结构的共享表（`pkg/mq/outbox` 的 `mq_outbox` / `mq_inbox`、`pkg/dekstore.Migration` 的 `tenant_data_key`、`pkg/lro.Migration` 的 `<svc>_task`（ADR-0036））。Go 迁移同样遵守 PG-19、PG-50 至 PG-53。
+- **PG-48 必须**：迁移用 goose v3 管理，文件放在 `services/<svc>/internal/data/migrations/`，命名 `YYYYMMDDHHMMSS_<desc>.sql`（UTC 时间戳），通过 `embed.FS` 编进二进制，由 `<svc> migrate` 子命令执行。受控例外有两类，改用 goose Go 迁移（`goose.NewGoMigration`，经 `db.WithGoMigrations` 登记），由 `services/<svc>/internal/data/migrations/` 注册、版本号取服务自己的版本段。
+  1. 引用部署角色名的语句（平台策略、`GRANT` / `REVOKE`，角色名经 `db.ValidateIdentifier` 校验，PG-03）。
+  2. 由 `pkg` 提供结构的共享表，包括 `pkg/mq/outbox` 的 `mq_outbox` / `mq_inbox`、`pkg/dekstore.Migration` 的 `tenant_data_key`、`pkg/lro.Migration` 的 `<svc>_task`（ADR-0036）与 `pkg/purge` 的三张模板表（ADR-0067）。两类 Go 迁移同样遵守 PG-19、PG-50 至 PG-53。
 - **PG-49 必须**：迁移在 K8s Job / Helm hook 中先于应用发布执行，直连主库；goose 使用会话级 advisory lock 防止并发执行，因此不能经过 PgBouncer 事务池。
 - **PG-50 必须**：生产只前滚。`-- +goose Down` 段只用于本地和测试环境回退；`<svc> migrate down` 在生产模式下拒绝执行；线上回滚通过新的前滚迁移完成。
 - **PG-51 必须**：采用 expand/contract，保证每个迁移执行后新旧两个版本的应用都能运行（滚动升级期间二者并存，即兼容 N-1）。破坏性变更拆到多个发布版本完成，流程见下图。
