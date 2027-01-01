@@ -16,14 +16,16 @@ type Pending = func(<-chan struct{})
 // Job 在一份名额内顺序执行查询，禁止在内部并发执行多条语句。
 type Job func(ctx context.Context, index int, pending Pending) error
 
-// Executor 对单副本内的所有查询共用每租户的并发预算。超时的名额由后台协程在驱动退出后归还。
+// Executor 对单副本内的所有查询共用每租户的并发预算，并对跨多设备的重查询施加副本级上限。
+// 超时的名额由后台协程在驱动退出后归还。
 type Executor struct {
 	limit, parallel    int
 	breaker            *Breaker
 	abandoned          func(int)
-	mu                 sync.Mutex // 保护 used 和 closed。
+	mu                 sync.Mutex // 保护 used、classes、heavy、background、checks 和 closed。
 	used               map[uuid.UUID]int
 	classes            map[workKey]int
+	heavy              int
 	background, checks int
 	closed             bool
 	wg                 sync.WaitGroup
@@ -45,26 +47,72 @@ func (e *Executor) Close() {
 	e.wg.Wait()
 }
 
-// reserve 返回可以同时执行的语句数，每条语句占用 cost 个名额。
-func (e *Executor) reserve(key workKey, count, cost int) (int, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+func (e *Executor) normalizeCost(cost int) int {
+	return max(1, min(cost, max(1, e.limit)))
+}
+
+func (e *Executor) isHeavy(class Workload, cost int) bool {
+	return class == Interactive && cost > e.parallel
+}
+
+// heavyLimit 限制单副本内同时执行的交互式重聚合数，避免多租户大范围聚合抢占轻量单设备查询的时序资源。
+func (e *Executor) heavyLimit() int {
+	return max(1, e.limit/4)
+}
+
+func (e *Executor) available(key workKey, count, cost int) (int, error) {
 	tenant := key.tenant
 	if e.closed || tenant == uuid.Nil || key.class > ArchiveCheck {
 		return 0, biz.ErrUnavailable
 	}
-	n := min(min(e.limit-e.used[tenant], e.parallel)/cost, count)
+	avail := e.limit - e.used[tenant]
+	if avail < cost {
+		return 0, biz.ErrRateLimited
+	}
+	n := min(avail/cost, max(1, e.parallel/cost), count)
 	if key.class != Interactive {
 		n = min(n, 12-e.background, key.class.limit()-e.classes[key])
 		if key.class == ArchiveCheck {
 			n = min(n, 4-e.checks)
 		}
+	} else if e.isHeavy(key.class, cost) {
+		n = min(n, e.heavyLimit()-e.heavy)
 	}
 	if n <= 0 {
 		return 0, biz.ErrRateLimited
 	}
+	return n, nil
+}
+
+// CheckCapacity 在发起外部可见性或模型检查前快速核对名额，避免已被限流的请求空耗下游依赖。
+func (e *Executor) CheckCapacity(ctx context.Context, tenant uuid.UUID, cost int) error {
+	if tenant == uuid.Nil {
+		return nil
+	}
+	cost = e.normalizeCost(cost)
+	key := workKey{tenant: tenant, class: WorkloadFrom(ctx)}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, err := e.available(key, 1, cost)
+	if errors.Is(err, biz.ErrRateLimited) {
+		return err
+	}
+	return nil
+}
+
+// reserve 返回可以同时执行的语句数，每条语句占用 cost 个名额。
+func (e *Executor) reserve(key workKey, count, cost int) (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n, err := e.available(key, count, cost)
+	if err != nil {
+		return 0, err
+	}
 	e.adjust(key, n)
-	e.used[tenant] += n * cost
+	if e.isHeavy(key.class, cost) {
+		e.heavy += n
+	}
+	e.used[key.tenant] += n * cost
 	e.wg.Add(n)
 	return n, nil
 }
@@ -73,6 +121,9 @@ func (e *Executor) release(key workKey, cost int) {
 	tenant := key.tenant
 	e.mu.Lock()
 	e.adjust(key, -1)
+	if e.isHeavy(key.class, cost) {
+		e.heavy--
+	}
 	e.used[tenant] -= cost
 	if e.used[tenant] == 0 {
 		delete(e.used, tenant)
@@ -106,7 +157,7 @@ func (e *Executor) Run(ctx context.Context, tenant uuid.UUID, count int, job Job
 }
 
 // RunCost 在可用名额内分批执行，每条语句占用 cost 个名额，按任务顺序返回错误。
-// cost 超过单次请求的并发上限时按上限计，保证名额空闲时至少能执行一条。
+// cost 超过租户名额上限时按上限计，超过单次请求并行上限时顺次执行，保证名额空闲时至少能执行一条。
 // 没有足够的空余名额时全部立即返回 RATE_LIMITED。
 // 各任务相互独立，允许批量最新值查询对每台设备分别降级。
 func (e *Executor) RunCost(ctx context.Context, tenant uuid.UUID, count, cost int, job Job) []error {
@@ -114,7 +165,7 @@ func (e *Executor) RunCost(ctx context.Context, tenant uuid.UUID, count, cost in
 	if count == 0 {
 		return errs
 	}
-	cost = min(cost, e.parallel)
+	cost = e.normalizeCost(cost)
 	key := workKey{tenant: tenant, class: WorkloadFrom(ctx)}
 	n, err := e.reserve(key, count, cost)
 	if err != nil {

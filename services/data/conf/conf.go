@@ -226,8 +226,8 @@ func DefaultConfig() Config {
 	c.NATS.Name = Name
 	c.TDengine.ReadTimeout = 12 * time.Second
 	c.TDengine.WriteConnsPerDB, c.TDengine.MaxStmtsPerConn = 16, 256
-	// 单元相关的默认连接数由 TDConfig 确定。
-	c.TDengine.MaxOpenConns = 0
+	// 单元相关的默认连接数由 TDConfig 确定；空闲池保留 16 条，避免并发与超时下反复重建 WebSocket 连接。
+	c.TDengine.MaxOpenConns, c.TDengine.MaxIdleConns = 0, 16
 	c.TDReader = c.TDengine.Config
 	c.TDReader.User, c.TDReader.MaxOpenConns = tdx.ReaderAccount, 32
 	c.Writer.ProductBreaker.Failures, c.Writer.ProductBreaker.Successes = 5, 3
@@ -250,13 +250,16 @@ func (c *Config) TDConfig() tdx.Config {
 			cfg.MaxOpenConns = 32
 		}
 	}
+	cfg.MaxIdleConns = min(cfg.MaxIdleConns, cfg.MaxOpenConns)
 	return cfg
 }
 
 // ReaderConfig 返回只读单元的独立查询连接配置。开发合并部署也通过专用实例查询。
 func (c *Config) ReaderConfig() tdx.Config {
 	if c.Has(UnitWriter) && c.Has(UnitAPI) {
-		return c.TDReader
+		cfg := c.TDReader
+		cfg.MaxIdleConns = min(cfg.MaxIdleConns, cfg.MaxOpenConns)
+		return cfg
 	}
 	return c.TDConfig()
 }

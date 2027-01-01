@@ -537,7 +537,7 @@ sequenceDiagram
   | `department_ids` | 令牌的 `orgs` 原值（至多 50 个）。「本部门及下级」由 device 展开，data-api 不调用 iam 的 `ExpandDepartments` |
   | `creator` | 只在「仅本人」时填写 `authz.CreatedBy(p)` |
 
-- **租户名额**（TD-47，适用于全部 TDengine 查询）：每副本每租户 8 个，不超过查询连接池的 1/4。读取一台设备的语句占 1 个；聚合语句按设备数折算，每 25 台设备占 1 个，100 台设备占 4 个。一次请求先占一条语句所需的名额，空余不足时返回 `RATE_LIMITED`；有多条语句时再尝试占用更多，合计不超过 4 个，占不到就以已有的名额依次执行，不等待。大范围聚合执行期间约占满 TDengine 的 1 个核，折算使一个租户在每个副本同时最多执行 2 条 100 台设备的聚合。名额在语句真正结束后才释放（D8），因此一个租户的慢查询即使已向调用方返回超时，占用的连接也不超过 8 个。
+- **租户名额**（TD-47，适用于全部 TDengine 查询）：每副本每租户 8 个，不超过查询连接池的 1/4。读取一台设备的语句占 1 个；聚合语句按设备数折算，每 13 台设备占 1 个，100 台设备占 8 个（折算值不超过租户名额上限 8）。一次请求先占一条语句所需的名额，空余不足时返回 `RATE_LIMITED`；单条语句名额超过单次请求并行上限（4）时顺次执行，且交互式重聚合（单条名额 > 4）另受副本级上限 `max(1, 租户名额 / 4)`（默认 2）约束，避免多租户大范围聚合抢占轻量单设备查询；有多条语句且单条名额未超过并行上限时再尝试占用更多，合计不超过 4 个，占不到就以已有的名额依次执行，不等待。聚合请求在调用设备可见性与模型检查前先快速核对名额，已满额的请求直接返回 `RATE_LIMITED`，不空耗下游 device RPC 与 PG。大范围聚合执行期间约占满 TDengine 的 1 个核，折算使一个租户在每个副本同时最多执行 1 条 100 台设备的聚合。名额在语句真正结束后才释放（D8），因此一个租户的慢查询即使已向调用方返回超时，占用的连接也不超过 8 个。
 - **普通属性**：`prop_{pid}` 每个采样时刻一行，未上报的属性为 NULL。查询附加 `(列1 IS NOT NULL OR 列2 IS NOT NULL …)`，列为本次请求涉及的全部列（struct 取其全部字段列），取 `page_size + 1` 行；不加这一条件，其他属性单独上报的行会占满整页。实测（3.4.3.9）从 30 天、每秒一行的子表中取出每天一次的属性约 43 ms。
 - **扩展属性**：`prop_ext` 每个（时刻, 属性）一行，设备重发时还有多个 mid。按 (ts, mid) 键集分批读取，每批 ≤ 256 行，直到得到 `page_size` 个完整时刻或数据读完；同一 (ts, 属性) 取 mid 最大的一行。读到下一个时刻的行或数据读完，前一个时刻才算完整。
 - **归并**：按 ts 合并两侧，只输出两侧都已完整读过的时刻，至多 `page_size` 个，合计到 2 MiB 时提前结束本页。任一侧累计读到 2 MiB 时也停止读取，但第一个时刻总要读完整，因此只要还有数据，每页至少返回一个时刻，翻页总能前进。
@@ -557,7 +557,7 @@ sequenceDiagram
 ### 6.7 窗口聚合
 
 - 请求的设备必须属于 `parent` 产品并全部可见，否则整体返回 `DATA_DEVICE_NOT_FOUND`，不返回部分结果。
-- 每个属性路径一条语句：`SELECT tbname, _wstart, <聚合…> FROM prop_{pid} WHERE tenant_id = ? AND device_id IN (…) AND ts >= ? AND ts < ? AND c IS NOT NULL PARTITION BY tbname INTERVAL(w, offset) FILL(NONE)`，加 `SLIMIT` 与 `LIMIT`（TD-44），请求的全部函数放在同一条语句中，只取回有数据的窗口。设备 ID 由子表名去掉 `p_` 前缀得到，并核对它属于请求的设备集合。
+- 每个属性路径一条语句：多设备或导出聚合查超级表 `SELECT tbname, _wstart, <聚合…> FROM prop_{pid} WHERE tenant_id = ? AND device_id IN (…) AND ts >= ? AND ts < ? AND c IS NOT NULL PARTITION BY tbname INTERVAL(w, offset) FILL(NONE)`，加 `SLIMIT` 与 `LIMIT`（TD-44），设备 ID 由子表名去掉 `p_` 前缀得到并核对属于请求的设备集合；单设备非导出聚合直接扫描设备子表 `p_{dev}`（附带 `tenant_id` 与 `product_id` 过滤和 `LIMIT`，TD-40、TD-42），避开超级表标签过滤与 `Data Exchange`。请求的全部函数放在同一条语句中，只取回有数据的窗口。
 - **非空条件**：各属性分开上报时，某属性在其他属性的行中为 NULL。实测（3.4.3.9）不加 `c IS NOT NULL` 时，`TWA` 把没有数据的窗口算成 0，`FILL(NONE)` 返回空窗口。不同属性的条件不同，因此不能合并为一条语句。
 - 一次请求至多 10 条语句（每多查一个库增加同样条数），按第 6.6 节的规则占用租户名额，共用 4 s 截止时间。实测单条语句按 1 小时聚合 30 天、每秒一行的数据约 22 ms。
 - **上限**：每条序列 ≤ 10000 个窗口，序列数 × 窗口数 ≤ 50000，超出返回 `DATA_QUERY_POINTS_EXCEEDED`，在访问 TDengine 之前判定。取值很长（如 text 的 `FIRST`、`LAST`）使响应超过 `query.max_response_bytes` 时返回 `DATA_RESPONSE_SIZE_EXCEEDED`，不返回截断的结果。
@@ -1103,7 +1103,7 @@ proto 位于 `api/proto/iot/data/v1/`，字段与校验以 proto 为准。
 | `db_platform` | `data_platform`，`max_conns` 2 | api | 任务清理的只读列出 |
 | `nats` | `data-writer` 或 `data-api` | 两者 | 用户随单元不同；`partitions` 与全局一致 |
 | `leader` | pkg 默认（TTL 15 s） | 两者 | 键见第 6 节 |
-| `tdengine` | `write_conns_per_db` 16、`max_stmts_per_conn` 256、`read_timeout` 12s；`max_open_conns`（查询池）writer 24、api 32 | 两者 | writer 用 `iot_writer`，api 用 `iot_reader` 与专用端点；生产拒绝默认口令，端点 ≥ 2。writer 的查询池容纳回填 8、`cmd_log` 预读 4、DDL 1 与已放弃的查询 4 |
+| `tdengine` | `write_conns_per_db` 16、`max_stmts_per_conn` 256、`read_timeout` 12s；`max_open_conns`（查询池）writer 24、api 32；`max_idle_conns` 16（不超过 `max_open_conns`） | 两者 | writer 用 `iot_writer`，api 用 `iot_reader` 与专用端点；生产拒绝默认口令，端点 ≥ 2。writer 的查询池容纳回填 8、`cmd_log` 预读 4、DDL 1 与已放弃的查询 4 |
 | `tdengine.breaker` | `failures` 3、`probe_interval` 5s、`probe_max_interval` 30s、`successes` 2 | writer | 第 6.2 节 |
 | `writer.batch_timeout` / `schema_wait` | 10s / 5s | writer | 单批 ctx、补偿等待 |
 | `writer.cmdlog_batch_timeout` / `cmdlog_read_timeout` | 8s / 3s | writer | 第 6.3 节 |

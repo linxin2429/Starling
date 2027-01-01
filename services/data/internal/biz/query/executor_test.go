@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/linxin2429/Starling/pkg/clock"
@@ -71,7 +72,8 @@ func TestExecutorIsolation(t *testing.T) {
 	})
 }
 
-// 名额按折算值占用：大范围语句减少同租户的并发，超时后仍按折算值保留到语句结束。
+// 名额按折算值占用：大范围语句减少同租户的并发，超过单请求并行上限时按租户上限折算并顺次执行，
+// 超时后仍按折算值保留到语句结束。
 func TestExecutorCost(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := NewExecutor(8, 4, NewBreaker(BreakerOptions{Clock: clock.Real(), Failures: 5}), nil)
@@ -94,7 +96,7 @@ func TestExecutorCost(t *testing.T) {
 		one := func(context.Context, int, Pending) error { return nil }
 		wide(10, 4)
 		require.EqualValues(t, 1, running.Load())
-		wide(10, 100)
+		wide(10, 4)
 		require.EqualValues(t, 2, running.Load())
 		require.ErrorIs(t, FirstError(e.Run(t.Context(), tenant, 1, one)), biz.ErrRateLimited)
 		require.NoError(t, FirstError(e.Run(t.Context(), idgen.New(), 1, one)))
@@ -102,21 +104,87 @@ func TestExecutorCost(t *testing.T) {
 		group.Wait()
 		require.EqualValues(t, 2, peak.Load())
 
+		// cost 超过 parallel（4）时按 limit（8）折算，单租户仅能同时执行 1 条重聚合。
+		release = make(chan struct{})
+		wide(10, 100)
+		require.EqualValues(t, 1, running.Load())
+		require.ErrorIs(t, e.CheckCapacity(t.Context(), tenant, 8), biz.ErrRateLimited)
+		require.ErrorIs(t, FirstError(e.RunCost(t.Context(), tenant, 1, 8, one)), biz.ErrRateLimited)
+		require.ErrorIs(t, FirstError(e.Run(t.Context(), tenant, 1, one)), biz.ErrRateLimited)
+		require.NoError(t, FirstError(e.Run(t.Context(), idgen.New(), 1, one)))
+		close(release)
+		group.Wait()
+
 		done := make(chan struct{})
-		errs := e.RunCost(t.Context(), tenant, 1, 3, func(_ context.Context, _ int, track Pending) error {
+		errs := e.RunCost(t.Context(), tenant, 1, 8, func(_ context.Context, _ int, track Pending) error {
 			track(done)
 			return context.DeadlineExceeded
 		})
 		require.ErrorIs(t, FirstError(errs), biz.ErrTimeout)
-		release = make(chan struct{})
-		wide(4, 1)
-		require.EqualValues(t, 4, running.Load())
-		require.ErrorIs(t, FirstError(e.RunCost(t.Context(), tenant, 1, 2, one)), biz.ErrRateLimited)
+		require.ErrorIs(t, e.CheckCapacity(t.Context(), tenant, 1), biz.ErrRateLimited)
+		require.ErrorIs(t, FirstError(e.Run(t.Context(), tenant, 1, one)), biz.ErrRateLimited)
 		close(done)
 		synctest.Wait()
-		require.NoError(t, FirstError(e.RunCost(t.Context(), tenant, 1, 4, one)))
+		require.NoError(t, e.CheckCapacity(t.Context(), tenant, 8))
+		require.NoError(t, FirstError(e.RunCost(t.Context(), tenant, 1, 8, one)))
+		e.Close()
+		require.Zero(t, e.heavy)
+	})
+}
+
+// TestExecutorHeavyLaneIsolation 核对多租户并发重聚合受副本级重查询上限约束，且不阻塞其他租户的轻量查询。
+func TestExecutorHeavyLaneIsolation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := NewExecutor(8, 4, NewBreaker(BreakerOptions{Clock: clock.Real(), Failures: 5}), nil)
+		t1, t2, t3, t4 := idgen.New(), idgen.New(), idgen.New(), idgen.New()
+		release := make(chan struct{})
+		var group sync.WaitGroup
+		startHeavy := func(tenant uuid.UUID, cost int) {
+			group.Go(func() {
+				require.NoError(t, FirstError(e.RunCost(t.Context(), tenant, 2, cost,
+					func(context.Context, int, Pending) error {
+						<-release
+						return nil
+					})))
+			})
+			synctest.Wait()
+		}
+		one := func(context.Context, int, Pending) error { return nil }
+		// 两个租户各占 1 份重查询名额后，副本级重查询上限（2）已满。
+		startHeavy(t1, 8)
+		startHeavy(t2, 6)
+		require.Equal(t, 2, e.heavy)
+		// 第三个租户的重查询被拒绝，且 CheckCapacity 提前拒绝。
+		require.ErrorIs(t, e.CheckCapacity(t.Context(), t3, 8), biz.ErrRateLimited)
+		require.ErrorIs(t, FirstError(e.RunCost(t.Context(), t3, 1, 8, one)), biz.ErrRateLimited)
+		// 其他租户的轻量单设备查询与 t2 剩余的轻量名额均不受重查询上限阻塞。
+		require.NoError(t, e.CheckCapacity(t.Context(), t4, 1))
+		require.NoError(t, FirstError(e.Run(t.Context(), t4, 4, one)))
+		require.NoError(t, FirstError(e.Run(t.Context(), t2, 2, one)))
+		// 超时放弃的重查询在底层完成前继续占用重查询名额。
 		close(release)
 		group.Wait()
+		require.Zero(t, e.heavy)
+
+		done1, done2 := make(chan struct{}), make(chan struct{})
+		timeout := func(ch <-chan struct{}) Job {
+			return func(_ context.Context, _ int, track Pending) error {
+				track(ch)
+				return context.DeadlineExceeded
+			}
+		}
+		require.ErrorIs(t, FirstError(e.RunCost(t.Context(), t1, 1, 8, timeout(done1))), biz.ErrTimeout)
+		require.ErrorIs(t, FirstError(e.RunCost(t.Context(), t2, 1, 8, timeout(done2))), biz.ErrTimeout)
+		require.Equal(t, 2, e.heavy)
+		require.ErrorIs(t, FirstError(e.RunCost(t.Context(), t3, 1, 8, one)), biz.ErrRateLimited)
+		require.NoError(t, FirstError(e.Run(t.Context(), t4, 1, one)))
+		close(done1)
+		synctest.Wait()
+		require.Equal(t, 1, e.heavy)
+		require.NoError(t, FirstError(e.RunCost(t.Context(), t3, 1, 8, one)))
+		close(done2)
+		synctest.Wait()
+		require.Zero(t, e.heavy)
 		e.Close()
 	})
 }

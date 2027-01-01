@@ -161,6 +161,7 @@ func TestQueryReader(t *testing.T) {
 	t.Run("raw-merge", f.rawMerged)
 	t.Run("function-types", f.functionTypes)
 	t.Run("tenant-budget", f.tenantBudget)
+	t.Run("heavy-budget", f.heavyBudget)
 	t.Run("freeze", f.freeze)
 }
 
@@ -242,6 +243,24 @@ func (f queryFixture) aggregateQueries(t *testing.T) {
 			case "old:time":
 				require.EqualValues(t, 123, b.First)
 			}
+		})
+	}
+	// 单设备子表直查仍强制隔离租户、产品，并把未建子表按无数据处理。
+	for _, tc := range []struct {
+		name string
+		edit func(*query.AggregateRead)
+	}{
+		{"other-tenant", func(q *query.AggregateRead) { q.TenantID = idgen.New() }},
+		{"other-product", func(q *query.AggregateRead) { q.ProductID = idgen.New() }},
+		{"absent-device", func(q *query.AggregateRead) { q.DeviceIDs = []uuid.UUID{idgen.New()} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := r
+			tt.Column = f.dir["Temp"].Columns[0]
+			tc.edit(&tt)
+			rows, err := f.Aggregate(t.Context(), tt, nil)
+			require.NoError(t, err)
+			require.Empty(t, rows)
 		})
 	}
 }

@@ -1,6 +1,7 @@
 package query
 
 import (
+	"context"
 	"math"
 	"testing"
 	"time"
@@ -192,4 +193,64 @@ func TestAggregateFillAndBudget(t *testing.T) {
 	r.ProductID = idgen.New()
 	check(biz.ErrDeviceNotFound)
 	require.Equal(t, total, f.queries.Load())
+}
+
+func TestAggregateCostAndFastReject(t *testing.T) {
+	for _, tc := range []struct{ devices, want int }{
+		{0, 1}, {1, 1}, {13, 1}, {14, 2}, {26, 2}, {52, 4}, {53, 5}, {91, 7}, {92, 8}, {100, 8},
+	} {
+		require.Equal(t, tc.want, aggregateCost(tc.devices), "devices=%d", tc.devices)
+	}
+	f := sampleData(t)
+	var lookups, modelChecks int
+	f.svc.Visibility.Close()
+	f.svc.Visibility = NewVisibility(targetFunc(func(_ context.Context, _ Actor, ids []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
+		lookups++
+		out := make(map[uuid.UUID]uuid.UUID, len(ids))
+		for _, id := range ids {
+			out[id] = f.pid
+		}
+		return out, nil
+	}), time.Second, f.svc.Clock)
+	f.svc.AggregateModels = modelCheck(func(uuid.UUID, uuid.UUID, []string, Range) error {
+		modelChecks++
+		return nil
+	})
+	devs := make([]uuid.UUID, 100)
+	for i := range devs {
+		devs[i] = idgen.New()
+	}
+	// 先以超时挂起的 100 设备重聚合占满租户全部 8 个名额。
+	done := make(chan struct{})
+	errs := f.svc.Executor.RunCost(t.Context(), f.actor.TenantID, 1, aggregateCost(len(devs)),
+		func(_ context.Context, _ int, track Pending) error {
+			track(done)
+			return context.DeadlineExceeded
+		})
+	require.ErrorIs(t, FirstError(errs), biz.ErrTimeout)
+	r := AggregateRequest{
+		Actor: f.actor, ProductID: f.pid, DeviceIDs: devs, Paths: []string{"Temp"},
+		Functions: []Function{Average}, Range: Range{Start: f.now.Add(-time.Hour), End: f.now}, Interval: time.Minute,
+	}
+	// 名额已满时在调用设备可见性与模型检查之前即刻拒绝，避免压垮 device 和 PG。
+	_, err := f.svc.Aggregate(t.Context(), r)
+	require.ErrorIs(t, err, biz.ErrRateLimited)
+	require.Zero(t, lookups)
+	require.Zero(t, modelChecks)
+	require.Zero(t, f.queries.Load())
+	// 归还名额后正常执行。
+	close(done)
+	require.Eventually(t, func() bool {
+		return f.svc.Executor.CheckCapacity(t.Context(), f.actor.TenantID, aggregateCost(len(devs))) == nil
+	}, time.Second, time.Millisecond)
+	_, err = f.svc.Aggregate(t.Context(), r)
+	require.NoError(t, err)
+	require.Equal(t, 1, lookups)
+	require.Equal(t, 2, modelChecks)
+}
+
+type targetFunc func(context.Context, Actor, []uuid.UUID) (map[uuid.UUID]uuid.UUID, error)
+
+func (fn targetFunc) Lookup(ctx context.Context, a Actor, ids []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
+	return fn(ctx, a, ids)
 }

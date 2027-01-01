@@ -14,8 +14,12 @@ import (
 	"github.com/linxin2429/Starling/services/data/internal/biz/schema"
 )
 
-// devicesPerSlot 是一个查询名额对应的聚合设备数。
-const devicesPerSlot = 25
+// devicesPerSlot 是一个查询名额对应的聚合设备数。100 台设备折算 8 个名额，单租户每副本至多同时执行 1 条。
+const devicesPerSlot = 13
+
+func aggregateCost(devices int) int {
+	return max(1, (devices+devicesPerSlot-1)/devicesPerSlot)
+}
 
 // Windows 为整个请求固定起点时的 UTC 偏移，跨夏令时仍保持等宽窗口。
 type Windows struct {
@@ -116,6 +120,13 @@ func (s *Service) Aggregate(ctx context.Context, r AggregateRequest) ([]Series, 
 		return nil, err
 	}
 	tenant := r.Actor.TenantID
+	// 一条语句扫描全部设备，读取量随设备数增长，按设备数折算名额。
+	cost := aggregateCost(len(r.DeviceIDs))
+	if len(r.DeviceIDs) > 0 && len(r.DeviceIDs) <= 1000 && r.ProductID != uuid.Nil {
+		if err := s.Executor.CheckCapacity(ctx, tenant, cost); err != nil {
+			return nil, err
+		}
+	}
 	if _, err := s.Visibility.Resolve(ctx, r.Actor, r.DeviceIDs, r.ProductID); err != nil {
 		return nil, err
 	}
@@ -138,8 +149,6 @@ func (s *Service) Aggregate(ctx context.Context, r AggregateRequest) ([]Series, 
 		return nil, err
 	}
 	rows := make([][]Bucket, len(jobs))
-	// 一条语句扫描全部设备，读取量随设备数增长，按设备数折算名额。
-	cost := (len(r.DeviceIDs) + devicesPerSlot - 1) / devicesPerSlot
 	errs := s.Executor.RunCost(ctx, tenant, len(jobs), cost, func(ctx context.Context, i int, p Pending) error {
 		data, err := s.Store.Aggregate(ctx, jobs[i], p)
 		rows[i] = data

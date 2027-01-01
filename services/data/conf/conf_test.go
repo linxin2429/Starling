@@ -91,6 +91,11 @@ func TestLoadConfig(t *testing.T) {
 			assert.False(t, cfg.IsProd())
 			assert.True(t, cfg.Has(tc.unit))
 			assert.Equal(t, tc.pool, cfg.TDengine.MaxOpenConns)
+			assert.Equal(t, 16, cfg.TDengine.MaxIdleConns)
+			assert.Equal(t, 16, cfg.ReaderConfig().MaxIdleConns)
+			small := cfg
+			small.TDengine.MaxOpenConns = 8
+			assert.Equal(t, 8, small.TDConfig().MaxIdleConns)
 			assert.Equal(t, []string{"t1:6041", "t2:6041"}, cfg.TDengine.Endpoints)
 			assert.Equal(t, 16, cfg.TDengine.WriteConnsPerDB)
 			assert.Equal(t, 12*time.Second, cfg.TDengine.ReadTimeout)

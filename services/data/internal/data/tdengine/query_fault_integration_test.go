@@ -162,6 +162,71 @@ func (f queryFixture) tenantBudget(t *testing.T) {
 	require.NoError(t, err)
 }
 
+type countedTargets struct {
+	pid     uuid.UUID
+	lookups atomic.Int64
+}
+
+func (c *countedTargets) Lookup(_ context.Context, _ query.Actor, ids []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
+	c.lookups.Add(1)
+	out := make(map[uuid.UUID]uuid.UUID, len(ids))
+	for _, id := range ids {
+		out[id] = c.pid
+	}
+	return out, nil
+}
+
+// heavyBudget 验证 100 台设备的大范围聚合单租户每副本只占 1 条并发（折算 8 名额），
+// 后续同类请求在可见性解析前即被拒绝，且不阻塞其他租户在真实 TDengine 上的单设备原始数据查询。
+func (f queryFixture) heavyBudget(t *testing.T) {
+	s, a := f.service(t)
+	s.Routes = queryRoutes{f.db}
+	targets := &countedTargets{pid: f.key.ProductID}
+	vis := query.NewVisibility(targets, time.Second, clock.Real())
+	t.Cleanup(vis.Close)
+	s.Visibility = vis
+	gate := stalled{Queries: f.Queries, entered: make(chan struct{}, 2), release: make(chan struct{})}
+	s.Store = gate
+	release := sync.OnceFunc(func() { close(gate.release) })
+	t.Cleanup(release)
+
+	devs := make([]uuid.UUID, 100)
+	devs[0] = f.device
+	for i := 1; i < len(devs); i++ {
+		devs[i] = idgen.New()
+	}
+	req := query.AggregateRequest{
+		Actor: a, ProductID: f.key.ProductID, DeviceIDs: devs, Interval: time.Hour,
+		Paths:     []string{"Temp", "Huge"},
+		Functions: []query.Function{query.Count}, Range: query.Range{Start: f.now, End: f.now.Add(time.Hour)},
+	}
+	ctx := t.Context()
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Aggregate(ctx, req)
+		done <- err
+	}()
+	select {
+	case <-gate.entered:
+	case err := <-done:
+		t.Fatalf("重聚合过早返回: %v", err)
+	}
+	before := targets.lookups.Load()
+	_, err := s.Aggregate(ctx, req)
+	require.ErrorIs(t, err, biz.ErrRateLimited)
+	require.Equal(t, before, targets.lookups.Load())
+
+	other := query.Actor{TenantID: idgen.New(), Scope: a.Scope}
+	_, err = s.Raw(ctx, query.RawRequest{
+		Actor: other, DeviceID: f.device, Properties: []string{"Temp"},
+		Page: query.Page{Range: req.Range, Limit: 10},
+	})
+	require.NoError(t, err)
+
+	release()
+	require.NoError(t, <-done)
+}
+
 type warmSnapshot map[uuid.UUID]query.Snapshot
 
 func (v warmSnapshot) Get(context.Context, uuid.UUID, []uuid.UUID, []string) (map[uuid.UUID]query.Snapshot, error) {
