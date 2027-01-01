@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -35,6 +36,26 @@ func (f *flow) reconnect(t *testing.T, e *eventv1.UplinkEnvelope, id uuid.UUID, 
 		Revision:     1, MQTTVersion: "5",
 	}
 	require.NoError(t, f.store.HSet(t.Context(), session.Key(e.ProductKey, e.DeviceName), session.Encode(s)).Err())
+	f.lease(t, s.Node, time.Minute)
+}
+
+// lease 设置节点索引中的租约到期时间，负值表示已过期。
+func (f *flow) lease(t *testing.T, node string, left time.Duration) {
+	t.Helper()
+	expiry := float64(time.Now().Add(left).UnixMilli())
+	require.NoError(t, f.store.ZAdd(t.Context(), session.NodeIndexKey(), redis.Z{Member: node, Score: expiry}).Err())
+}
+
+// checkDeadNode 复现回收之后才生效的登记。条目指向已宕机的节点，回收者不会再为它补发离线。
+func (f *flow) checkDeadNode(t *testing.T) {
+	e := f.disconnect(0)
+	f.reconnect(t, e, f.device, time.Second)
+	f.lease(t, "connector-2", -time.Second)
+	f.fire(t, e, false)
+	ev := f.event(t, mq.EventTypeStatus, e.Mid)
+	require.Equal(t, eventv1.ConnectivityState_CONNECTIVITY_STATE_OFFLINE, ev.GetConnectivity().State)
+	require.Equal(t, e.Epoch, ev.GetConnectivity().GetEpoch())
+	require.Zero(t, f.metric("iot_processor_debounce_degraded_total", "session_read"))
 }
 
 func (f *flow) checkSessionOwner(t *testing.T) {
@@ -119,6 +140,7 @@ func (f *flow) checkInternalFailure(t *testing.T) {
 func TestDebounceFaults(t *testing.T) {
 	f := newFlow(t)
 	t.Run("重连时刻和会话归属", f.checkSessionOwner)
+	t.Run("会话所在节点已宕机", f.checkDeadNode)
 	t.Run("配额超限和登记超时", f.checkSchedulerFaults)
 	t.Run("配置不可用防抖降级", f.checkInternalFailure)
 	f.verifyEmptyDLQ(t)

@@ -359,6 +359,7 @@ func (f *flow) checkStatus(t *testing.T) {
 		ConnectionID: e.ProductKey + "." + e.DeviceName + "#" + strconv.FormatInt(e.Epoch+1, 10),
 	})
 	require.NoError(t, f.store.HSet(t.Context(), session.Key(e.ProductKey, e.DeviceName), val).Err())
+	f.lease(t, "connector-2", time.Minute)
 	e.Mid = idgen.NewString()
 	f.fire(t, e, false)
 	subject := mq.EventSubject(mq.Partition(f.device, 2), mq.EventTypeStatus, f.tenant, f.product)

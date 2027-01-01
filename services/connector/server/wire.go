@@ -42,6 +42,7 @@ type node struct {
 	in           *infra
 	ready        atomic.Bool
 	reaped       atomic.Bool
+	issued       int64 // 租约分片最近一次确认的签发时刻，启动后只由续租任务读写
 	drain        chan struct{}
 	listeners    *listener.Server
 	engine       *engine.Engine

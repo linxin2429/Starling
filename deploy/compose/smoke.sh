@@ -398,6 +398,8 @@ expect 'NOPERM' connector "$P_CONNECTOR" GET iot:proc:smoke
 expect '^OK$' processor "$IOT_VALKEY_PROCESSOR_PASSWORD" SET iot:proc:smoke 1 EX 60
 expect '^1$' processor "$IOT_VALKEY_PROCESSOR_PASSWORD" GET iot:sess:smoke
 expect 'NOPERM' processor "$IOT_VALKEY_PROCESSOR_PASSWORD" SET iot:sess:smoke 2
+expect '^[0-9]+$' processor "$IOT_VALKEY_PROCESSOR_PASSWORD" ZCARD iot:node:index
+expect 'NOPERM' processor "$IOT_VALKEY_PROCESSOR_PASSWORD" ZADD iot:node:index 1 smoke
 expect 'NOPERM' processor "$IOT_VALKEY_PROCESSOR_PASSWORD" GET iot:node:smoke
 expect 'NOPERM' processor "$IOT_VALKEY_PROCESSOR_PASSWORD" SCAN 0
 expect '^OK$' command "$IOT_VALKEY_COMMAND_PASSWORD" SET iot:rl:command:smoke 1 EX 60

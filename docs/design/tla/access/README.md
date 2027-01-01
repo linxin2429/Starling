@@ -2,7 +2,7 @@
 
 ## TLA+ 模型
 
-从仓库根目录运行 `make tla SPEC=access`。表中状态数取自 TLC 的不同状态数。下节保留 `NodeLease` 的两条原始反例。[修订方案](#回收后禁止回写的验证)另验执行时的截止检查、时钟、存储边界和[同节点重连](#同节点重连与在途命令)。其他模型的反例移除了具体保护。
+从仓库根目录运行 `make tla SPEC=access`。表中状态数取自 TLC 的不同状态数。下节保留 `NodeLease` 的两条原始反例，其中长时间停顿一条已由[换主与续约限制](#换主与续约限制)解决。[修订方案](#回收后禁止回写的验证)另验执行时的截止检查、时钟、存储边界和[同节点重连](#同节点重连与在途命令)。其他模型的反例移除了具体保护。
 
 | 设计与章节 | 模型 | 有界场景 | 正向状态数 | 检查的业务性质 |
 |---|---|---|---:|---|
@@ -10,6 +10,8 @@
 | [connector](../../connector.md) §6.2.2、6.4、8.2 | [DeviceRevision](DeviceRevision.tla) | 一个设备、两个版本，水位事件重复、乱序，允许换代 | 29 | 已应用的水位与代号约束之后的新登记 |
 | [connector](../../connector.md) §6.7.1、7.2 | [OrderedUplink](OrderedUplink.tla) | 一条连接上两条 QoS1，两个候选探测连接 | 696 | 成功确认有提交依据，按序派发，空闲停顿分区只授予一个探测名额，队列最终派发完或连接关闭 |
 | [connector](../../connector.md) §5、6.9–6.10、6.13、7.3、8.2、13 | [NodeLease](NodeLease.tla) | 一个节点、一个回收者、一次登记，租约与回收墓碑分别到期 | 123、66 | 抢先续约的节点不被误回收。第二组仅在清理时无未完成登记且墓碑仍有效的条件下验证旧进程不会重新登记 |
+| [connector](../../connector.md) §6.10、8.2 | [LeaseFailover](LeaseFailover.tla) | 一个节点、一个回收者，租约分片一主一从，可反复换主 | 23,884 | 发出离线后旧实例不再持有租约，租约仍在或上次签发未满期限时不被误拒，节点退出且复制恢复后会话最终回收 |
+| [processor](../../processor.md) §6.7，[共享契约](../../data-plane.md) §5.2、5.3 | [ReconnectVerdict](ReconnectVerdict.tla) | 一台设备两代会话，第二代登记可晚于节点回收生效 | 176 | 节点宕机回收后设备最终显示离线，连接仍在健康节点上时多发的旧离线不改变在线状态 |
 | [connector](../../connector.md) §6.10 修订 | [NodeWriteLease](NodeWriteLease.tla) | 一个节点、一个回收者、一次登记，租约分片与目标分片存在时差 | 22,044 | 写入不越过冻结截止，回收完成后不再写入会话或索引，立碑后不可续租，依赖持续恢复后完成清理 |
 | [connector](../../connector.md) §5、6.8–6.10 修订 | [SessionIndex](SessionIndex.tla) | 一个节点、一个回收者、同设备两次连接 | 192 | 旧写入不能覆盖新会话或重建已关闭的条目，有条目就有索引，回收后无残留，旧截止过去且依赖恢复后处理未决项 |
 | [设备 SDK](../../device-sdk.md) §6.1–6.3、7 | [SDKOutbox](SDKOutbox.tla) | 一台设备、一条要求应答的上报，最多三次应答重试，可跨多轮 Run | 246 | 订阅成功后才写出，持久化确认不回退，每次放弃的连接尝试至多触发一次接管宽限重连 |
@@ -22,7 +24,7 @@
 | [push](../../push.md) §6.4–6.7、7.1 | [PushRefresh](PushRefresh.tla) | 一条连接、两代用户授权版本，广播可重投 | 28 | 权限核对不会解除旧版本的暂停，换令牌在采用时再次比较用户授权版本 |
 | [push](../../push.md) §6.3–6.5、7.1 | [PushScope](PushScope.tla) | 一条连接、一个设备，两代可见范围与上游中断交错 | 24 | 可见性收缩后不再发旧积压，重新解析不解除无关暂停原因 |
 
-## 现行设计反例
+## 节点回收的两条反例
 
 ### 在途登记晚于回收生效
 
@@ -45,11 +47,11 @@
 
 [回收者的观察](../../../../services/connector/internal/biz/reaper/reaper.go) 把租约存在期间的成功读取也计入连续可读时间，5 秒轮询与目标节点续约各自定时。无需在租约到期后再等 15 秒。[回收批次](../../../../services/connector/internal/biz/reaper/batch.go) 经另一连接查询未找到条目的成员后，直接[移除索引](../../../../services/connector/internal/data/registry/reap_batch.go)，集合为空则[移除节点](../../../../services/connector/internal/data/registry/lease.go)。本地同设备锁不约束远端回收者。
 
-**影响和边界**　登记完成后，注册表留下指向已回收节点的条目，节点索引已不能定位它。即使后续连接关闭或设备重连清除了条目，也不能消除这次回写。旧进程在写入后立即退出时，本次回收也无法再为这个条目补发离线。该场景给出允许的事件顺序，未在运行集群测量其频率。修订以目标分片执行写入检查的时刻为准。
+**影响和边界**　登记完成后，注册表留下指向已回收节点的条目，节点索引已不能定位它。即使后续连接关闭或设备重连清除了条目，也不能消除这次回写。旧进程在写入后立即退出时，本次回收也无法再为这个条目补发离线。processor 因此在判为已重连之前[核对会话所在节点的租约](#换主与续约限制)，残留条目不会使设备一直显示在线，但下行仍会指向已退出的节点。该场景给出允许的事件顺序，未在运行集群测量其频率。修订以目标分片执行写入检查的时刻为准。
 
 ### 节点回收超过 24 小时后旧进程可以重新登记
 
-**冲突**　[connector §5、6.9、13](../../connector.md) 规定被回收的旧进程不能再续约或登记会话，长时间暂停后应观察到墓碑并退出。[共享契约 §5.3](../../data-plane.md) 同样依赖这一点。connector §6.10、8.2 将墓碑保留时间设为 24 小时，续约时对缺失的键直接重建。文档没有限制旧进程的最长暂停或隔离时间。
+**前提**　[connector §5、6.9、13](../../connector.md) 规定被回收的旧进程不能再续约或登记会话，[共享契约 §5.3](../../data-plane.md) 同样依赖这一点。墓碑保留 24 小时，旧进程的暂停或隔离时间没有上限。此反例的续约不检查签发时间，键缺失时直接重建，与 0386 之前的实例行为一致。
 
 **复现条件**　进程没有重启，仍用同一个节点 ID。其租约已经过期，回收者能连续访问存储并完成回收。旧进程在墓碑到期前从未成功读取该墓碑。网络与依赖恢复后有一次新登记。无须移除保护、伪造时间顺序或复用另一个进程的 ID。
 
@@ -66,9 +68,9 @@
 | 9 | `SendClaim` | 第二次本地检查通过，发出登记 |
 | 10 | `ApplyClaim` | 已回收的节点再次登记，违反 `NoReturnAfterReap` |
 
-**影响和边界**　回收后不能再写回该节点的保证有时间边界。节点索引可能被重新写入，对账或登记可重新产生指向旧节点的记录。真实会话是否仍存活、部署层是否已终止进程，取决于运行条件。该轨迹确认了设计层面的反例，未在运行集群中复现。新进程使用新 ID，或者旧进程在 24 小时内观察到墓碑，均不满足该轨迹。
+**影响和边界**　旧实例恢复后重新写入节点索引，登记和对账再次产生指向它的记录。对账不补发上线，设备实际在线却停在离线。新进程使用新 ID，或者旧进程在 24 小时内观察到墓碑，均不满足该轨迹。
 
-**核对依据**　[写墓碑脚本](../../../../services/connector/internal/data/registry/lua/tombstone.lua) 使用 86400 秒有效期。[续约脚本](../../../../services/connector/internal/data/registry/lua/renew.lua) 只在键值为 `reaped` 时拒绝。[Registry.Renew](../../../../services/connector/internal/data/registry/lease.go) 续约成功后更新索引，[node.renew](../../../../services/connector/server/runtime.go) 由此更新 [Hub 的租约](../../../../services/connector/internal/biz/session/hub.go)。修订以最后确认的签发时间限制续约，不依赖旧进程在墓碑到期前退出。
+**现行处理**　[续约脚本](../../../../services/connector/internal/data/registry/lua/renew.lua) 在键缺失时核对上次签发时刻，满 12 小时拒绝，第 7 步不再成立。[写墓碑脚本](../../../../services/connector/internal/data/registry/lua/tombstone.lua) 的有效期为 86400 秒，立碑时租约已经到期，因此墓碑过期时旧实例距上次签发必定超过 24 小时。[node.renew](../../../../services/connector/server/runtime.go) 遇到拒绝就断开全部连接并退出。限制续约的性质由 [LeaseFailover](#换主与续约限制) 检查。
 
 ### 重放两份反例
 
@@ -89,11 +91,30 @@ make tools-tla
 )
 ```
 
+## 换主与续约限制
+
+[LeaseFailover](LeaseFailover.tla) 让复制可以任意推迟，换主由从库接任并丢失没有复制的写入。续约请求可以停顿任意久后才执行，应答可以丢失。时间从 1 到 11，租约、续约限制和墓碑分别占 2、3、6 步，对应 15 秒、12 小时和 24 小时。租约占两步，应答一直丢失的健康节点才能在租约仍在时超过期限。只要求复制与确认在反复具备条件时终将完成一次，不假设换主会停止。
+
+[ReconnectVerdict](ReconnectVerdict.tla) 从旧会话断开、等待防抖判定开始。新会话的登记可以在节点回收之后才生效，健康节点的租约也可以短暂缺失，会话与租约读取都可以失败。两次读取分开进行，其间其他动作都可以发生。只有已宕机的节点会被回收，没有模拟仍在运行的节点被回收后断开设备。不同来源的事件可按任意先后到达 device。
+
+| 反例 | 去掉的保护与回归场景 |
+|---|---|
+| [unconfirmed](LeaseFailover.unconfirmed.violation.cfg)、[existing](LeaseFailover.existing.violation.cfg) | 写入主库后立即清理，或遇到已有墓碑就跳过确认。换主丢失墓碑后旧实例续约成功，违反 `NoRevival`。[换主用例](../../../../services/connector/internal/data/registry/tombstone_integration_test.go)在从库在线但没有确认时，由两位领导者先后立碑都须报错，从库恢复并确认后换主，旧实例仍被拒绝 |
+| [abandon](LeaseFailover.abandon.violation.cfg) | 把已有墓碑当作处理完毕，确认失败一次后该节点不再回收，违反 `Reclaimed` |
+| [age](LeaseFailover.age.violation.cfg) | 续约不检查签发时间，停顿到墓碑过期后重建租约，违反 `NoRevival` |
+| [lifetime](LeaseFailover.lifetime.violation.cfg) | 从首次签发起算期限，一直正常续约的节点也被拒绝，违反 `RenewalKept` |
+| [elapsed](LeaseFailover.elapsed.violation.cfg) | 租约仍在时也核对签发时间。续约一直生效而应答一直丢失的健康节点被拒绝，违反 `RenewalKept` |
+| [unchecked](ReconnectVerdict.unchecked.violation.cfg) | 只看会话条目。迟到的登记留下残留条目，压掉唯一的离线事件，违反 `DeadGoesOffline` |
+| [order](ReconnectVerdict.order.violation.cfg) | 先读节点租约再读会话。节点在两次读取之间被回收，随后才生效的登记被误认为已重连，违反 `DeadGoesOffline` |
+| [arrival](ReconnectVerdict.arrival.violation.cfg) | device 按到达顺序写状态，多发的旧离线覆盖新上线，违反 `LiveStaysOnline`。多发离线之所以无害，依赖 device 按 epoch 合并 |
+
+滚动升级期间，旧版回收者对应 `unconfirmed`，旧版节点对应 `age`，旧版 processor 对应 `unchecked`，全部副本升级后以上性质才成立。两个模型都没有覆盖主从同时丢失数据、换主前后的时钟差、多批清理和多位回收者。
+
 ## 回收后禁止回写的验证
 
 [NodeWriteLease](NodeWriteLease.tla) 对应 [ADR-0072](../../../adr/0072-connector-write-lease.md)，该提议因墓碑不丢失的前提不成立已退回。模型以这个前提为条件，通过不代表方案可用。[默认配置](NodeWriteLease.cfg) 从首次租约与索引确认后开始。时间从 1 到 8，保留写入截止、旧签发时间失效和墓碑到期的先后关系，分别距签发 2 步、3 步和距立碑 4 步。目标 slot 最多慢 1 步，检查预留 1 步。允许续约应答丢失或迟到、进程退出、在途写入任意晚执行。正向检查允许本地错过到期，反例仍只在本地租约有效时发送。TLC 状态转储中 7,264 个不同状态满足 `step = "applied"`，2,352 个同时满足 `step = "claim"` 和 `swept = TRUE`，覆盖成功登记和回收后登记仍在途。
 
-[单机及 Cluster 故障验证](../../../../services/connector/internal/data/registry/lease_integration_test.go)中，禁止驱动自动重发后，首次请求仍可在回收后迟到。[三主三从](../../../../test/chaos/connector/lease_integration_test.go)实测换主可丢失已确认的墓碑。共用宿主时钟无法验证跨主机偏差。目标分片截止和旧实例隔离未启用。
+[单机及 Cluster 故障验证](../../../../services/connector/internal/data/registry/lease_integration_test.go)中，禁止驱动自动重发后，首次请求仍可在回收后迟到。[三主三从](../../../../test/chaos/connector/lease_integration_test.go)实测换主会丢失没有复制的墓碑。共用宿主时钟无法验证跨主机偏差。目标分片截止和同设备未决隔离未启用，续约的签发时间检查已单独采用。
 
 | 反例 | 保护与回归场景 |
 |---|---|

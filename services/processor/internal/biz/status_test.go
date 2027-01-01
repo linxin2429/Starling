@@ -143,34 +143,43 @@ func TestDebounceFire(t *testing.T) {
 	for _, tc := range []struct {
 		name              string
 		change            func(*SessionResult)
-		err               error
+		err, nodeErr      error
 		offline, degraded bool
 	}{
-		{"防抖窗口边界", nil, nil, false, false},
-		{"超出容差", func(s *SessionResult) { s.ConnectTime = s.ConnectTime.Add(time.Nanosecond) }, nil, true, false},
-		{"设备缺失", func(s *SessionResult) { s.Found = false }, nil, true, false},
-		{"同名设备", func(s *SessionResult) { s.DeviceID = idgen.New() }, nil, true, false},
-		{"不同租户", func(s *SessionResult) { s.TenantID = idgen.New() }, nil, true, false},
-		{"旧会话", func(s *SessionResult) { s.Epoch-- }, nil, true, false},
-		{"单条失败", func(s *SessionResult) { s.Err = ErrProcessing }, nil, true, true},
-		{"整批失败", nil, ErrProcessing, true, true},
+		{"防抖窗口边界", nil, nil, nil, false, false},
+		{"超出容差", func(s *SessionResult) { s.ConnectTime = s.ConnectTime.Add(time.Nanosecond) }, nil, nil, true, false},
+		{"设备缺失", func(s *SessionResult) { s.Found = false }, nil, nil, true, false},
+		{"同名设备", func(s *SessionResult) { s.DeviceID = idgen.New() }, nil, nil, true, false},
+		{"不同租户", func(s *SessionResult) { s.TenantID = idgen.New() }, nil, nil, true, false},
+		{"旧会话", func(s *SessionResult) { s.Epoch-- }, nil, nil, true, false},
+		{"节点租约无效", func(s *SessionResult) { s.Node = "connector-3" }, nil, nil, true, false},
+		{"单条失败", func(s *SessionResult) { s.Err = ErrProcessing }, nil, nil, true, true},
+		{"整批失败", nil, ErrProcessing, nil, true, true},
+		{"节点读取失败", nil, nil, ErrProcessing, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newFixture(t)
 			e := lifecycle(h.p, Disconnect, "node_down")
 			fire := e.ReceiveTime.Add(5 * time.Second)
 			h.clk.Advance(time.Minute)
-			s := SessionResult{TenantID: e.TenantID, DeviceID: e.DeviceID, Found: true, Epoch: e.Epoch + 1, ConnectTime: fire.Add(time.Second)}
+			s := SessionResult{
+				TenantID: e.TenantID, DeviceID: e.DeviceID, Found: true, Epoch: e.Epoch + 1, Node: "connector-2",
+				ConnectTime: fire.Add(time.Second),
+			}
 			if tc.change != nil {
 				tc.change(&s)
 			}
 			h.sessions, h.sessionErr = []SessionResult{s}, tc.err
+			h.nodes, h.nodeErr = []string{"connector-1", "connector-2"}, tc.nodeErr
 			require.NoError(t, h.run(t, e)[0].Err)
 			require.Empty(t, h.timers)
 			require.Equal(t, []error{nil}, h.pipe.Fire(t.Context(), []Expiry{{e, fire}}))
 			if tc.offline {
 				require.Len(t, h.events, 2)
 				require.Equal(t, h.events[0], h.events[1])
+				// device 按 epoch 取新，沿用断开时的 epoch 才不会盖掉设备已有的新上线。
+				require.False(t, h.events[0].State.Online)
+				require.Equal(t, e.Epoch, h.events[0].State.Epoch)
 			} else {
 				require.Empty(t, h.events)
 			}
@@ -183,9 +192,55 @@ func TestDebounceFire(t *testing.T) {
 	}
 }
 
+// TestDebounceNodeLeases 覆盖同批设备分属有效和已回收的节点：整批只读一次节点，没有设备重连时不读，
+// 读取失败只影响原本会被判为已重连的设备。
+func TestDebounceNodeLeases(t *testing.T) {
+	t.Parallel()
+	h := newFixture(t)
+	h.nodes = []string{"connector-1", "connector-2"}
+	expiries := make([]Expiry, 5)
+	h.sessions = make([]SessionResult, len(expiries))
+	for i, node := range []string{"connector-2", "connector-3", "connector-2", "connector-3", ""} {
+		e := lifecycle(h.p, Disconnect, "node_down")
+		e.MID, e.DeviceID = idgen.New(), idgen.New()
+		expiries[i] = Expiry{Envelope: e, FireTime: e.ReceiveTime.Add(5 * time.Second)}
+		h.sessions[i] = SessionResult{
+			TenantID: e.TenantID, DeviceID: e.DeviceID, Found: node != "", Epoch: e.Epoch + 1, Node: node,
+			ConnectTime: e.ReceiveTime,
+		}
+	}
+	fire := func() []string {
+		t.Helper()
+		h.events, h.debounce, h.nodeReads = nil, nil, 0
+		require.Equal(t, make([]error, len(expiries)), h.pipe.Fire(t.Context(), expiries))
+		sent := make([]string, len(h.events))
+		for i := range h.events {
+			sent[i] = h.events[i].MID.String()
+		}
+		return sent
+	}
+	mid := func(i int) string { return expiries[i].Envelope.MID.String() }
+	require.Equal(t, []string{mid(1), mid(3), mid(4)}, fire())
+	require.Equal(t, []string{"reconnected", "offline", "reconnected", "offline", "offline"}, h.debounce)
+	require.Equal(t, 1, h.nodeReads)
+	require.Empty(t, h.degraded)
+
+	h.nodeErr = ErrProcessing
+	require.Len(t, fire(), 5)
+	require.Equal(t, []string{"offline"}, h.debounce)
+	require.Equal(t, []string{"session_read", "session_read", "session_read", "session_read"}, h.degraded)
+	require.Equal(t, 1, h.nodeReads)
+
+	h.sessions = make([]SessionResult, len(expiries))
+	require.Len(t, fire(), 5)
+	require.Zero(t, h.nodeReads)
+}
+
 type panicSessions struct{}
 
 func (panicSessions) Lookup(context.Context, []DeviceRef) ([]SessionResult, error) { panic("session") }
+
+func (panicSessions) Nodes(context.Context) ([]string, error) { panic("nodes") }
 
 // TestDebounceFireBatch 覆盖一批到期通知的结果互不影响：非法、已重连、发布失败与正常下线各自返回结论。
 func TestDebounceFireBatch(t *testing.T) {
@@ -200,9 +255,10 @@ func TestDebounceFireBatch(t *testing.T) {
 	}
 	expiries[1].Envelope.Simulated = true
 	back := expiries[2]
+	h.nodes = []string{"connector-2"}
 	h.sessions = []SessionResult{{}, {
 		TenantID: back.Envelope.TenantID, DeviceID: back.Envelope.DeviceID, Found: true,
-		Epoch: back.Envelope.Epoch + 1, ConnectTime: back.FireTime,
+		Epoch: back.Envelope.Epoch + 1, Node: "connector-2", ConnectTime: back.FireTime,
 	}, {}}
 	h.publishErr = ErrProcessing
 	require.Equal(t, []error{nil, ErrEnvelopeInvalid, nil, ErrProcessing}, h.pipe.Fire(t.Context(), expiries))

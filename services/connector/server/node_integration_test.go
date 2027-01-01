@@ -351,6 +351,16 @@ func TestNodeFailureHandling(t *testing.T) {
 	require.ErrorContains(t, h.Run(ctx), "mqtt")
 	require.Zero(t, p.kv.Exists(ctx, "iot:node:"+h.NodeID()).Val())
 
+	// 进程停顿到墓碑过期后恢复。租约已不存在，上次签发过久，不能以原 ID 继续服务。
+	// 签发时刻由续约保存，只把它提前，没有保存时会被当作首次签发而不拒绝。
+	stale, err := New(ctx, &p.cfg, app.WithoutDefaultLogger(), app.WithLogWriter(io.Discard))
+	require.NoError(t, err)
+	require.NoError(t, stale.node.renew(ctx, time.Now()))
+	stale.node.issued -= (12 * time.Hour).Milliseconds()
+	require.NoError(t, p.kv.Del(ctx, "iot:node:"+stale.NodeID()).Err())
+	require.ErrorIs(t, stale.Run(ctx), errReaped)
+	require.Zero(t, p.kv.Exists(ctx, "iot:node:"+stale.NodeID()).Val())
+
 	r := startNode(t, p.cfg)
 	device := login(t, r, p.id.secret, 5, 0)
 	active := p.event(t, eventv1.UplinkKind_UPLINK_KIND_CONNECT)
@@ -370,7 +380,7 @@ func TestNodeFailureHandling(t *testing.T) {
 	require.Error(t, r.node.check(ctx))
 }
 
-// TestNodeRecoveryAndRevocation 只删除本用例专属 Valkey 中的会话与索引，等待常规对账修复。
+// TestNodeRecoveryAndRevocation 只删除本用例专属 Valkey 中的租约、会话与索引，等待续租和常规对账修复。
 // 随后的吊销仅发送 durable 事件，验证不能依赖缓存失效广播才能拒绝旧上下文。
 func TestNodeRecoveryAndRevocation(t *testing.T) {
 	p := launchPlatform(t)
@@ -381,12 +391,12 @@ func TestNodeRecoveryAndRevocation(t *testing.T) {
 	online := p.event(t, eventv1.UplinkKind_UPLINK_KIND_CONNECT)
 	reg := session.Key(nodeProduct, nodeDevice)
 	set := session.NodeSessionsKey(n.NodeID())
-	index := session.NodeIndexKey()
-	require.NoError(t, p.kv.Del(ctx, reg, set, index).Err())
+	index, lease := session.NodeIndexKey(), "iot:node:"+n.NodeID()
+	require.NoError(t, p.kv.Del(ctx, reg, set, index, lease).Err())
 	require.Eventually(t, func() bool {
 		conn, err := p.kv.HGet(ctx, reg, "conn").Result()
 		return err == nil && conn == online.GetConnectionId() && p.kv.SIsMember(ctx, set, nodeClient).Val() &&
-			p.kv.ZScore(ctx, index, n.NodeID()).Val() > 0
+			p.kv.ZScore(ctx, index, n.NodeID()).Val() > 0 && strings.HasPrefix(p.kv.Get(ctx, lease).Val(), "alive:")
 	}, 5*time.Second, 25*time.Millisecond)
 	p.id.disabled.Store(true)
 	p.revoke(t)

@@ -87,7 +87,7 @@ IAM 出站单元使用独立的 `<release>-iam-egress-config` ConfigMap，键为
 - 迁移只需 `APP__DEV_SECRET_SHA256` 与 `MIGRATE__PASSWORD`。配置包含 `app`、`migrate`。iam 另需 `audit.retention` 和 `login_log.retention`，command 另需 `retention`，均与常驻服务一致。迁移直连主库，角色独立。iam 与 command 分区维护器通过专用连接执行 DDL，运行期的迁移口令只对这两个服务同步。
 - 签发方持有私钥，验签方挂载对应公钥。将 `keyIDs` 与 `principal_token.keys`、`service_token.active` 及 IAM 的 `jwt.active`、`refresh.active` 对齐。按[开发材料策略](../../../docs/ops/development-secret-policy.md)挂载禁止清单。私钥、口令、Transit 令牌和明文清单都不写入 values、ConfigMap 或命令行。
 - iam、product、device、pki、rule-eval、alarm、notify-api 使用 `kms.provider=transit` 和 HTTPS 地址。生产要求 IAM 的 `platform.require_login_allowlist=true`、网关的 `state_store.durable_replicas>=1` 并关闭公开 API 调试入口。网关与后端使用本次 release 的 DNS 名，例如 `dns:///p1-iam:9000`。按[配置规范](../../../docs/standards/configuration.md)核对连接、TLS、令牌受众及可信代理。
-- connector 通过 `nats_signing.account` 指定账号公钥，只挂载受限签名种子 `NATS_SIGNING__SEED`，不挂载普通 NATS 口令。Valkey 必须启用 AOF 并支持 `WAITAOF`，生产至少等待一个副本。用预置 Secret `connector.tlsSecretName` 提供 `tls.crt`、`tls.key`，用 ConfigMap `connector.policyConfigMapName` 提供设备信任链 `ca.crt` 和黑名单 `blocklist.yaml`（`cidrs`、`client_ids`）。整卷挂载，更新时核对 `iot_connector_config_reloads_total`。
+- connector 通过 `nats_signing.account` 指定账号公钥，只挂载受限签名种子 `NATS_SIGNING__SEED`，不挂载普通 NATS 口令。Valkey 必须启用 AOF 并支持 `WAITAOF`。`connector.waitReplicas` 设为每个分片的从库数，默认 1 对应 3 主 3 从。设得过小，换主可能丢失已确认的吊销与节点墓碑。设得过大，吊销与宕机回收都无法完成。用预置 Secret `connector.tlsSecretName` 提供 `tls.crt`、`tls.key`，用 ConfigMap `connector.policyConfigMapName` 提供设备信任链 `ca.crt` 和黑名单 `blocklist.yaml`（`cidrs`、`client_ids`）。整卷挂载，更新时核对 `iot_connector_config_reloads_total`。
 - 脚本调用方的 ConfigMap 省略 `script.pools`、`script.dedicated` 和 `script.draining_pools`，避免 map 合并时保留已移除的池。Chart 统一注入目标、单次尝试和 2 秒超时。专属表键为小写带连字符的租户 UUID，值为活跃池名。至少保留一个共享池。脚本进程没有 NATS、数据库、缓存和 KMS 凭据。
 - 下列只读命令列出所需的属性名，不读取远端值。`values` 指已审阅的非敏感部署参数文件。
 
@@ -161,6 +161,8 @@ flowchart TD
 请先阅读 [P3 升级与恢复手册](../../../docs/ops/p3-upgrade.md)，仅在授权集群执行部署命令。`ns` 是应用命名空间，`readns` 和 `writens` 分别是 `peers.tdengineReader.namespace` 和 `peers.tdengineWriter.namespace`。首次发布前保留入口侧的流量限制，在各服务与权限核对通过后解除。
 
 保留 P2 时，提前为旧服务的 Pod 模板及运行中副本加上与发布环境一致的 `starling.io/environment` 标签，保持原有 Deployment 选择器不变。验证旧 Pod 与访问层都已完整匹配后再切换网络策略。标签缺失会使旧副本在默认拒绝策略下中断连接。
+
+已有环境升级 processor 之前，先在 Valkey 的每个主从节点为用户 `processor` 增加 `%R~iot:node:index`，[步骤与漏做的影响](../../../docs/ops/local-environment.md#62-valkey)见本地环境手册。
 
 ```bash
 helm upgrade --install p1-reader deploy/helm/starling -n "$readns" -f "$values" \

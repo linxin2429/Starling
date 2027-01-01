@@ -249,11 +249,13 @@ iam、product、device、pki、scheduler、command、data、rule、alarm、notif
 
 升级已有环境时，在 `deploy/compose/.env` 补充独立的 `IOT_VALKEY_DEVICE_PASSWORD`，执行 `make env` 更新凭据文件。先更新 Valkey ACL，再启动 device。
 
+processor 的到期判定需要读取 `iot:node:index`。升级已有环境时先重启 `valkey` 容器，由 `start.sh` 生成新的授权，再更新 processor。自行维护 ACL 的环境先执行 `ACL SETUSER processor '%R~iot:node:index'` 并写回 ACL 配置。ACL 不随复制传播，Cluster 的每个主从节点都要执行。次序颠倒时 processor 照常运行，但短暂断开后重连的设备会多一条离线记录，并触发 [`IotProcessorTimerSessionDegraded`](runbooks/processor/iot-processor-timer-session-degraded.md)。
+
 | 用户 | 口令变量 | key 权限 | 命令权限 |
 |---|---|---|---|
 | `default` | `IOT_VALKEY_PASSWORD` | 全部 | 全部（`requirepass`，只用于运维与 iotctl） |
 | `connector` | `IOT_VALKEY_CONNECTOR_PASSWORD` | 读写 `iot:sess:*`、`iot:node:*`、`iot:rl:connector:*`（连接频率、IP 与租户准入限流） | 全部命令去掉 `@admin`、`@dangerous` 与 `KEYS`、`SCAN`、`RANDOMKEY`；无 pub/sub 频道 |
-| `processor`（P2） | `IOT_VALKEY_PROCESSOR_PASSWORD` | 读写 `iot:proc:*`（去重窗口）；只读 `iot:sess:*`（`%R~`，离线防抖到期复核） | 同上 |
+| `processor`（P2） | `IOT_VALKEY_PROCESSOR_PASSWORD` | 读写 `iot:proc:*`（去重窗口）；只读 `iot:sess:*`、`iot:node:index`（`%R~`，离线防抖到期复核） | 同上 |
 | `data-writer` | `IOT_VALKEY_DATA_WRITER_PASSWORD` | 读写 `iot:dp:*` 与 `iot:dp-proof:*` | 同上 |
 | `data-api`（P2） | `IOT_VALKEY_DATA_API_PASSWORD` | 只读 `iot:dp:*`（`%R~`，最新值查询） | 同上 |
 | `command` | `IOT_VALKEY_COMMAND_PASSWORD` | 读写 `iot:cq:*`、`iot:rl:command:*`（广播频率）；只读 `iot:sess:*`、`iot:node:*` | 同上 |
@@ -268,7 +270,7 @@ iam、product、device、pki、scheduler、command、data、rule、alarm、notif
 - ACL 的 key 模式只约束带 key 参数的命令。`KEYS`、`SCAN`、`RANDOMKEY` 遍历整个 keyspace，会返回其他前缀的 key 名（含租户与设备 ID），`KEYS` 还会阻塞 Valkey，因此所有业务用户都禁止这三个命令（`make smoke` 有反向用例）。业务代码只按确定的 key 访问；确需遍历时只能用 `default` 账号在运维工具中执行。
 - key 前缀与写入方来自设计文档 §5.5；其他服务经 `pkg/session`、`pkg/latest` 只读访问：command、processor、data-api 使用各自用户中的只读权限（[P2 数据面共享契约](../design/data-plane.md) §11.2），其余只读方使用 `reader`。processor 和 data-api 的口令默认由 `make env` 在首次启动时分别生成，保存在 `data/secrets/` 下。
 - `pkg/cache`、`pkg/mq` inbox 等新的 key 前缀先登记到设计文档 §5.5，再在 `deploy/valkey/start.sh` 中增加对应用户，并同步 `.env.example`。
-- `appendonly yes` + `appendfsync everysec`：apigw 的 `WAITAOF` 依赖 AOF，关闭后 apigw 的吊销与封禁消费者不再 ack（`make smoke` 校验 AOF 已开启）。
+- `appendonly yes` + `appendfsync everysec`：apigw 与 connector 的 `WAITAOF` 依赖 AOF，关闭后吊销与封禁消费者不再 ack，宕机接入节点的会话也不再回收（`make smoke` 校验 AOF 已开启）。
 - `IOT_VALKEY_MAXMEMORY=512mb` + `noeviction`：状态类数据不允许被淘汰，满时拒绝写入、读取仍然成功，`redis_up` 不变；由 `IotInfraValkeyMemoryHigh`（80% warning、95% critical）提前告警（[runbook](runbooks/infra/iot-infra-valkey-memory-high.md)）。P2 压测环境（10 万在线设备、1 万 msg/s）的 Valkey 数据约 290 MB，`maxmemory` 至少 1 GiB（data-plane.md §9.1）。
 
 ### 6.3 NATS
@@ -925,6 +927,7 @@ flowchart LR
 | 采样 | 其余请求保留 100% | 10%（以压测结果校准） |
 | 传输加密 | 无（apigw 调用 `ResolveAccessKey` 时 SK 以明文 gRPC 传输，apigw 设计 §13 R-4） | 服务网格 mTLS / 组件 TLS |
 | apigw | 单副本；北向直连宿主端口，没有可信代理；Valkey 单节点，`state_store.durable_replicas` 为 0 | 多副本经 Ingress；`gateway.trusted_proxies` 配置为 Ingress 地址；`durable_replicas` ≥ 1（等于每个分片的副本数） |
+| connector | Valkey 单节点，`registry.wait_replicas` 为 0，只等主节点落盘 | `registry.wait_replicas` 等于每个分片的从库数，Helm 的 `connector.waitReplicas` 默认为 1，对应 3 主 3 从 |
 | 密钥注入 | 基础设施组件读 `.env` 环境变量；本仓库构建的服务读 `make env` 生成的 secret 文件（`*_FILE`），密钥对本地生成，KEK 为固定开发值（`kms.provider=local`） | ExternalSecrets 挂载的 Secret 文件（`*_FILE`）；KEK 在 OpenBao / Vault Transit，开发值按指纹拒绝 |
 
 ## 13. 本机压测环境

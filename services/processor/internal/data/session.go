@@ -40,8 +40,20 @@ func (s *Sessions) Lookup(ctx context.Context, devices []biz.DeviceRef) ([]biz.S
 		row := &rows[i]
 		res[i] = biz.SessionResult{
 			Found: row.Found, Err: row.Err, TenantID: row.Session.TenantID,
-			DeviceID: row.Session.DeviceID, Epoch: row.Session.Epoch, ConnectTime: row.Session.ConnectTime,
+			DeviceID: row.Session.DeviceID, Epoch: row.Session.Epoch, Node: row.Session.Node,
+			ConnectTime: row.Session.ConnectTime,
 		}
 	}
 	return res, nil
+}
+
+// Nodes 读取一次节点索引，返回租约尚未到期的节点。
+func (s *Sessions) Nodes(ctx context.Context) ([]string, error) {
+	done, err := s.circuit.allow()
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := s.reader.Nodes(ctx)
+	done(err)
+	return nodes, err
 }

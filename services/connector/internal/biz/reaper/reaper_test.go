@@ -105,7 +105,8 @@ func TestRunUsesFollowerObservation(t *testing.T) {
 		require.Equal(t, 5, f.reg.reads)
 		ack <- nil
 		synctest.Wait()
-		require.Equal(t, []string{"a"}, f.reg.tombstones)
+		// 最新一轮观测仍含 a，重新确认它的墓碑。
+		require.Equal(t, []string{"a", "a"}, f.reg.tombstones)
 		require.Len(t, f.reg.released, 1)
 		require.Equal(t, 1.0, testutil.ToFloat64(f.deps.Metrics.Reaped))
 		cancel()
@@ -129,7 +130,7 @@ func TestLeadershipCancellationPreservesSession(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- f.Run(ctx) }()
 		synctest.Wait()
-		require.Empty(t, f.reg.tombstones)
+		require.Equal(t, []string{"a"}, f.reg.tombstones, "前任留下的墓碑也要重新确认")
 		require.Len(t, f.pub.sent, 1)
 		cancel()
 		require.NoError(t, <-done)
@@ -141,6 +142,49 @@ func TestLeadershipCancellationPreservesSession(t *testing.T) {
 		require.Zero(t, left)
 		require.Len(t, f.reg.released, 1)
 		require.Equal(t, []time.Time{expiry, expiry}, f.pub.expired)
+	})
+}
+
+// TestTombstoneConfirmation 覆盖副本未确认的各轮。无论观测到的是缺键还是上一轮留下的墓碑，
+// 确认之前都不发离线、不动索引，确认之后只发一次。
+func TestTombstoneConfirmation(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture()
+		expiry := f.clk.Now().Add(-time.Second)
+		f.reg.leases = []biz.Lease{{Node: "a", Expires: expiry}}
+		f.reg.pages["a"] = [][]string{{first}}
+		f.own("a", first, 99)
+		f.reg.failure = "tombstone"
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- f.Run(ctx) }()
+		next := func() {
+			synctest.Wait()
+			f.clk.Advance(f.cfg.Interval)
+			synctest.Wait()
+		}
+		for range 3 {
+			next()
+		}
+		require.Equal(t, []string{"a"}, f.reg.tombstones)
+		// 确认结果未知时墓碑可能已写入主节点，后续各轮都会观测到它。
+		f.reg.leases[0].Reaped = true
+		next()
+		require.Equal(t, []string{"a", "a"}, f.reg.tombstones)
+		require.Empty(t, f.reg.scanned)
+		require.Empty(t, f.pub.sent)
+		require.Empty(t, f.reg.released)
+		require.Equal(t, 1.0, testutil.ToFloat64(f.deps.Metrics.ExpiredNodes))
+		f.reg.failure = ""
+		next()
+		require.Equal(t, []string{"a", "a", "a"}, f.reg.tombstones)
+		require.Len(t, f.pub.sent, 1)
+		require.Len(t, f.reg.released, 1)
+		require.Zero(t, testutil.ToFloat64(f.deps.Metrics.ExpiredNodes))
+		cancel()
+		require.NoError(t, <-done)
 	})
 }
 

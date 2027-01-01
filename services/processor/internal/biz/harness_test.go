@@ -36,6 +36,9 @@ type fixture struct {
 	timers                                                             []DebounceTimer
 	cancel                                                             []DebounceRef
 	sessions                                                           []SessionResult
+	nodes                                                              []string
+	nodeErr                                                            error
+	nodeReads                                                          int
 	debounce, degraded                                                 []string
 	canceled, lookupFailed                                             int
 	poolDown                                                           bool
@@ -99,6 +102,11 @@ type sessionReader struct{ *fixture }
 
 func (s sessionReader) Lookup(_ context.Context, _ []DeviceRef) ([]SessionResult, error) {
 	return s.sessions, s.sessionErr
+}
+
+func (s sessionReader) Nodes(context.Context) ([]string, error) {
+	s.nodeReads++
+	return s.nodes, s.nodeErr
 }
 
 func withoutSource(k DedupKey) DedupKey { k.Source = [2]byte{}; return k }

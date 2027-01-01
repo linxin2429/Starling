@@ -48,7 +48,7 @@ func (n *node) Run(ctx context.Context) error {
 	return err
 }
 
-var errReaped = errors.New("当前节点已被回收")
+var errReaped = errors.New("当前节点已被回收，或租约丢失时距上次签发已满 12 小时")
 
 // 清理按启动的逆序进行。任一子任务异常退出只触发摘流，不直接取消续约等其余任务。
 // 否则在长时间摘流过程中仍存活的设备可能被回收。
@@ -215,11 +215,14 @@ func (l *lifecycle) subscribeDownlink(ctx context.Context) error {
 func (n *node) renew(ctx context.Context, started time.Time) error {
 	in := n.in
 	now := n.app.Clock().Now()
-	ok, err := in.registry.Renew(ctx, in.id, started, n.cfg.Node.LeaseTTL)
+	issued, err := in.registry.Renew(ctx, in.id, started, n.issued, n.cfg.Node.LeaseTTL)
+	if issued > 0 {
+		n.issued = issued
+	}
 	if err != nil {
 		return err
 	}
-	if !ok {
+	if issued == 0 {
 		n.reaped.Store(true)
 		n.hub.Reaped()
 		return errReaped

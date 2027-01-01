@@ -89,7 +89,7 @@ flowchart LR
   DATA -->|"配置 物模型"| PRD["product"]
   DATA -->|"登记 取消"| SCH["scheduler"]
   DATA -->|"解码 编码 转换"| RUN["script-runner 各池"]
-  DATA -->|"iot:proc 读写<br/>iot:sess 只读"| VK[("Valkey")]
+  DATA -->|"iot:proc 读写<br/>iot:sess、iot:node:index 只读"| VK[("Valkey")]
   DATA --> EV[["EVENTS_p"]]
   DATA --> TR[["TRACE_p"]]
   DATA -->|"转存"| SR
@@ -177,7 +177,7 @@ flowchart TB
 3. **脚本**：第 6.8 节。转存 SCRIPT_RETRY 的信封得到 PubAck 后即可确认，不再走后面的阶段。
 4. **去重查询**：第 6.4 节。
 5. **标准化与复核**：第 6.3 节。
-6. **发布与定时器**：事件用 `PublishMsgAsync` 逐条发布；定时器每批至多一次 `ScheduleTimers` 与一次 `CancelTimers`；到期时刻已过的断开用一次 `LookupMany` 读会话（≤ 1 s）。三者并行，由登记结果或会话得出的 OFFLINE 随后发布，仍计入本阶段的 2 s。
+6. **发布与定时器**：事件用 `PublishMsgAsync` 逐条发布；定时器每批至多一次 `ScheduleTimers` 与一次 `CancelTimers`；到期时刻已过的断开用一次 `LookupMany` 读会话，其中有设备重连时再读一次节点索引，合计 ≤ 1 s。三者并行，由登记结果或会话得出的 OFFLINE 随后发布，仍计入本阶段的 2 s。
 7. **写去重记录与 `rt` 推送**：在该信封的事件全部收到 PubAck 之后、编码应答之前。编码遇平台侧故障而转存时，记录与推送都已完成。
 8. **编码应答**：规则见第 6.8 节。剩余时间不足 2.2 s 时不发出编码调用，按重试返回。
 9. **应答与追踪**：core 发布与 TRACE 异步发布，失败只计数，不影响确认。成功的报文默认没有追踪（第 6.6 节）。
@@ -354,8 +354,11 @@ flowchart TB
   T["TimerFired（到期时刻 F）"] --> J
   J -->|"读取失败或熔断打开"| DEG4["降级：发布 OFFLINE(e)<br/>cause 为 session_read"]
   J --> K{"存在 epoch 大于 e、<br/>上线时间 ≤ F + 1 s 的会话？"}
-  K -->|"是"| N["确认，不产出"]
+  K -->|"是"| L{"会话所在节点<br/>租约有效？"}
   K -->|"否"| OFF
+  L -->|"是"| N["确认，不产出"]
+  L -->|"否"| OFF
+  L -->|"读取失败或熔断打开"| DEG4
 ```
 
 - **到期时刻已过（D6）**：例如 processor 在处理断开信封时被杀，30 秒后重投，设备在第 20 秒（防抖 5 秒之外）重连并取消了更低版本。此时登记得到 `SUPERSEDED`，这次断开就没有 OFFLINE。直接按到期规则判定，上线时间晚于 `t + D + 1 s`，正确产出 OFFLINE(e)。回收者处理大量过期会话时也不再产生只会立即到期的登记。
@@ -364,8 +367,10 @@ flowchart TB
 - **`payload` 与到期核对**：`payload` 为断开信封的 protobuf 字节，超过 4096 字节时去掉 `properties`。到期时核对租户、设备 ID 与 epoch 和 `TimerFired` 的字段一致，不一致或 `kind` 不认识时用 `mq.Permanent`。
 - **配额误拒**：scheduler 按近似计数判定配额，租户的定时器刚释放时约 3 秒内仍可能得到 `QUOTA_EXCEEDED`（ADR-0044），按图中降级处理，只使短暂断开也显示离线。
 - **会话归属**：注册表条目的 `tid`、`did` 与定时器的设备不一致时（同名重建），视为没有会话。
+- **节点租约**：宕机节点可能留下没有索引的会话条目，回收者不会再为它补发离线（[connector 设计](connector.md#610-节点租约与回收者)第 6.10 节）。因此要确认会话所在节点仍然有效，才以已重连为由不产出。用 `Reader.Nodes` 读节点索引中尚未到期的节点，整批至多一次，没有设备重连时不读，不随设备数增加往返。必须先读会话再读节点索引。颠倒或并行时，节点可能在两次读取之间被回收，迟到的登记会被误认为已重连。健康节点的索引短暂缺失时多产出一条 OFFLINE(e)，处理同下文的已知偏差。
 - **OFFLINE 的内容**沿用断开信封的 mid、epoch、原因、节点与接收时间。登记实际成功而响应丢失时，降级与到期产出的是同一条事件。
-- **已知偏差**：以下两种情况会多产出一条 OFFLINE(e)。它的 epoch 不大于已有状态，device 按 epoch 合并，不影响设备状态，只使 `status_log` 多一行：
+- **已知偏差**：以下情况会多产出一条 OFFLINE(e)。它的 epoch 不大于已有状态，device 按 epoch 合并，不影响设备状态，只使 `status_log` 多一行：
+  - 设备已在防抖期内重连，但所在节点的索引缺失或暂时没有续约；
   - 回收者对已经按到期处理过的会话再次补发断开；
   - 设备在防抖期内重连后又断开，之后断开信封才被重投或从积压中处理，或者 `TimerFired` 才被重投。此时注册表中已没有防抖期内的那个会话。
 
@@ -598,6 +603,8 @@ flowchart LR
 
 [BatchGuard](tla/processor-batch/BatchGuard.tla) 检查两个分区、三项输入与一次重投的读取隔离和失败退出，共 3570 个状态。[Restore](tla/processor-batch/Restore.tla) 检查一个读者与回收者交错时的字节归属和缺头复核，共 42 个状态。[ReplayGuard](tla/processor-batch/ReplayGuard.tla) 检查同批首项、受控重放和分块回收的 9 个状态。实际时限和负载由专项验证，模型边界与反例见[上行设计 §8.2](p3-ingest.md#82-tla-模型)。
 
+[ReconnectVerdict](tla/access/ReconnectVerdict.tla) 检查到期判定与节点租约，一台设备、一个接入节点，176 个不同状态覆盖登记晚于回收、节点宕机、租约短暂缺失、读取失败和事件乱序。节点回收后设备最终显示离线，仍连接的设备保持在线。不核对租约、先读租约再读会话，或 device 按到达顺序写状态，都有反例。未模拟定时器重投，重连早晚的判断见 [OfflineDebounce](tla/command/OfflineDebounce.tla)。
+
 [ProcessorCommit](tla/command/ProcessorCommit.tla) 用一个信封、两条派生事件检查发布、转存和确认次序，覆盖 646 个状态。只确认部分事件就写去重窗口、未完成转存就确认信封，均有对应反例。模型固定派生结果，未模拟报文解析和批内分组。第 6.3 节的校时与分组只按当前报文和产品快照计算，没有额外状态转换，由单元测试核对时间边界。
 
 ## 7. 状态机
@@ -682,7 +689,7 @@ PostgreSQL、TDengine、S3：不涉及，本服务没有这些存储的账号。
 
 - 序号由 Lua 在一次执行中取得：已有最大序号加 1 与服务器毫秒时间中的较大者。控制表丢失重建后序号仍大于各副本已应用的序号。
 - `iot:proc:scriptctl` 的键名不含租户段，登记为 SEC-55 的受控例外：各副本要一次读取全部租户的干预，条数有上限；租户在字段名中，按该租户应用；只有 processor 能访问该前缀。
-- 只读：`iot:sess:{<pk>.<dn>}`，经 `pkg/session`。
+- 只读：`iot:sess:{<pk>.<dn>}` 与 `iot:node:index`，经 `pkg/session`。
 
 **进程内状态**：产品配置缓存、编译后的物模型校验器、各熔断计数、已应用的干预序号、各租户的脚本名额与过载状态（1 万个租户，按最久未使用淘汰）。全部可以由依赖重建，丢失只影响时延或重新计数。
 
@@ -1049,9 +1056,10 @@ type Timers interface {
     Cancel(ctx context.Context, refs []DebounceRef) error
 }
 
-// Sessions 读取会话注册表；未找到以 Found 为 false 表示。
+// Sessions 读取会话注册表；未找到以 Found 为 false 表示。Nodes 返回租约尚未到期的接入节点。
 type Sessions interface {
     Lookup(ctx context.Context, devices []DeviceRef) ([]SessionResult, error)
+    Nodes(ctx context.Context) ([]string, error)
 }
 
 // DedupWindow 是设备重发的去重窗口。DedupHit 含首次的 code，以及记录是否由本信封写入。
@@ -1098,7 +1106,7 @@ type Notifier interface {
 | 集成：时限 | 以下情形整批都在 10 s 内返回，同批其他消息正常确认：product 响应延迟 3 s 时上报不存在的标识符；前面各阶段接近上限、编码调用挂起到超时，且 SCRIPT_RETRY 不返回 PubAck，该信封重新处理后 EVENTS 没有新增消息，设备收到应答 |
 | 集成：永久错误（TEST-28） | 三个消费者分别收到信封非法、`ce-tenant` 或配置身份不符、`TimerFired` 非法、物模型损坏、脚本调用返回带 `cause=source_mismatch` 的 `INTERNAL` 的消息：进入对应的 `dlq.processor.{durable}`，不写入 SCRIPT_RETRY，同批其他消息照常产出 |
 | 集成：优雅退出（TEST-28） | 批次处理中且本地有未处理消息时收到 SIGTERM，重启后事件集合与不中断时一致，DLQ 为空 |
-| 集成：防抖 | 到期时刻已过且设备已重连、在防抖内重连、在防抖内重连后又断开再重投（多一条 OFFLINE，mid 不重复）、定时器到期未投递时重连（仍产出 OFFLINE）、scheduler 超时但登记已成功、配额超限、同名设备重建；配置接口对该产品返回 `INTERNAL`（带与不带 `cause`）时产出 OFFLINE，计 `cause="product_config"`，DLQ 为空 |
+| 集成：防抖 | 到期时刻已过且设备已重连、在防抖内重连、在防抖内重连后又断开再重投（多一条 OFFLINE，mid 不重复）、定时器到期未投递时重连（仍产出 OFFLINE）、scheduler 超时但登记已成功、配额超限、同名设备重建、会话所在节点已宕机（产出 OFFLINE，不计降级）；配置接口对该产品返回 `INTERNAL`（带与不带 `cause`）时产出 OFFLINE，计 `cause="product_config"`，DLQ 为空 |
 | 集成：调试注入反例 | `.sim` 上的 `up_raw` 解码出应答元素时，该元素为 403，EVENTS 中没有 REPLY；`.sim` 上的连接事件、真实 subject 上的 `simulated` 信封被拒绝 |
 | 集成：人工干预 | 两个副本 10 秒内生效；新副本启动后生效；重置后恢复；控制表丢失后已打开的保持打开；执行前的审计发布失败时不执行并返回 `UNAVAILABLE`；执行后的审计记录与接口结果一致，失败与超时为 `RESULT_FAILED`；执行后的审计发布失败时接口返回值不变，`iot_processor_audit_result_failures_total` 加 1；重复打开不产生审计；控制表已满时先清理，仍满则拒绝且没有审计，核实挂起时在 3 s 内完成前置检查；写入超时返回 `TIMEOUT`；写入后客户端断开，第二条审计仍记录实际结果；AUDIT 停顿或请求剩余时间不足时不写控制表 |
 | 安全 | 三个方法 ×（平台管理员带与不带 `X-Tenant-Id`、租户管理员、应用、服务主体、他租户产品）（TEST-48） |
@@ -1110,6 +1118,7 @@ type Notifier interface {
 - **属性事件的字段上限**：升级前先核对设备、属性获取应答和脚本的输出。旧处理计划和去重结果仍可能返回 200。P2 兼容模式升级、回滚均须排空，透传数组删除一个超限元素的产出也可能改变后续事件的派生 mid。操作及限制见 [ADR-0078](../adr/0078-batch-field-budget.md)。
 - **前置**：第 6.11 节第 1 步列出的流已建；NATS、Valkey 用户 `processor` 与授权已配置，含这些流的 `$JS.API.STREAM.INFO` 与 `audit.processor.>`；product、scheduler、script-runner 登记 `processordev1`（生产为正式 kid）与 `internal.callers`；product 已注明单个产品的数据损坏（第 7.2 节），否则几个损坏的产品就会打开熔断；script-runner 两个池可用。
 - **次序**：product、scheduler、script-runner → processor → connector。connector 先上线时消息积压在 UPLINK，不丢失。管理入口：先在 iam 目录登记权限码，再升级 apigw。
+- **节点只读授权**：到期判定读取 `iot:node:index`，先为 Valkey 用户 `processor` 增加 `%R~iot:node:index`，再升级 processor。次序颠倒时读取得到 `NOPERM`，防抖期内重连的设备各多一条旧 epoch 的 OFFLINE，并触发 `IotProcessorTimerSessionDegraded`，设备当前状态不受影响，补上授权后恢复。多出的授权不影响旧版本，回滚不需要收回。
 - **分组规则变化**：未设置 `ingest.source_epoch` 的 P2 兼容模式在部分发布后重投时会再次规范化。新旧版本若把同一信封拆成不同数量的事件，相同的派生 mid 可能对应不同内容。升级和回滚前先暂停新增上行、调试注入和重放，保持当前版本消费，排空各分区 UPLINK、各池 SCRIPT_RETRY 和在途 EVENTS 发布。逐个核对待投与未确认数均为零、发布结果已确定。清点 DLQ 与待重放记录，按原信封和已发布的事件核对处理结果，未结清时保留原版本处理能力并停止切换。确认原副本退出后再换版放流。启用第 6.12 节处理计划后，已选结果按原字节恢复。
 - **滚动发布**：满足前述换版条件后，先停止拉取再退出，留在本地的消息 30 秒后由其他副本重投。连续重启不会使消息进入 DLQ：MaxDeliver 为 8。
 - **契约变更**：事件新增字段时先升级消费者；新增上行类别时先升级 processor。不认识的 `ce-type` 确认并计数（MQ-51）。
@@ -1300,7 +1309,7 @@ product 的 `INTERNAL` 既可能来自单个产品的数据，也可能来自 pa
   |---|---|---|---|---|---|
   | processor | 19012 / 19112 | `IOT_PROCESSOR_GRPC_PORT` / `IOT_PROCESSOR_ADMIN_PORT` | 9000 / 9090 | 固定 127.0.0.1 | gRPC（脚本熔断的人工干预，经 apigw）/ 管理端口（`/metrics`、`/readyz`）；没有业务 HTTP 端口 |
 
-- 第 6.2 节 `processor` 行的说明：「读写 `iot:proc:*`（去重窗口、脚本熔断的人工干预）；只读 `iot:sess:*`（`%R~`，离线防抖到期复核）」。
+- 第 6.2 节 `processor` 行的说明：「读写 `iot:proc:*`（去重窗口、脚本熔断的人工干预）；只读 `iot:sess:*`、`iot:node:index`（`%R~`，离线防抖到期复核）」。
 - 第 6.3 节 NATS 账号表与第 8 节生产授权（含 processor 示例）已写明 processor 的发布与订阅，不需要修改。
 - 第 6 节增加 processor 的凭据小节，没有数据库凭据：
 

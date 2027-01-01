@@ -66,13 +66,15 @@ type SessionResult struct {
 	TenantID, DeviceID uuid.UUID
 	Found              bool
 	Epoch              int64
+	Node               string
 	ConnectTime        time.Time
 	Err                error
 }
 
-// Sessions 批量查询注册表。
+// Sessions 批量查询注册表。Nodes 返回租约尚未到期的接入节点。
 type Sessions interface {
 	Lookup(ctx context.Context, devices []DeviceRef) ([]SessionResult, error)
+	Nodes(ctx context.Context) ([]string, error)
 }
 
 // DedupKey 是以设备为范围的重发键，Bucket 为接收秒数除以 300。

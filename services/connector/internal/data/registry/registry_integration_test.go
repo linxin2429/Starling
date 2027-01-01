@@ -37,6 +37,7 @@ func TestRegistry(t *testing.T) {
 			t.Run("claim", func(t *testing.T) { testClaim(t, r) })
 			t.Run("revocation", func(t *testing.T) { testWatermark(t, r) })
 			t.Run("lease", func(t *testing.T) { testLease(t, r) })
+			t.Run("lease-age", func(t *testing.T) { testLeaseAge(t, r) })
 			t.Run("tenant", func(t *testing.T) { testTenant(t, r) })
 			t.Run("unknown", func(t *testing.T) { testUnknown(t, r, addr, mode == "cluster") })
 			t.Run("late-claim", func(t *testing.T) { testLateClaim(t, r, addr, mode == "cluster") })
@@ -45,6 +46,22 @@ func TestRegistry(t *testing.T) {
 }
 
 type endpoint struct{ host, password string }
+
+// 与 deploy/valkey/start.sh 中 connector 的授权一致。
+var connectorRights = []string{
+	"resetkeys", "~iot:sess:*", "~iot:node:*", "~iot:rl:connector:*",
+	"+@all", "-@admin", "-@dangerous", "-keys", "-scan", "-randomkey", "resetchannels",
+}
+
+func grantConnector(t *testing.T, admin *redis.Client, password string) {
+	t.Helper()
+	args := make([]any, 0, 5+len(connectorRights))
+	args = append(args, "ACL", "SETUSER", "connector", "on", ">"+password)
+	for _, right := range connectorRights {
+		args = append(args, right)
+	}
+	require.NoError(t, admin.Do(t.Context(), args...).Err())
+}
 
 func openRegistry(t *testing.T, cluster bool) (*Registry, endpoint) {
 	t.Helper()
@@ -61,9 +78,7 @@ func openRegistry(t *testing.T, cluster bool) (*Registry, endpoint) {
 	addr := endpoint{strings.TrimPrefix(uri, "redis://"), idgen.NewString()}
 	plain := redis.NewClient(&redis.Options{Addr: addr.host})
 	t.Cleanup(func() { require.NoError(t, plain.Close()) })
-	require.NoError(t, plain.Do(ctx, "ACL", "SETUSER", "connector", "on", ">"+addr.password,
-		"resetkeys", "~iot:sess:*", "~iot:node:*", "~iot:rl:connector:*",
-		"+@all", "-@admin", "-@dangerous", "-keys", "-scan", "-randomkey", "resetchannels").Err())
+	grantConnector(t, plain, addr.password)
 	if cluster {
 		require.NoError(t, plain.ClusterAddSlotsRange(ctx, 0, cache.SlotCount-1).Err())
 		require.Eventually(t, func() bool {
@@ -245,9 +260,9 @@ func testLease(t *testing.T, r *Registry) {
 	ctx := t.Context()
 	started := time.Now()
 	node := "node-2"
-	renewed, err := r.Renew(ctx, node, started, 15*time.Second)
+	issued, err := r.Renew(ctx, node, started, 0, 15*time.Second)
 	require.NoError(t, err)
-	require.True(t, renewed)
+	require.Positive(t, issued)
 	nodes, err := r.Nodes(ctx)
 	require.NoError(t, err)
 	require.Equal(t, []string{node}, nodes)
@@ -260,9 +275,9 @@ func testLease(t *testing.T, r *Registry) {
 	require.NoError(t, r.Retire(ctx, node))
 	require.Zero(t, r.client.Exists(ctx, leaseKey(node)).Val())
 	require.Empty(t, r.client.ZRange(ctx, session.NodeIndexKey(), 0, -1).Val())
-	renewed, err = r.Renew(ctx, node, started, 15*time.Second)
+	next, err := r.Renew(ctx, node, started, issued, 15*time.Second)
 	require.NoError(t, err)
-	require.True(t, renewed)
+	require.GreaterOrEqual(t, next, issued)
 	require.NoError(t, r.client.Del(ctx, leaseKey(node)).Err())
 	leases, err = r.Observe(ctx)
 	require.NoError(t, err)
@@ -270,9 +285,9 @@ func testLease(t *testing.T, r *Registry) {
 	marked, err = r.Tombstone(ctx, node)
 	require.NoError(t, err)
 	require.True(t, marked)
-	renewed, err = r.Renew(ctx, node, started, 15*time.Second)
+	issued, err = r.Renew(ctx, node, started, next, 15*time.Second)
 	require.NoError(t, err)
-	require.False(t, renewed)
+	require.Zero(t, issued)
 	leases, err = r.Observe(ctx)
 	require.NoError(t, err)
 	require.True(t, leases[0].Reaped)
@@ -394,14 +409,21 @@ func testUnknown(t *testing.T, r *Registry, addr endpoint, cluster bool) {
 	}
 	s := freshSession(t)
 	s.Node = "unknown"
-	renew := func() error {
-		_, err := other.Renew(ctx, s.Node, s.ConnectTime, time.Minute)
+	var issued int64
+	renew := func() (err error) {
+		issued, err = other.Renew(ctx, s.Node, s.ConnectTime, 0, time.Minute)
 		return err
 	}
 	lose("renew", renewScript, renew)
+	require.Zero(t, issued)
 	require.Equal(t, int64(1), r.client.Exists(ctx, leaseKey(s.Node)).Val())
+	// 租约已经确认而索引结果未知时，仍返回本次签发时刻。丢失的应答不影响下一次续租。
 	lose("node-index", "\r\nzadd\r\n", renew)
+	require.Positive(t, issued)
 	require.NoError(t, r.client.ZScore(ctx, session.NodeIndexKey(), s.Node).Err())
+	next, err := r.Renew(ctx, s.Node, s.ConnectTime, issued, time.Minute)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, next, issued)
 	lose("index", "\r\nsadd\r\n", func() error { return other.Index(ctx, s.Node, []biz.Key{s.Key}) })
 	require.True(t, r.client.SIsMember(ctx, session.NodeSessionsKey(s.Node), s.ClientID()).Val())
 	lose("claim", claimScript, func() error {

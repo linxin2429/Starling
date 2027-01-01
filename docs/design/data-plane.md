@@ -172,7 +172,7 @@ P1 服务在 P2 的角色：device 消费 `status` 事件落库（`device-status
 | D4 | command 的指令流水以 `DeviceEvent(COMMAND)` 经 outbox 发布到 `iot.evt.{p}.cmd.…`，data-writer 写 `cmd_log`；同时以 core `rt.{tenant}.cmd` 推送 | TD-01 要求指令流水经 `cmd` 事件归档；outbox 保证 PG 状态与事件一致 |
 | D5 | 同步调用应答 `iot.rpc.reply.{mid}` 由 command 的 `command-reply` 消费者在记录结果之后发布，processor 只发布 `reply` 事件 | 数字 ID 兼容模式下只有 command 能把报文 `id` 映射回 mid；单一路径使调用方拿到结果时结果已持久化；多一跳 JetStream 只增加毫秒级时延 |
 | D6 | scheduler 以内部 gRPC 批量登记与取消定时器，到期消息经新增的 TIMERS 流投递给所属服务的 durable；PG 为事实来源 | 登记需要同步确认（提交点），到期需要至少一次投递、重试与 DLQ；见 [ADR-0040](../adr/0040-scheduler-timers-grpc-and-timers-stream.md)；processor 在消息链路上同步调用 scheduler 属 [LAY-43](../standards/layering.md#7-跨服务交互) 登记的受控例外 |
-| D7 | 离线防抖由 processor 托管：`DISCONNECT` 登记定时器（版本 = epoch），`CONNECT` 取消较旧版本，到期时读会话注册表，按计划到期时刻判定：只有存在更大 epoch 的会话、且该会话的上线时间不晚于 `TimerFired.fire_time` 加时钟偏差容差（1 s）时才不产出，其余情况产出 OFFLINE | 协议 §11.4 的「防抖期内重新上线」语义；判定只取决于计划到期时刻，与处理时刻无关，取消丢失、乱序、重投与 DLQ 重放都得到相同结果 |
+| D7 | 离线防抖由 processor 托管：`DISCONNECT` 登记定时器（版本 = epoch），`CONNECT` 取消较旧版本，到期时读会话注册表，按计划到期时刻判定：只有存在更大 epoch 的会话、该会话的上线时间不晚于 `TimerFired.fire_time` 加时钟偏差容差（1 s）、且所在节点的租约有效时才不产出，其余情况产出 OFFLINE | 协议 §11.4 的「防抖期内重新上线」语义；重连早晚的判定只取决于计划到期时刻，与处理时刻无关，取消丢失、乱序、重投与 DLQ 重放都得到相同结果。核对租约使宕机节点残留的条目不会压掉离线事件 |
 | D8 | 节点宕机：connector 选主的回收者在节点租约过期后，对注册表中仍指向该节点的会话补发下线信封并删除条目，之后走正常防抖：直连会话发 `DISCONNECT(reason=node_down)`；子设备会话（条目 `gw` 非空，P4）代为执行协议 §9.4 的级联下线，发 `SUB_LOGOUT(reason=gateway_offline)` | P2 验收「kill -9 后无幽灵在线」；复用 processor 的下线路径与协议已有的原因，不新增事件类型或原因 |
 | D9 | script-runner 提供解码、编码、转换三个批量方法与一个草稿运行方法；脚本由 product 存储与版本化，script-runner 按（租户, 产品, 版本）回源 product 并缓存编译结果；调用方按租户哈希路由到池 | ADR-0012 的批量调用与分池；版本不可变，缓存不需要失效通知；产品脚本存储属 product（P-N-10）；processor、command 同步调用 script-runner 属 LAY-43 登记的受控例外 |
 | D10 | 实时推送由事件的生产者发布 core `rt.{tenant}.{type}`：processor 发布 `prop`、`status`，command 发布 `cmd`，`pkg/lro` 发布 `task`；push 只按有活动连接的租户订阅，不建 EVENTS durable | EVENTS 是 Interest 流，push 的 durable 落后会占住缓冲并把背压传到设备；core 推送本就是至多一次（MQ-19） |
@@ -276,10 +276,10 @@ sequenceDiagram
   Note over S,T: 到期前若 processor 处理了更大 epoch 的 CONNECT，定时器被取消
   S->>T: TimerFired（timer.processor.debounce）
   T->>P: processor-timer 拉取
-  P->>V: 读会话（pkg/session）
-  alt 存在 epoch 大于 e 的会话，且其上线时间 ≤ fire_time + 1 s
+  P->>V: 读会话，有设备重连时再读一次节点索引（pkg/session）
+  alt 存在 epoch 大于 e 的会话，上线时间 ≤ fire_time + 1 s，且所在节点的租约有效
     P->>T: ack，不产出事件（防抖期内已重连）
-  else 其余情况（无会话、epoch 不大于 e，或在计划到期之后才重连）
+  else 其余情况（无会话、epoch 不大于 e、在计划到期之后才重连，或所在节点已宕机）
     P->>E: STATUS OFFLINE（epoch e，mid = 断开信封 mid，event_time = 断开时间）
     P->>T: ack
   end
@@ -290,13 +290,14 @@ sequenceDiagram
 - 防抖登记的 `ScheduleTimers` 逐条结果：`CREATED`、`REPLACED`、`UNCHANGED` 表示登记生效，其中 `REPLACED` 是设备重连后再次断开时的正常结果（`CONNECT` 已以 `max_version = e − 1` 提升最高版本）；回收者重复发出 `DISCONNECT(node_down)` 时得到 `UNCHANGED`，到期判定以先登记的断开信封为准；`SUPERSEDED` 表示更大 epoch 的 `CONNECT` 已取消或取代这次登记，或该版本已到期、已取消，这时直接 ack，不产出 OFFLINE，不属于降级，也不计入 `iot_processor_debounce_degraded_total`。登记阶段只有 `UNAVAILABLE`、`DEADLINE_EXCEEDED`、scheduler 熔断打开、`QUOTA_EXCEEDED` 与取不到产品配置才触发降级。
 - scheduler 不可用时（`ScheduleTimers` 在第 8.1 节的 1 s 调用预算内经 `pkg/grpcx` 重试仍得到 `UNAVAILABLE` 或 `DEADLINE_EXCEEDED`，或 processor 侧的 scheduler 熔断已打开），需要防抖的 `DISCONNECT` 不 NAK、也不暂停分区，降级为立即产出 OFFLINE：epoch 为 e，mid、reason、event_time 沿用断开信封，计 `iot_processor_debounce_degraded_total` 并告警。同一 mid 的事件幂等：登记其实已经成功、只是响应丢失时，定时器到期产出的是同一条 OFFLINE；设备在防抖期内重连时，更大 epoch 的 ONLINE 覆盖这条 OFFLINE。代价是降级期间状态可能抖动（短暂显示离线），但不会出现幽灵在线，也不会让 NAK 的信封占用 `processor-uplink` 的 MaxAckPending。降级产出的 OFFLINE 在设备于防抖期内重连时会使 `status_log` 多一行，验收口径见第 12.7 节。登记结果为 `QUOTA_EXCEEDED`（第 8.2 节）与取不到产品配置（第 6.4 节）时按同样方式降级。scheduler 不可用对 command 的影响见第 12.5 节。
 - 处理需要防抖的 `DISCONNECT` 时，若计划到期时刻（接收时间 + 防抖）已过，不登记定时器，直接按下一条的到期规则读会话判定，读会话失败按 `cause="session_read"` 降级。此时 `CONNECT` 可能已取消该版本，登记只会得到 `SUPERSEDED` 而漏掉 OFFLINE。计划到期时刻未过时，`SUPERSEDED` 的含义不变。
-- 到期判定按计划到期时刻（D7）：processor-timer 读会话，只有同时满足「存在 epoch 大于 e 的会话」与「该会话的 `ConnectTime`（注册表 `ts`）≤ `TimerFired.fire_time` + 1 s」时才不产出；其余情况都按断开信封的 mid 产出 OFFLINE(e)，`event_time` 为断开时间，device 按 epoch 合并，不会覆盖新会话的 ONLINE。容差 1 s 取第 12.7 节的跨节点时钟偏差约束。因此判定结果与处理时刻无关：TimerFired 因 processor 崩溃等 AckWait 30 s 后重投、设备在此期间才重连时，仍产出这次超过防抖时长的断开对应的 OFFLINE。
+- 到期判定按计划到期时刻（D7）：processor-timer 读会话，只有同时满足「存在 epoch 大于 e 的会话」「该会话的 `ConnectTime`（注册表 `ts`）≤ `TimerFired.fire_time` + 1 s」与「会话所在节点的租约有效」时才不产出；其余情况都按断开信封的 mid 产出 OFFLINE(e)，`event_time` 为断开时间，device 按 epoch 合并，不会覆盖新会话的 ONLINE。容差 1 s 取第 12.7 节的跨节点时钟偏差约束。因此重连早晚的判断与处理时刻无关：TimerFired 因 processor 崩溃等 AckWait 30 s 后重投、设备在此期间才重连时，仍产出这次超过防抖时长的断开对应的 OFFLINE。
+- 节点租约以 `iot:node:index` 中的到期时间为准，整批只读一次，没有设备重连时不读。回收者只处理索引中已过期的节点，因此没有过期的节点没有被回收，误差不超过第 12.7 节约束的时钟偏差。核对它是因为宕机节点可能留下没有索引的会话条目（第 5.3 节），回收者不会再为它补发离线，以它为由不产出 OFFLINE(e) 会使设备一直显示在线。健康节点的索引短暂缺失时会多产出一条 OFFLINE(e)，device 按 epoch 丢弃，只使 `status_log` 多一行。
 - 已知偏差：设备在防抖期内重连、随后又断开，之后才发生 TimerFired 的重投或 DLQ 重放，或者断开信封才被重投、从积压中处理时，注册表中已没有防抖期内的那个会话，processor 会产出一条 OFFLINE(e)。这条事件的 epoch 小于已有的新会话状态，device 按 epoch 丢弃，不影响设备状态，只使 `status_log` 多一行；第 12.7 节的验收比较排除这一情形。回收者对同一会话重复补发 `DISCONNECT`，而处理时计划到期时刻已过的，也会多产出一条（第 5.3 节）。
 - `CONNECT` 在计划到期之后、定时器实际投递之前取消定时器时，scheduler 仍投递原定时器（第 8.2 节），processor 按计划到期时刻判定，超过防抖时长的断开照常产出 OFFLINE。
 - `CONNECT` 的 `CancelTimers` 尽力执行：失败（含 `DEADLINE_EXCEEDED` 与熔断打开时跳过）只计 `iot_processor_timer_cancel_failures_total`，不 NAK、不阻塞 ONLINE 的产出。未取消的旧定时器到期时，processor-timer 按到期规则复核，设备在防抖期内重连的不产出事件（D7）。
 - processor 侧的 scheduler 熔断（gobreaker，LAY-44）：连续失败或超时达到阈值后打开，打开期间需要防抖的 `DISCONNECT` 直接立即产出 OFFLINE，`CONNECT` 跳过 `CancelTimers` 并计数，不再逐批等待调用预算；半开时放行少量探测调用，成功后关闭。阈值与探测间隔由 processor 设计确定，熔断打开触发 `IotProcessorSchedulerCircuitOpen` 告警（第 14 节）。因此 scheduler 挂起或变慢时，一批消息最多阻塞一个 1 s 的调用预算，持续到熔断打开为止。
-- processor-timer 到期复核读会话时，如果在 HandlerTimeout 内经 Valkey 客户端（`pkg/cache`）有限次重试后仍然出错，或 processor 侧的 Valkey 熔断已打开，就降级：直接按断开信封的 mid、epoch e、reason 与 `event_time` 产出 OFFLINE(e) 后 ack，不 NAK，也不进 DLQ。「会话不存在」或读到的 epoch 不大于 e 属于 D7 的正常判定，不算降级。降级计 `iot_processor_debounce_degraded_total{cause="session_read"}` 并触发 `IotProcessorTimerSessionDegraded` 告警（第 14 节）；Valkey 熔断的阈值由 processor 设计给出（第 17.1 节）。理由同 scheduler 降级：device 按 epoch 合并，设备已用更大 epoch 重连时这条 OFFLINE 被丢弃，不会覆盖新会话的 ONLINE，读会话只是为了少写 `status_log` 的一行；而且 Valkey 故障期间 connector 拒绝新上线（0x88，第 5.1 节），设备在防抖期内重连的情形本来就少。
-- `iot_processor_debounce_degraded_total` 的 `cause` 标签：`scheduler`（scheduler 不可用、超时或熔断打开）、`quota`（登记结果 `QUOTA_EXCEEDED`）、`product_config`（取不到产品配置）、`session_read`（到期判定读会话失败，含计划到期时刻已过的断开信封）。
+- processor-timer 到期复核读会话或节点索引时，如果在 HandlerTimeout 内经 Valkey 客户端（`pkg/cache`）有限次重试后仍然出错，或 processor 侧的 Valkey 熔断已打开，就降级：直接按断开信封的 mid、epoch e、reason 与 `event_time` 产出 OFFLINE(e) 后 ack，不 NAK，也不进 DLQ。「会话不存在」或读到的 epoch 不大于 e 属于 D7 的正常判定，不算降级。降级计 `iot_processor_debounce_degraded_total{cause="session_read"}` 并触发 `IotProcessorTimerSessionDegraded` 告警（第 14 节）；Valkey 熔断的阈值由 processor 设计给出（第 17.1 节）。理由同 scheduler 降级：device 按 epoch 合并，设备已用更大 epoch 重连时这条 OFFLINE 被丢弃，不会覆盖新会话的 ONLINE，读会话只是为了少写 `status_log` 的一行；而且 Valkey 故障期间 connector 拒绝新上线（0x88，第 5.1 节），设备在防抖期内重连的情形本来就少。
+- `iot_processor_debounce_degraded_total` 的 `cause` 标签：`scheduler`（scheduler 不可用、超时或熔断打开）、`quota`（登记结果 `QUOTA_EXCEEDED`）、`product_config`（取不到产品配置）、`session_read`（到期判定读会话或节点索引失败，含计划到期时刻已过的断开信封）。节点索引读取失败只影响原本会判为已重连的设备。
 - EVENTS 整体故障（写满或流持续不可用，第 6.4 节，例如 TDengine 停机超过 EVENTS 的有效缓冲）时，processor-timer 发布 OFFLINE 失败，与 `processor-uplink` 共用 processor 进程级的 EVENTS 整体故障熔断并暂停拉取（第 6.4 节），已拉取与发布失败的消息留在本地续期、不 NAK（第 16.1 节），积压留在 TIMERS（1 GiB、7 d），不进入 DLQ。恢复后按 `fire_time` 判定，结果不受延迟影响（D7），同一 mid 的 OFFLINE 幂等，因此防抖到期的 OFFLINE 在恢复后补出。
 
 以下为 processor 视角的设备连接状态（device 的合并规则不变：epoch 大者为准，同 epoch 按 ONLINE < SLEEP < OFFLINE）。
@@ -327,7 +328,8 @@ sequenceDiagram
   participant E as EVENTS_p
   L->>V: 周期读取节点索引与全部节点的租约键（每 5 s）
   V-->>L: 节点 A 的租约键不存在，且已连续 15 s 可读
-  L->>V: 把节点 A 的租约键写为墓碑
+  L->>V: 把节点 A 的租约键写为墓碑，等从库确认落盘
+  Note over L,V: 没有得到确认时本轮停在这里，下一轮重新立碑
   loop 节点 A 的会话索引，按批异步发布、批量等 PubAck，限速
     L->>V: 读条目，确认仍属于节点 A 且 epoch 未变
     alt 仍属于节点 A 的直连会话（gw 为空）
@@ -347,7 +349,7 @@ sequenceDiagram
 
 - 子设备会话（P4）：网关所在节点被 kill -9 后，协议 §9.4 的级联下线（先发网关 `DISCONNECT`，再逐个发子设备 `SUB_LOGOUT(gateway_offline)`）没有节点执行，由回收者代为执行：对条目 `gw` 非空的会话发 `UplinkEnvelope(kind = UPLINK_KIND_SUB_LOGOUT, reason = gateway_offline)`，`device_id` 为子设备，`gateway_id` 为条目的 `gw`，`node` 为被回收节点，`epoch` 为条目原 epoch，`receive_time` 为该节点在 `iot:node:index` 中记录的租约到期时间；信封确认后同样按 epoch CAS 删除条目，再 `SREM` 索引成员。processor 按第 5.2 节的原因表以子设备产品的防抖处理（协议 §9.7、§14.5），不新增事件类型或原因。网关自身的条目仍发 `DISCONNECT(node_down)`。各设备按 `device_id` 分区，网关 `DISCONNECT` 与子设备 `SUB_LOGOUT` 之间不要求跨设备顺序。
 - 节点租约 TTL 15 s、每 5 s 续约；回收者经 `pkg/leader`（键 `reaper.connector`，MQ 第 13 节）选主。被 kill -9 的节点上的设备通常会立即在其他节点重连，CAS 已被新会话覆盖，回收者不为它们发离线信封。
-- 目标节点的租约键连续 15 s 可读且仍不存在时才开始回收，避免 Valkey 整体或单个分片中断恢复的瞬间，把租约刚过期的健康节点回收；回收一个节点之前先把它的租约键写为墓碑。每个 connector 节点都持续读取全部节点的租约键，领导者切换后不重新等待。节点宕机时它的租约键一直可读，这一条件在租约到期前已经满足，不增加回收时间；只有所在分片刚中断过的节点，回收最多推迟 15 s。
+- 目标节点的租约键连续 15 s 可读且仍不存在时才开始回收，避免 Valkey 整体或单个分片中断恢复的瞬间，把租约刚过期的健康节点回收；回收一个节点之前先把它的租约键写为墓碑，并由从库确认落盘，已有墓碑时也重新确认。没有确认就不清理、不发离线，因为换主后丢失墓碑会让旧实例重新取得租约。每个 connector 节点都持续读取全部节点的租约键，领导者切换后不重新等待。节点宕机时它的租约键一直可读，这一条件在租约到期前已经满足，不增加回收时间；只有所在分片刚中断过的节点，回收最多推迟 15 s。
 - 回收者发出的 `DISCONNECT` 信封 `receive_time` 取节点索引 `iot:node:index` 中记录的该节点租约到期时间，因此防抖从租约到期时刻起算，重复回收得到同一个到期时间。
 - 回收速率：下界为单个节点 5 万会话在 30 s 内回收完（约 1700 条/秒）；上界为第 13.1 节重连尖峰的容量核算（约 1700 条/秒，对应 TIMERS 与 scheduler 的登记能力），提高速率必须同步修订第 13.2、13.3 节的 TIMERS 与 scheduler 容量。回收者按批异步发布、批量等 PubAck，不逐条同步等待；具体批大小与速率由 connector 设计结合压测确定，以 `iot_connector_reaped_sessions_total` 与「回收者积压」告警（第 14 节）为证据。
 - 节点会话索引与会话条目的 hash tag 不同（第 9.1 节），不能在同一段 Lua 中原子更新。要求指向本节点的条目始终可由本节点索引定位。现有写入顺序如下，回收与在途登记交错的限制见本节末：
@@ -357,8 +359,8 @@ sequenceDiagram
   4. 回收者遇到索引中有、但条目不存在或不属于本节点及该 epoch 的成员时，只删除索引成员，不发信封。
   5. 两类键在 Cluster 下位于不同分片，Valkey 故障切换可能只丢失其中一类写入（ADR-0017、ADR-0020），对账补写条目时也不经过第 2 步。因此 connector 每轮周期对账（ADR-0020 约定 4，默认 30 s）先用 pipeline 把本节点全部本地会话的 `pk.dn` 批量 `SADD` 到 `iot:node:{<node>}:sess`（幂等，包括条目正常的会话），确认成功后再执行约定 4 的比对与覆盖 Lua；`SADD` 失败按「对账读取出错」处理，跳过本轮。节点续约每 5 s 用不带 `XX` 的 `ZADD` 把本节点与新的租约到期毫秒写入 `iot:node:index`，节点索引成员丢失后在下一次续约时补回。
 - 回收者重启或切换后从节点索引继续；同一会话可能收到两条 `DISCONNECT(node_down)`（mid 不同、epoch 相同），计划到期时刻未过时，后一次登记得到 `REPLACED`，processor 直接 ack；已过时按第 5.2 节直接判定，可能多产出一条 epoch 相同、mid 不同的 OFFLINE，device 以（epoch, 状态）吸收，只使 `status_log` 多一行。
-- 节点在租约过期后恢复（长时间 GC 停顿、网络分区）时，续约读到墓碑就断开全部连接并退出，由编排系统以新 ID 重启。现有实现遇到缺键可重建租约，无法区分数据丢失与墓碑已满 24 h。超过 15 s 未续约只禁止新发起的登记与对账。在途写入可晚于回收生效，留下没有索引的条目。
-- 阻止这类回写的方案（[connector 第 6.10 节](connector.md#回收后禁止回写)）已退回补充证据，现有实现不具备该保证。墓碑丢失时，旧实例会重新取得租约并补回条目，但不补发 `CONNECT`，设备实际在线而状态停在离线，直到下一次重连。
+- 节点在租约过期后恢复（长时间 GC 停顿、网络分区）时，续约读到墓碑就断开全部连接并退出，由编排系统以新 ID 重启。租约键缺失时可以重建，但距上次签发满 12 h 就按被回收处理，因为此时无法排除墓碑已满 24 h 过期。超过 15 s 未续约只禁止新发起的登记与对账。
+- 已经发出的登记可能晚于回收生效，留下没有索引的条目。processor 按第 5.2 节核对节点租约，不会因此漏掉离线事件，但下行仍会按该条目寻址到已退出的节点，直到设备下次上线。阻止这类回写的方案（[connector 第 6.10 节](connector.md#回收后禁止回写)）已退回补充证据，没有实施。
 - 另一个风险是 Valkey 丢失写入后、下一轮对账完成前（不超过对账周期 30 s）节点宕机，回收者可能漏掉会话。设备如果不再重连，状态会停留在 ONLINE。是否增加在线状态巡检列为开放问题（第 17.2 节）。
 
 ### 5.4 属性与事件上报
@@ -1344,7 +1346,7 @@ command 的定时器都由意图表保证最终登记：`rrpc`、`retry`、`expi
 | `iot:sess:gen:{<slottag>}` | connector | — | 代标记，每个 hash slot 一个，值为随机代号 | 无（ADR-0035） | 16384 个，约 2 MB |
 | `iot:sess:req:<tenant32>:<method>:<request_id>` | connector | — | 踢线接口的 `request_id` 去重（API-81） | 处理中 60 s，完成后 24 小时 | 可忽略 |
 | `iot:node:<node>` | connector | — | 节点租约，值为 `alive:<启动毫秒>`；被回收后为墓碑 `reaped` | 15 s，每 5 s 续约；墓碑 24 小时 | 可忽略 |
-| `iot:node:index` | connector | command（`pkg/session`） | 有序集合：节点 ID → 租约到期毫秒 | 无（回收者移除） | 可忽略 |
+| `iot:node:index` | connector | command、processor（`pkg/session`） | 有序集合：节点 ID → 租约到期毫秒 | 无（回收者移除） | 可忽略 |
 | `iot:node:{<node>}:sess` | connector | — | 集合：该节点会话的 `pk.dn` | 无（回收完成后删除） | 约 10 MB |
 | `iot:node:tenants` | connector（`connector-dom-tenant`） | connector 各节点（本地缓存 5 s） | 哈希：`<tenant32>` → `状态:aggregate_version`；字段 `_synced` 为最近一次全量对账的毫秒时间，缺失表示状态未知，不放行上线 | 无（可由 `ListTenantStates` 重建） | 可忽略 |
 | `iot:rl:connector:*` | connector | — | GCRA（`pkg/ratelimit`）：单设备连接频率、来源 IP 与租户的连接速率（0x9F）；`ban:` 为超限后的封禁标记。认证之后的键带租户段。不含租户在线连接数配额（P4，第 3.2 节） | 按限流周期 | 峰值约 8 MB |
@@ -1494,7 +1496,7 @@ erDiagram
 | 用户 | 键权限 | 说明 |
 |---|---|---|
 | `connector` | `~iot:sess:*`、`~iot:node:*`、`~iot:rl:connector:*` | 增加限流前缀；吊销水位、代标记与踢线去重键都在 `iot:sess:` 下 |
-| `processor`（新增） | `~iot:proc:*`、`%R~iot:sess:*` | 去重窗口与脚本熔断控制表；会话只读 |
+| `processor`（新增） | `~iot:proc:*`、`%R~iot:sess:*`、`%R~iot:node:index` | 去重窗口与脚本熔断控制表；会话与节点索引只读，用于离线防抖到期判定 |
 | `data-writer` | `~iot:dp:*` | 不变 |
 | `data-api`（新增） | `%R~iot:dp:*` | 最新值只读 |
 | `command` | `~iot:cq:*`、`~iot:rl:command:*`、`%R~iot:sess:*`、`%R~iot:node:*` | 增加限流前缀 |
@@ -1620,6 +1622,8 @@ P2 接受上述窗口，不承诺掉电零丢失（TD-08、ADR-0019 约定 7）�
 
 ### TLA+ 模型
 
+- 第 5.2 节核对节点租约的判定见 [ReconnectVerdict](tla/access/ReconnectVerdict.tla)。一台设备、一个接入节点，176 个不同状态覆盖登记晚于回收、节点宕机、租约短暂缺失、读取失败和事件乱序。
+- 第 5.3 节的立碑确认与续约限制见 [LeaseFailover](tla/access/LeaseFailover.tla)，租约分片一主一从，23,884 个不同状态。
 - 第 5.3 节的一个节点、一个回收者、一次登记见 [NodeWriteLease](tla/access/NodeWriteLease.tla)。22,044 个不同状态覆盖在途写入超期、长暂停续约及持续可用后的清理。[SessionIndex](tla/access/SessionIndex.tla) 增加同节点重连，192 个不同状态检查旧命令与索引可达性。未模拟真实时差和主从复制。
 - [TimerDispatch](tla/command/TimerDispatch.tla) 检查一个身份、两个版本和两个扫描者的到期证据与条件标记，共 1554 个状态。滚动升级期间旧副本仍允许同版改内容，[混跑配置](tla/command/TimerDispatch.mixed.cfg)单独检查，2718 个状态。[TimerResend](tla/command/TimerResend.tla) 检查同版再登记的返回值能否让 command 不漏发新入队的指令，共 94 个状态。[TimerReplacement](tla/command/TimerReplacement.tla) 对同一旧 ID 拆开锁内裁决和提交，检查 ADR-0070 的补投与到期前替换，288 个状态。未覆盖真实锁等待与跨身份批次。
 - [TimerRetry](tla/command/TimerRetry.tla) 用同版两个意图和一次重试核对登记幂等与补投，共 11 个状态，未模拟跨租户事务的并行调度。[TimerScan](tla/command/TimerScan.tla) 用两个同页候选检查扫描进展与水位，共 32 个状态，未模拟真实 PG 排队。

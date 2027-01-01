@@ -16,7 +16,8 @@ import (
 	"github.com/linxin2429/Starling/services/connector/internal/telemetry"
 )
 
-// Registry 提供节点和会话索引。ReleaseReaped 逐条原子核对所属节点和代次，按结果清理该节点的索引成员。
+// Registry 提供节点和会话索引。Tombstone 在墓碑由副本确认落盘后才返回 true。
+// ReleaseReaped 逐条原子核对所属节点和代次，按结果清理该节点的索引成员。
 type Registry interface {
 	Observe(ctx context.Context) ([]biz.Lease, error)
 	Tombstone(ctx context.Context, node string) (bool, error)
@@ -180,7 +181,8 @@ func (r *Reaper) process(ctx context.Context, w *watch, current *round, budget *
 		if !ok || !lease.Expires.Equal(current.eligible[node].Expires) {
 			continue
 		}
-		if !lease.Reaped && !r.tombstone(ctx, node) {
+		// 观测到的墓碑可能只写入了主节点，换主后会丢失。每轮清理之前都重新确认，不能据此跳过。
+		if !r.tombstone(ctx, node) {
 			continue
 		}
 		remaining, err := r.drain(ctx, lease, budget)

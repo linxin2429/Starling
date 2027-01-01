@@ -140,6 +140,7 @@ func (expiryPorts) Realtime(context.Context, biz.Event, []byte)  {}
 func (expiryPorts) Lookup(_ context.Context, ds []biz.DeviceRef) ([]biz.SessionResult, error) {
 	return make([]biz.SessionResult, len(ds)), nil
 }
+func (expiryPorts) Nodes(context.Context) ([]string, error) { return nil, nil }
 
 func (p expiryPorts) PublishEvents(_ context.Context, events []biz.Event) []biz.Published {
 	out := make([]biz.Published, len(events))

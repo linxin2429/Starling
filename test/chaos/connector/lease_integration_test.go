@@ -30,7 +30,8 @@ for port in 7000 7001 7002 7003 7004 7005; do
 done
 wait`
 
-// TestLeaseReplicaLoss 验证 ADR-0072 的存储前提。即使本地持久化，异步复制仍会丢失已确认的墓碑。
+// TestLeaseReplicaLoss 验证立碑依赖的存储行为。只在主库落盘的墓碑会随自动换主丢失，
+// WAITAOF 报出这一情形。经从库确认的墓碑在新主上仍然存在。
 func TestLeaseReplicaLoss(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
@@ -64,13 +65,14 @@ valkey-cli -p 7000 info replication | grep -q 'state=online'`)
 	replica := run(`valkey-cli -p 7000 cluster replicas "$(valkey-cli -p 7000 cluster myid)" |
     awk -F'[:@]' '{print $2}'`)
 	require.Regexp(t, "^700[345]$", replica)
-	// 两个键都归属 7000。先验证已复制的对照项，再阻断复制，避免把冷副本误判为丢写。
-	require.Equal(t, "OK", run("valkey-cli -p 7000 set iot:node:writer reaped EX 86400"))
-	waitReady(`printf 'readonly\nget iot:node:writer\n' | valkey-cli -p "$1" | grep -qx reaped`, replica)
+	// 两个键都归属 7000。先确认对照项已在从库落盘，再阻断复制，避免把冷副本误判为丢写。
+	// 写入和 WAITAOF 须在同一条连接上发送，返回值依次为写入结果、主库与从库的确认数。
+	const mark = `printf 'set %s reaped EX 86400\nwaitaof 1 1 %s\n' "$1" "$2" | valkey-cli -p 7000`
+	require.Equal(t, []string{"OK", "1", "1"}, strings.Fields(run(mark, "iot:node:writer", "20000")))
 	leaseClock(t, run, "7000")
 	require.Equal(t, "1", run(`kill -STOP "$(cat "/data/$1/pid")"
 valkey-cli -p 7000 client kill type replica`, replica))
-	require.Equal(t, "OK", run("valkey-cli -p 7000 set iot:node:connector-a reaped EX 86400"))
+	require.Equal(t, []string{"OK", "1", "0"}, strings.Fields(run(mark, "iot:node:connector-a", "500")))
 	require.Equal(t, "reaped", run("valkey-cli -p 7000 get iot:node:connector-a"))
 	run(`kill -KILL "$(cat /data/7000/pid)"
 kill -CONT "$(cat "/data/$1/pid")"`, replica)

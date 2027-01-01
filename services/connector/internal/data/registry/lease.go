@@ -23,23 +23,26 @@ var (
 
 func leaseKey(node string) string { return "iot:node:" + node }
 
-// Renew 先续租再无条件更新索引，丢失的索引也会恢复。返回 false 且没有错误时表明已被回收。
-func (r *Registry) Renew(ctx context.Context, node string, start time.Time, ttl time.Duration) (bool, error) {
+// Renew 先续租再无条件更新索引，丢失的索引也会恢复。返回租约分片的签发时刻（毫秒），调用方在下次续租时传回，
+// 首次传 0。返回 0 且没有错误时，表明已被回收，或租约缺失且距上次签发过久，该节点 ID 不能再用。
+// 租约已写入而索引失败时，同时返回签发时刻和错误。
+func (r *Registry) Renew(ctx context.Context, node string, start time.Time, issued int64, ttl time.Duration,
+) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.cfg.OpTimeout)
 	defer cancel()
 	now := r.clock.Now()
-	n, err := r.writeOnce(ctx, "eval", renewScript, 1, leaseKey(node),
-		fmt.Sprintf("alive:%d", start.UnixMilli()), ttl.Milliseconds()).Int()
+	issued, err := r.writeOnce(ctx, "eval", renewScript, 1, leaseKey(node),
+		fmt.Sprintf("alive:%d", start.UnixMilli()), ttl.Milliseconds(), issued).Int64()
 	if err != nil {
-		return false, fmt.Errorf("registry: 租约写入: %w", err)
+		return 0, fmt.Errorf("registry: 租约写入: %w", err)
 	}
-	if n == 0 {
-		return false, nil
+	if issued == 0 {
+		return 0, nil
 	}
 	if err := r.writeOnce(ctx, "zadd", session.NodeIndexKey(), now.Add(ttl).UnixMilli(), node).Err(); err != nil {
-		return false, fmt.Errorf("registry: 更新租约索引: %w", err)
+		return issued, fmt.Errorf("registry: 更新租约索引: %w", err)
 	}
-	return true, nil
+	return issued, nil
 }
 
 // Retire 在本节点所有信封确认、会话清理完成后撤销索引与租约，保留回收者写入的墓碑。
@@ -102,13 +105,17 @@ func (r *Registry) Observe(ctx context.Context) ([]biz.Lease, error) {
 	return leases, nil
 }
 
-// Tombstone 判定和写墓碑在同一脚本执行，以免回收已恢复续租的节点。
+// Tombstone 判定和写墓碑在同一脚本执行，以免回收已恢复续租的节点。只有达到要求的副本数落盘后才返回 true，
+// 换主因此不会丢失墓碑。已有墓碑可能是上一次没有得到确认的写入，同样重写并等待确认。
 func (r *Registry) Tombstone(ctx context.Context, node string) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, r.cfg.OpTimeout)
-	defer cancel()
-	n, err := r.client.Eval(ctx, tombstoneScript, []string{leaseKey(node)}).Int()
+	k := leaseKey(node)
+	cmd, err := r.persist(ctx, k, tombstoneScript, []string{k})
 	if err != nil {
 		return false, fmt.Errorf("registry: 写节点墓碑: %w", err)
+	}
+	n, err := cmd.Int()
+	if err != nil {
+		return false, fmt.Errorf("registry: 墓碑返回: %w", err)
 	}
 	return n == 1, nil
 }

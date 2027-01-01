@@ -125,6 +125,7 @@ connector:
   policyConfigMapName: starling-mqtt-policy
   plaintextTCP: false
   plaintextWS: false
+  # 吊销与节点墓碑写入后等待落盘的从库数，取 Valkey 每个分片的从库数。
   waitReplicas: 1
   terminationGracePeriodSeconds: 180
   targetConnections: 25000

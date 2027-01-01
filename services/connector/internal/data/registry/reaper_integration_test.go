@@ -103,9 +103,9 @@ func TestReaperRegistry(t *testing.T) {
 			require.NoError(t, r.Index(ctx, reconnected.Node, []biz.Key{reconnected.Key}))
 			expires := clock.Real().Now().UTC().Add(-time.Second).Truncate(time.Millisecond)
 			require.NoError(t, r.client.ZAdd(ctx, session.NodeIndexKey(), redis.Z{Member: owned.Node, Score: float64(expires.UnixMilli())}).Err())
-			ok, err := r.Renew(ctx, reconnected.Node, expires, time.Minute)
+			issued, err := r.Renew(ctx, reconnected.Node, expires, 0, time.Minute)
 			require.NoError(t, err)
-			require.True(t, ok)
+			require.Positive(t, issued)
 			cfg := conf.DefaultConfig().Reaper
 			cfg.Interval = 25 * time.Millisecond
 			stream, metrics := startReaper(t, r, cfg, 100*time.Millisecond)
@@ -140,9 +140,9 @@ func TestReaperRegistry(t *testing.T) {
 				require.Zero(t, n)
 			}
 			checkDisconnect(t, stream, 2, damaged, expires)
-			renewed, err := r.Renew(ctx, owned.Node, expires, time.Minute)
+			issued, err = r.Renew(ctx, owned.Node, expires, 0, time.Minute)
 			require.NoError(t, err)
-			require.False(t, renewed)
+			require.Zero(t, issued)
 		})
 	}
 }
@@ -228,9 +228,9 @@ func TestReaperRecovery(t *testing.T) {
 			local := seedReaperRecovery(t, reg, tc.count)
 			node := local[0].Node
 			start := reg.clock.Now()
-			ok, err := reg.Renew(ctx, node, start, time.Minute)
+			issued, err := reg.Renew(ctx, node, start, 0, time.Minute)
 			require.NoError(t, err)
-			require.True(t, ok)
+			require.Positive(t, issued)
 			switch tc.name {
 			case "flush_all":
 				// 管理操作仅由本用例创建的独立容器的默认用户执行，回收与重建仍走 connector ACL。
@@ -242,16 +242,16 @@ func TestReaperRecovery(t *testing.T) {
 			case "session_index":
 				require.NoError(t, reg.client.Del(ctx, session.NodeSessionsKey(node)).Err())
 			}
-			ok, err = reg.Renew(ctx, node, start, time.Minute)
+			issued, err = reg.Renew(ctx, node, start, issued, time.Minute)
 			require.NoError(t, err)
-			require.True(t, ok)
+			require.Positive(t, issued)
 			restored := restoreReaperRecovery(t, reg, local)
 			if tc.name == "flush_all" {
 				require.Equal(t, tc.count, restored)
 			} else {
 				require.Zero(t, restored)
 			}
-			confirmReaperRecovery(t, reg, start, local)
+			confirmReaperRecovery(t, reg, start, issued, local)
 		})
 	}
 }
@@ -311,7 +311,7 @@ func restoreReaperRecovery(t *testing.T, reg *Registry, local []biz.Session) int
 	return restored
 }
 
-func confirmReaperRecovery(t *testing.T, reg *Registry, start time.Time, local []biz.Session) {
+func confirmReaperRecovery(t *testing.T, reg *Registry, start time.Time, issued int64, local []biz.Session) {
 	t.Helper()
 	ctx := t.Context()
 	cfg := conf.DefaultConfig().Reaper
@@ -319,9 +319,9 @@ func confirmReaperRecovery(t *testing.T, reg *Registry, start time.Time, local [
 	const ttl = 150 * time.Millisecond
 	stream, metrics := startReaper(t, reg, cfg, ttl)
 	node := local[0].Node
-	ok, err := reg.Renew(ctx, node, start, ttl)
+	issued, err := reg.Renew(ctx, node, start, issued, ttl)
 	require.NoError(t, err)
-	require.True(t, ok)
+	require.Positive(t, issued)
 	score, err := reg.client.ZScore(ctx, session.NodeIndexKey(), node).Result()
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {

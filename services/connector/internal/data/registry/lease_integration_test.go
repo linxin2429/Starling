@@ -14,6 +14,8 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
+	"github.com/linxin2429/Starling/pkg/clock"
+	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/session"
 	"github.com/linxin2429/Starling/services/connector/internal/biz"
 )
@@ -70,9 +72,9 @@ func testLateClaim(t *testing.T, fixture *Registry, addr endpoint, cluster bool)
 	s.Node = "late-claim"
 	generation := fixture.Generation(s.Key)
 	require.NotEmpty(t, generation.Token)
-	ok, err := r.Renew(ctx, s.Node, s.ConnectTime, 2*time.Second)
+	issued, err := r.Renew(ctx, s.Node, s.ConnectTime, 0, 2*time.Second)
 	require.NoError(t, err)
-	require.True(t, ok)
+	require.Positive(t, issued)
 	require.NoError(t, r.Index(ctx, s.Node, []biz.Key{s.Key}))
 	var result biz.Claim
 	var claimErr error
@@ -102,7 +104,7 @@ func testLateClaim(t *testing.T, fixture *Registry, addr endpoint, cluster bool)
 	require.False(t, exists)
 	require.Equal(t, "reaped", r.client.Get(ctx, leaseKey(s.Node)).Val())
 	t.Logf("回收后无索引的迟到会话残留=%t", rows[0].Found)
-	probeTombstoneExpiry(t, r, s)
+	checkTombstoneExpiry(t, r, s, issued)
 }
 
 func waitMissingLease(t *testing.T, r *Registry, node string) {
@@ -113,21 +115,64 @@ func waitMissingLease(t *testing.T, r *Registry, node string) {
 	}, 5*time.Second, 25*time.Millisecond)
 }
 
-// 仅缩短测试墓碑的 TTL，不模拟实例已暂停 24 h。
-func probeTombstoneExpiry(t *testing.T, r *Registry, s biz.Session) {
+// 墓碑过期时旧实例距上次签发必定已超过 24 小时。用例缩短墓碑的 TTL，并把上次签发时刻提前同样长的时间。
+func checkTombstoneExpiry(t *testing.T, r *Registry, s biz.Session, issued int64) {
 	t.Helper()
 	ctx := t.Context()
-	ok, err := r.Renew(ctx, s.Node, s.ConnectTime, 15*time.Second)
+	renewed, err := r.Renew(ctx, s.Node, s.ConnectTime, issued, 15*time.Second)
 	require.NoError(t, err)
-	require.False(t, ok)
+	require.Zero(t, renewed)
 	require.Greater(t, r.client.TTL(ctx, leaseKey(s.Node)).Val(), 23*time.Hour)
-	ok, err = r.client.PExpire(ctx, leaseKey(s.Node), time.Millisecond).Result()
+	ok, err := r.client.PExpire(ctx, leaseKey(s.Node), time.Millisecond).Result()
 	require.NoError(t, err)
 	require.True(t, ok)
 	waitMissingLease(t, r, s.Node)
-	ok, err = r.Renew(ctx, s.Node, s.ConnectTime, 15*time.Second)
+	renewed, err = r.Renew(ctx, s.Node, s.ConnectTime, issued-(24*time.Hour).Milliseconds(), 15*time.Second)
 	require.NoError(t, err)
-	t.Logf("墓碑过期后原 ID 续约成功=%t", ok)
+	require.Zero(t, renewed)
+	require.Zero(t, r.client.Exists(ctx, leaseKey(s.Node)).Val())
+	require.ErrorIs(t, r.client.ZScore(ctx, session.NodeIndexKey(), s.Node).Err(), redis.Nil)
+}
+
+// 续租只限制距上次确认签发的时间。本机时钟、进程运行时长和丢失的应答都不影响判断。
+func testLeaseAge(t *testing.T, r *Registry) {
+	ctx := t.Context()
+	const limit = 12 * time.Hour
+	for _, tc := range []struct {
+		name          string
+		age           time.Duration
+		alive, accept bool
+	}{
+		{"键缺失且未满期限", limit - time.Minute, false, true},
+		{"键缺失且已满期限", limit, false, false},
+		{"租约仍在而应答一直丢失", 2 * limit, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now, err := r.client.Time(ctx).Result()
+			require.NoError(t, err)
+			node, started := "age-"+idgen.NewString()[30:], now.Add(-30*24*time.Hour)
+			// 本机时钟快或慢一天都应得到相同的结果。
+			for _, skew := range []time.Duration{-24 * time.Hour, 24 * time.Hour} {
+				skewed := New(r.client, r.durable, r.cfg, clock.NewFake(now.Add(skew)))
+				require.NoError(t, r.client.Del(ctx, leaseKey(node)).Err())
+				if tc.alive {
+					require.NoError(t, r.client.Set(ctx, leaseKey(node), "alive:1", time.Minute).Err())
+				}
+				issued, err := skewed.Renew(ctx, node, started, now.Add(-tc.age).UnixMilli(), 15*time.Second)
+				require.NoError(t, err)
+				if !tc.accept {
+					require.Zero(t, issued)
+					require.Zero(t, r.client.Exists(ctx, leaseKey(node)).Val())
+					require.ErrorIs(t, r.client.ZScore(ctx, session.NodeIndexKey(), node).Err(), redis.Nil)
+					continue
+				}
+				require.GreaterOrEqual(t, issued, now.UnixMilli())
+				require.Less(t, issued, now.Add(time.Minute).UnixMilli())
+				require.Greater(t, r.client.PTTL(ctx, leaseKey(node)).Val(), 10*time.Second)
+			}
+			require.NoError(t, r.Retire(ctx, node))
+		})
+	}
 }
 
 func reapEmptyEntry(t *testing.T, r *Registry, s biz.Session) {

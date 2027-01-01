@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -181,6 +182,19 @@ func (w *work) reconnected(s SessionResult) bool {
 		s.Epoch > w.e.Epoch && !s.ConnectTime.After(w.fireTime().Add(time.Second))
 }
 
+// leased 返回租约有效的节点。只在至少有一条会因已重连而不发离线时读取一次，整批共用。
+func (p *Pipeline) leased(ctx context.Context, jobs []*work, rows []SessionResult) ([]string, error) {
+	for i := range min(len(jobs), len(rows)) {
+		if jobs[i].reconnected(rows[i]) {
+			return p.Sessions.Nodes(ctx)
+		}
+	}
+	return nil, nil
+}
+
+// expire 判定已到期的断开。宕机节点可能留下没有索引的会话条目，回收者不会再为它补发离线，
+// 因此只有会话所在节点的租约仍然有效，才能以已重连为由不发离线。
+// 必须先读会话再读租约。颠倒或并行时，节点可能在两次读取之间被回收，迟到的登记会被误认为已重连。
 func (p *Pipeline) expire(ctx context.Context, jobs []*work) {
 	devices := make([]DeviceRef, len(jobs))
 	for i, w := range jobs {
@@ -189,12 +203,13 @@ func (p *Pipeline) expire(ctx context.Context, jobs []*work) {
 	call, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	res, err := p.Sessions.Lookup(call, devices)
+	nodes, leaseErr := p.leased(call, jobs, res)
 	for i, w := range jobs {
 		switch {
-		case err != nil || i >= len(res) || res[i].Err != nil:
+		case err != nil || i >= len(res) || res[i].Err != nil || leaseErr != nil && w.reconnected(res[i]):
 			w.warning = "session_read"
 			p.Metrics.Degraded(w.warning)
-		case w.reconnected(res[i]):
+		case w.reconnected(res[i]) && slices.Contains(nodes, res[i].Node):
 			p.Metrics.Debounce("reconnected")
 			continue
 		default:

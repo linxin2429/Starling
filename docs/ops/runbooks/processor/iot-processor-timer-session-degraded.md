@@ -29,7 +29,7 @@
 
 ## 2. 含义
 
-防抖到期复核会话读取失败。
+防抖到期复核时，读取会话或接入节点的租约失败。
 
 ## 3. 影响
 
@@ -55,7 +55,7 @@ iot_processor_circuit_open{dependency="valkey"}
 sum by (pool) (increase(iot_cache_pool_timeouts_total{service="processor"}[10m]))
 ```
 
-核对 Valkey 分片、会话读取权限、超时与本地熔断。按同一会话 epoch 核查到期事件和重新上线的先后顺序。
+核对 Valkey 分片、读取权限、超时与本地熔断。processor 账号需要 `iot:sess:*` 和 `iot:node:index` 的只读权限，升级时漏配后者会在设备重连时持续降级，`ACL LOG` 可以看到被拒绝的 `iot:node:index`。按同一会话 epoch 核查到期事件和重新上线的先后顺序。
 
 ## 6. 处置
 
