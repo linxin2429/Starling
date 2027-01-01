@@ -349,6 +349,7 @@ services:
       - ./data/secrets/pki/nats.env
       - ./data/secrets/p3/nats.env
       - ./data/secrets/p3/nats-recovery.env
+      - ./data/secrets/p4/nats.env
     environment:
       IOT_NATS_SYS_PASSWORD: ${IOT_NATS_SYS_PASSWORD:?缺少 IOT_NATS_SYS_PASSWORD}
       IOT_NATS_IOTCTL_PASSWORD: ${IOT_NATS_IOTCTL_PASSWORD:?缺少 IOT_NATS_IOTCTL_PASSWORD}
@@ -1027,10 +1028,50 @@ services:
       <<: *healthcheck-defaults
       test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://127.0.0.1:9090/readyz"]
 
+  # ---- OTA：迁移作业不接触签名私钥 ----
+
+  ota-migrate:
+    <<: *p2-migration
+    image: starling/ota:${COMPOSE_PROJECT_NAME:-starling}
+    volumes: [../../configs/ota.yaml:/etc/iot/ota.yaml:ro]
+    environment:
+      IOT_OTA_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
+      IOT_OTA_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
+
+  ota:
+    <<: *p2-process
+    image: starling/ota:${COMPOSE_PROJECT_NAME:-starling}
+    stop_grace_period: 150s
+    volumes: [../../configs/ota.yaml:/etc/iot/ota.yaml:ro]
+    environment:
+      IOT_OTA_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
+      IOT_OTA_DB__PASSWORD_FILE: /run/secrets/pg_app_password
+      IOT_OTA_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
+      IOT_OTA_PURGE__DB__PASSWORD_FILE: /run/secrets/pg_purge_password
+      IOT_OTA_NATS__PASSWORD_FILE: /run/secrets/nats_ota_password
+      IOT_OTA_SERVICE_TOKEN__KEYS__OTADEV1__PRIVATE_KEY_FILE: /run/secrets/principal_otadev1_key
+      IOT_OTA_SIGNING__KEYS__OTA202601__PRIVATE_KEY_FILE: /run/secrets/ota202601_key
+      IOT_OTA_SIGNING__KEYS__OTA202601__PUBLIC_KEY_FILE: /run/secrets/ota202601_pub
+    secrets:
+      - dev-secret.sha256
+      - pg_app_password
+      - pg_platform_password
+      - nats_ota_password
+      - pg_purge_password
+      - principal_otadev1_key
+      - ota202601_key
+      - ota202601_pub
+    ports:
+      - 127.0.0.1:${IOT_OTA_GRPC_PORT:-19036}:9000
+      - 127.0.0.1:${IOT_OTA_ADMIN_PORT:-19136}:9090
+    depends_on:
+      ota-migrate: {condition: service_completed_successfully}
+      nats-init: {condition: service_completed_successfully}
+      otel-collector: {condition: service_healthy, required: false}
+
   # ---- product：发布顺序 nats-init / product-migrate → product → apigw（设计文档 product §18） ----
   # product 只经 outbox 发布到 DOMAIN 与 AUDIT（nats-init 预建），用户与应用主体的鉴权经 iam 解析角色权限，因此依赖 iam healthy；
   # 内部接口（InternalService）只经 gRPC 端口供下游服务调用，北向 REST 全部经 apigw。
-
   product-migrate:
     <<: *product
     profiles: [demo]
@@ -2397,7 +2438,7 @@ services:
     profiles: [tools]
     logging: *logging
     secrets: [ingest_source_epoch]
-    env_file: [./data/secrets/nats-data-api.env, ./data/secrets/nats-p2.env, ./data/secrets/pki/nats.env, ./data/secrets/p3/nats.env]
+    env_file: [./data/secrets/nats-data-api.env, ./data/secrets/nats-p2.env, ./data/secrets/pki/nats.env, ./data/secrets/p3/nats.env, ./data/secrets/p4/nats.env]
     environment:
       IOT_P3_DELIVERY_TENANTS: ${IOT_P3_DELIVERY_TENANTS:?缺少转发租户清单}
       NATS_URL: nats://nats:4222
@@ -2504,6 +2545,14 @@ secrets:
   principal_apigwdev1_key:
     file: ./data/secrets/keys/apigwdev1.key
   # product 的 NATS 口令、本地 KEK 密钥环、分页密钥与服务身份签名私钥（只挂载进 product）
+  nats_ota_password:
+    file: ./data/secrets/p4/nats_ota_password
+  principal_otadev1_key:
+    file: ./data/secrets/keys/otadev1.key
+  ota202601_key:
+    file: ./data/secrets/keys/ota202601.key
+  ota202601_pub:
+    file: ./data/secrets/keys/ota202601.pub
   nats_product_password:
     file: ./data/secrets/nats_product_password
   product_kek:

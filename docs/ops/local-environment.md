@@ -192,6 +192,7 @@ sequenceDiagram
 | notify-egress | 19134 | `IOT_NOTIFY_EGRESS_ADMIN_PORT` | 9090 | 固定 127.0.0.1 | 隔离网络，经 local-ingress 透传管理端口 |
 | script-r0 | 19035 / 19135 | `IOT_SCRIPT_R0_GRPC_PORT` / `IOT_SCRIPT_R0_ADMIN_PORT` | 9000 / 9090 | 固定 127.0.0.1 | 隔离网络，经 local-ingress 透传 gRPC 和管理端口 |
 | iam-egress | 19037 / 19137 | `IOT_IAM_EGRESS_GRPC_PORT` / `IOT_IAM_EGRESS_ADMIN_PORT` | 9000 / 9090 | 固定 127.0.0.1 | 隔离网络，经 local-ingress 透传 gRPC 和管理端口 |
+| ota | 19036 / 19136 | `IOT_OTA_GRPC_PORT` / `IOT_OTA_ADMIN_PORT` | 9000 / 9090 | 固定 127.0.0.1 | gRPC 健康检查和管理端口 |
 | local-ingress | 18443 | `IOT_LOCAL_HTTPS_PORT` | 8443 | 固定 127.0.0.1 | 本地 HTTPS 与 WSS |
 | simulator | 19120 | `IOT_SIMULATOR_APP__ADMIN__ADDR` 或 `make load` 的 `IOT_LOAD_SIMULATOR_PORT` | 宿主进程 | 默认 127.0.0.1，压测时使用 Docker 宿主网关地址 | `/metrics`、`/healthz`，独立开发运行另可开 pprof |
 | device-2 | 19025 | `IOT_LOAD_DEVICE2_GRPC_PORT` | 9000 | 固定 127.0.0.1 | 仅压测环境，供接入节点 2 和 4 调用设备认证 gRPC |
@@ -242,7 +243,7 @@ sequenceDiagram
 - 连接串示例（宿主机）：`postgres://device_app:<IOT_PG_APP_PASSWORD>@127.0.0.1:5432/iot_device?sslmode=disable`。
 - 生产环境由 [`iotctl pg init`](iotctl.md#13-postgresql-分库初始化) 直连主库初始化库、角色与默认权限，每个账号独立口令，业务经 PgBouncer 连接（PG-04、PG-05）。
 
-iam、product、device、pki、scheduler、command、data、rule、alarm 和 notify 使用 `migrate up`。`rule-pg-init` 和 `data-pg-init` 先核对通用角色并初始化专属账号。作业仅挂载运行迁移所需的配置与凭据。独立部署方式见 [Helm 工作负载说明](../../deploy/helm/starling/README.md)。
+iam、product、device、pki、scheduler、command、data、rule、alarm、notify 和 ota 使用 `migrate up`。`rule-pg-init` 和 `data-pg-init` 先核对通用角色并初始化专属账号。作业仅挂载运行迁移所需的配置与凭据。独立部署方式见 [Helm 工作负载说明](../../deploy/helm/starling/README.md)。
 
 ### 6.2 Valkey
 
@@ -286,7 +287,8 @@ iam、product、device、pki、scheduler、command、data、rule、alarm 和 not
 | `IOT` | `rule-eval`、`rule-sink-default`、`alarm`、`notify-api` | `p3/nats.env` 的独立口令 | 依服务限定生产、拉取、确认、审计与选主。只有 eval 可发布到登记租户的 SINK 和 SUB |
 | `IOT` | `ingest-recovery` | `p3/nats_ingest_recovery_password` | 离线补证与换代作业专用。只读指定流及消费者元数据、PROC_GUARD 原始记录，独立于维护账号。 |
 | `IOT` | `ingest-plan-maintainer`、`startup-check` | `p3/nats.env` 的独立口令 | 前者只能核对计划元数据、推进 guard、清理计划段，后者只查询登记的流与消费者 |
-| `IOT` | `ota`、`asset`、`edge`、`video` | `IOT_NATS_SERVICE_PASSWORD`（本地共用） | 仅允许冒烟测试、JetStream INFO 与请求响应收件箱 |
+| `IOT` | `ota` | `p4/nats_ota_password` | 单独口令，授权见第 8 节 |
+| `IOT` | `asset`、`edge`、`video` | `IOT_NATS_SERVICE_PASSWORD`（本地共用） | 仅允许冒烟测试、JetStream INFO 与请求响应收件箱 |
 
 - `make env` 将数据面凭据按用户写入独立的 `*_password` 文件并登记开发摘要。NATS 服务端与运维工具读取 `nats-p2.env`、`nats-data-api.env` 和 `p3/nats.env`，Valkey 服务端读取 `valkey-p2.env`，业务进程只读自己的口令。可在 `.env` 中为新增账号分别指定 16～128 位字母、数字、下划线或连字符。保留原有的 data-api 重放口令文件。
 - JetStream 只对 `IOT` 账号开启（文件存储，`max_file_store` 24GB）；SYS 与 IOT 的 subject 空间互相隔离。
@@ -433,6 +435,10 @@ product 的非 secret 配置只来自 `configs/product.yaml`（只读挂载为�
 - 本地 `make env` 将独立随机口令保存至 `deploy/compose/data/secrets/p3/nats_ingest_recovery_password`，仅文件所有者可读写。`p3/nats-recovery.env` 只供 NATS 服务端验证。工具箱、迁移任务、业务进程和启动检查均不挂载。首次升级尚无此身份的旧版 P3 时，初始化脚本核对原单机及集群 ACL 后增发离线口令，保留其余口令和两种代次。已签发的口令遗失时从同一备份恢复。
 - 本地模板按第 8 节为八个分区、两个脚本池逐项授权。使用其他拓扑时同步调整实际分区、脚本池与 ACL。仅 NATS 连接为只读，PG 的补证或换代会改变持久状态。作业退出后撤回挂载及临时访问权限。
 
+### 6.15 OTA 的本地账号与密钥
+
+旧环境先按 `.env.example` 补入两个 OTA 端口，执行 `make env`。它为 NATS 独立生成 `p4/nats_ota_password`，为服务身份和固件分别生成 `keys/otadev1`、`keys/ota202601` 密钥对并登记指纹。已有 P4 目录缺少口令时须从同一套备份恢复。启动全栈时 `ota-migrate` 使用现有 `iot_ota` 库，服务等待迁移与 `nats-init` 成功。检查 `/readyz` 和 `iot_leader_is_leader{election="outbox.ota"}`，所有副本中应有一个值为 1。
+
 ## 7. 可观测性
 
 | 用途 | 地址（默认端口） | 说明 |
@@ -551,7 +557,7 @@ count by (job) (up{job=~"tdengine-adapter|taoskeeper|otel-tdengine-reader"} == 1
    | device | `task.device.>`、`dom.device.>`、`audit.device.>`、`dlq.device.>`；P2 增加 `iot.up.*.sim`（在线调试注入，不含真实上行 `iot.up.*`）、`rt.*.task`（`pkg/lro`），选主增加 `security-sample.device` | `dom.iam.permission.changed`、`dom.product.product.changed` | `device-status`（各 EVENTS 分区）、`device-dom-product`（DOMAIN）、`device-task-import` 与 `device-task-export`（TASKS） |
    | rule-eval | 已登记租户各自的 `sink.<租户>.*`、`sub.<租户>.*`，`rule.exec.*`、`notify.*.request`、`task.rule.publish`、`task.rule.recompute`、`rt.*.task`、`audit.rule.>`，选主 `outbox.rule`、`task-cleanup.rule` | 授权失效事件、`dom.iam.app.changed`、`dom.product.product.changed`、`dom.device.device.updated`、`dom.device.group.members_changed`、`dom.device.device.changed` | `rule-eval`（EVENTS）、`rule-timer`（TIMERS）、`rule-alarm`、`rule-notify`、`rule-security`（DOMAIN）、`rule-task-publish`、`rule-task-recompute`（TASKS）、`rule-sub-index`（SUB）。核销仅增加 RULE_EXEC 的 INFO、MSG.GET 与 `data-rule-exec` 的消费者 INFO，各组 SINK 仅 INFO |
    | rule-sink-<组> | `dlq.rule.rule-sink-<组>` | — | `rule-sink-<组>`（SINK_<组>），不可访问其他组 |
-   | ota | — | — | `ota-progress`（EVENTS） |
+   | ota | `iot.evt.*.ota.>`、`iot.down.*`、`task.ota.verify`、`audit.ota.>`，选主 `outbox.ota`、`report.ota`、`maintenance.ota`、`task-cleanup.ota` | — | — |
    | alarm | `dom.alarm.instance.changed`、`notify.*.request`、`task.alarm.export`、`rt.*.alarm`、`rt.*.task`、`audit.alarm.>`，选主 `outbox.alarm`、`task-cleanup.alarm` | 授权失效事件、`dom.iam.app.changed`、`dom.product.product.changed`、`dom.device.device.updated`、`dom.device.group.members_changed` | `alarm-timer`（TIMERS）、`alarm-notify`（DOMAIN）、`alarm-task-export`（TASKS） |
    | notify-api | `dom.notify.delivery.changed`、`rt.*.inbox`、`audit.notify.>`，选主 `outbox.notify` | 授权失效事件 | `notify-send`（NOTIFY）、`notify-timer`（TIMERS） |
    | notify-egress | 无 NATS 账号 | — | — |

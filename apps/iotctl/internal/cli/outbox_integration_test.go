@@ -50,7 +50,7 @@ func TestOutboxRequeue(t *testing.T) {
 	t.Run("账号权限漂移", e.permissions)
 	t.Run("服务端异常与输出失败", e.failures)
 	t.Run("修复 stream 后原 ID 发布", e.relay)
-	for _, service := range []string{"command", "scheduler", "data", "rule", "alarm", "notify"} {
+	for _, service := range []string{"command", "scheduler", "data", "rule", "alarm", "notify", "ota"} {
 		t.Run("服务/"+service, func(t *testing.T) {
 			newRequeueTest(t, pg, service).scope(t)
 		})

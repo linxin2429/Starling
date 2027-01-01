@@ -125,6 +125,7 @@ CREATE POLICY rls_device_tenant ON device
   - `iot_data` 另有两张无设备明细的[离线恢复](../design/p3-ingest-recovery.md)平台表。`ingest_recovery_audit` 保存双人审批动作、代次、摘要、时间线和 WAL 水位。`ingest_retired_epoch` 保存封存代、分区健康快照和下一代。仅离线作业可写。运行中的 `data_writer_app` 只可从后一张表读取 `source_epoch` 来拒绝已退役来源。离线凭据不得挂载到常驻进程。
 - **PG-28 必须**：跨租户访问只能由 `<svc>_platform` 账号执行，且只限设计文档登记过的平台任务；代码中通过 `pkg/db` 的平台模式显式获取连接；每次执行写业务审计（执行主体、时间、范围、结果）。
   - 受控例外：持续运行的平台任务按执行周期汇总审计，不逐次扫描审计。清单：
+    - ota 的回报、占用释放、对象与任务清理候选、定期采样按选主租约汇总，取得和释放租约时分别记录实例、任务和处理结果。仅允许读取 [OTA 设计第 8.5 节](../design/ota.md#85-其他表与平台任务) 登记的列，写入回到单租户事务。按请求读取用量单独审计。
     - scheduler 的分片任务（ADR-0040 约定 4），包括到期扫描与标记、只读列出超过保留期的已结束定时器和登记回执（回执仅授权 id、tenant_id、shard、expires_at，删除由应用账号在租户事务内执行）、分片内未到期定时器的只读计数，按分片租约周期审计，即获得租约时写一条（执行主体、分片、开始时间），释放或失去租约时写一条（结束时间、投递条数、失败条数、清理条数）。Valkey 索引丢失后由到期扫描重新得到近端定时器，没有单独的重建任务。
     - command 的终结扫描、重新投递、广播收尾、定时器登记、幂等记录清理、离线队列核对与运行统计，按选主租约周期审计，即获得与释放租约时各写一条（执行实例、处理条数、失败条数）。跨租户只读取 ID、条数与时间。规则动作复核与清理可额外按 `write_state` 筛选，`finalize.command` 租约内扫描 `command_resend_cursor` 只授予 `command_platform` 对 `tenant_id, id, next_at` 的 SELECT。除定时器意图与幂等记录两张表外，写入都在租户事务内执行（[command 设计](../design/command.md) 第 8.4 节）。
     - command 的[执行分区维护](../design/p4-jobs.md#67-角色分区与保留)按 `finalize.command` 租约周期审计，只检查 `job.id` 的月份范围。批量任务 `jobs.command` 按租约周期审计，平台账号仅可读 `job` 的 `id,tenant_id,state,next_run_at,finished_at,created_at,selection` 与 `job_target_upload` 的 `id,tenant_id,expire_at`。

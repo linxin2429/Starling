@@ -36,10 +36,16 @@ import (
 	"github.com/linxin2429/Starling/pkg/mq"
 )
 
-// SchemaUp 是创建 mq_outbox 与 mq_inbox 的 DDL（可重复执行）。
+// OutboxSchemaUp 只创建 mq_outbox，供全部消费者按业务状态去重的服务使用。
 //
 //go:embed schema/up.sql
-var SchemaUp string
+var OutboxSchemaUp string
+
+//go:embed schema/inbox.sql
+var inboxSchemaUp string
+
+// SchemaUp 是创建 mq_outbox 与 mq_inbox 的 DDL（可重复执行）。
+var SchemaUp = OutboxSchemaUp + "\n" + inboxSchemaUp
 
 // SchemaDown 是删除 mq_outbox 与 mq_inbox 的 DDL（仅限本地与测试环境）。
 //

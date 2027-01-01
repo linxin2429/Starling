@@ -5,7 +5,7 @@
 | 服务 | `services/ota`（新增），单一部署单元，含 gRPC、消费者、长任务执行者与后台循环 |
 | 负责人 | OTA 服务维护团队 |
 | 评审人 | 架构组及 command、device、processor、connector、data、product、iam 维护者 |
-| 状态 | 设计已确定，2026-12-28。批次 1 交付见[OT-1](../0276-p4-ota-contracts.md)、[OT-2](../0280-p4-ota-signature.md)、[OT-3](../0281-p4-ota-download-limits.md)，服务实现与迁移见后续批次 |
+| 状态 | 已交付 [OT-1 契约](../0276-p4-ota-contracts.md)、[OT-2 签名](../0280-p4-ota-signature.md)、[OT-3 限速](../0281-p4-ota-download-limits.md)、[OT-4 服务基础与迁移](../0363-ota-service.md)。升级派发尚未启用 |
 | 日期 | 2026-12-27 |
 | 实施阶段 | P4 |
 | 关联 ADR | [0062 归属与签名](../adr/0062-ota-ownership-and-signing.md)、[0056 设备请求事件](../adr/0056-device-request-events.md)、[0061 Jobs 引擎](../adr/0061-command-jobs-engine.md)、[0066 配额与用量](../adr/0066-tenant-quota-and-usage.md)、[0067 级联清理](../adr/0067-cascading-purge.md)、[0036 长任务](../adr/0036-long-running-task-framework.md)、[0041 幂等](../adr/0041-state-conditional-update-idempotency.md)、[0037 对象存储](../adr/0037-self-hosted-object-storage.md) |
@@ -16,7 +16,7 @@
 
 租户需要把新固件送到成千上万台设备，并知道每台设备是否真的运行了新版本。固件写错会让设备失去联系，远程无法挽回，所以升级必须先在测试设备上验证，再分批放行，出现异常时尽早停下。
 
-设备侧协议第 8 章已经写定版本上报、升级通知、进度上报、升级查询与 MQTT 分片下载。平台侧目前只有占位：`iot_ota` 库、`iot-firmware` 桶、共用口令的 NATS 账号 `ota`、`protocol/topic` 中的 Topic 分类。processor 对版本与进度上报只计数，对 `firmware/get` 与 `file/download` 回 501。
+设备侧协议第 8 章已经写定版本上报、升级通知、进度上报、升级查询与 MQTT 分片下载。批次 2 的服务已运行迁移、健康检查和 `outbox.ota` 选主，租约开始和结束写入平台审计。processor 对版本与进度上报只计数，对 `firmware/get` 与 `file/download` 回 501。
 
 本服务只负责固件领域的事实：升级包、平台签名、每台设备每个模块的当前版本、正在进行的升级，以及由此得出的成功或失败。目标解析、灰度、速率、时间窗口、超时、重试、失败率与暂停由 command 的 Jobs 引擎负责，见 [Jobs](p4-jobs.md)。跨服务的方法、事件、键与权限码以[共享契约](p4-contracts.md)为准，本文只引用。
 

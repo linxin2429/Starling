@@ -141,6 +141,15 @@ func TestComposeConnectorDensity(t *testing.T) {
 func TestComposeClusterConfig(t *testing.T) {
 	t.Parallel()
 	cfg := renderComposeFiles(t, []string{"-f", "docker-compose.load.yaml", "--profile", "infra", "--profile", "demo", "--profile", "observability"}, "IOT_LOAD_GATEWAY=172.17.0.1")
+	ota := cfg.Services["ota"]
+	require.Equal(t, 2, ota.Deploy.Replicas)
+	for _, name := range []string{"nats", "nats-2", "nats-3"} {
+		peer := cfg.Services[name]
+		require.True(t, peer.usesEnvFile("./data/secrets/p4/nats.env"), name)
+		require.False(t, peer.usesEnvFile("./data/secrets/p4/s3.env"), name)
+	}
+	require.Empty(t, ota.Ports)
+	require.Equal(t, "nats://nats:4222,nats://nats-2:4222,nats://nats-3:4222", ota.Environment["IOT_OTA_NATS__SERVERS"])
 	for _, name := range []string{"connector-load-1", "connector-load-2", "connector-load-3", "connector-load-4"} {
 		env := cfg.Services[name].Environment
 		require.NotContains(t, cfg.Services[name].Labels, "starling.load.connector-density")
@@ -216,7 +225,7 @@ func checkComposeShutdown(t *testing.T, cfg composeConfig) {
 		}
 		want := 45 * time.Second
 		switch {
-		case name == "alarm" || name == "data-api":
+		case name == "alarm" || name == "data-api" || name == "ota":
 			want = 150 * time.Second
 		case name == "data-writer" || strings.HasPrefix(name, "rule-") || strings.HasPrefix(name, "script-r"):
 			want = 60 * time.Second
@@ -359,7 +368,33 @@ func TestComposeMigrationAccess(t *testing.T) {
 	for _, name := range []string{"command", "processor", "apigw"} {
 		require.Equal(t, "service_completed_successfully", cfg.Services[name].DependsOn["p3-consumers-ready"].Condition, name)
 	}
-	for _, name := range migrationServices() {
+	ota := cfg.Services["ota"]
+	require.Len(t, ota.Ports, 2)
+	for _, name := range []string{"nats", "nats-box"} {
+		peer := cfg.Services[name]
+		require.True(t, peer.usesEnvFile("./data/secrets/p4/nats.env"), name)
+		require.False(t, peer.usesEnvFile("./data/secrets/p4/s3.env"), name)
+	}
+	for _, port := range ota.Ports {
+		require.Equal(t, "127.0.0.1", port.IP)
+	}
+	for _, dependency := range []string{"ota-migrate", "nats-init"} {
+		require.Equal(t, "service_completed_successfully", ota.DependsOn[dependency].Condition)
+	}
+	mounts := map[string]string{"NATS__PASSWORD": "nats_ota_password"}
+	mounts["SERVICE_TOKEN__KEYS__OTADEV1__PRIVATE_KEY"] = "principal_otadev1_key"
+	mounts["SIGNING__KEYS__OTA202601__PRIVATE_KEY"] = "ota202601_key"
+	mounts["SIGNING__KEYS__OTA202601__PUBLIC_KEY"] = "ota202601_pub"
+	for env, secret := range mounts {
+		require.Equal(t, "/run/secrets/"+secret, ota.Environment["IOT_OTA_"+env+"_FILE"])
+		require.Contains(t, names(ota), secret)
+		for name, other := range cfg.Services {
+			if name != "ota" {
+				require.NotContains(t, names(other), secret, name)
+			}
+		}
+	}
+	for _, name := range append(migrationServices(), "ota") {
 		m := cfg.Services[name+"-migrate"]
 		require.Equal(t, []string{"migrate", "up"}, m.Command)
 		require.ElementsMatch(t, []string{"pg_migrator_password", "dev-secret.sha256"}, names(m))
@@ -384,7 +419,7 @@ func TestComposeMigrationAccess(t *testing.T) {
 		require.ElementsMatch(t, append(want, "dev-secret.sha256"), names(cfg.Services[name]), name)
 	}
 	// 只有 IAM 与 command 的常驻进程需要迁移连接维护分区。检查展开后的每个副本和独立单元。
-	for _, name := range composeWorkloads() {
+	for _, name := range append(composeWorkloads(), "ota") {
 		s, ok := cfg.Services[name]
 		require.True(t, ok, "缺少 %s", name)
 		var migrationEnv []string

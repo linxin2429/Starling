@@ -102,7 +102,7 @@ check_loopback_ports() {
   for pair in seaweedfs:9333 seaweedfs:8888 nats:8222 otel-collector:4317 otel-collector:4318 \
     prometheus:9090 alertmanager:9093 loki:3100 tempo:3200 mailpit:8025 mailpit:1025 \
     {iam,product,device,pki,script-p0,script-p1,scheduler,processor,command,data-api,connector-1,connector-2}:{9000,9090} \
-    {rule-eval,alarm,notify-api}:{9000,9090} rule-eval:8080 local-ingress:{8443,19131,19134,19035,19135,19037,19137} \
+    {rule-eval,alarm,notify-api,ota}:{9000,9090} rule-eval:8080 local-ingress:{8443,19131,19134,19035,19135,19037,19137} \
     data-writer:9090 push:8080 push:9090 apigw:8080 apigw:9090; do
     svc=${pair%%:*} port=${pair##*:}
     got=$("${compose_obs[@]}" port "$svc" "$port" 2>&1) || true
@@ -477,17 +477,19 @@ msgs=$(nats stream info "$stream" --json | grep -oE '"messages": *[0-9]+' | grep
 [ "$msgs" = "1" ] || { echo "FAIL 期望去重后 1 条消息，实际 ${msgs}"; exit 1; }
 echo "ok   iotctl: 建流、发布、Nats-Msg-Id 去重正常"
 
-# 选用尚未单独部署的 ota 代表共用口令账号。
-shared() { nats --user ota --password "$IOT_NATS_SERVICE_PASSWORD" "$@"; }
+# 选用尚未单独部署的 asset 代表共用口令账号。
+shared() { nats --user asset --password "$IOT_NATS_SERVICE_PASSWORD" "$@"; }
+ota() { nats --user ota --password "$IOT_NATS_OTA_PASSWORD" "$@"; }
 pki() { nats --user pki --password "$IOT_NATS_PKI_PASSWORD" "$@"; }
 device() { nats --user device --password "$IOT_NATS_DEVICE_PASSWORD" "$@"; }
 replay() { nats --user data-api --password "$IOT_NATS_DATA_API_PASSWORD" "$@"; }
-shared pub "$subject" "from-ota" >/dev/null 2>&1
+shared pub "$subject" "from-asset" >/dev/null 2>&1
+ota req '$JS.API.STREAM.INFO.AUDIT' '' --raw | grep -q 'stream_info_response'
 shared req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
 device req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
 device pub "iot.down.smoke" "device" >/dev/null
 replay req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
-echo "ok   ota、device、data-api 连接成功"
+echo "ok   asset、ota、device、data-api 连接成功"
 
 # 只发送烟测消息。即使错误放行，租约键上的发布也会因期望的序号不匹配被 JetStream 拒绝。
 deny_publish() {
@@ -650,6 +652,8 @@ allows_stream replay iot.up.0.sim
 allows_stream writer task.data.smoke
 allows_stream cmdsvc iot.evt.0.cmd.smoke
 allows_stream scheduler timer.command.expire
+allows_stream ota iot.evt.7.ota.smoke
+allows_stream ota task.ota.verify
 device pub "rt.smoke-${S}.task" smoke >/dev/null 2>&1
 for principal in shared iam pki product device apigw connector processor cmdsvc scheduler push; do
   deny_publish "$principal" task.data.smoke
@@ -669,15 +673,20 @@ deny_publish device '$JS.API.CONSUMER.INFO.EVENTS_0.command-status'
 deny_publish processor iot.up.0
 deny_publish writer iot.evt.0.prop.smoke
 deny_publish cmdsvc iot.evt.0.reply.smoke
+deny_publish ota iot.evt.0.job.smoke
+deny_publish ota audit.iam.smoke
+deny_publish ota '$KV.iot_leader.outbox.command'
+deny_publish shared '$KV.iot_leader.outbox.ota'
 deny_publish push rt.smoke.task
 deny_publish shared '$JS.ACK.EVENTS_7.data-writer-cmdlog.1.1.1.1.1'
 deny_publish shared '$KV.iot_leader.shard-15.scheduler'
 deny_publish writer '$KV.iot_leader.task-cleanup.data'
-for principal in shared connector processor writer replay cmdsvc scheduler push device; do
+for principal in shared connector processor writer replay cmdsvc scheduler push device ota; do
   topic="iot.down.smoke"
   if [ "$principal" = connector ]; then topic='rt.>'; fi
   case "$principal" in
-    shared) user=ota; password=$IOT_NATS_SERVICE_PASSWORD ;;
+    shared) user=asset; password=$IOT_NATS_SERVICE_PASSWORD ;;
+    ota) user=ota; password=$IOT_NATS_OTA_PASSWORD ;;
     writer) user=data-writer; password=$IOT_NATS_DATA_WRITER_PASSWORD ;;
     replay) user=data-api; password=$IOT_NATS_DATA_API_PASSWORD ;;
     cmdsvc) user=command; password=$IOT_NATS_COMMAND_PASSWORD ;;
@@ -974,12 +983,13 @@ check_prom_targets() {
   curl -sf --max-time 10 --get "http://${lo}:${IOT_PROMETHEUS_PORT}/api/v1/query" \
     --data-urlencode 'query=up' | grep -oE '"job":"[^"]*"|"value":\[[^]]*\]' | paste - - || true
   [[ $down == 0 ]] || return 1
+  [[ $(prom_value 'sum(iot_leader_is_leader{service="ota",election="outbox.ota"})') == 1 ]] || return 1
   # DNS 未发现的目标不会产生 up=0。核对每组实例数，包括两台接入节点及三个脚本池。
   curl -sf --max-time 10 --get "http://${lo}:${IOT_PROMETHEUS_PORT}/api/v1/query" \
     --data-urlencode 'query=count by (job) (up == 1)' |
     jq -er '
       .data.result | map({key:.metric.job, value:(.value[1] | tonumber)}) | from_entries as $live
-      | {connector:2, script:3, processor:1, scheduler:1, command:1, push:1,
+      | {connector:2, script:3, processor:1, scheduler:1, command:1, push:1, ota:1,
          "rule-eval":1, "rule-sink-default":1, alarm:1, "notify-api":1, "notify-egress":1, "iam-egress":1,
          "data-writer":1, "data-api":1, "tdengine-adapter":2, taoskeeper:1, "otel-tdengine-reader":1}
       | to_entries | map(select($live[.key] != .value) | "\(.key) 期望 \(.value)，实际 \($live[.key] // 0)")

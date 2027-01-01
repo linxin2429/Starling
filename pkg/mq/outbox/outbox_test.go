@@ -46,6 +46,9 @@ func deletedEvent() mq.Event {
 
 func TestSchemaEmbedded(t *testing.T) {
 	t.Parallel()
+	assert.Contains(t, OutboxSchemaUp, "CREATE TABLE IF NOT EXISTS mq_outbox")
+	assert.NotContains(t, OutboxSchemaUp, "mq_inbox")
+	assert.True(t, strings.HasPrefix(SchemaUp, OutboxSchemaUp))
 	for _, want := range []string{
 		"CREATE TABLE IF NOT EXISTS mq_outbox", "CREATE TABLE IF NOT EXISTS mq_inbox",
 		"COMMENT ON COLUMN mq_outbox.published_at", "idx_mq_outbox_id",

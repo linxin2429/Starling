@@ -211,6 +211,12 @@ services:
     environment:
       IOT_IAM_NATS__SERVERS: *nats-servers
       GOMAXPROCS: "2"
+  ota:
+    ports: !reset []
+    deploy: {replicas: 2}
+    environment:
+      IOT_OTA_NATS__SERVERS: *nats-servers
+      GOMAXPROCS: "2"
   product:
     environment:
       IOT_PRODUCT_NATS__SERVERS: *nats-servers

@@ -123,11 +123,12 @@ COMPOSE_SECRET_VARS := \
 # iamdev1 为用户令牌签名密钥。服务只挂载自己的签名私钥和可信签发方公钥；e2e 用相应私钥模拟下游调用。
 COMPOSE_KEY_IDS := iamdev1 apigwdev1 productdev1 devicedev1 pkidev1 datadev1 connectordev1 processordev1 commanddev1 scriptdev1 pushdev1 \
 	ruledev1 rulesinkdev1 alarmdev1 notifydev1 notifyegressdev1 scriptr0dev1 iamegressdev1 schedulerdev1 otadev1
+COMPOSE_KEY_IDS += ota202601
 COMPOSE     := docker compose --project-directory $(COMPOSE_DIR) -f $(COMPOSE_DIR)/docker-compose.yaml --env-file $(COMPOSE_ENV)
 # 覆盖全部 profile，用于 down / ps / logs / clean-data
 COMPOSE_ALL := $(COMPOSE) --profile infra --profile observability --profile demo --profile tools
 # demo profile 中由本仓库构建的镜像（scripts/docker-build.sh 的目标名），镜像标签取 compose 项目名
-DEMO_IMAGES := obsdemo iam device product pki apigw iotctl scheduler script processor command data connector push rule alarm notify
+DEMO_IMAGES := obsdemo iam device product pki apigw iotctl scheduler script processor command data connector push rule alarm notify ota
 # make up 等待全部服务 healthy 的超时（秒）
 UP_TIMEOUT  ?= 300
 # 全栈由服务直接等待初始化成功。仅单独运行 infra 时，依赖服务没有启用，

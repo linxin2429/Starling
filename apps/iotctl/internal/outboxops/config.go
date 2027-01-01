@@ -54,7 +54,7 @@ const maxBatch = 1000
 
 func (r Request) validate() ([]uuid.UUID, error) {
 	switch r.Service {
-	case "iam", "product", "device", "pki", "command", "scheduler", "data", "rule", "alarm", "notify":
+	case "iam", "product", "device", "pki", "command", "scheduler", "data", "rule", "alarm", "notify", "ota":
 	default:
 		return nil, errors.New("outbox: --service 不支持指定的服务，请查看命令帮助")
 	}

@@ -36,17 +36,3 @@ CREATE INDEX IF NOT EXISTS idx_mq_outbox_published_at ON mq_outbox (published_at
 -- 优先 subject（outbox.priority_subjects）的探测与年龄统计按 subject 做索引范围扫描，代价与普通积压的大小无关（MQ-40）。
 CREATE INDEX IF NOT EXISTS idx_mq_outbox_subject_id ON mq_outbox (subject, id)
     WHERE published_at IS NULL AND dead_at IS NULL;
-
-CREATE TABLE IF NOT EXISTS mq_inbox (
-    consumer     text        NOT NULL,
-    mid          uuid        NOT NULL,
-    processed_at timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT pk_mq_inbox PRIMARY KEY (consumer, mid)
-);
-
-COMMENT ON TABLE mq_inbox IS '消费去重记录：同一 consumer 对同一 mid 只处理一次（pkg/mq 维护，基础设施表，不启用 RLS）';
-COMMENT ON COLUMN mq_inbox.consumer IS '消费者 durable 名';
-COMMENT ON COLUMN mq_inbox.mid IS '消息 ID（ce-id）';
-COMMENT ON COLUMN mq_inbox.processed_at IS '处理完成时间，用于按保留期（至少 30 天）清理';
-
-CREATE INDEX IF NOT EXISTS idx_mq_inbox_processed_at ON mq_inbox (processed_at);

@@ -1,0 +1,25 @@
+# 本地环境。服务与迁移任务分别挂载必要的口令，固件私钥不分发给其他服务。
+app:
+  env: dev
+  telemetry:
+    enabled: true
+    endpoint: otel-collector:4317
+    insecure: true
+    sample_ratio: 1
+  shutdown:
+    drain_delay: 1s
+grpc:
+  addr: ":9000"
+db:
+  dsn: postgres://ota_app@postgres:5432/iot_ota?sslmode=disable
+db_platform:
+  dsn: postgres://ota_platform@postgres:5432/iot_ota?sslmode=disable
+migrate:
+  dsn: postgres://ota_migrator@postgres:5432/iot_ota?sslmode=disable
+nats:
+  servers: ["nats://nats:4222"]
+  user: ota
+service_token:
+  active: otadev1
+signing:
+  active: ota202601
