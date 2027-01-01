@@ -66,9 +66,25 @@ func (q Queries) Logs(ctx context.Context, r query.LogRead, p query.Pending) ([]
 		}
 		stmt.Devices(values...)
 	}
-	stmt.Select(tdx.Col("ts"), tdx.Col("mid"), tdx.Col("device_id"))
-	for _, col := range cols[2:] {
-		if r.KeysOnly && col.Name != "event_count" {
+	order := selectLog(stmt, cols[2:], r)
+	filterLogs(stmt, r.Filter)
+	withPage(stmt, r.Page, order)
+	rows, err := q.scoped(target).read(ctx, stmt, p, func(rows *sql.Rows) (query.Entry, error) {
+		return scanLog(rows, r)
+	})
+	return rows, q.failure(ctx, err)
+}
+
+// selectLog 选出记录键与所需的列，返回同一时刻的排序列。
+func selectLog(stmt *tdx.Query, cols []schema.Column, r query.LogRead) (order string) {
+	id, order := logKeys(r.Kind)
+	stmt.Select(tdx.Col("ts"), tdx.Col(id), tdx.Col("device_id"))
+	if r.Kind == query.CommandLog {
+		// 旧版写入的行没有指令 ID，无法归并修订。
+		stmt.WhereAnyNotNull(id)
+	}
+	for _, col := range cols {
+		if col.Name == id || r.KeysOnly && col.Name != "event_count" {
 			continue
 		}
 		if r.Kind == query.StatusLog && (col.Name == "node" || col.Name == "remote_addr") {
@@ -76,12 +92,16 @@ func (q Queries) Logs(ctx context.Context, r query.LogRead, p query.Pending) ([]
 		}
 		stmt.Select(tdx.Col(col.Name))
 	}
-	filterLogs(stmt, r.Filter)
-	withPage(stmt, r.Page, true)
-	rows, err := q.scoped(target).read(ctx, stmt, p, func(rows *sql.Rows) (query.Entry, error) {
-		return scanLog(rows, r)
-	})
-	return rows, q.failure(ctx, err)
+	return order
+}
+
+// logKeys 返回记录 ID 所在的列和同一时刻的排序列。指令的每个修订各占一行，以指令 ID 对外，
+// 时刻相同时先返回最新的修订。
+func logKeys(kind query.Kind) (id, order string) {
+	if kind == query.CommandLog {
+		return "command_mid", "revision"
+	}
+	return "mid", "mid"
 }
 
 // TDengine 对 (ts, mid) 排序会读取整个时间范围的正文。先只沿时间索引取本页的边界，
@@ -93,7 +113,7 @@ func (q Queries) archiveWindow(
 	filterLogs(stmt, r.Filter)
 	page := r.Page
 	page.After.MID = uuid.Nil
-	withPage(stmt, page, false)
+	withPage(stmt, page, "")
 	times, err := q.read(ctx, stmt, p, func(rows *sql.Rows) (time.Time, error) {
 		var at time.Time
 		err := rows.Scan(&at)
@@ -157,7 +177,8 @@ func filterLogs(stmt *tdx.Query, f query.Filter) {
 		for i, mid := range f.MIDs {
 			values[i] = idgen.Compact(mid)
 		}
-		stmt.WhereIn("mid", values...)
+		id, _ := logKeys(f.Kind)
+		stmt.WhereIn(id, values...)
 	}
 }
 

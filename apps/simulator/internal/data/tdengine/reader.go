@@ -219,8 +219,9 @@ func (r *Reader) EventTimes(ctx context.Context, s verify.Series, id string) ([]
 // Archive 按产品和短时间段枚举归档，独立于 ListCommands 的分页和 mid 集合。
 func (r *Reader) Archive(ctx context.Context, s verify.Series) ([]verify.Command, error) {
 	return readSegments(ctx, s, func(part verify.Series) ([]verify.Command, error) {
-		q := query(part, "cmd_log").Select(tdx.Col("ts"), tdx.Col("mid"), tdx.Col("device_id"), tdx.Col("revision"),
-			tdx.Col("state"), tdx.Col("reply_code"), tdx.Col("error_reason")).Limit(segmentLimit + 1)
+		q := query(part, "cmd_log").Select(tdx.Col("ts"), tdx.Col("command_mid"), tdx.Col("device_id"),
+			tdx.Col("revision"), tdx.Col("state"), tdx.Col("reply_code"), tdx.Col("error_reason")).
+			WhereAnyNotNull("command_mid").Limit(segmentLimit + 1)
 		return read(ctx, r, q, scanCommand)
 	})
 }

@@ -65,7 +65,7 @@ func (q Queries) raw(ctx context.Context, r query.PropertyRead, cols []propertyC
 		stmt.Select(tdx.Col(c.Name))
 	}
 	stmt.WhereAnyNotNull(names...)
-	withPage(stmt, r.Page, false)
+	withPage(stmt, r.Page, "")
 	// 扫描回调可能在超时后继续运行，仅访问本次调用的私有状态。
 	used := 0
 	return q.scoped(t).read(ctx, stmt, p, func(rows *sql.Rows) (query.Record, error) {
@@ -123,7 +123,7 @@ func (q Queries) extensions(ctx context.Context, r query.PropertyRead, p query.P
 	stmt := deviceQuery(ctx, t, "px_", r.TenantID, r.DeviceID).
 		Select(tdx.Col("ts"), tdx.Col("mid"), tdx.Col("prop_id"), tdx.Col("value")).
 		WhereIn("prop_id", slices.Sorted(maps.Keys(r.Columns))...)
-	withPage(stmt, r.Page, true)
+	withPage(stmt, r.Page, "mid")
 	return q.scoped(t).read(ctx, stmt, p, func(rows *sql.Rows) (query.Record, error) {
 		var ts time.Time
 		var mid, id, raw string

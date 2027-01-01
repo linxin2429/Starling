@@ -81,7 +81,7 @@ func (q Queries) Counts(ctx context.Context, r ruleagg.MirrorRead, p query.Pendi
 func candidateQuery(r *ruleagg.MirrorRead) *tdx.Query {
 	stmt := mirrorQuery(r).Select(tdx.Col("device_id"), tdx.Col("ts"), tdx.Col("mid"), tdx.Col("receive_time"),
 		tdx.Col("source_partition"), tdx.Col("source_seq"), tdx.Col(r.Field.Name))
-	withPage(stmt, r.Page, true)
+	withPage(stmt, r.Page, "mid")
 	return stmt
 }
 

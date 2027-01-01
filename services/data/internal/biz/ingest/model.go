@@ -52,14 +52,14 @@ type Line struct {
 }
 
 // Message 已经过传输层校验。属性使用 Points，固定表使用 Stable、At 和 Values。
-// 指令的 Mid 为 command_mid，At 为创建时间；模拟消息只保留追踪记录。
+// 指令的 Mid 由 command_mid 与修订派生，At 为创建时间；模拟消息只保留追踪记录。
 type Message struct {
 	Device
 	Mid                          uuid.UUID
 	Received, At                 time.Time
 	Stable                       string
 	Values                       map[string]any
-	Version, Revision            int64
+	Version                      int64
 	Points                       []Point
 	Lines                        []Line
 	Simulated, Backfill, NoWrite bool
@@ -79,13 +79,12 @@ type Part struct {
 // Row 是一个幂等覆盖写的完整行。Values 不含 ts，固定表含 mid。
 type Row struct {
 	Device
-	RuleID   uuid.UUID
-	Target   schema.Target
-	At       time.Time
-	Mid      uuid.UUID
-	Revision int64
-	Values   map[string]any
-	Parts    []Part
+	RuleID uuid.UUID
+	Target schema.Target
+	At     time.Time
+	Mid    uuid.UUID
+	Values map[string]any
+	Parts  []Part
 }
 
 // Batch 只含一种绑定语句，Columns 的第一列始终为 ts。

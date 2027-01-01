@@ -36,7 +36,7 @@
 | G1 | 写入零丢失 | 1 万 msg/s 持续 30 分钟，`prop_{pid}`、`event` 的行计数与发送侧按数据面契约 §12.7 的口径一致 | 压测 |
 | G2 | 写入时延 | 稳态下事件 PubAck 到 TDengine 写入成功 P99 < 1 s，到 Valkey 最新值 P99 < 300 ms | 压测，`iot_data_writer_end_to_end_seconds`；指令日志的写入是否适用待确认，见 [0243](../0243-p2-merge-open-verification.md) A3 |
 | G3 | TDengine 停机可恢复 | 停止全部写入用 taosAdapter 30 分钟：最新值、状态、指令照常；恢复后 15 分钟内补写完成（第 12 节），设备库行数完整，data 的 DLQ 为空，任何消息的 NumDelivered 不随熔断开合增长 | 混沌测试（数据面契约 G4） |
-| G4 | 重投幂等 | 对 data 的每个 durable 注入重复投递与死信重放，行数不变；`cmd_log` 的 `revision` 与 command 的 PG 一致 | 集成测试 |
+| G4 | 重投幂等 | 对 data 的每个 durable 注入重复投递与死信重放，行数不变；`cmd_log` 中每条指令的最新 `revision` 与 command 的 PG 一致 | 集成测试 |
 | G5 | schema 演进不停写 | 1 万 msg/s 下首次建表、加列与加宽 `VARCHAR` 期间没有消息进入 DLQ；从 `tsl.published` 提交到 DDL 完成 P99 < 5 s | 压测 |
 | G6 | 查询时延 | 最新值 P99 < 100 ms；单设备 24 小时内一页原始数据 P99 < 500 ms；1 台设备 7 天按 1 小时聚合 P99 < 2 s | 压测（10 万设备、写入负载不停） |
 | G7 | 查询隔离 | 一个租户以最多的属性路径并发聚合、持续超时并占满自己的名额时，其他租户的查询 P99 增量 < 20%，没有 `UNAVAILABLE` | 压测；尚未达标，见 [0243](../0243-p2-merge-open-verification.md) A1 |
@@ -92,7 +92,7 @@ flowchart LR
   end
   subgraph writer["data-writer（≥ 2 副本）"]
     W1["data-writer-tdengine<br/>属性、事件、状态"]
-    W2["data-writer-cmdlog<br/>选主运行"]
+    W2["data-writer-cmdlog"]
     W3["data-writer-trace"]
     W4["data-writer-latest"]
     SM["schema 管理器<br/>选主运行，含 data-dom-tsl"]
@@ -139,7 +139,7 @@ flowchart LR
 | `data-writer`（`units: [writer]`） | 全部 writer 消费者、schema 管理器、档位路由、outbox relay | NATS、写入用 taosAdapter、Valkey（写）、PG、product、iam | 2 副本，各 2 核 / 1 GiB | KEDA，2～4 副本 |
 | `data-api`（`units: [api]`） | 北向 gRPC、批量重放执行者、任务清理者 | 专用 taosAdapter、Valkey（只读）、NATS、PG、device、product、iam | 2 副本，各 2 核 / 1 GiB | HPA 按 CPU 70%，2～4 副本 |
 
-- **data-writer 的扩缩**（MQ-74）：触发指标为 `data-writer-tdengine` 与 `data-writer-latest` 的积压；上限 4 与 MaxAckPending 的核算一致。`data-writer-cmdlog`、`data-dom-tsl` 只在 leader 上运行，`data-writer-trace` 可以丢弃旧数据，三者不参与触发。熔断暂停期间积压上升可能触发扩容，这时增加副本不会加快处理，但恢复后可用于补写，因此接受。
+- **data-writer 的扩缩**（MQ-74）：触发指标为 `data-writer-tdengine` 与 `data-writer-latest` 的积压；上限 4 与 MaxAckPending 的核算一致。`data-writer-cmdlog` 的流量远低于前两者，`data-dom-tsl` 只在 leader 上运行，`data-writer-trace` 可以丢弃旧数据，三者不参与触发。熔断暂停期间积压上升可能触发扩容，这时增加副本不会加快处理，但恢复后可用于补写，因此接受。
 - 两个单元共用一个 Go 模块、一个 PG 库与服务身份 `data`，但使用各自的 NATS 用户、Valkey 用户、TDengine 账号与端点（数据面契约 §11）。单元之间的权限差异靠凭据与 NetworkPolicy 区分，不靠服务名。
 - **部署清单**：两个单元使用同一镜像、同一环境变量前缀 `IOT_DATA_` 与同一个迁移作业，工作负载名为 `data-writer` 与 `data-api`，以 `IOT_DATA_UNITS` 指定单元。凭据字段、端口、网络放行、资源与扩缩方式都按工作负载名配置，抓取目标的 `service` 标签也取工作负载名。data-writer 只有管理端口；`data_platform` 口令、分页密钥与 apigw 的公钥只给 data-api。
 - `units: [writer, api]` 只用于 `allinone` 与本机开发；生产配置检查拒绝同时启用两个单元，因为那样会让一个进程同时持有两套凭据。
@@ -149,13 +149,13 @@ flowchart LR
 | 编号 | 决策 | 理由 |
 |---|---|---|
 | D1 | 全部 DDL 由 schema 管理器的 leader 执行，写入补偿经 PG 表 `schema_request` 转交 | 符合已接受的 ADR-0005 约定 5，不需要新 ADR；同一超级表的 DDL 天然串行；writer 不必在写路径上调用 DDL |
-| D2 | `cmd` 事件由独立 durable `data-writer-cmdlog` 消费，只在 leader 上运行 | `cmd_log` 要先读已存 `revision` 再写，多副本并发会让旧状态覆盖新状态（TD-25）；独立消费后不拖慢属性写入 |
+| D2 | `cmd` 事件由独立 durable `data-writer-cmdlog` 消费，指令的每个 `revision` 各写一行 | 各修订互不覆盖，写入结果与先后顺序无关，不需要选主和写前查询（TD-25）；独立消费后不拖慢属性写入 |
 | D3 | 写 TDengine 的消费者共用一个熔断，写 Valkey 的消费者有自己的熔断；`data-writer-tdengine` 另受 product 熔断与补偿通道熔断控制。任一熔断打开时暂停拉取 | 依赖整体不可用不应消耗投递次数，也不应把大量正常消息送进 DLQ |
 | D4 | 按事件 `receive_time` 选择档位库（`cmd_log` 按指令创建时间） | 重投与死信重放总是写回同一个库，覆盖写才能幂等 |
 | D5 | `prop_ext.mid` 由事件 mid 与属性标识符确定性派生，保留时间前缀 | 同一报文的多个超长属性不互相覆盖，重投得到同一主键（product Q9） |
 | D6 | 最新值键带「已回填」标记，读取方据此判断是否需要从 TDengine 补齐 | Valkey 丢失后第一条上报只含部分属性，没有标记就无法区分「设备没报过」与「还没回填」 |
 | D7 | data-api 每次查询都经 device 校验设备可见性，不缓存 | 数据范围与设备归属随时可变，缓存会让撤权后仍能读取（TD-23、数据面契约 §8.1） |
-| D8 | 查询在独立 goroutine 中执行，截止时间到即返回，名额在查询真正结束后才释放；writer 的预读、探测与回填使用同一方法 | 实测 adapter 失去响应时驱动要 30～45 s 才返回；不这样做，一次故障会占满请求与连接，writer 的处理超时也不成立 |
+| D8 | 查询在独立 goroutine 中执行，截止时间到即返回，名额在查询真正结束后才释放；writer 的探测与回填使用同一方法 | 实测 adapter 失去响应时驱动要 30～45 s 才返回；不这样做，一次故障会占满请求与连接，writer 的处理超时也不成立 |
 | D9 | 死信重放先提交审计再发布；按代码内的重放登记表核对原 subject | 重放持有多类 subject 的发布权，必须有不可绕过的记录，也不能借死信内容把消息送到其他域 |
 | D10 | 死信资源名使用 DLQ 流序号，不另建索引表 | DLQ 流是唯一事实来源；序号唯一且单调，不需要双写（API-13 登记的例外，第 20 节 Q1） |
 | D11 | 写会话按语句哈希固定，同一条语句正在执行时，后到的分组合并到下一次执行 | 属性写入按（产品 × 列集合）拆分，每次执行的行数很少；taosAdapter 为每条缓存语句占用一个线程和约 350 KB 内存，不能让每个会话都缓存全部语句（第 12 节实测） |
@@ -328,50 +328,47 @@ sequenceDiagram
 
 - 熔断是进程级共享对象，`data-writer-tdengine`、`data-writer-cmdlog`、`data-writer-trace`、`data-dom-tsl` 共用。
 - **能读不能写**：dnode 的剩余空间低于 `minimalDataDirGB`（默认 2 GB）时，写入立即返回 `0x012E`，而查询与 `SERVER_STATUS()` 仍然成功，释放空间后数秒内恢复写入（实测，3.4.3.9）。`pkg/tdx` 把这类使整个 dnode 不可写的错误码归入 `ErrUnavailable`，由熔断处理。
-- **打开**：写入与 writer 侧查询（`cmd_log` 预读、回填）分别计数，任一类连续 3 次返回 `ErrUnavailable` 或超时即打开，查询成功不会清零写入的计数。写入按消费者的一批计，批内任一分组失败即为失败，因此只有部分 dnode 不可写时也能打开。打开时对四个消费者调用 `Pause()`；处理中失败的消息返回 `mq.Hold`，留在本地续期，不消耗投递次数。
+- **打开**：写入与 writer 侧查询（回填）分别计数，任一类连续 3 次返回 `ErrUnavailable` 或超时即打开，查询成功不会清零写入的计数。写入按消费者的一批计，批内任一分组失败即为失败，因此只有部分 dnode 不可写时也能打开。打开时对四个消费者调用 `Pause()`；处理中失败的消息返回 `mq.Hold`，留在本地续期，不消耗投递次数。
 - **探测**：每 5 s 执行 `SELECT SERVER_STATUS()`，ctx 3 s；探测失败或恢复期内重新打开时间隔翻倍，上限 30 s，熔断关闭后复位。探测使用独立于查询池的连接，查询池占满时仍能反映服务端状态。它只说明可以连接，能否写入由恢复期的实际写入判断。
-- **查询超时**：探测、预读与回填都在 ctx 到期时立即返回（D8）。已返回超时、仍占用连接的查询至多 4 个，达到上限时新的查询直接按不可用处理，不再占用连接。
+- **查询超时**：探测与回填都在 ctx 到期时立即返回（D8）。已返回超时、仍占用连接的查询至多 4 个，达到上限时新的查询直接按不可用处理，不再占用连接。
 - **暂停门**：每个消费者维护一组暂停原因，任一熔断打开即 `Pause()`，全部移除才 `Resume()`。`data-writer-tdengine` 的原因有三个：TDengine、product（第 5.4 节）、补偿通道（第 6.5 节）。
 - **恢复**：连续 2 次探测成功后进入恢复期并 `Resume()`。恢复期内任何一次 `ErrUnavailable` 或超时立即重新打开，失败的消息同样返回 `mq.Hold`；连续 3 批写入成功后关闭。磁盘空间不足期间，熔断在打开与恢复中之间往复，间隔增长到上限后约每 60 s 试写一次，投递次数不增长；告警因此按「未关闭」的时长计算（第 15.2 节）。
 - **启动**：TDengine 不可用时 writer 照常启动，熔断初始为打开。`data-writer-latest`、档位路由与 outbox relay 不受影响。就绪检查不包含 TDengine，否则停机期间 writer 全部副本会被摘除并反复重启。
 
-### 6.3 `cmd_log`：先读后写
+### 6.3 `cmd_log`：每个修订一行
+
+command 每次改变指令状态或补记时间，都把 `revision` 加 1，并发布携带全部字段的 `CommandRecord`。data-writer 为每个修订写入不再变化的一行：
+
+| 列 | 取值 |
+|---|---|
+| `ts` | 指令创建时间，同一指令的各修订相同 |
+| `mid` | `idgen.Derive(command_mid, revision)`，由指令与修订唯一确定 |
+| `command_mid`、`revision` | 指令 mid 与修订，查询据此归并 |
 
 ```mermaid
 sequenceDiagram
   autonumber
   participant E as EVENTS_p（iot.evt.*.cmd）
-  participant L as data-writer-cmdlog（leader）
+  participant W as data-writer-cmdlog（全部副本）
   participant TD as TDengine
-  E->>L: 一批（≤ 500 条或 200 ms）
-  L->>L: 按 command_mid 取 revision 最大的一条
-  L->>TD: 按库与租户查询已存 revision（设备、mid 集合、ts 范围）
-  TD-->>L: 已存 revision
-  L->>L: 校验 FencingToken，失败则整批 NAK
-  L->>TD: 只写 revision 更大的整行
-  L->>E: 全部 Ack，跳过的旧 revision 计数
+  participant A as data-api
+  E->>W: 一批（≤ 500 条或 200 ms）
+  W->>TD: 每个修订一行，主键 (ts, 派生 mid)
+  TD-->>W: 成功
+  W->>E: 全部 Ack
+  A->>TD: 按 command_mid 查询，revision 倒序取第一行
 ```
 
-- **串行保证**：消费者只在选主键 `cmdlog.data` 的 leader 上运行，每分区并发 1 批。同一设备的 `cmd` 事件总在同一分区，同一任期内同一 `command_mid` 的批次串行先读后写。
-- **leader 切换**：`pkg/mq` 的处理 ctx 不随消费者停止而取消，因此 handler 把 leader 任期的 ctx 与处理 ctx 合并，失去租约时立即取消，由 `pkg/tdx` 关闭写连接中断请求。旧 leader 最晚在最后一次续约后 10 s 取消，约 2 s 后写请求中断；新 leader 最早在 15 s 后接管。每次写入前（含补偿后的重试）再次校验 FencingToken。TDengine 已接收、在连接关闭 3 s 之后才生效的旧写入仍可能覆盖新 `revision`，这是已知残余：以 command 的 PG 为准，由 G4 的一致性检查统计。
-- **读取**：每个（库, 租户）一条语句，条件为 `tenant_id`、`device_id` 集合、`mid IN (…)`（每条语句 ≤ 200 个）与批内 `create_time` 的最小、最大值，结果行数以 mid 个数为上限。经写入用 taosAdapter 执行，一批的全部语句并发 4、共用 3 s。
-- **处理时间预算**：攒批 200 ms + 读取 3 s + 2 ×（单批 8 s + 关闭连接约 2 s）+ 补偿等待 5 s ≈ 28.2 s ≤ HandlerTimeout 30 s。
-- 每次写入携带全部列（TD-25）。`CommandRecord` 已保证是完整快照，缺失的可空字段绑定 NULL 是正确语义。
-- 旧 `revision`（跨批重投、死信重放）跳过写入并 ack，计入 `iot_data_cmdlog_stale_revisions_total`。
-
-#### 跨任期排空与核对
-
-换主时仍有结果未知的写入，就无法证明修订单调。即使新主把修订 6 写入、确认并查到了 6，已通过复核的旧修订 5 此后仍可覆盖同一主键。两次写都成功时不会有死信。业务判断取 command 主库，涉及归档的 G4 验收仍失败。
-
-在原表上实现 TD-25 需要旧任期**停止签发新写、已签发的每一次执行均有存储终局证据**。换主时没有证据的范围必须隔离，包括批量语句中所有无法逐行确认的键。若写前未持久记录受影响的键，就不能只隔离最后一批。实际隔离范围须扩大至能证明完整的分区，无法定位分区时覆盖整个 `cmdlog.data`。等待期间要核对 EVENTS 剩余容量。当前租约和 STMT2 没有提供这样的跨任期交接。未来自动切换还需验证驱动重试、请求超时、回执丢失与进程退出时能否取得终局证据。取不到时需重新评审存储方案与可用性目标。
-
-按[故障核对与恢复](../ops/command-log-recovery.md)分批比对 command 与 `cmd_log`。同一时间线、来源稳定、旧写已排空、最新完整快照可由原通道重新提交时，缺失或落后项应在依赖恢复后收敛。未知结果必须重新读取两侧确认，不得由单次重放成功推断整批恢复。
+- **写入结果与顺序无关**：重投、死信重放、多副本并发，以及超时或连接关闭后才生效的写入，都只会用相同内容重写同一修订的那一行，不影响其他修订。TDengine 不提供条件写入，客户端也无法确认已超时的写入是否仍会生效，因此不能让多个修订共用一行。
+- **读取**：按 mid 追踪时，以 `command_mid` 为条件，按 `(ts, revision)` 倒序取一行。同一设备在多个时间段的库中都有记录时，合并后再取 `revision` 最大的一行。
+- **修订上限**：派生序号为 32 位，`revision` 超出 1～4294967295 的消息按内容无效进入死信。
+- **滞后**：EVENTS 积压或死信未处理时，`cmd_log` 的最新修订落后于 command 的 PG。积压消费完即补齐，死信按 [IotDataWriterDlq](../ops/runbooks/data/iot-data-writer-dlq.md) 重放。业务判断始终以 PG 为准。
+- **处理时间预算**：与 `data-writer-tdengine` 相同，按攒批 200 ms 计为 200 ms + 2 ×（单批 10 s + 关闭连接约 2 s）+ 补偿等待 5 s = 29.2 s ≤ HandlerTimeout 30 s。
+- **存储**：一条指令通常有 4～5 个修订，各占一行。同一指令的输入字段内容相同，列压缩后平均每条指令 208 字节（4 个修订），是只存一行时的 2.5 倍，测量条件见[改动记录 0388](../0388-command-archive.md)。
 
 #### TLA+ 模型
 
-[CommandHistory](tla/ingest/CommandHistory.tla) 用一条指令、两个修订、两任 leader 检查 30 个状态。旧主在预读后换主，写前复核必须失败。旧主在复核后才换主，应另外让新修订先落盘、[旧写最后生效](tla/ingest/README.md#指令流水的已知残余)，按 G4 对比 PG 和归档。任期内串行只约束处理程序，无法保证 TD-25 所需的跨任期写入串行。若出现不一致，该场景未达 G4。交接前排空在途写的对照可保证该模型下修订不倒退。模型未检查实际延迟、PG 写入或自动修复，不能由租约交接推断两库最终一致。
-
-- 不建模：新增的离线 SQL 只读两份已导出的投影，无写入、租约或重试状态。换主与在途写仍由上面的模型验证。
+[CommandHistory](tla/ingest/CommandHistory.tla) 用一条指令、3 个修订、2 个同时写入的副本检查 3770 个状态。已发出的写请求可以在任何时刻生效或丢失，消息可以重投、乱序和重放。性质为归档的最新修订从不倒退（`MonotoneHistory`），已确认的修订一定反映在归档中（`AckedVisible`）。两个反例让同一指令共用一行，即使选主并在写前核对已存修订，迟到的旧写仍会覆盖新修订，见[模型说明](tla/ingest/README.md#指令归档的修订)。模型不包含保留期、分库和批量合并。
 
 ### 6.4 最新值与回填
 
@@ -815,8 +812,8 @@ stateDiagram-v2
 
 | 列 | 类型 | 说明 |
 |---|---|---|
-| `ts` / `mid` | 同上 | 指令创建时间 / `command_mid` |
-| `revision` | `BIGINT` | 记录版本，只写更大者 |
+| `ts` / `mid` | 同上 | 指令创建时间 / 由 `command_mid` 与 `revision` 派生（第 6.3 节） |
+| `revision` | `BIGINT` | 记录版本，每个版本一行 |
 | `type` | `VARCHAR(16)` | `property_set`、`property_get`、`service_invoke`、`raw`、`custom` |
 | `mode` | `VARCHAR(8)` | `sync`、`async` |
 | `state` | `VARCHAR(16)` | 当前状态：`created`、`queued`、`sent`、`delivered`、`succeeded`、`failed`、`timeout`、`expired`、`canceled`，与 command 的 PostgreSQL 列取值相同（[command 设计](command.md)第 8.2 节） |
@@ -830,6 +827,7 @@ stateDiagram-v2
 | `attempts` | `INT` | 下发次数 |
 | `sent_time`、`delivered_time`、`finish_time`、`expire_time` | `TIMESTAMP` | 各阶段时间 |
 | `update_time` | `TIMESTAMP` | 该 `revision` 的状态变化时间，取自 `DeviceEvent.event_time` |
+| `command_mid` | `VARCHAR(32)` | 指令 mid，32 位十六进制 |
 
 **`msg_log`**（`iot_trace`，子表 `msg_`，主键 `(ts, mid)`，约 33.2 KB）
 
@@ -1055,7 +1053,7 @@ proto 位于 `api/proto/iot/data/v1/`，字段与校验以 proto 为准。
 | durable | 流 | 过滤 | AckWait / HandlerTimeout | MaxDeliver | MaxAckPending / BatchSize | 模式 | 幂等（MQ-32 类别） |
 |---|---|---|---|---|---|---|---|
 | `data-writer-tdengine` | `EVENTS_{p}` | `iot.evt.*.prop.>`、`iot.evt.*.event.>`、`iot.evt.*.status.>` | 60s / 30s | 8 | 6512 / 500 | 批量 1000 / 100 ms，并发 1 | TDengine 写入：(ts) 或 (ts, mid) 覆盖写 |
-| `data-writer-cmdlog` | `EVENTS_{p}` | `iot.evt.*.cmd.>` | 60s / 30s | 8 | 2912 / 100 | 批量 500 / 200 ms，并发 1，仅 leader | TDengine 写入：(ts, mid) 覆盖写，`revision` 只写更大者 |
+| `data-writer-cmdlog` | `EVENTS_{p}` | `iot.evt.*.cmd.>` | 60s / 30s | 8 | 2912 / 100 | 批量 500 / 200 ms，并发 1 | TDengine 写入：(ts, mid) 覆盖写，每个 `revision` 一行 |
 | `data-writer-latest` | `EVENTS_{p}` | `iot.evt.*.prop.>` | 30s / 10s | 8 | 2560 / 256 | 批量 128 / 20 ms，并发 2 | Valkey 最新值：按采样时间 LWW |
 | `data-writer-trace` | `TRACE_{p}` | `iot.trace.*` | 60s / 30s | 5，`DisableDLQ` | 576 / 64 | 批量 64 / 100 ms，并发 1（一条消息含一组追踪） | TDengine 写入：(ts, mid) 覆盖写 |
 | `data-dom-tsl` | `DOMAIN` | `dom.product.tsl.published` | 60s / 30s | 12 | 100 / 16 | 逐条，并发 1，仅 schema leader | 幂等 DDL（TD-29） |
@@ -1103,10 +1101,9 @@ proto 位于 `api/proto/iot/data/v1/`，字段与校验以 proto 为准。
 | `db_platform` | `data_platform`，`max_conns` 2 | api | 任务清理的只读列出 |
 | `nats` | `data-writer` 或 `data-api` | 两者 | 用户随单元不同；`partitions` 与全局一致 |
 | `leader` | pkg 默认（TTL 15 s） | 两者 | 键见第 6 节 |
-| `tdengine` | `write_conns_per_db` 16、`max_stmts_per_conn` 256、`read_timeout` 12s；`max_open_conns`（查询池）writer 24、api 32；`max_idle_conns` 16（不超过 `max_open_conns`） | 两者 | writer 用 `iot_writer`，api 用 `iot_reader` 与专用端点；生产拒绝默认口令，端点 ≥ 2。writer 的查询池容纳回填 8、`cmd_log` 预读 4、DDL 1 与已放弃的查询 4 |
+| `tdengine` | `write_conns_per_db` 16、`max_stmts_per_conn` 256、`read_timeout` 12s；`max_open_conns`（查询池）writer 24、api 32；`max_idle_conns` 16（不超过 `max_open_conns`） | 两者 | writer 用 `iot_writer`，api 用 `iot_reader` 与专用端点；生产拒绝默认口令，端点 ≥ 2。writer 的查询池容纳回填 8、DDL 1 与已放弃的查询 4 |
 | `tdengine.breaker` | `failures` 3、`probe_interval` 5s、`probe_max_interval` 30s、`successes` 2 | writer | 第 6.2 节 |
 | `writer.batch_timeout` / `schema_wait` | 10s / 5s | writer | 单批 ctx、补偿等待 |
-| `writer.cmdlog_batch_timeout` / `cmdlog_read_timeout` | 8s / 3s | writer | 第 6.3 节 |
 | `writer.product_breaker` / `schema_breaker` | `failures` 5 / 3、`probe_interval` 5s、`probe_max_interval` 30s、`successes` 3 / 2 | writer | 第 5.4、6.5 节 |
 | `schema.check_interval` | 1h | writer | 结构核对的周期，第 6.5 节 |
 | `latest.backfill_concurrency` / `backfill_queue` / `backfill_wait` | 8 / 20000 / 10s | writer | 第 6.4 节 |
@@ -1169,7 +1166,6 @@ proto 位于 `api/proto/iot/data/v1/`，字段与校验以 proto 为准。
 | Valkey 数据丢失 | 设备下次上报时回填；期间查询从 TDengine 补齐 | 自动 |
 | PG 不可用 | 写入照常，使用缓存中的路由；DDL、换档停止；出现需要补偿的消息时补偿通道熔断打开，`data-writer-tdengine` 整体暂停，由 EVENTS 缓冲（约 44 分钟）；死信重放被拒绝 | 探测成功后自动恢复 |
 | schema leader 退出 | 最长约 15 s 没有 leader，补偿请求排队，写入方超时后 NAK | 自动接管，启动时重新执行幂等建表 |
-| `cmdlog.data` leader 退出 | `cmd` 事件留在 EVENTS | 约 15 s 内接管 |
 | product 不可用 | 全部产品都有缓存时照常；需要回源时（新产品，或故障期间重启的副本）product 熔断打开，该副本的 `data-writer-tdengine` 整体暂停，由 EVENTS 缓冲 | 探测成功后自动恢复 |
 | iam 不可用 | 沿用已有路由；新租户的消息 NAK | 自动 |
 | device 不可用 | 查询返回 `UNAVAILABLE` | 自动 |
@@ -1256,7 +1252,6 @@ proto 位于 `api/proto/iot/data/v1/`，字段与校验以 proto 为准。
 | `iot_data_product_circuit_open` | gauge | — | writer 的 product 熔断（第 5.4 节） |
 | `iot_data_schema_request_circuit_open` | gauge | — | 补偿通道熔断（第 6.5 节） |
 | `iot_data_query_circuit_open` | gauge | — | data-api 的查询熔断（第 9.3 节） |
-| `iot_data_cmdlog_stale_revisions_total` | counter | — | 跳过的旧 `revision` |
 | `iot_data_schema_requests_total` | counter | `source`（`tsl_published`、`write_compensation`、`startup`）、`result` | DDL 处理；`result` 为 `succeeded` 或第 6.5 节的失败原因 |
 | `iot_data_schema_request_age_seconds` | gauge | — | 最久 `pending` 的时长 |
 | `iot_data_schema_drifts` | gauge | `kind`（`stable`、`column`、`tag`、`width`） | 结构核对发现、尚未处置的差异数（第 6.5 节），失去 leader 身份时清除 |
@@ -1359,7 +1354,6 @@ services/data/
   internal/
     biz/
       ingest/                   解码结果 → 行；合并、分组、二分、prop_ext mid 派生
-      cmdlog/                   revision 选择
       circuit/                  熔断状态机与消费者暂停门
       schema/                   StorageSchema 缓存 → 结构差异、schema_request 处理、结构登记与核对；属性目录
       route/                    periods 计算、选库、换档
@@ -1396,11 +1390,11 @@ services/data/
 
 | 层 | 内容 |
 |---|---|
-| biz 单测（≥ 70%） | 分组、合并与列排序（含同 ts 后到覆盖）；二分定位的全部分支；`prop_ext` mid 测试向量；熔断状态机与暂停门（假时钟，多个原因交错；写入失败与查询成功交错时仍打开；探测成功而写入持续失败时间隔增长；Valkey 部分分片不可写）；`revision` 选择；换档的选库与生效延迟，含生效前再次换档：两个副本刷新时刻错开，写入的库都在 `periods` 中，重投写回同一个库；窗口偏移（正负时区、夏令时、1 s～366 d）；多库合并与填充（见查询集成）；租户名额：请求内并发不等待、语句真正结束后才释放；`TargetScope` 的每种数据范围；可见性解析的合并（同一租户只有 1 个在途；只合并 `TargetScope` 相同的排队请求；一个请求取消不影响同一次调用中的其他请求；解析已经发出后才到达的请求不使用它的结果；`RATE_LIMITED` 只重试一次）；归并分页不漏不重、每页至少前进一个时刻（含边界时刻、`prop_ext` 多版本、`page_size` 小于同一时刻的扩展属性个数）；可重放判定四种 `rule`；struct 最新值只含最近一次上报的字段；响应大小上限 |
+| biz 单测（≥ 70%） | 分组、合并与列排序（含同 ts 后到覆盖）；二分定位的全部分支；`prop_ext` mid 测试向量；熔断状态机与暂停门（假时钟，多个原因交错；写入失败与查询成功交错时仍打开；探测成功而写入持续失败时间隔增长；Valkey 部分分片不可写）；指令各修订的行标识与上限；换档的选库与生效延迟，含生效前再次换档：两个副本刷新时刻错开，写入的库都在 `periods` 中，重投写回同一个库；窗口偏移（正负时区、夏令时、1 s～366 d）；多库合并与填充（见查询集成）；租户名额：请求内并发不等待、语句真正结束后才释放；`TargetScope` 的每种数据范围；可见性解析的合并（同一租户只有 1 个在途；只合并 `TargetScope` 相同的排队请求；一个请求取消不影响同一次调用中的其他请求；解析已经发出后才到达的请求不使用它的结果；`RATE_LIMITED` 只重试一次）；归并分页不漏不重、每页至少前进一个时刻（含边界时刻、`prop_ext` 多版本、`page_size` 小于同一时刻的扩展属性个数）；可重放判定四种 `rule`；struct 最新值只含最近一次上报的字段；响应大小上限 |
 | fuzz | 页令牌解码、属性路径解析、死信头解析、`dropped` 截断后仍是合法 JSON |
 | 契约测试 | 重放登记表与 NATS 消费者登记表一致（`processor-script-{pool}` 按模式比对）；属性目录覆盖 `StorageSchema` 的全部列，用例含大写标识符、模块属性与同形的 struct 字段、已废弃的属性、跨版本新增过字段的已废弃 struct；proto 权限码与 iam 目录一致；`DataErrorReason` 的每个取值都有领域错误与英文模板，模板占位参数与 proto 注释中的 metadata 一致 |
 | 写入与 schema 集成 | 每个超级表的写入、重投、乱序；加列、加宽期间并发写入新列与更长的值，无死信、无丢失；`data-dom-tsl` 进 DLQ 后仍能经写入补偿加宽；同一超级表上一条坏消息与多条合法新列消息同时补偿，互不影响；补偿的各种结局；TDengine 停机期间发布加宽，恢复后 DLQ 为空；两副本争抢 leader；注入一条模拟报文后，`prop_{pid}`、`event` 与 `iot:dp` 不变，`msg_log` 有一行 `simulated = true` 且能按 mid 查到 |
-| `cmd_log` 集成 | 乱序 `revision`、死信重放。旧 leader 在预读后失去租约，写前复核必须拒绝。另在复核通过后注入在途旧写，核对修订倒退能被识别，待旧写排空后重放最新完整快照并再查两侧 |
+| `cmd_log` 集成 | 乱序写入同一指令的各修订、重投与死信重放后，行数等于修订数，追踪返回最大修订。新修订写入并确认后，扣留在驱动边界的旧写再生效，两个修订都保留 |
 | 最新值集成 | 各属性采样时间不同；FLUSHALL 后回填结果与之前一致，产品含大写标识符、模块属性、struct、扩展属性与已废弃的属性，换档之后、TDengine 补写期间各重复一次；采样时间超前 4 分钟的取值也能回填；取不到物模型时不写标记；TDengine 不可用时返回 `incomplete` |
 | 故障集成 | 停止与冻结 adapter（含 `data-writer-cmdlog` 与探测）、把 TDengine 数据目录占到低于 `minimalDataDirGB` 10 分钟后释放（期间查询照常，回填持续成功）、停止 Valkey、写满 Valkey 5 分钟后释放内存、停止 PG 5 分钟并触发补偿、停止 product 5 分钟并重启 writer：检查熔断、NumDelivered 不增长、DLQ 为空、恢复后行数一致；查询 4 s 内返回 |
 | 查询集成 | 多个属性以不同列集合交错上报：翻页没有空记录，一页即取完稀疏属性；各聚合函数的结果等于单独上报该属性时的结果；函数与属性类型的每种组合都断言结果字段（第 6.7 节），含合计溢出 int64 的 long 属性；已废弃的 array 与 struct 属性的历史；换档前后的写入与查询，含换档后产品还没有写入新库；新属性的 DDL 未完成时返回其余属性；RLS；按 mid 查全链路：没有报文记录（成功报文默认没有，或已过期）、批量报文拆出多个事件、事件时间早于接收时间数小时、数字 ID 应答（含透传）、满 60 s 窗口才写出的 `PUBLISH_REJECTED` 记录；设备以与指令相同的数字 `id` 上报属性时，查指令只返回应答报文，查该属性报文不返回指令；device 的每租户名额为 2 时，同一租户同时查询 10 台不同的设备全部成功；设备移出调用者的数据范围之后到达的查询返回 `DATA_DEVICE_NOT_FOUND` |
@@ -1422,12 +1416,12 @@ services/data/
 2. NATS、Valkey 授权与 PG 账号；iam 登记权限码与 data 的白名单，product 与 device 登记 data 的 kid；
 3. `data migrate`；
 4. 部署 data-writer，确认 schema leader 已建好固定超级表，且每个 EVENTS 分区上 `data-writer-tdengine`、`data-writer-latest`、`data-writer-cmdlog` 三个 durable 都已存在（`nats consumer ls EVENTS_{p}`）；
-5. 放开 processor 与 command 向 EVENTS 发布。EVENTS 是 Interest 流，没有匹配 durable 的消息不保留，也不进 DLQ；`data-writer-cmdlog` 由另一个选主键的 leader 建立，固定超级表就绪不能说明它已存在。以后增加 EVENTS 的 durable 时，同样先建立 durable 再开始发布；
+5. 放开 processor 与 command 向 EVENTS 发布。EVENTS 是 Interest 流，没有匹配 durable 的消息不保留，也不进 DLQ；固定超级表就绪不能说明 durable 已存在。以后增加 EVENTS 的 durable 时，同样先建立 durable 再开始发布；
 6. 满足第 14 节的上线条件后部署 data-api，apigw 登记后端与路由。
 
-**滚动更新**：先 writer 后 api。新旧 writer 并存时选主组件只有一个活动实例；固定超级表的新列由新版本 leader 添加，旧版本写入时不列出新列，互不影响。
+**滚动更新**：先 writer 后 api。新旧 writer 并存时选主组件只有一个活动实例；固定超级表的新列由新版本 leader 添加，旧版本写入时不列出新列，互不影响。同一张表的行标识派生方式改变时，新旧 writer 不能同时写入，须先停旧版再启新版，消息留在 EVENTS 中；`cmd_log` 改为每个修订一行的版本按 [iotctl 手册第 7.4 节](../ops/iotctl.md#74-取消服务端投递上限)的顺序升级。
 
-**回滚**：直接回退镜像。TDengine 只加列不删列，PG 迁移按 expand / contract，旧版本可以继续工作。回退到没有 `data-writer-cmdlog` 的版本时，须先恢复 `data-writer-tdengine` 的过滤并删除新 durable，否则 `cmd` 事件会一直保留在 EVENTS 中；步骤写入 runbook。
+**回滚**：TDengine 只加列不删列，PG 迁移按 expand / contract，旧版本可以继续工作。先恢复旧版需要的 NATS 授权，再回退镜像，步骤同上。回退到没有 `data-writer-cmdlog` 的版本时，须先恢复 `data-writer-tdengine` 的过滤并删除新 durable，否则 `cmd` 事件会一直保留在 EVENTS 中；步骤写入 runbook。
 
 **runbook**：TDengine 停机、磁盘空间不足与 EVENTS 缓冲不足（第 13 节）、product 或补偿通道熔断、schema 请求卡住与失败、未知租户、死信处置、重放计数不一致时的审计核对、专用 adapter 出现写入、结构核对发现差异、outbox 积压与隔离记录的放回、查询与写入 SLO 燃烧、换档、停机超过 24 小时的数据缺口评估、TDengine 节点与磁盘、增加 EVENTS durable 的顺序。
 
@@ -1462,7 +1456,7 @@ flowchart LR
 | DA-2 | leader 执行的 schema 管理器、`data-dom-tsl`、`schema_request`、DDL 审计、结构登记与结构核对、`data-dom-tenant` 与对账；两个单元共用的路由读取与选库、存储 schema 缓存与属性目录 | G5 的功能部分（加列与加宽）；两副本下 DDL 只由 leader 执行；第 6.5 节各种结局；第 17 节结构核对用例；换档生效前后各副本选库一致，生效前再次换档不丢段；属性目录的契约测试；实测单表的行长、`VARCHAR` 与列数上限（product Q10），确认平台预算在其范围内 |
 | DA-3 | `data-writer-tdengine`、分组与同语句合并、二分、TDengine / product / 补偿通道熔断 | G4；停止与冻结 adapter、磁盘空间不足、停止 product 与 PG 的故障用例；NumDelivered 不随 10 次开合增长 |
 | DA-4 | `data-writer-latest`、Valkey 熔断 | 停止与写满 Valkey 各 5 分钟，无死信，恢复后补写完成；`simulated` 不写入 |
-| DA-5 | `data-writer-cmdlog`、`data-writer-trace` | `revision` 乱序、重放、leader 切换（含预读之后失去租约）后与来源一致；`dropped` 截断；模拟报文写入 `msg_log` |
+| DA-5 | `data-writer-cmdlog`、`data-writer-trace` | `revision` 乱序、重放、迟到写入后，最新修订与来源一致；`dropped` 截断；模拟报文写入 `msg_log` |
 | DA-6 | 只读句柄、租户名额与查询熔断、可见性与数据范围快照、最新值与全部列表接口；最新值查询语句与表结构尚未就绪的处理（回填与聚合复用） | G8 的查询部分；分页不漏不重且总能前进；adapter 冻结时 4 s 内返回；`incomplete`；名额限制与独立探测的单元及集成用例 |
 | DA-7 | 聚合、多库合并、填充、按 mid 查全链路（依赖 T2-2） | 第 17 节查询集成的聚合与全链路用例、多库查询、租户隔离 |
 | DA-8 | 死信接口、重放登记表、重放计数、批量重放任务、任务配额 | G8 的死信部分；G10；第 17 节死信与批量重放用例；空库上第一次创建成功，3 个任务进行中时第 4 个返回 `QUOTA_EXCEEDED` |
@@ -1520,7 +1514,7 @@ DA-1 完成后，DA-2、DA-4、DA-8 可以并行；DA-2 完成后，DA-3 与 DA-
 
 | 文档 | 与本设计对应的内容 |
 |---|---|
-| 数据面契约 §5.14、§6.2、§6.4、§10.2、§11.1、§13.2 | `cmd` 事件由独立 durable `data-writer-cmdlog` 消费，选主键 `cmdlog.data`（D2、第 6.3 节） |
+| 数据面契约 §5.14、§6.2、§6.4、§10.2、§11.1、§13.2 | `cmd` 事件由独立 durable `data-writer-cmdlog` 消费（D2、第 6.3 节） |
 | 数据面契约 §9.1、§12.5、§16.7 | `iot:dp:*` 的保留字段 `@backfilled` 与探测键，`pkg/latest` 的接口（D6、第 6.4 节） |
 | 数据面契约 §6.4、§12.1、§12.5 | 各熔断打开时暂停拉取的消费者与恢复行为（D3、第 6.2、6.4、6.5 节） |
 | 数据面契约 §10.2、§11.3，TD-54、TD-55 | 专用 taosAdapter 的读写边界（第 14 节） |
@@ -1528,7 +1522,7 @@ DA-1 完成后，DA-2、DA-4、DA-8 可以并行；DA-2 完成后，DA-3 与 DA-
 | 数据面契约 §8.1、§11.4 | data-writer 调用 `product.ResolveThingModel`（第 5.4 节）；data-api 不调用 iam `ExpandDepartments`，`TargetScope` 由主体直接构造（第 6.6 节） |
 | 数据面契约 §16.1、§16.7、§16.10、§16.18 | 共享库任务 T2-1、T2-7、T2-10、T2-18 的接口与验收（第 16 节） |
 | [NATS 规范](../standards/messaging-nats.md) MQ-32、MQ-59、MQ-60、MQ-64、MQ-72 与消费者登记表 | 消费者与幂等手段、死信重放与重放计数、NATS 授权（第 5.6、6.9、10 节） |
-| [TDengine 规范](../standards/database-tdengine.md) TD-13、TD-25、TD-27、TD-28、TD-36、TD-38、TD-43、TD-44、TD-47、TD-59、TD-61、TD-63 | 超级表列、`revision` 的串行、DDL 执行方与写入补偿、错误分类、查询保护与填充、最新值回填、监控（第 6、8.1、15 节） |
+| [TDengine 规范](../standards/database-tdengine.md) TD-13、TD-25、TD-27、TD-28、TD-36、TD-38、TD-43、TD-44、TD-47、TD-59、TD-61、TD-63 | 超级表列、`cmd_log` 每个 `revision` 一行、DDL 执行方与写入补偿、错误分类、查询保护与填充、最新值回填、监控（第 6、8.1、15 节） |
 | [可观测性规范](../standards/observability.md)第 2.3、6.2 节 | 指标、告警与 SLO（第 15 节） |
 | [API 规范](../standards/api-design.md) API-13、[安全规范](../standards/security.md) SEC-55 | 死信资源 ID 的例外（D10）；data-api 的剩余风险（第 14 节） |
 | [iam 设计](iam.md) §9.2、§9.5、§11，[apigw 设计](apigw.md) §8.2 | 权限目录、角色模板与菜单，内部接口白名单；后端 `data` 与 18 条路由（第 9 节） |

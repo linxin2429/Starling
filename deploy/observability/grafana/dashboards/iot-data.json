@@ -184,23 +184,11 @@
       "title": "分区可用缓冲",
       "id": 16,
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 43},
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 43},
       "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
       "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
       "targets": [
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "iot_mq_stream_buffer_seconds{stream=~\"EVENTS_[0-9]+\"}", "legendFormat": "{{stream}}"}
-      ]
-    },
-    {
-      "type": "timeseries",
-      "title": "跳过旧指令版本",
-      "id": 17,
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 43},
-      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
-      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum(rate(iot_data_cmdlog_stale_revisions_total[5m]))", "legendFormat": "全部"}
       ]
     },
     {

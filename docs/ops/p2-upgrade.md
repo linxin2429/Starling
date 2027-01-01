@@ -113,7 +113,7 @@ deploy/observability/otel-collector/test-reader-alert.sh
 | 1. 七个库 | iam、product、device、pki、scheduler、command、data 分别以迁移身份执行 `migrate up`，核对 goose 版本并确认重跑无待办。P1 的业务库中 product 增加[脚本存储](../../services/product/internal/data/migrations/20261224155937_create_product_scripts.sql)和[约束验证](../../services/product/internal/data/migrations/20261224155938_validate_product_scripts.sql)。iam 目录由服务同步，device、pki 本阶段无新 DDL |
 | 2. 身份与设备 | 确认 iam 已完成目录同步，检查 JWKS、旧令牌拒绝与新令牌授权。先确认所有 device 副本能返回会话 `epoch` 和目标 `device_name`，再启用 connector、command、push。核对 `device-status` 每分区并发 2、MaxAckPending 512 和业务池容量。pki 在 KMS 故障时仍可查询绑定，另外检查每个副本的 `iot_pki_signer_ready`，不能仅看 `/readyz` |
 | 3. product 与脚本 | 按[上线前台账检查](runbooks/product/README.md#上线前核对服务标识符)逐租户核对以 `_reply` 结尾的服务标识符，保留历史台账，改用新标识符。先让全部 product 副本识别脚本字段、支持 `ResolveProductScript`，再启用 script-p0、script-p1。检查各池就绪、`iot_script_worker_slots` 和实际取脚本能力。product、processor、command 的池列表与专属租户映射应一致 |
-| 4. 写端与调度 | data-writer 的 `schema.data` 与 `cmdlog.data` 分别选主。检查固定超级表、物模型订阅及每个分区的三个写入消费者。scheduler 的登记探针只覆盖登记池，另确认 TIMERS、平台池和 16 个分片各有持有者 |
+| 4. 写端与调度 | data-writer 的 `schema.data` 选主。检查固定超级表、物模型订阅及每个分区的三个写入消费者。scheduler 的登记探针只覆盖登记池，另确认 TIMERS、平台池和 16 个分片各有持有者 |
 | 5. 生产者和消费者 | 确认写端就绪后启动 processor、command 的消费和投递，先核验定时器消费者再接受登记。检查 UPLINK、脚本重试、应答、送达和状态消费者。依赖就绪后启用 connector，核对节点租约、会话复核、管理接口及跨节点接管 |
 | 6. 查询与入口 | data-api 只在读端验证通过后放行。apigw 的 data 后端指向 data-api，其他新后端为 connector、processor、command。核对产品脚本与在线调试路由。push 独立接收 `/api/v1/realtime/ws`、`/api/v1/realtime/sse`，优先于 apigw 的 `/api/`。首发显式设置 `ingress.realtime=false`，核对鉴权、来源和升级头，关闭缓冲和上游重试。空闲超时至少 75 秒并覆盖三倍心跳间隔，默认 90 秒。先限测试租户再开放实时入口 |
 
@@ -121,7 +121,7 @@ deploy/observability/otel-collector/test-reader-alert.sh
 
 EVENTS 采用 Interest 保留策略。没有匹配消费者时，发布成功的消息也可能不保留，无法从 DLQ 找回。固定超级表建好只证明 schema 初始化，不能证明指令日志订阅存在。
 
-在有查询权限且指向目标账号的 NATS CLI 上下文中执行。默认八分区，其他部署按实际 `nats.partitions` 设置 `partitions`。**先执行写端检查，再放开发布方。** 对照[写端过滤条件](../../services/data/server/consumers.go)核实 tdengine 处理 prop、event、status，latest 处理 prop，cmdlog 处理 cmd。某项缺失或过滤条件不符时停止放行，检查两个 leader 的日志和授权。
+在有查询权限且指向目标账号的 NATS CLI 上下文中执行。默认八分区，其他部署按实际 `nats.partitions` 设置 `partitions`。**先执行写端检查，再放开发布方。** 对照[写端过滤条件](../../services/data/server/consumers.go)核实 tdengine 处理 prop、event、status，latest 处理 prop，cmdlog 处理 cmd。某项缺失或过滤条件不符时停止放行，检查 data-writer 的日志和授权。
 
 ```bash
 set -euo pipefail

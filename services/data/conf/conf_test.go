@@ -161,7 +161,6 @@ func TestInvalidSettings(t *testing.T) {
 		{"telemetryPartitions", func(c *Config) { c.Telemetry.Enabled = true; c.NATS.Partitions = 513 }, "512"},
 		{"zero", func(c *Config) { c.Writer.BatchTimeout = -time.Second }, "writer"},
 		{"batch", func(c *Config) { c.Writer.BatchTimeout = 11 * time.Second }, "writer.batch_timeout"},
-		{"cmd", func(c *Config) { c.Writer.CmdlogReadTimeout = 5 * time.Second }, "writer.cmdlog_read_timeout"},
 		{"iam", func(c *Config) { c.IAM.Timeout = 0 }, "iam"},
 		{"device", func(c *Config) { c.Device.Target = "" }, "device"},
 		{"active", func(c *Config) { c.ServiceToken.Active = "" }, "service_token.active"},

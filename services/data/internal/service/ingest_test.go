@@ -172,12 +172,23 @@ func TestDecodeCommand(t *testing.T) {
 		SentTime: timestamppb.New(created.Add(1800 * time.Microsecond)),
 	}
 	require.NoError(t, command(&m, c))
-	assert.Equal(t, id, m.Mid)
+	assert.Equal(t, idgen.Derive(id, 3), m.Mid)
+	assert.Equal(t, idgen.Compact(id), m.Values["command_mid"])
 	assert.True(t, m.At.Equal(created))
 	assert.Equal(t, received, m.Values["update_time"])
 	assert.Nil(t, m.Values["finish_time"])
 	assert.Equal(t, created.UTC().Add(time.Millisecond), m.Values["sent_time"])
-	assert.Equal(t, c.GetRevision(), m.Revision)
+	assert.Equal(t, c.GetRevision(), m.Values["revision"])
+	first := m.Mid
+	require.NoError(t, command(&m, c))
+	assert.Equal(t, first, m.Mid, "重投必须写同一行")
+	c.Revision++
+	require.NoError(t, command(&m, c))
+	assert.NotEqual(t, first, m.Mid, "不同修订不能互相覆盖")
+	for _, revision := range []int64{0, math.MaxUint32 + 1} {
+		c.Revision = revision
+		require.ErrorIs(t, command(&m, c), ingest.ErrInvalid)
+	}
 }
 
 func TestDeliveryResult(t *testing.T) {

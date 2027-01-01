@@ -122,7 +122,8 @@ func Fixed(stable string) []Column {
 			text("error_reason", 64), text("created_by", 64),
 			col("attempts", "INT"), col("sent_time", "TIMESTAMP"), col("delivered_time", "TIMESTAMP"),
 			col("finish_time", "TIMESTAMP"),
-			col("expire_time", "TIMESTAMP"), col("update_time", "TIMESTAMP"))
+			col("expire_time", "TIMESTAMP"), col("update_time", "TIMESTAMP"),
+			text("command_mid", 32))
 	case Messages:
 		return append(base, text("topic", 256), text("method", 256), text("device_message_id", 64),
 			col("code", "INT"), text("reason", 64), col("payload_size", "INT"),

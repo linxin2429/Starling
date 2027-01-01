@@ -507,7 +507,7 @@ P4 不在 processor 内增加按租户排队。单租户过载已有四层约束
 
 - `Decoder` 在传输边界核对 ce-type、subject 类型、来源、租户、分区与载荷，不符时为永久错误。`simulated=true` 的 `job`、`ota` 为非法。
 - `ingest.Message` 增加 `Lines []Line{Mid, At, Values}`，`plan()` 对它逐行展开。一次投递仍对应一个 `Message` 和一个结果，多行全部写入后才确认。
-- 三张表都由 `data-writer-tdengine` 普通覆盖写。每行内容不变，重复写入得到相同结果，不需要 `cmd_log` 那样先读修订再写。
+- 三张表都由 `data-writer-tdengine` 普通覆盖写。每行内容不变，重复写入得到相同结果。
 - 三张表按事件的 `receive_time` 选择档位库，重投落在同一个库。
 
 ### 8.2 进度登记规则

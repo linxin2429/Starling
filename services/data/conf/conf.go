@@ -84,15 +84,13 @@ type BreakerConfig struct {
 	Window           time.Duration `koanf:"window"`
 }
 
-// WriterConfig 为批量写入、核对指令、等待结构补偿的预算和依赖熔断参数。
+// WriterConfig 为批量写入、等待结构补偿的预算和依赖熔断参数。
 type WriterConfig struct {
-	Ingest             IngestConfig  `koanf:"ingest"`
-	BatchTimeout       time.Duration `koanf:"batch_timeout"`
-	SchemaWait         time.Duration `koanf:"schema_wait"`
-	CmdlogBatchTimeout time.Duration `koanf:"cmdlog_batch_timeout"`
-	CmdlogReadTimeout  time.Duration `koanf:"cmdlog_read_timeout"`
-	ProductBreaker     BreakerConfig `koanf:"product_breaker"`
-	SchemaBreaker      BreakerConfig `koanf:"schema_breaker"`
+	Ingest         IngestConfig  `koanf:"ingest"`
+	BatchTimeout   time.Duration `koanf:"batch_timeout"`
+	SchemaWait     time.Duration `koanf:"schema_wait"`
+	ProductBreaker BreakerConfig `koanf:"product_breaker"`
+	SchemaBreaker  BreakerConfig `koanf:"schema_breaker"`
 }
 
 // TelemetryConfig 决定是否读取遥测日志。启用后仍须由 iotctl 登记读者才会开始处理。
@@ -184,7 +182,6 @@ func DefaultConfig() Config {
 		Writer: WriterConfig{
 			Ingest:       IngestConfig{PlanMaintainerNATS: mq.DefaultConfig()},
 			BatchTimeout: 10 * time.Second, SchemaWait: 5 * time.Second,
-			CmdlogBatchTimeout: 8 * time.Second, CmdlogReadTimeout: 3 * time.Second,
 			ProductBreaker: breaker, SchemaBreaker: breaker,
 		},
 		Schema: SchemaConfig{CheckInterval: time.Hour},
@@ -419,16 +416,13 @@ func (c *Config) validateWriter() error {
 
 func (w WriterConfig) validateTimeouts() error {
 	// 预留攒批及重试期间两次连接关闭的时间。
-	durations := []time.Duration{w.BatchTimeout, w.CmdlogReadTimeout, w.CmdlogBatchTimeout, w.SchemaWait}
+	durations := []time.Duration{w.BatchTimeout, w.SchemaWait}
 	if slices.Min(durations) <= 0 || slices.Max(durations) > HandlerTimeout {
 		return errors.New("writer 的各超时须在 (0,30s] 内")
 	}
 	const closeBudget = 2 * time.Second
-	if 100*time.Millisecond+2*(w.BatchTimeout+closeBudget)+w.SchemaWait > HandlerTimeout {
+	if 200*time.Millisecond+2*(w.BatchTimeout+closeBudget)+w.SchemaWait > HandlerTimeout {
 		return errors.New("writer.batch_timeout 与 schema_wait 超过处理时限")
-	}
-	if 200*time.Millisecond+w.CmdlogReadTimeout+2*(w.CmdlogBatchTimeout+closeBudget)+w.SchemaWait > HandlerTimeout {
-		return errors.New("writer.cmdlog_read_timeout 与 cmdlog_batch_timeout 超过处理时限")
 	}
 	return nil
 }

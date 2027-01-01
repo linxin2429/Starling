@@ -393,19 +393,27 @@ iotctl nats guard-evidence --out "$protected_dir/guards.json"
 
 旧版把处理次数上限写在 durable 的服务端配置中，新版改由客户端判断（[ADR-0084](../adr/0084-client-side-delivery-limit.md)）。从旧版升级时按以下顺序执行：
 
-1. 确认 DLQ 可写、`iot_mq_dlq_unconfirmed_total` 近期没有增长，并按[缓冲不足手册](runbooks/data/iot-data-events-buffer-low.md)确认 EVENTS 的可用时间足够完成第 2、3 步。
-2. 用新版 `iotctl nats init` 取消预建 durable 的上限。旧版 data-writer 每秒核对写入链，发现上限变化后暂停写入，消息留在 EVENTS 中。
-3. 立即升级 data-writer，再升级 processor。data-writer 升级后自动恢复写入并补齐积压。它的检查点还要核对 processor 的 durable，要等新版 processor 启动后才能前进。停顿超过 15 秒会登记接入中断，窗口规则把这段时间记为缺口，期间出现检查点停滞告警属于预期。
-4. 滚动升级其余服务。它们在启动时取消自己 durable 的上限，之后每 15 秒核对一次。旧版副本重启写回上限时，新版副本会重新取消并记录 WARN 日志。
-5. 最后收紧 NATS 授权，去掉 `MAX_DELIVERIES` 通告订阅和只为补转授予的 `STREAM.MSG.GET`。提前收紧会使旧版副本无法启动消费。
+1. 确认 DLQ 可写、`iot_mq_dlq_unconfirmed_total` 近期没有增长，处理完 `data-writer-cmdlog` 的死信，并按[缓冲不足手册](runbooks/data/iot-data-events-buffer-low.md)确认 EVENTS 的可用时间足够完成第 2～4 步。升级后不再重放升级前指令的死信，否则追踪会显示过时的修订。
+2. 停止全部旧版 data-writer，确认 Pod 都已退出，消息留在 EVENTS 中。Helm 部署由 KEDA 维持最小副本，只把 Deployment 缩到 0 会被拉回，须改为给 `ScaledObject` 加注解：
 
-不要长期混跑。上限取消后，旧版副本对使进程退出的消息没有次数限制。上限被写回到重新取消之间，用完次数的消息仍可能被服务端放弃。
+   ```bash
+   kubectl -n "$namespace" annotate scaledobject "$release-data-writer" autoscaling.keda.sh/paused-replicas="0" --overwrite
+   kubectl -n "$namespace" wait --for=delete pod -l "app.kubernetes.io/name=data-writer,app.kubernetes.io/instance=$release,app.kubernetes.io/component=serve" --timeout=120s
+   ```
+
+   停顿超过 15 秒会登记接入中断，窗口规则把这段时间记为缺口，期间出现积压和检查点停滞告警属于预期。
+3. 用新版 `iotctl nats init` 取消预建 durable 的上限。
+4. 启动新版 data-writer，自动补齐积压，再依次升级 processor 和 data-api。Helm 部署先用 `image.canary.data-writer` 只替换它的镜像摘要，再移除第 2 步的注解。data-writer 的检查点还要核对 processor 的 durable，要等新版 processor 启动后才能前进。
+5. 滚动升级其余服务。它们在启动时取消自己 durable 的上限，之后每 15 秒核对一次。旧版副本重启写回上限时，新版副本会重新取消并记录 WARN 日志。
+6. 最后收紧 NATS 授权，去掉 `MAX_DELIVERIES` 通告订阅、只为补转授予的 `STREAM.MSG.GET` 和租约键 `cmdlog.data`。提前收紧会使旧版副本无法启动。
+
+新旧 data-writer 不能同时运行。旧版发现上限变化会停写，而且两者写入 `cmd_log` 的行标识不同，混写的指令在归档中会停在较早的修订。其余服务也不要长期混跑：上限取消后，旧版副本对使进程退出的消息没有次数限制。上限被写回到重新取消之间，用完次数的消息仍可能被服务端放弃。
 
 回退时按以下顺序执行，写入同样会停顿：
 
 1. 确认 DLQ 可写，且 `iot_mq_dlq_unconfirmed_total` 不再增长。恢复上限后，仍在等待写入死信的消息会被服务端放弃。
-2. 恢复旧版的 NATS 授权。
-3. 用 `nats consumer edit` 把 data-writer 绑定的 `data-writer-tdengine`、`data-writer-latest`、`data-ingest-receipt` 和 `data-rule-exec` 的投递上限改回旧版的值，随即回退 data-writer 和 processor，再回退其余服务。旧版服务启动时写回自己的上限。
+2. 恢复旧版的 NATS 授权，包括租约键 `cmdlog.data`。缺少它时旧版 data-writer 无法启动。
+3. 按升级第 2 步的做法停止全部新版 data-writer，用 `nats consumer edit` 把它绑定的 `data-writer-tdengine`、`data-writer-latest`、`data-ingest-receipt` 和 `data-rule-exec` 的投递上限改回旧版的值，再启动旧版 data-writer。随后回退 processor 和 data-api，最后回退其余服务。旧版服务启动时写回自己的上限。回退后，旧版的消息追踪中指令流水不可靠，指令查询接口不受影响。
 4. 全部副本回退后，用 `nats consumer info` 核对服务自建的 durable。iam、apigw 和 device 滚动时先起新副本再停旧副本，仍在运行的新版副本可能在旧版写回之后又取消上限。上限仍为 -1 时，重启该服务的一个旧版副本。
 
 ## 8. 种子数据

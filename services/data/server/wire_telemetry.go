@@ -199,7 +199,7 @@ func (w *wiring) addLogs() error {
 	}
 	divert := telemetry.NewDiverter(w.mq, l.log, conf.Name)
 	store := &service.StoreFrames{
-		Consumers: u.handlers, Writer: w.recordWriter(service.WriterTD, &u.device, nil),
+		Consumers: u.handlers, Writer: w.recordWriter(service.WriterTD, &u.device),
 		Paused:  func() bool { return u.device.Paused() || u.td.IsOpen() },
 		Journal: l.journal, Repaired: w.evidence.Repaired, Signal: &l.signal,
 	}

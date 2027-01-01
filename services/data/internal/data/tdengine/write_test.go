@@ -77,11 +77,6 @@ func TestWriteBatchRows(t *testing.T) {
 	c.err = tdx.ErrUnavailable
 	_, err = w.Write(t.Context(), batch)
 	require.ErrorIs(t, err, ingest.ErrUnavailable)
-	c.batch = nil
-	w.Guard = func(context.Context) error { return context.Canceled }
-	_, err = w.Write(t.Context(), batch)
-	require.ErrorIs(t, err, context.Canceled)
-	assert.Nil(t, c.batch)
 	batch.Rows[0].TenantID = idgen.New()
 	_, err = w.Write(t.Context(), batch)
 	require.ErrorIs(t, err, ingest.ErrInvalid)

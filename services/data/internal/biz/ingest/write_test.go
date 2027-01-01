@@ -26,10 +26,6 @@ type repairFn func(schema.Target) error
 
 func (r repairFn) Compensate(_ context.Context, target schema.Target) error { return r(target) }
 
-type filterFn func([]Row) ([]Row, error)
-
-func (f filterFn) Filter(_ context.Context, rows []Row) ([]Row, error) { return f(rows) }
-
 func writeFixture(n int) (*Writer, []Message) {
 	p, m, _ := fixture()
 	writer := &Writer{
@@ -195,12 +191,9 @@ func TestBreakerGroupAndHold(t *testing.T) {
 	}
 	assert.True(t, w.Breaker.IsOpen())
 	w, msg = writeFixture(2)
-	w.Filter = filterFn(func([]Row) ([]Row, error) { return nil, errors.New("fence") })
-	require.Equal(t, []Outcome{Retry, Retry}, dispositions(w.Write(t.Context(), msg)))
 	w.Gate.Set("schema", true)
+	w.Sink = sinkFn(func(Batch) (Rejected, error) { return nil, errors.New("rejected") })
 	require.Equal(t, []Outcome{Held, Held}, dispositions(w.Write(t.Context(), msg)))
-	w.Filter = filterFn(func([]Row) ([]Row, error) { return nil, nil })
-	require.Equal(t, []Outcome{Skipped, Skipped}, dispositions(w.Write(t.Context(), msg)))
 }
 
 func TestInsufficientTime(t *testing.T) {

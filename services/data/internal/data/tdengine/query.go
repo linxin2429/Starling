@@ -135,11 +135,12 @@ func direction(ascending bool) tdx.Order {
 	return tdx.OrderDesc
 }
 
-func withPage(stmt *tdx.Query, page query.Page, compound bool) {
+// withPage 按 (ts, key) 排序并限定一页，key 为空时只按 ts 排序。
+func withPage(stmt *tdx.Query, page query.Page, key string) {
 	stmt.TimeRange(page.Start, page.End).Limit(page.Limit)
 	order := direction(page.Ascending)
-	if compound {
-		stmt.OrderByKey(order, "mid")
+	if key != "" {
+		stmt.OrderByKey(order, key)
 	} else {
 		stmt.OrderBy(order)
 	}

@@ -770,7 +770,7 @@ SCRIPT_RETRY、TRACE、DOMAIN、TASKS 上的消费者，以及 `cmd` 事件的 `
 
 - 不论终态如何，任何下行 `id` 的执行次数都不超过 1。
 - 设备收到的 `id` 不在指令集合中时，逐个以 `GetCommand` 查询：创建时间早于运行起点的，是之前排队、在本次运行中补发的指令，只核对执行次数；其他情况（含查不到）为多出的指令，不通过。
-- 与 `cmd_log` 比较：每条指令恰有一行，`state`、`reply_code`、`error_reason`、`revision` 与北向 `Command` 一致。归档是异步的，不一致时按 `--wait` 重查。
+- 与 `cmd_log` 比较：每条指令取 `revision` 最大的一行，`state`、`reply_code`、`error_reason`、`revision` 与北向 `Command` 一致，同一 `revision` 不得有两行。归档是异步的，不一致时按 `--wait` 重查。
 
 **最新值**（`verify latest`）：每台设备记录已确认与已写出的属性行中最大的 `seq`。经 `BatchGetLatestProperties` 每次读取 100 台设备的 `seq`，取值不小于前者、不大于后者为通过；没有待确认的属性行时两者相同，取值必须与之相等。最新值异步写入，不满足时按 `--wait` 重查。
 

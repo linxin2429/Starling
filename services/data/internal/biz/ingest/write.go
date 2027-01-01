@@ -19,15 +19,9 @@ type Repair interface {
 	Compensate(ctx context.Context, t schema.Target) error
 }
 
-// Filter 在写入前对指令的旧 revision 去重，过滤掉的记录按跳过确认。
-type Filter interface {
-	Filter(ctx context.Context, rows []Row) ([]Row, error)
-}
-
 // Writer 拆分一个消费批次并汇总逐条结果；拥有当前批次的全部并发操作。
 type Writer struct {
 	Planner Planner
-	Filter  Filter
 	Sink    Sink
 	Repair  Repair
 	Breaker *circuit.Breaker
@@ -38,14 +32,6 @@ type Writer struct {
 // Write 返回与输入等长、顺序相同的结果。整批最多记一次 TDengine 失败。
 func (w Writer) Write(ctx context.Context, messages []Message) []Result {
 	rows, results, checks := w.Planner.prepare(ctx, messages)
-	if w.Filter != nil && len(rows) > 0 {
-		filtered, err := w.Filter.Filter(ctx, rows)
-		if err != nil {
-			mark(results, rows, failure(err))
-			return w.finish(results)
-		}
-		rows = filtered
-	}
 	batches := Group(Merge(rows))
 	if len(batches) == 0 {
 		return w.finish(results)

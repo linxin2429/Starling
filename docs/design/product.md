@@ -250,7 +250,7 @@ product 不使用 Valkey（物模型与解析脚本操作的限流按副本在�
 | 写入 `prop_ext` 的 struct、array 属性的单个取值 | 16 KiB（`MaxExtValueBytes`） | `prop_ext.value`（Q9）；L-51 |
 | 写入 `prop_ext` 的 text 属性 | 不检查（`max_length` ≤ 10240 < 16 KiB；存原始 UTF-8，D10） | — |
 | 事件全部输出参数组成的对象 | 16000 字节（`MaxEventParamsBytes`） | `event.params VARCHAR(16000)`（TD 规范第 4 节） |
-| 服务输入参数、输出参数组成的对象（分别计） | 16000 字节（`MaxServiceParamsBytes`） | 指令流水归档到 TDengine `cmd_log`（TD-01），单个 VARCHAR 不超过 16 KiB（`tdx.MaxVarcharLen`）、单行不超过 48KB 且状态推进重写整行（TD-25、TD-49）：输入与输出各一列 `VARCHAR(16000)`（附录 A P-N-17）；低于报文上限（协议 §4.7） |
+| 服务输入参数、输出参数组成的对象（分别计） | 16000 字节（`MaxServiceParamsBytes`） | 指令流水归档到 TDengine `cmd_log`（TD-01），单个 VARCHAR 不超过 16 KiB（`tdx.MaxVarcharLen`）、单行不超过 48KB 且每个修订保存整行（TD-25、TD-49）：输入与输出各一列 `VARCHAR(16000)`（附录 A P-N-17）；低于报文上限（协议 §4.7） |
 
 最坏长度：int / enum 11，long / date 22（超出 ±(2^53−1) 时为带引号的十进制字符串），float / double 24，bool 5，text `2 + 6 × max_length`（JSON 转义最坏每字节 6 字节，如 `<`），struct `2 + Σ(字段名长度 + 3 + 字段最坏长度) + (字段数 − 1)`，array `2 + max_size × 元素最坏长度 + (max_size − 1)`，参数对象同 struct。按列存储的属性不涉及（列宽由类型决定）。
 
@@ -1792,5 +1792,5 @@ flowchart LR
 | P-N-14 | KEK 轮换后的 `product dek rewrap` 运维子命令（L-25），另有 `dek status` 与更换数据密钥后的 `dek reencrypt` | P4，见 [P4 IAM 设计](p4-iam.md)第 5.12 节 |
 | P-N-15 | 边缘节点类型的点位映射（edge）、视频节点类型的联动（video）所需的产品配置 | P8 / P9 |
 | P-N-16 | 按套餐区分的产品数、物模型与解析脚本存储配额（替换部署级的 `quota.*` 默认值） | P4，见[配额与计量](p4-quota.md)，任务 QT-4 |
-| P-N-17 | command / data：`cmd_log` 的服务输入参数与输出参数各存一列 `VARCHAR(16000)`（定义期保证各自的最坏编码长度 ≤ 16000 字节，第 5.3 节），整行在 48KB 以内，状态推进重写整行（TD-25） | command、data（P2） |
+| P-N-17 | command / data：`cmd_log` 的服务输入参数与输出参数各存一列 `VARCHAR(16000)`（定义期保证各自的最坏编码长度 ≤ 16000 字节，第 5.3 节），整行在 48KB 以内，每个修订保存整行（TD-25） | command、data（P2） |
 | P-N-18 | P2 前置项：connector、processor、command、data 接入 `pkg/productclient`（产品配置缓存、`dom.product.product.changed` 广播订阅与按失败触发的复核），按 ADR-0033「确认方式」的 P2 接入项验收：发布物模型、新增 Topic 类、修改运行配置后各副本在秒级按新配置处理；某个副本漏收广播时，新属性与新 Topic 类在一次按失败触发的复核后生效 | 各服务（P2）；客户端增强见 [P2 数据面共享契约](data-plane.md) §16.6（T2-6） |

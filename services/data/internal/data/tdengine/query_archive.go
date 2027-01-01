@@ -61,7 +61,7 @@ func (q Queries) Records(ctx context.Context, r archive.Read, p query.Pending) (
 			stmt.Where(f.column, tdx.OpEq, idgen.Compact(f.id))
 		}
 	}
-	withPage(stmt, r.Page, true)
+	withPage(stmt, r.Page, "mid")
 	t := schema.Target{Database: schema.OpsDatabase, Stable: schema.RuleExec}
 	return q.scoped(t).strictRead(ctx, stmt, p, scanRecordSummary)
 }

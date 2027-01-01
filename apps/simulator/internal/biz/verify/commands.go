@@ -187,6 +187,7 @@ func (e *Engine) checkReceived(ctx context.Context, r *Result, records map[strin
 	return nil
 }
 
+// archive 比较每条指令的最新修订。
 func (e *Engine) archive(ctx context.Context, p *ledger.Product, r *Result,
 	records map[string]ledger.Downlink, commands []Command,
 ) error {
@@ -194,21 +195,10 @@ func (e *Engine) archive(ctx context.Context, p *ledger.Product, r *Result,
 	if err != nil {
 		return err
 	}
-	r.recordRows("cmd_log", int64(len(commands)), int64(len(rows)))
+	found, repeated := latestRevisions(r, rows)
+	r.recordRows("cmd_log", int64(len(commands)), int64(len(found))+repeated)
 	r.Expected += int64(len(commands))
-	r.Actual += int64(len(rows))
-	found := make(map[string]*Command, len(rows))
-	for i := range rows {
-		row := &rows[i]
-		if _, ok := found[row.ID]; ok {
-			r.Extra++
-			r.issue(Issue{Kind: "cmd_log", Device: row.Device, Mid: row.ID, Diagnosis: "归档重复"})
-			// 重复归档的指令不计入注入生效样本。
-			found[row.ID] = nil
-			continue
-		}
-		found[row.ID] = row
-	}
+	r.Actual += int64(len(found)) + repeated
 	for _, c := range commands {
 		v, ok := found[c.ID]
 		delete(found, c.ID)
@@ -231,6 +221,37 @@ func (e *Engine) archive(ctx context.Context, p *ledger.Product, r *Result,
 		r.issue(issue)
 	}
 	return nil
+}
+
+// latestRevisions 返回每条指令的最新修订。归档中每个修订各占一行，同一修订出现两行才算重复，
+// 重复归档的指令不计入注入生效样本。
+func latestRevisions(r *Result, rows []Command) (found map[string]*Command, repeated int64) {
+	type revision struct {
+		id     string
+		number int64
+	}
+	found = make(map[string]*Command, len(rows))
+	seen := make(map[revision]bool, len(rows))
+	bad := make(map[string]bool)
+	for i := range rows {
+		row := &rows[i]
+		key := revision{row.ID, row.Revision}
+		if seen[key] {
+			repeated++
+			bad[row.ID] = true
+			r.Extra++
+			r.issue(Issue{Kind: "cmd_log", Device: row.Device, Mid: row.ID, Diagnosis: "归档重复"})
+			continue
+		}
+		seen[key] = true
+		if prev := found[row.ID]; prev == nil || prev.Revision < row.Revision {
+			found[row.ID] = row
+		}
+	}
+	for id := range bad {
+		found[id] = nil
+	}
+	return found, repeated
 }
 
 func (e *Engine) compareArchive(r *Result, c Command, v *Command, d ledger.Downlink) {

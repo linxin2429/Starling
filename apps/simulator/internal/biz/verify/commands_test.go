@@ -50,11 +50,18 @@ func TestDownlinkArchive(t *testing.T) {
 	first := Command{ID: idgen.NewString(), Device: f.id(0), State: "succeeded", ReplyCode: 200, Revision: 4, CreatedMS: f.run.StartMS}
 	second := Command{ID: idgen.NewString(), Device: f.id(1), State: "failed", ErrorReason: "DEVICE_OFFLINE", Revision: 1, CreatedMS: f.run.StartMS + 100}
 	f.list = []Command{first, second, {Device: idgen.NewString()}}
-	f.archive = []Command{first, second}
+	sent := first
+	sent.Revision, sent.State, sent.ReplyCode = 2, "sent", 0
+	f.archive = []Command{first, second, sent}
 	f.down = []ledger.Downlink{{DeviceID: first.Device, ID: first.ID, Received: 3, Executed: 1, Code: 200}}
 	r := f.check(t, o, 0)
 	require.Equal(t, 1, r.Repeated)
 	require.EqualValues(t, 2, r.Compared)
+	require.Equal(t, RowCounts{Expected: 2, Actual: 2}, r.RowsByKind["cmd_log"])
+	f.archive = []Command{sent, second}
+	require.Equal(t, first.ID, f.check(t, o, 3).Issues[0].Mid, "缺少最新修订时不能以旧修订代替")
+	f.archive = []Command{first, second}
+	f.check(t, o, 0)
 	f.down[0].Executed = 2
 	require.Equal(t, first.ID, f.check(t, o, 3).Issues[0].Mid)
 	f.down[0].Executed = 1

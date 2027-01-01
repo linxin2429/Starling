@@ -147,14 +147,13 @@ func TestArchiveImmutable(t *testing.T) {
 	p, m, c := fixture()
 	p.Ops = route.Database{Name: schema.OpsDatabase, KeepDays: 400}
 	item := Message{
-		Device: Device{TenantID: m.TenantID}, Mid: m.Mid, RuleID: idgen.New(), Revision: 5,
+		Device: Device{TenantID: m.TenantID}, Mid: m.Mid, RuleID: idgen.New(),
 		Stable: schema.RuleExec, Received: m.At, At: m.At, WireDigest: [32]byte{1}, Values: map[string]any{"state": "succeeded"},
 	}
 	rows, results := p.Prepare(t.Context(), []Message{item})
 	require.NoError(t, results[0].Err)
 	require.Len(t, rows, 1)
 	require.Equal(t, item.RuleID, rows[0].RuleID)
-	require.Equal(t, item.Revision, rows[0].Revision)
 	require.Equal(t, schema.OpsDatabase, rows[0].Target.Database)
 	require.Empty(t, c.times)
 	other := item

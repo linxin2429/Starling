@@ -305,15 +305,23 @@ func checkSamples(t *testing.T, writer *tdx.Client, cfg tdx.Config) {
 
 func (d *seedData) checkArchive(t *testing.T, r *tdengine.Reader, mid string) {
 	t.Helper()
+	// 每个修订各占一行，读取端原样返回，由核对逻辑取最新修订。
 	d.write(t, "cmd_log", "cmd", []tdx.Column{
 		{Name: "revision", Type: tdx.TypeBigInt},
 		{Name: "state", Type: tdx.Varchar(16)},
 		{Name: "reply_code", Type: tdx.TypeInt},
 		{Name: "error_reason", Type: tdx.Varchar(64)},
-	}, [][]any{{d.stamp, compact(mid), int64(4), "succeeded", 200, nil}})
+		{Name: "command_mid", Type: tdx.Varchar(32)},
+	}, [][]any{
+		{d.stamp, compact(idgen.NewString()), int64(3), "delivered", nil, nil, compact(mid)},
+		{d.stamp, compact(idgen.NewString()), int64(4), "succeeded", 200, nil, compact(mid)},
+	})
 	commands, err := r.Archive(t.Context(), d.series)
 	require.NoError(t, err)
-	require.Equal(t, []verify.Command{{ID: mid, Device: d.device, Revision: 4, State: "succeeded", ReplyCode: 200, CreatedMS: d.stamp.UnixMilli()}}, commands)
+	require.ElementsMatch(t, []verify.Command{
+		{ID: mid, Device: d.device, Revision: 3, State: "delivered", CreatedMS: d.stamp.UnixMilli()},
+		{ID: mid, Device: d.device, Revision: 4, State: "succeeded", ReplyCode: 200, CreatedMS: d.stamp.UnixMilli()},
+	}, commands)
 }
 
 func (d *seedData) checkPagination(t *testing.T, r *tdengine.Reader, stable string, cols []tdx.Column) {

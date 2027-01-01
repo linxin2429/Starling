@@ -10,7 +10,6 @@ import (
 	"github.com/linxin2429/Starling/pkg/tdx"
 	"github.com/linxin2429/Starling/services/data/conf"
 	"github.com/linxin2429/Starling/services/data/internal/biz/circuit"
-	"github.com/linxin2429/Starling/services/data/internal/biz/cmdlog"
 	"github.com/linxin2429/Starling/services/data/internal/biz/ingest"
 	"github.com/linxin2429/Starling/services/data/internal/biz/route"
 	"github.com/linxin2429/Starling/services/data/internal/biz/schema"
@@ -71,12 +70,12 @@ func consumerSpec(name string, partitions int) mq.ConsumerSpec {
 	return s
 }
 
-func (w *wiring) batch(name string, gate *circuit.Gate, guard func(context.Context) error) mq.BatchHandler {
-	return w.write.handlers.Batch(name, w.recordWriter(name, gate, guard))
+func (w *wiring) batch(name string, gate *circuit.Gate) mq.BatchHandler {
+	return w.write.handlers.Batch(name, w.recordWriter(name, gate))
 }
 
 // recordWriter 组装时序写入，EVENTS 消费者与遥测日志的读者共用。
-func (w *wiring) recordWriter(name string, gate *circuit.Gate, guard func(context.Context) error) *ingest.Writer {
+func (w *wiring) recordWriter(name string, gate *circuit.Gate) *ingest.Writer {
 	u, cfg := w.write, w.cfg.Writer
 	trace, _ := tdx.LookupDatabase(schema.TraceDatabase)
 	ops, _ := tdx.LookupDatabase(schema.OpsDatabase)
@@ -88,17 +87,11 @@ func (w *wiring) recordWriter(name string, gate *circuit.Gate, guard func(contex
 	if name == service.WriterTD && u.handlers.Progress != nil {
 		planner.Models = pg.WriteModels{Evidence: w.evidence, Epoch: u.handlers.Progress.Epoch}
 	}
-	sink := &ingest.Coalescer{Sink: tdengine.Writer{Client: u.client, Clock: w.app.Clock(), Guard: guard}}
-	writer := &ingest.Writer{
-		Planner: planner, Sink: sink, Repair: u.repair,
+	return &ingest.Writer{
+		Planner: planner, Repair: u.repair,
+		Sink:    &ingest.Coalescer{Sink: tdengine.Writer{Client: u.client, Clock: w.app.Clock()}},
 		Breaker: u.td, Gate: gate, Timeout: cfg.BatchTimeout,
 	}
-	if name == service.WriterCommand {
-		writer.Timeout = cfg.CmdlogBatchTimeout
-		writer.Filter = cmdlog.New(u.reads, u.td, cfg.CmdlogReadTimeout,
-			func(n int) { u.metrics.stale.Add(float64(n)) })
-	}
-	return writer
 }
 
 func (w *wiring) addConsumers() error {
@@ -108,6 +101,7 @@ func (w *wiring) addConsumers() error {
 		gate *circuit.Gate
 	}{
 		{service.WriterTD, &u.device},
+		{service.WriterCommand, &u.command},
 		{service.WriterTrace, &u.trace},
 		{service.WriterLatest, &u.live},
 		{service.DomainTenant, nil},
@@ -136,7 +130,7 @@ func (w *wiring) addConsumers() error {
 		case service.DomainTenant:
 			spec.Handler = service.Domains{Routes: w.routes}.Tenant
 		default:
-			spec.BatchHandler = w.batch(item.name, item.gate, nil)
+			spec.BatchHandler = w.batch(item.name, item.gate)
 		}
 		consumer, err := mq.NewConsumer(w.mq, spec)
 		if err != nil {

@@ -71,7 +71,11 @@ func sampleQuery(r analytics.SampleRead) *tdx.Query {
 	}
 	stmt.Tenant(idgen.Compact(r.TenantID)).Devices(idgen.Compact(r.DeviceID)).
 		Where("product_id", tdx.OpEq, idgen.Compact(r.ProductID))
-	withPage(stmt, r.Page, r.Source != coverage.Raw)
+	key := "mid"
+	if r.Source == coverage.Raw {
+		key = ""
+	}
+	withPage(stmt, r.Page, key)
 	return stmt
 }
 

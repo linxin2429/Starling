@@ -173,8 +173,9 @@ func (f queryFixture) traceWithoutMessages(t *testing.T) {
 
 func traceCommand(created, reply time.Time, mid uuid.UUID, rev int64, method, id string) []any {
 	return []any{
-		created, idgen.Compact(mid), rev, "SERVICE_INVOKE", "ASYNC", "SUCCEEDED", method, "/cmd", 1, id,
+		created, idgen.Compact(idgen.Derive(mid, uint32(rev))), rev, "SERVICE_INVOKE", "ASYNC", "SUCCEEDED", method, "/cmd", 1, id,
 		"{}", "{}", 200, "ok", "", "user", 1, created, nil, reply, nil, reply,
+		idgen.Compact(mid),
 	}
 }
 
@@ -190,7 +191,9 @@ func (f queryFixture) traceCommands(t *testing.T) {
 		replyTime := created.Add(20 * time.Second)
 		reply := idgen.NewV7At(replyTime)
 		active := idgen.NewV7At(replyTime)
-		f.logRows(t, f.db.Name, schema.Commands, "cmd", traceCommand(created, replyTime, mid, 3, method, id))
+		// 较早的修订后写入，不能影响按最新修订返回。
+		f.logRows(t, f.db.Name, schema.Commands, "cmd", traceCommand(created, replyTime, mid, 3, method, id),
+			traceCommand(created, replyTime, mid, 2, method, id))
 		f.logRows(t, "iot_d90", schema.Commands, "cmd", traceCommand(created, replyTime, mid, 1, method, id))
 		f.logRows(t, schema.TraceDatabase, schema.Messages, "msg",
 			traceMessage(replyTime, reply, method, id, 0, false), traceMessage(replyTime, active, "thing.property.post", id, 0, false))
@@ -208,6 +211,16 @@ func (f queryFixture) traceCommands(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, got.Command)
 	}
+	// 每个修订一行之前写入的行没有指令 ID，不能返回，也不能使报文的追踪失败。
+	replied := idgen.NewV7At(f.now)
+	legacy := traceCommand(f.now.Add(-time.Second), f.now, idgen.New(), 4, "thing.service.old", "77")
+	legacy[len(legacy)-1] = nil
+	f.logRows(t, f.db.Name, schema.Commands, "cmd", legacy)
+	f.logRows(t, schema.TraceDatabase, schema.Messages, "msg", traceMessage(f.now, replied, "thing.service.old", "77", 0, false))
+	got, err := trace.Get(t.Context(), s, a, replied)
+	require.NoError(t, err)
+	require.Nil(t, got.Command)
+	require.Len(t, got.Messages, 1)
 }
 
 func (f queryFixture) traceConnections(t *testing.T) {

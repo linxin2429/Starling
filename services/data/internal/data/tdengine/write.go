@@ -20,11 +20,10 @@ type BatchClient interface {
 	WriteBatch(ctx context.Context, b *tdx.Batch) (tdx.WriteResult, error)
 }
 
-// Writer 使用 STMT2 绑定参数。Guard 只在 cmd_log 启用，且每一次实际执行（包括重试）都检查。
+// Writer 使用 STMT2 绑定参数。
 type Writer struct {
 	Client BatchClient
 	Clock  clock.Clock
-	Guard  func(context.Context) error
 }
 
 func tableNames(t schema.Target) (kind, prefix string) {
@@ -176,11 +175,6 @@ func (w Writer) Write(ctx context.Context, batch ingest.Batch) (ingest.Rejected,
 	b, err := w.bind(batch)
 	if err != nil {
 		return nil, err
-	}
-	if w.Guard != nil {
-		if err := w.Guard(ctx); err != nil {
-			return nil, fmt.Errorf("写入前检查租约: %w", err)
-		}
 	}
 	result, err := w.Client.WriteBatch(ctx, b)
 	if err != nil {

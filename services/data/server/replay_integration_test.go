@@ -47,7 +47,7 @@ func (r *writerRig) checkReplays(t *testing.T, api *runningUnit) {
 
 	mid := idgen.New()
 	r.replay(t, client, r.commandEvent(mid, at, 3), service.WriterCommand)
-	r.command(t, mid, at, 2, 3)
+	r.command(t, mid, at, 2, 2, 3)
 	trace := &eventv1.MessageTrace{
 		Mid: mid.String(), TenantId: r.tenant.String(), ProductId: r.product.String(), DeviceId: r.device.String(),
 		ReceiveTime: timestamppb.New(at), Topic: "/replay", Node: "n1", Protocol: eventv1.Protocol_PROTOCOL_MQTT, Code: 200,

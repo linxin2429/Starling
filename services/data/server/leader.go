@@ -20,20 +20,14 @@ import (
 )
 
 func (w *wiring) addLeaders(ctx context.Context) error {
-	for _, item := range []struct {
-		key string
-		run func(context.Context, func(context.Context) error) error
-	}{{"cmdlog.data", w.runCommands}, {"schema.data", w.runSchema}} {
-		e, err := w.elector(ctx, item.key)
-		if err != nil {
-			return err
-		}
-		w.app.Add(app.ComponentFunc(item.key, func(ctx context.Context) error {
-			return e.Run(ctx, func(lease context.Context) error {
-				return item.run(lease, leaseGuard(lease, e))
-			})
-		}))
+	const key = "schema.data"
+	e, err := w.elector(ctx, key)
+	if err != nil {
+		return err
 	}
+	w.app.Add(app.ComponentFunc(key, func(ctx context.Context) error {
+		return e.Run(ctx, func(lease context.Context) error { return w.runSchema(lease, leaseGuard(lease, e)) })
+	}))
 	return nil
 }
 
@@ -55,23 +49,6 @@ func linkedLease(ctx, lease context.Context) (context.Context, context.CancelFun
 		cancel()
 	}
 	return ctx, func() { stop(); cancel() }
-}
-
-func (w *wiring) runCommands(lease context.Context, guard func(context.Context) error) error {
-	spec := consumerSpec(service.WriterCommand, w.cfg.NATS.Partitions)
-	batch := w.batch(spec.Durable, &w.write.command, guard)
-	spec.BatchHandler = func(ctx context.Context, d []*mq.Delivery) []error {
-		call, cancel := linkedLease(ctx, lease)
-		defer cancel()
-		return batch(call, d)
-	}
-	consumer, err := mq.NewConsumer(w.mq, spec)
-	if err != nil {
-		return fmt.Errorf("data: 创建指令消费者: %w", err)
-	}
-	detach := w.write.command.Attach(consumer)
-	defer detach()
-	return consumer.Run(lease)
 }
 
 func (w *wiring) runSchema(lease context.Context, guard func(context.Context) error) error {

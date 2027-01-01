@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
+	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/services/data/internal/biz/ingest"
 	"github.com/linxin2429/Starling/services/data/internal/biz/schema"
@@ -378,14 +379,19 @@ func nullableTime(t *timestamppb.Timestamp) any {
 	return t.AsTime().Truncate(time.Millisecond)
 }
 
+// command 为指令的每个修订派生固定的行标识，各修订互不覆盖。重投、乱序和迟到的写入只会重写同一修订的相同内容，
+// 因此不需要选主，也不需要在写入前查询已存的修订（TD-25）。
 func command(m *ingest.Message, c *eventv1.CommandRecord) error {
 	mid, err := uuid.Parse(c.GetCommandMid())
-	if err != nil || mid == uuid.Nil || c.GetCreateTime().CheckValid() != nil {
+	revision := c.GetRevision()
+	if err != nil || mid == uuid.Nil || c.GetCreateTime().CheckValid() != nil ||
+		revision < 1 || revision > math.MaxUint32 {
 		return ingest.ErrInvalid
 	}
-	m.Mid, m.Stable, m.Revision = mid, schema.Commands, c.GetRevision()
+	m.Mid, m.Stable = idgen.Derive(mid, uint32(revision)), schema.Commands
 	m.Values = map[string]any{
-		"revision": m.Revision, "type": enum(c.GetType().String(), "COMMAND_TYPE_"),
+		"command_mid": idgen.Compact(mid), "revision": revision,
+		"type": enum(c.GetType().String(), "COMMAND_TYPE_"),
 		"mode": enum(c.GetMode().String(), "COMMAND_MODE_"), "state": enum(c.GetState().String(), "COMMAND_STATE_"),
 		"method": c.GetMethod(), "topic": c.GetTopic(), "qos": c.GetQos(), "device_message_id": c.GetDeviceMessageId(),
 		"params": c.GetParamsJson(), "output": c.GetOutputJson(), "reply_code": c.GetReplyCode(),

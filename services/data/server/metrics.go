@@ -17,7 +17,7 @@ type writerMetrics struct {
 	messages, requests, cache, routes, backfills  *prometheus.CounterVec
 	batch, latency                                *prometheus.HistogramVec
 	td, valkey, product, compensation, age, queue prometheus.Gauge
-	stale, unknown                                prometheus.Counter
+	unknown                                       prometheus.Counter
 	checked, drifts                               *prometheus.GaugeVec
 }
 
@@ -43,7 +43,6 @@ func newWriterMetrics(reg prometheus.Registerer) (*writerMetrics, error) {
 		valkey:       prometheus.NewGauge(gauge("valkey_circuit_open", "最新值写入熔断是否打开。")),
 		product:      prometheus.NewGauge(gauge("product_circuit_open", "产品回源熔断是否打开。")),
 		compensation: prometheus.NewGauge(gauge("schema_request_circuit_open", "结构补偿熔断是否打开。")),
-		stale:        prometheus.NewCounter(counter("cmdlog_stale_revisions_total", "跳过的旧指令版本数。")),
 		requests: prometheus.NewCounterVec(counter("schema_requests_total", "时序表结构更新结果。"),
 			[]string{"source", "result"}),
 		age:     prometheus.NewGauge(gauge("schema_request_age_seconds", "最早的待补偿请求等待时长。")),
@@ -59,7 +58,7 @@ func newWriterMetrics(reg prometheus.Registerer) (*writerMetrics, error) {
 	}
 	for _, c := range []prometheus.Collector{
 		m.messages, m.batch, m.latency, m.td, m.valkey, m.product, m.compensation,
-		m.stale, m.requests, m.age, m.drifts, m.checked, m.cache, m.routes, m.unknown, m.backfills, m.queue,
+		m.requests, m.age, m.drifts, m.checked, m.cache, m.routes, m.unknown, m.backfills, m.queue,
 	} {
 		if err := reg.Register(c); err != nil {
 			return nil, fmt.Errorf("data: 注册写入指标: %w", err)

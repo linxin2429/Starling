@@ -164,7 +164,7 @@ func (r *writerRig) frozenCommand(t *testing.T) {
 	r.acked(t, cmd, service.WriterCommand)
 	r.acked(t, tsl, service.DomainTSL)
 	r.acked(t, wide, service.WriterTD)
-	r.command(t, mid, at, 1, 2)
+	r.command(t, mid, at, 1, 1, 2)
 	require.Equal(t, 1, r.rows(t, "iot_d30", r.stable()))
 	r.ensureModel(t, 2)
 }

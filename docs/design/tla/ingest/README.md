@@ -1,6 +1,6 @@
 # 数据归档、上行证明与周期计算
 
-在仓库根目录运行 `make tla SPEC=ingest`。20 个默认配置检查当前设计的业务性质，另有 1 个受限工况对照、28 个移除保护的反例和 1 个[保留全部保护的反例](#指令流水的已知残余)。表内为 TLC 在各默认配置下实际探索的不同状态数，最后一列给出能复现问题的交错与应保留的行为。各模块开头标注主要代码位置。
+在仓库根目录运行 `make tla SPEC=ingest`。20 个默认配置检查当前设计的业务性质，另有 29 个移除保护或改回其他写法的反例。表内为 TLC 在各默认配置下实际探索的不同状态数，最后一列给出能复现问题的交错与应保留的行为。各模块开头标注主要代码位置。
 
 ## TLA+ 模型
 
@@ -12,42 +12,25 @@
 |---|---|---|---:|---|
 | [ArchiveWrite](ArchiveWrite.tla) · data §6.1、P3 §5.4、5.6 | 1 条消息、普通表和资格镜像 2 组 | `CompleteBeforeAck` 置位和确认前两组都已写入 | 13 | 普通表成功，镜像超时后退出。重投只覆盖同一键，不能仅凭普通表确认 |
 | [WriterGate](WriterGate.tla) · data §6.2、7.1 | TDengine 与另 1 项暂停原因、2 次探测、3 批实写 | `AllReasons` 任一原因仍在就暂停，`ActualWrites` 关闭前必须实写 | 12 | 磁盘满但读正常，先恢复另一个依赖，再让两次读探测成功。读成功只能进入恢复期 |
-| [CommandHistory](CommandHistory.tla) · data §6.3 | 同一指令的 2 个修订、2 任 leader | `NoStalePermit` 换主后旧任期不能通过新的写前校验 | 30 | 旧主预读后暂停，换主后才尝试取得许可，应失败。已获许可的在途写另见下节 |
+| [CommandHistory](CommandHistory.tla) · data §6.3 | 同一指令的 3 个修订、2 个同时写入的副本 | `MonotoneHistory` 归档的最新修订不倒退，`AckedVisible` 已确认的修订反映在归档中 | 3770 | 旧修订写入超时，新修订落盘并确认，旧写随后生效。两行各自保留，查询仍返回新修订 |
 | [SchemaRequests](SchemaRequests.tla) · data §6.5、7.2 | 同一表 2 次请求、可交错的处理结果 | `NoLostRequest` 已处理序号落后时保持待办 | 14 | 领取 1 后到来 2，随后提交 1 的成功或失败。请求 2 仍须等待自身处理 |
 | [ReplayBatch](ReplayBatch.tla) · data §6.9～6.10、7.3 | 1 个任务、1 条可重放死信 | `DeleteAfterCount` 只有确认且已提交计数的旧死信可删 | 29 | 发布后退出或取消，未计数的原条目保留。重试相同发布键，确认计数后再清理 |
 | [ArchiveCheck](ArchiveCheck.tla) · P3 §5.5 | 1 条已存在记录、恢复前中后 3 个修订 | `NoFalseMissing` 恢复期间空读不能判为缺失 | 21 | 读前正常，恢复中读空，读后恢复完成。即使两端均可用也应因修订变化返回未知 |
 | [Connectivity](Connectivity.tla) · P3 §4.1 | 2 个会话代次，每代 3 种状态 | `NoOldEvidence` 已过期的连接状态不能靠低代或重复对复活 | 127 | 新代上线后超过最大间隔，再收旧代离线或重复上线。状态保持未知 |
 | [ExportTask](ExportTask.tla) · P3 §6.2 | 2 个执行者、1 批暂存、1 片上传 | `FrozenPart` 同一步不能换已上传的字节，`SingleTerminal` 成功须有选定对象、无取消且只扣一次配额 | 112 | 两个 Prepare 返回不同内容，后到的旧结果不能改清单。Complete 已生效但响应丢失，重查 Head 后和取消竞争，取消先提交则不能成功 |
 
-### 指令流水的已知残余
+### 指令归档的修订
 
-[data §6.3](../../data.md) 已说明，TDengine 接收请求后，即使旧 leader 断开连接，仍可能在新 leader 写入后才落盘。这个场景保留设计中的任期校验。`MonotoneHistory` 表达更强的期望，即已写入的最大修订不会被覆盖为更低修订。现有设计未承诺此性质。
+[data §6.3](../../data.md#63-cmd_log每个修订一行) 为指令的每个修订写一行。TDengine 收到请求后，即使客户端已超时、断开连接或失去租约，写入仍可能在之后生效，模型用留在 `inflight` 中、随时可能 `Land` 或 `Drop` 的请求表示。
 
-[CommandHistory.drained.cfg](CommandHistory.drained.cfg) 只限制换主时机，要求交接时旧主没有在途写入。TLC 检查了 24 个不同状态，`NoStalePermit` 和 `MonotoneHistory` 均通过。逐状态复核确认旧主预读后换主、修订 1 先落盘再交接、修订 2 写入生效或未生效均可达。断开连接本身不能保证满足这一对照条件。
+两个反例让同一指令共用一行，并保留选主与写前核对：只有当前 leader 能发出写入，不大于已存修订的消息直接确认。它们说明把保护加在写入方无法满足性质。
 
-在 [CommandHistory.inflight.violation.cfg](CommandHistory.inflight.violation.cfg) 中 `CheckTerm = TRUE`。TLC 单线程复核得到以下 8 个状态，`stalePermit` 始终为假。
+| 配置 | 违反的性质 | 最短交错 |
+|---|---|---|
+| [CommandHistory.inflight.violation.cfg](CommandHistory.inflight.violation.cfg) | `MonotoneHistory` | 修订 1 的写入结果未知，修订 2 落盘，修订 1 随后生效并覆盖。同一任期内即可发生，不需要换主 |
+| [CommandHistory.acked.violation.cfg](CommandHistory.acked.violation.cfg) | `AckedVisible` | 上述覆盖之后确认修订 2，消息流中不再有能触发修复的消息 |
 
-| 状态 | 操作 | 流水行修订 | 曾生效的最大修订 |
-|---|---|---:|---:|
-| 1 | 初始无记录 | 0 | 0 |
-| 2～3 | 旧主预读，任期校验通过，修订 1 的请求在途 | 0 | 0 |
-| 4 | 旧主失去租约，新主接管 | 0 | 0 |
-| 5～6 | 新主预读，任期校验通过，发出修订 2 | 0 | 0 |
-| 7 | 修订 2 先落盘 | 2 | 2 |
-| 8 | 修订 1 晚到并覆盖 | 1 | 2 |
-
-可用以下命令单独查看轨迹。在仓库根目录先执行 `make tools-tla`，TLC 应报告 `Invariant MonotoneHistory is violated` 并返回 12。
-
-```bash
-mkdir -p tmp
-work=$(mktemp -d "$PWD/tmp/ingest-check.XXXXXX")
-d=docs/design/tla/ingest
-java -XX:+UseParallelGC -XX:-UsePerfData -Djava.io.tmpdir="$work" \
-  -cp .cache/tools/bin/tla2tools.jar tlc2.TLC -workers 1 -metadir "$work/states" \
-  -config "$d/CommandHistory.inflight.violation.cfg" "$d/CommandHistory.tla"
-```
-
-影响限于时序历史投影可能落后于 command 主库。不能据此推断 PG 回退、设备重复执行或线上已发生覆盖。设计以 command 的 PG 为准，用 G4 一致性检查统计。[实库测试](../../../../services/data/server/cmdlog_integration_test.go)在驱动边界延迟旧写，真实 TDengine 先保存修订 6 又被修订 5 覆盖。[只读核对与恢复](../../../ops/command-log-recovery.md)使用权威投影夹具，未验证从真实 command 主库导出、服务端已经收到写入后自然断连的行为或任期自动隔离。
+[实库测试](../../../../services/data/server/command_integration_test.go)在驱动边界扣留修订 5 的写入，另行写入并确认修订 6，再放行修订 5，两行都保留。测试控制了落盘顺序，没有复现服务端在网络断开后保留请求的具体机制。
 
 ### 上行、读取与恢复
 

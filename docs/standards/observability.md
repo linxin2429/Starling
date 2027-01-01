@@ -312,7 +312,6 @@ P2 数据面服务的业务指标（[P2 数据面共享契约](../design/data-pl
 | `iot_data_product_circuit_open` | gauge | — | writer 的 product 熔断（1 为打开，`data-writer-tdengine` 暂停） |
 | `iot_data_schema_request_circuit_open` | gauge | — | 写入补偿通道熔断（1 为打开，`data-writer-tdengine` 暂停） |
 | `iot_data_query_circuit_open` | gauge | — | data-api 的 TDengine 查询熔断（1 为打开） |
-| `iot_data_cmdlog_stale_revisions_total` | counter | — | 跳过的旧 `revision`（TD-25） |
 | `iot_data_schema_requests_total` | counter | `source`（`tsl_published` / `write_compensation` / `startup`）、`result` | DDL 处理结果含 `succeeded`、`pending`，以及 `PRODUCT_NOT_FOUND`、`DATABASE_MISSING`、`SCHEMA_CONFLICT`、`ROW_BUDGET_EXCEEDED` 四种失败 |
 | `iot_data_schema_request_age_seconds` | gauge | — | 最久未处理的 schema 请求的等待时长 |
 | `iot_data_schema_drifts` | gauge | `kind`（`stable` / `column` / `tag` / `width`） | 结构核对发现、尚未处置的差异数（ADR-0046 约定 5），只由 schema leader 输出 |

@@ -1475,14 +1475,14 @@ func (x *CommandDelivery) GetQos() int32 {
 	return 0
 }
 
-// CommandRecord 是指令流水，即 cmd_log 的整行：每次状态变化或补记携带全部字段，data-writer 按（create_time, command_mid）整行重写，
-// 只写入 revision 大于已存值的记录（批内先取最大者，跨批重投与 DLQ 重放的旧 revision 跳过，TD-25）。指令的当前状态以
+// CommandRecord 是指令流水，即 cmd_log 的整行：每次状态变化或补记携带全部字段，data-writer 为每个 revision 各写一行，行 mid 由
+// command_mid 与 revision 派生，跨批重投与 DLQ 重放写入相同内容，旧 revision 迟到也不影响新行（TD-25）。指令的当前状态以
 // command 的 PostgreSQL 为准；data-api 按 mid 查全链路时取 cmd_log 中 revision 最大的一行，可能落后于 PostgreSQL。
 // 整条消息小于 40 KiB。生产方 command 保证发布的每条记录都通过 protovalidate 校验（超限字段按各字段注释的规则替换为摘要或
 // 截断），data-writer 原样写入。
 type CommandRecord struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 指令 mid（UUIDv7），即 cmd_log 的 mid 列。
+	// 指令 mid（UUIDv7），即 cmd_log 的 command_mid 列。
 	CommandMid string `protobuf:"bytes,1,opt,name=command_mid,json=commandMid,proto3" json:"command_mid,omitempty"`
 	// 记录版本：从 1 起，每次状态变化或补记（迟到的应答、送达、写出时间）加 1。
 	Revision int64 `protobuf:"varint,2,opt,name=revision,proto3" json:"revision,omitempty"`

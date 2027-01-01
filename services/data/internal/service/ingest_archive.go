@@ -60,7 +60,6 @@ func (c Decoder) ruleExecution(d *mq.Message) (ingest.Message, error) {
 	m.TenantID = d.Tenant()
 	m.At = r.GetRecordTime().AsTime()
 	m.Received = m.At
-	m.Revision = r.GetRevision()
 	if !canonicalV7(m.TenantID, r.GetTenantId()) || d.Subject != mq.RuleExecSubject(m.TenantID) ||
 		m.At.Nanosecond()%int(time.Millisecond) != 0 || !trustedEnvelope(d, "rule", m.At) {
 		return m, errEnvelope

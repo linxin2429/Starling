@@ -91,7 +91,7 @@ CREATE DATABASE IF NOT EXISTS iot_trace
 | `device_log` | processor LOG（`iot.evt.{p}.log.…`） | 同上 | ts 为日志时间，mid 从事件 mid 与条目下标派生 |
 | `job_log` | command JOB_EXECUTION（`iot.evt.{p}.job.…`） | 同上 | ts 为尝试结束时间，mid 由 execution_id 与 attempt 派生 |
 | `ota_log` | ota OTA_MODULE（`iot.evt.{p}.ota.…`） | 同上 | ts 为 event_time，mid 为事件 mid |
-| `cmd_log` | `DeviceEvent` COMMAND（`iot.evt.{p}.cmd.…`，`CommandRecord`） | `data-writer-cmdlog` | ts = 指令创建时间，mid = `command_mid`，`revision` 列只写更大者（TD-25） |
+| `cmd_log` | `DeviceEvent` COMMAND（`iot.evt.{p}.cmd.…`，`CommandRecord`） | `data-writer-cmdlog` | ts = 指令创建时间，mid 由 `command_mid` 与 `revision` 派生，每个 `revision` 一行（TD-25） |
 | `msg_log` | `MessageTraceBatch` 中的 `MessageTrace`（`iot.trace.{p}`） | `data-writer-trace` | — |
 | `conn_log` | `ConnectionTrace`（`iot.trace.{p}`） | 同上 | mid 列为记录 ID |
 
@@ -165,7 +165,7 @@ CREATE STABLE IF NOT EXISTS event (
 - **TD-23 必须**：需要按设备元数据（标签、分组、检索 DSL）筛选时，先由 device 服务解析出设备 ID 集合，再按 `device_id` 查询 TDengine。
 - **TD-24 必须**：流水类与事件类超级表使用复合主键 `(ts, mid)`：第二列为 `mid VARCHAR(32) PRIMARY KEY`，(ts, mid) 相同的记录保留最后写入的一条，消息重投时覆盖写入即实现幂等（TDengine 3.3.0.0 起支持）。
 - **TD-25 必须**：流水按 `(ts, mid)` 写入。`status_log`、`device_log`、`job_log`、`ota_log` 分别按一次状态变化、一条日志、一次任务尝试和一次模块变化写入不可变记录，重投以相同键重写同一行。任务和模块的当前状态以 command 和 ota 的 PostgreSQL 为准。
-  - `cmd_log` 的 ts 为指令创建时间、mid 为 `command_mid`。状态推进时按更大的 `revision BIGINT` 重写整行。先在批内按 `command_mid` 取 `CommandRecord.revision` 最大的一条，再按 (ts, mid) 查出已存的 `revision`，只写入更大的。跨批重投与 DLQ 重放带来的旧 revision 跳过写入并 ack，计入指标。同一 `command_mid` 的先读后写不得并发，由选主运行的独立 durable `data-writer-cmdlog` 保证。指令当前状态以 command 的 PostgreSQL 为准。
+  - `cmd_log` 的 ts 为指令创建时间，mid 为 `idgen.Derive(command_mid, revision)`，每个 `revision` 写入不再变化的一行，另存 `command_mid VARCHAR(32)` 供查询归并。查询取同一 `command_mid` 中 `revision` 最大的一行。同一主键的写入必须内容相同：TDengine 没有条件写入，超时后仍可能生效的旧写会覆盖同一主键上的新内容，选主和写前查询都拦不住。指令当前状态以 command 的 PostgreSQL 为准。
   - `prop_{pid}` 以 `ts` 为主键，同一设备同一毫秒的多次上报在批内合并（TD-35）。跨批次在同一 ts 只写部分列时，**语句中未列出的列保留原值，列出但绑定 NULL 的列被覆盖为 NULL**。复合主键表绑定 NULL 的非主键列同样被覆盖，见 ADR-0019 验证 4、5。
 
 反例与正例：
@@ -428,7 +428,7 @@ erDiagram
 | 库、超级表、子表、列名符合命名约定，ID 用紧凑形式 | TD-06、TD-12 至 TD-16 |
 | 类型映射正确，文本用 VARCHAR，没有 NCHAR 和 JSON 列 | TD-17 至 TD-19 |
 | 标签只放不可变 ID，`tenant_id` 第一位 | TD-21、TD-22 |
-| 流水表用 `(ts, mid)` 复合主键，指令状态按修订重写整行 | TD-24、TD-25 |
+| 流水表用 `(ts, mid)` 复合主键，指令的每个修订各占一行 | TD-24、TD-25 |
 | DDL 只由 schema 管理器执行，幂等、只加列、有审计 | TD-26 至 TD-32 |
 | STMT2 批量写入，批内合并，全部成功才 ack | TD-33 至 TD-36 |
 | 查询三要素齐全，没有 `SELECT *` 和客户端传入的表名 | TD-40 至 TD-42 |

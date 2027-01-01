@@ -208,7 +208,7 @@ func (m Message) fixed(database string, columns []schema.Column) (Row, error) {
 	}
 	return Row{
 		Device: m.Device, RuleID: m.RuleID, Target: schema.Target{Database: database, Stable: m.Stable},
-		At: m.At.UTC().Truncate(time.Millisecond), Mid: m.Mid, Revision: m.Revision, Values: values,
+		At: m.At.UTC().Truncate(time.Millisecond), Mid: m.Mid, Values: values,
 	}, nil
 }
 

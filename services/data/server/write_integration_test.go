@@ -21,7 +21,6 @@ import (
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/tdx"
-	"github.com/linxin2429/Starling/services/data/internal/biz/cmdlog"
 	"github.com/linxin2429/Starling/services/data/internal/biz/schema"
 	"github.com/linxin2429/Starling/services/data/internal/data/tdengine"
 	"github.com/linxin2429/Starling/services/data/internal/service"
@@ -275,17 +274,4 @@ func (r *writerRig) commandEvent(mid uuid.UUID, at time.Time, version int64) mq.
 func (r *writerRig) sendCommand(t *testing.T, mid uuid.UUID, at time.Time, version int64) mq.PubAck {
 	t.Helper()
 	return r.send(t, r.commandEvent(mid, at, version))
-}
-
-func (r *writerRig) command(t *testing.T, mid uuid.UUID, at time.Time, version, want int64) {
-	t.Helper()
-	r.acked(t, r.sendCommand(t, mid, at, version), service.WriterCommand)
-	reads := &tdengine.Reads{Client: r.admin}
-	revs, err := reads.Revisions(t.Context(), cmdlog.Query{
-		Database: "iot_d30", TenantID: r.tenant, Devices: []uuid.UUID{r.device}, MIDs: []uuid.UUID{mid},
-		Start: at, End: at.Add(time.Millisecond),
-	})
-	require.NoError(t, err)
-	require.Equal(t, want, revs[mid])
-	require.Equal(t, 1, r.rows(t, "iot_d30", schema.Commands))
 }
