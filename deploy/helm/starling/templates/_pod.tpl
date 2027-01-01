@@ -123,7 +123,7 @@ volumes:
       defaultMode: 0400
       items:
         {{- range include "starling.fields" . | fromJsonArray }}
-        - {key: {{ . }}, path: {{ . }}}
+        - {key: {{ include "starling.property" (dict "root" $.root "field" .) }}, path: {{ . }}}
         {{- end }}
   {{- if $ingest }}
   - name: ingest

@@ -46,6 +46,7 @@ type Validator interface {
 }
 
 type options struct {
+	strictKeys  bool
 	files       []fileSpec
 	envPrefix   string
 	envSections map[string]bool
@@ -62,6 +63,11 @@ type fileSpec struct {
 
 // Option 配置 Load 的行为。
 type Option func(*options)
+
+// WithStrictKeys 让独立部署的进程拒绝未声明的配置，防止意外继承其他单元的密钥。
+func WithStrictKeys() Option {
+	return func(o *options) { o.strictKeys = true }
+}
 
 // WithFile 加载必需的 YAML 文件，文件不存在时报错。
 func WithFile(path string) Option {
@@ -119,7 +125,7 @@ func Load(target any, opts ...Option) error {
 			return fmt.Errorf("conf: 加载环境变量: %w", err)
 		}
 	}
-	if err := unmarshal(k, target); err != nil {
+	if err := unmarshal(k, target, o.strictKeys); err != nil {
 		return err
 	}
 	if v, ok := target.(Validator); ok {
@@ -152,6 +158,10 @@ func envValues(o options) (map[string]any, error) {
 		if !ok || !strings.HasPrefix(name, o.envPrefix) {
 			continue
 		}
+		// CLI 已经消费 CONFIG 作为路径。严格模式仅忽略这个保留变量。
+		if o.strictKeys && name == o.envPrefix+"CONFIG" {
+			continue
+		}
 		raw, isFile := strings.CutSuffix(strings.TrimPrefix(name, o.envPrefix), fileSuffix)
 		key := envKey(raw)
 		section, _, _ := strings.Cut(key, delim)
@@ -177,7 +187,7 @@ func envKey(key string) string {
 	return strings.ToLower(strings.ReplaceAll(key, nestSep, delim))
 }
 
-func unmarshal(k *koanf.Koanf, target any) error {
+func unmarshal(k *koanf.Koanf, target any, strictKeys bool) error {
 	err := k.UnmarshalWithConf("", target, koanf.UnmarshalConf{
 		Tag: "koanf",
 		DecoderConfig: &mapstructure.DecoderConfig{
@@ -187,6 +197,7 @@ func unmarshal(k *koanf.Koanf, target any) error {
 				mapstructure.TextUnmarshallerHookFunc(),
 			),
 			Result:           target,
+			ErrorUnused:      strictKeys,
 			WeaklyTypedInput: true,
 			TagName:          "koanf",
 		},

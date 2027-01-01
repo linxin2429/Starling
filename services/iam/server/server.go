@@ -21,9 +21,27 @@ type Handle struct {
 
 // Serve 加载配置并运行 iam，阻塞直到收到退出信号（cli.Spec.Serve）。
 func Serve(ctx context.Context, configFile string) error {
+	unit, err := conf.ServeUnit(configFile)
+	if err != nil {
+		return err
+	}
+	if unit == "egress" {
+		cfg, err := conf.LoadEgress(configFile)
+		if err != nil {
+			return err
+		}
+		h, err := newEgress(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		return h.Run(ctx)
+	}
 	cfg, err := conf.LoadConfig(configFile)
 	if err != nil {
 		return err
+	}
+	if cfg.ExternalIdentity == nil || cfg.OSS == nil {
+		return errors.New("iam: serve 需要调用方签名密钥与对象存储身份")
 	}
 	h, err := New(ctx, &cfg)
 	if err != nil {

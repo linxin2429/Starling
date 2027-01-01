@@ -5,6 +5,7 @@
 #   admin   全部权限：建桶、生命周期等运维操作（s3-init、iotctl、smoke 使用）
 #   iot-app 只可读、写、列举、打标签下方 BUCKETS 中的桶，无权访问设备文件或导出对象
 #   iot-device、iot-alarm、iot-data-api、iot-data-writer 仅允许读写和列举各自的租户路径。
+#   iot-iam 独享审计归档路径和封口桶，无权变更保留策略。
 set -eu
 
 : "${IOT_S3_ADMIN_ACCESS_KEY:?缺少 IOT_S3_ADMIN_ACCESS_KEY}"
@@ -18,10 +19,11 @@ set -eu
 # 固定首段长度，避免 * 匹配其他服务暂存键里的嵌套路径。
 # 完整 UUID 由 pkg/oss 校验。
 : "${IOT_S3_ALARM_SECRET_KEY:?缺少 IOT_S3_ALARM_SECRET_KEY}"
+: "${IOT_S3_IAM_SECRET_KEY:?缺少 IOT_S3_IAM_SECRET_KEY}"
 : "${IOT_S3_DATA_API_SECRET_KEY:?缺少 IOT_S3_DATA_API_SECRET_KEY}"
 : "${IOT_S3_DATA_WRITER_SECRET_KEY:?缺少 IOT_S3_DATA_WRITER_SECRET_KEY}"
 tenant='????????-????-????-????-????????????'
-BUCKETS="iot-firmware iot-video iot-edge iot-archive iot-observability"
+BUCKETS="iot-firmware iot-video iot-edge iot-observability"
 
 app_actions=""
 for b in $BUCKETS; do
@@ -45,6 +47,15 @@ cat >"$conf_dir/s3.json" <<JSON
       "name": "iot-app",
       "credentials": [{"accessKey": "${IOT_S3_APP_ACCESS_KEY}", "secretKey": "${IOT_S3_APP_SECRET_KEY}"}],
       "actions": [${app_actions}]
+    },
+    {
+      "name": "iot-iam",
+      "credentials": [{"accessKey": "iot-iam", "secretKey": "${IOT_S3_IAM_SECRET_KEY}"}],
+      "actions": [
+        "Read:iot-exports/$tenant/iam/*", "Write:iot-exports/$tenant/iam/*", "List:iot-exports/$tenant/iam/*",
+        "Read:iot-archive/$tenant/iam/*", "Write:iot-archive/$tenant/iam/*", "List:iot-archive/$tenant/iam/*",
+        "Read:iot-audit-seal", "Write:iot-audit-seal", "List:iot-audit-seal"
+      ]
     },
     {
       "name": "iot-device",

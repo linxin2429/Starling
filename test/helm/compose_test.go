@@ -238,6 +238,11 @@ func checkComposeIsolation(t *testing.T, cfg composeConfig) {
 		require.Equal(t, []string{network}, slices.Collect(maps.Keys(cfg.Services[name].Networks)), name)
 		require.Empty(t, cfg.Services[name].Ports)
 	}
+	require.True(t, cfg.Networks["iam-outbound"].Internal)
+	require.Empty(t, cfg.Services["iam-egress"].Ports)
+	require.Contains(t, cfg.Services["local-ingress"].Networks, "iam-outbound")
+	require.Equal(t, []string{"iam-outbound"}, slices.Collect(maps.Keys(cfg.Services["iam-egress"].Networks)))
+	require.Contains(t, cfg.Services["iam"].Networks, "iam-outbound")
 	for _, role := range []string{"local-ingress", "rule-eval", "notify-api", "alarm"} {
 		for _, port := range cfg.Services[role].Ports {
 			require.Equal(t, "127.0.0.1", port.IP)
@@ -334,7 +339,7 @@ func TestComposeMigrationAccess(t *testing.T) {
 		}
 		return result
 	}
-	for _, name := range []string{"alarm", "device", "data-writer", "data-api"} {
+	for _, name := range []string{"iam", "alarm", "device", "data-writer", "data-api"} {
 		require.Equal(t, "service_completed_successfully", cfg.Services[name].DependsOn["s3-init"].Condition, name)
 	}
 	for name, svc := range cfg.Services {
@@ -372,6 +377,7 @@ func TestComposeMigrationAccess(t *testing.T) {
 	}
 	for name, want := range map[string][]string{
 		"notify-egress":     {"principal_notifyegressdev1_key"},
+		"iam-egress":        {"principal_iamegressdev1_pub"},
 		"rule-sink-default": {"pg_rule_sink_default_password", "nats_rule_sink_default_password", "principal_rulesinkdev1_key"},
 		"script-r0":         {"principal_scriptr0dev1_key", "principal_ruledev1_pub"},
 	} {
@@ -432,7 +438,11 @@ func TestComposeMigrationAccess(t *testing.T) {
 	require.Contains(t, base, "iam_jwt_iamdev1")
 	require.Contains(t, base, "pg_migrator_password")
 	require.Equal(t, "/run/secrets/pg_migrator_password", iam.Environment[migrateFile])
-	base = slices.DeleteFunc(base, func(key string) bool { return key == "pg_migrator_password" || key == "pg_purge_password" })
+	serveOnly := []string{"pg_migrator_password", "pg_purge_password", "principal_iamegressdev1_key", "s3_iam_secret_key", "principal_processordev1_pub", "principal_schedulerdev1_pub", "principal_otadev1_pub"}
+	for _, field := range serveOnly {
+		require.Contains(t, base, field)
+	}
+	base = slices.DeleteFunc(base, func(key string) bool { return slices.Contains(serveOnly, key) })
 	for job, extra := range map[string]string{
 		"iam-bootstrap":  "iam_bootstrap_password",
 		"iam-seed":       "iam_seed_password",
@@ -445,6 +455,9 @@ func TestComposeMigrationAccess(t *testing.T) {
 		want := maps.Clone(iam.Environment)
 		delete(want, migrateFile)
 		delete(want, "IOT_IAM_PURGE__DB__PASSWORD_FILE")
+		for _, prefix := range []string{"EXTERNAL_IDENTITY__", "OSS__", "PRINCIPAL_TOKEN__KEYS__PROCESSORDEV1__", "PRINCIPAL_TOKEN__KEYS__OTADEV1__", "PRINCIPAL_TOKEN__KEYS__SCHEDULERDEV1__"} {
+			maps.DeleteFunc(want, func(k, _ string) bool { return strings.HasPrefix(k, "IOT_IAM_"+prefix) })
+		}
 		if job == "iam-dek-rewrap" {
 			want["IOT_IAM_DB_PLATFORM__DSN"] = "postgres://iam_platform@postgres:5432/iot_iam?sslmode=disable"
 			want["IOT_IAM_DB_PLATFORM__PASSWORD_FILE"] = "/run/secrets/pg_platform_password"

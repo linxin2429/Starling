@@ -122,7 +122,7 @@ COMPOSE_SECRET_VARS := \
 # 本地 Ed25519 密钥对（$(COMPOSE_SECRETS)/keys/<kid>.key / .pub，由 iotctl jwt keypair 生成，已存在则跳过）：
 # iamdev1 为用户令牌签名密钥。服务只挂载自己的签名私钥和可信签发方公钥；e2e 用相应私钥模拟下游调用。
 COMPOSE_KEY_IDS := iamdev1 apigwdev1 productdev1 devicedev1 pkidev1 datadev1 connectordev1 processordev1 commanddev1 scriptdev1 pushdev1 \
-	ruledev1 rulesinkdev1 alarmdev1 notifydev1 notifyegressdev1 scriptr0dev1
+	ruledev1 rulesinkdev1 alarmdev1 notifydev1 notifyegressdev1 scriptr0dev1 iamegressdev1 schedulerdev1 otadev1
 COMPOSE     := docker compose --project-directory $(COMPOSE_DIR) -f $(COMPOSE_DIR)/docker-compose.yaml --env-file $(COMPOSE_ENV)
 # 覆盖全部 profile，用于 down / ps / logs / clean-data
 COMPOSE_ALL := $(COMPOSE) --profile infra --profile observability --profile demo --profile tools
@@ -605,6 +605,7 @@ env: $(COMPOSE_ENV) iotctl ## 生成 deploy/compose/.env（检查是否缺少 .e
 	@set -a; . ./$(COMPOSE_ENV); set +a; $(COMPOSE_DIR)/init-data-plane.sh "$(COMPOSE_SECRETS)"
 	@set -a; . ./$(COMPOSE_ENV); set +a; $(COMPOSE_DIR)/init-p3.sh "$(COMPOSE_SECRETS)/p3"
 	@$(COMPOSE_DIR)/init-purge.sh "$(COMPOSE_SECRETS)"
+	@$(COMPOSE_DIR)/init-p4.sh "$(COMPOSE_SECRETS)/p4"
 	@$(COMPOSE_DIR)/init-mqtt.sh "$(COMPOSE_SECRETS)"
 	@umask 077; mkdir -p $(COMPOSE_SECRETS)/keys; \
 	for kid in $(COMPOSE_KEY_IDS); do \

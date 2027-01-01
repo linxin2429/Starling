@@ -36,7 +36,7 @@ x-healthcheck-defaults: &healthcheck-defaults
 x-aws-cli: &aws-cli
   image: amazon/aws-cli:2.39.6
   logging: *logging
-  environment:
+  environment: &aws-env
     AWS_ENDPOINT_URL: http://seaweedfs:8333
     AWS_ACCESS_KEY_ID: ${IOT_S3_ADMIN_ACCESS_KEY:?缺少 IOT_S3_ADMIN_ACCESS_KEY，请先执行 make env}
     AWS_SECRET_ACCESS_KEY: ${IOT_S3_ADMIN_SECRET_KEY:?缺少 IOT_S3_ADMIN_SECRET_KEY}
@@ -46,7 +46,7 @@ x-aws-cli: &aws-cli
     AWS_REQUEST_CHECKSUM_CALCULATION: when_required
     AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
 
-# iam 镜像的常驻配置。serve 需迁移连接维护分区，migrate 和三个工具作业分别覆盖密钥映射。
+# iam 镜像的公共配置。按部署单元单独挂载凭据，工具作业只继承应用配置。
 # 非 secret 配置只来自挂载的 configs/iam.yaml，环境变量只用于以 *_FILE 注入 secret（CFG-30）。
 # pkg/conf 会把环境变量键转为小写，因此 kid 一律为小写字母数字，与 configs/iam.yaml 中的键一致。
 # 平台连接（iam_platform，绕过 RLS）不在公共部分：只由一次性服务 iam-dek-rewrap 注入。
@@ -57,15 +57,13 @@ x-iam: &iam
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
-  environment:
+  environment: &iam-env
     IOT_IAM_PRINCIPAL_TOKEN__KEYS__RULEDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_ruledev1_pub
     IOT_IAM_PRINCIPAL_TOKEN__KEYS__ALARMDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_alarmdev1_pub
     IOT_IAM_PRINCIPAL_TOKEN__KEYS__NOTIFYDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_notifydev1_pub
     IOT_IAM_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
     IOT_IAM_DB__PASSWORD_FILE: /run/secrets/pg_app_password
-    IOT_IAM_PURGE__DB__PASSWORD_FILE: /run/secrets/pg_purge_password
     IOT_IAM_DB_DEK__PASSWORD_FILE: /run/secrets/pg_app_password
-    IOT_IAM_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
     IOT_IAM_CACHE__PASSWORD_FILE: /run/secrets/valkey_iam_password
     IOT_IAM_NATS__PASSWORD_FILE: /run/secrets/nats_iam_password
     IOT_IAM_KMS__LOCAL__KEYS_FILE: /run/secrets/iam_kek
@@ -84,31 +82,6 @@ x-iam: &iam
     IOT_IAM_PRINCIPAL_TOKEN__KEYS__CONNECTORDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_connectordev1_pub
     IOT_IAM_PRINCIPAL_TOKEN__KEYS__COMMANDDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_commanddev1_pub
     IOT_IAM_PRINCIPAL_TOKEN__KEYS__PUSHDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_pushdev1_pub
-  secrets:
-    - principal_ruledev1_pub
-    - principal_alarmdev1_pub
-    - principal_notifydev1_pub
-    - dev-secret.sha256
-    - pg_app_password
-    - pg_purge_password
-    - pg_migrator_password
-    - valkey_iam_password
-    - nats_iam_password
-    - iam_kek
-    - iam_jwt_iamdev1
-    - iam_refresh_key
-    - iam_captcha_key
-    - iam_pii_hmac_key
-    - iam_key_hash_key
-    - iam_pagination_key
-    - principal_apigwdev1_pub
-    - principal_productdev1_pub
-    - principal_devicedev1_pub
-    - principal_pkidev1_pub
-    - principal_datadev1_pub
-    - principal_connectordev1_pub
-    - principal_commanddev1_pub
-    - principal_pushdev1_pub
   volumes:
     - ../../configs/iam.yaml:/etc/iot/iam.yaml:ro
 
@@ -478,7 +451,7 @@ services:
     restart: unless-stopped
     logging: *logging
     entrypoint: ["/bin/sh", "/etc/iot/seaweedfs/start.sh"]
-    env_file: [./data/secrets/p3/s3.env]
+    env_file: [./data/secrets/p3/s3.env, ./data/secrets/p4/s3.env]
     environment:
       IOT_S3_ADMIN_ACCESS_KEY: ${IOT_S3_ADMIN_ACCESS_KEY:?缺少 IOT_S3_ADMIN_ACCESS_KEY}
       IOT_S3_ADMIN_SECRET_KEY: ${IOT_S3_ADMIN_SECRET_KEY:?缺少 IOT_S3_ADMIN_SECRET_KEY}
@@ -500,6 +473,9 @@ services:
 
   s3-init:
     <<: *aws-cli
+    environment:
+      <<: *aws-env
+      AUDIT_SEAL_RETENTION_DAYS: ${AUDIT_SEAL_RETENTION_DAYS:-1}
     profiles: [infra]
     restart: "no"
     entrypoint: ["/bin/sh", "/etc/iot/seaweedfs/init-buckets.sh"]
@@ -542,7 +518,7 @@ services:
   # ======================================================================
 
   otel-collector:
-    networks: [default, rule-outbound, notify-outbound, rule-script]
+    networks: [default, rule-outbound, notify-outbound, rule-script, iam-outbound]
     image: starling-local/otel-collector-contrib:0.165.0
     # 官方镜像没有 shell 与 wget：叠加静态链接的 busybox 用于 healthcheck
     build:
@@ -573,7 +549,7 @@ services:
       test: ["CMD", "/usr/local/bin/busybox", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:13133/"]
 
   prometheus:
-    networks: [default, rule-outbound, notify-outbound, rule-script]
+    networks: [default, rule-outbound, notify-outbound, rule-script, iam-outbound]
     image: prom/prometheus:v3.16.0
     profiles: [observability]
     restart: unless-stopped
@@ -854,19 +830,14 @@ services:
       purge-pg-init:
         condition: service_completed_successfully
 
-  # 三个工具作业只打开应用和 DEK 连接，重包装另需平台连接。extends 会合并 secrets 序列，
-  # 因此各自列出允许挂载的文件，并同时移除迁移口令的环境变量。TestComposeMigrationAccess 校验展开结果。
+  # 三个工具作业只打开应用和 DEK 连接，重包装另需平台连接。TestComposeMigrationAccess 校验展开结果。
   iam-bootstrap:
     # 平台租户不存在时创建平台租户与超级管理员 admin（初始口令 IOT_IAM_BOOTSTRAP_PASSWORD，首次登录须修改）；已存在时直接成功
-    extends: iam
+    <<: *iam
+    profiles: [demo]
     restart: "no"
-    ports: !reset []
-    healthcheck: !reset null
     command: ["bootstrap", "--admin-password-file", "/run/secrets/iam_bootstrap_password"]
-    environment:
-      IOT_IAM_MIGRATE__PASSWORD_FILE: !reset null
-      IOT_IAM_PURGE__DB__PASSWORD_FILE: !reset null
-    secrets: !override [
+    secrets: [
       dev-secret.sha256, pg_app_password, valkey_iam_password, nats_iam_password,
       iam_kek, iam_jwt_iamdev1, iam_refresh_key, iam_captcha_key, iam_pii_hmac_key, iam_key_hash_key, iam_pagination_key,
       principal_apigwdev1_pub, principal_productdev1_pub, principal_devicedev1_pub, principal_pkidev1_pub, principal_datadev1_pub,
@@ -884,16 +855,11 @@ services:
 
   iam-seed:
     # 演示租户 demo 与用户 admin、viewer（口令 IOT_IAM_SEED_PASSWORD），只由 make seed 执行（tools profile，make up 不会运行）
-    extends: iam
+    <<: *iam
     restart: "no"
-    ports: !reset []
-    healthcheck: !reset null
-    profiles: !override [tools]
+    profiles: [tools]
     command: ["seed", "demo", "--password-file", "/run/secrets/iam_seed_password"]
-    environment:
-      IOT_IAM_MIGRATE__PASSWORD_FILE: !reset null
-      IOT_IAM_PURGE__DB__PASSWORD_FILE: !reset null
-    secrets: !override [
+    secrets: [
       dev-secret.sha256, pg_app_password, valkey_iam_password, nats_iam_password,
       iam_kek, iam_jwt_iamdev1, iam_refresh_key, iam_captcha_key, iam_pii_hmac_key, iam_key_hash_key, iam_pagination_key,
       principal_apigwdev1_pub, principal_productdev1_pub, principal_devicedev1_pub, principal_pkidev1_pub, principal_datadev1_pub,
@@ -910,15 +876,12 @@ services:
   iam-dek-rewrap:
     # KEK 轮换后重新包装 DEK（docs/ops/runbooks/iam/key-rotation.md），tools profile，只供手工执行。
     # 这是唯一拿到平台连接（iam_platform，绕过 RLS）的 iam 容器：DSN 与口令只在这里注入，常驻的 serve 不打开平台连接池
-    extends: iam
+    <<: *iam
     restart: "no"
-    ports: !reset []
-    healthcheck: !reset null
-    profiles: !override [tools]
+    profiles: [tools]
     command: ["dek", "rewrap"]
     environment:
-      IOT_IAM_MIGRATE__PASSWORD_FILE: !reset null
-      IOT_IAM_PURGE__DB__PASSWORD_FILE: !reset null
+      <<: *iam-env
       IOT_IAM_DB_PLATFORM__DSN: postgres://iam_platform@postgres:5432/iot_iam?sslmode=disable
       IOT_IAM_DB_PLATFORM__PASSWORD_FILE: /run/secrets/pg_platform_password
     secrets: !override [
@@ -933,8 +896,59 @@ services:
       postgres:
         condition: service_healthy
 
+  iam-egress:
+    image: starling/iam:${COMPOSE_PROJECT_NAME:-starling}
+    pull_policy: never
+    profiles: [demo]
+    restart: unless-stopped
+    logging: *logging
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["serve"]
+    stop_grace_period: 45s
+    networks: [iam-outbound]
+    environment:
+      IOT_IAM_UNITS: egress
+      IOT_IAM_APP__DEV_SECRET_SHA256_FILE: /run/secrets/dev-secret.sha256
+      IOT_IAM_PRINCIPAL_TOKEN__KEYS__IAMEGRESSDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_iamegressdev1_pub
+    secrets: [dev-secret.sha256, principal_iamegressdev1_pub]
+    volumes:
+      - ../../configs/iam-egress.yaml:/etc/iot/iam.yaml:ro
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "/usr/local/bin/app", "probe", "--url", "http://127.0.0.1:9090/readyz"]
+
   iam:
     <<: *iam
+    networks: [default, iam-outbound]
+    environment:
+      <<: *iam-env
+      IOT_IAM_MIGRATE__PASSWORD_FILE: /run/secrets/pg_migrator_password
+      IOT_IAM_PURGE__DB__PASSWORD_FILE: /run/secrets/pg_purge_password
+      IOT_IAM_EXTERNAL_IDENTITY__EGRESS_ADDR: dns:///iam-egress:9000
+      IOT_IAM_EXTERNAL_IDENTITY__KEY_ID: iamegressdev1
+      IOT_IAM_EXTERNAL_IDENTITY__PRINCIPAL_KEY_FILE: /run/secrets/principal_iamegressdev1_key
+      IOT_IAM_OSS__ACCESS_KEY: iot-iam
+      IOT_IAM_OSS__SECRET_KEY_FILE: /run/secrets/s3_iam_secret_key
+      IOT_IAM_PRINCIPAL_TOKEN__KEYS__PROCESSORDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_processordev1_pub
+      IOT_IAM_PRINCIPAL_TOKEN__KEYS__PROCESSORDEV1__SERVICE: processor
+      IOT_IAM_PRINCIPAL_TOKEN__KEYS__PROCESSORDEV1__PRINCIPAL_TYPES: service
+      IOT_IAM_PRINCIPAL_TOKEN__KEYS__SCHEDULERDEV1__PUBLIC_KEY_FILE: /run/secrets/principal_schedulerdev1_pub
+      IOT_IAM_PRINCIPAL_TOKEN__KEYS__SCHEDULERDEV1__SERVICE: scheduler
+      IOT_IAM_PRINCIPAL_TOKEN__KEYS__SCHEDULERDEV1__PRINCIPAL_TYPES: service
+      IOT_IAM_PRINCIPAL_TOKEN__KEYS__OTADEV1__PUBLIC_KEY_FILE: /run/secrets/principal_otadev1_pub
+      IOT_IAM_PRINCIPAL_TOKEN__KEYS__OTADEV1__SERVICE: ota
+      IOT_IAM_PRINCIPAL_TOKEN__KEYS__OTADEV1__PRINCIPAL_TYPES: service
+    secrets: [
+      dev-secret.sha256, pg_app_password, pg_purge_password, pg_migrator_password, valkey_iam_password, nats_iam_password,
+      iam_kek, iam_jwt_iamdev1, iam_refresh_key, iam_captcha_key, iam_pii_hmac_key, iam_key_hash_key, iam_pagination_key,
+      principal_apigwdev1_pub, principal_productdev1_pub, principal_devicedev1_pub, principal_pkidev1_pub,
+      principal_datadev1_pub, principal_connectordev1_pub, principal_commanddev1_pub, principal_pushdev1_pub,
+      principal_ruledev1_pub, principal_alarmdev1_pub, principal_notifydev1_pub,
+      principal_processordev1_pub, principal_schedulerdev1_pub, principal_otadev1_pub,
+      principal_iamegressdev1_key, s3_iam_secret_key
+    ]
     profiles: [demo]
     restart: unless-stopped
     command: ["serve"]
@@ -954,6 +968,8 @@ services:
       nats-init:
         condition: service_completed_successfully
       iam-bootstrap:
+        condition: service_completed_successfully
+      s3-init:
         condition: service_completed_successfully
       otel-collector:
         condition: service_healthy
@@ -1793,6 +1809,7 @@ services:
         ipv4_address: ${IOT_LOCAL_INGRESS_IP:?缺少代理地址}
       rule-outbound: {}
       notify-outbound: {}
+      iam-outbound: {}
       rule-script: {}
     environment:
       INGRESS_ADDRESS: ${IOT_LOCAL_INGRESS_IP:?缺少代理地址}
@@ -1811,6 +1828,8 @@ services:
       - 127.0.0.1:${IOT_NOTIFY_EGRESS_ADMIN_PORT:-19134}:19134
       - 127.0.0.1:${IOT_SCRIPT_R0_GRPC_PORT:-19035}:19035
       - 127.0.0.1:${IOT_SCRIPT_R0_ADMIN_PORT:-19135}:19135
+      - 127.0.0.1:${IOT_IAM_EGRESS_GRPC_PORT:-19037}:19037
+      - 127.0.0.1:${IOT_IAM_EGRESS_ADMIN_PORT:-19137}:19137
     healthcheck:
       <<: *healthcheck-defaults
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
@@ -1818,6 +1837,7 @@ services:
       apigw: {condition: service_healthy}
       push: {condition: service_healthy}
       notify-egress: {condition: service_healthy}
+      iam-egress: {condition: service_healthy}
 
   processor:
     <<: *p2-process
@@ -2393,7 +2413,7 @@ services:
   aws-cli:
     <<: *aws-cli
     profiles: [tools]
-    env_file: [./data/secrets/p3/s3.env]
+    env_file: [./data/secrets/p3/s3.env, ./data/secrets/p4/s3.env]
     environment:
       AWS_ENDPOINT_URL: http://seaweedfs:8333
       AWS_ACCESS_KEY_ID: ${IOT_S3_ADMIN_ACCESS_KEY:?缺少 IOT_S3_ADMIN_ACCESS_KEY}
@@ -2470,6 +2490,16 @@ secrets:
   # iam 用户访问令牌的签名私钥
   iam_jwt_iamdev1:
     file: ./data/secrets/keys/iamdev1.key
+  principal_iamegressdev1_key:
+    file: ./data/secrets/keys/iamegressdev1.key
+  principal_iamegressdev1_pub:
+    file: ./data/secrets/keys/iamegressdev1.pub
+  principal_schedulerdev1_pub:
+    file: ./data/secrets/keys/schedulerdev1.pub
+  principal_otadev1_pub:
+    file: ./data/secrets/keys/otadev1.pub
+  s3_iam_secret_key:
+    file: ./data/secrets/p4/s3_iam_secret_key
   # apigw 的内部主体令牌签名私钥（只挂载进 apigw）
   principal_apigwdev1_key:
     file: ./data/secrets/keys/apigwdev1.key
@@ -2655,6 +2685,8 @@ networks:
   rule-outbound:
     internal: true
   notify-outbound:
+    internal: true
+  iam-outbound:
     internal: true
   rule-script:
     internal: true

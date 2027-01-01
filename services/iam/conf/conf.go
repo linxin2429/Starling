@@ -43,6 +43,9 @@ const (
 
 // Config 是 iam 的完整配置。
 type Config struct {
+	Units            string                  `koanf:"units"`
+	ExternalIdentity *ExternalIdentityConfig `koanf:"external_identity"`
+	OSS              *ObjectStoreConfig      `koanf:"oss"`
 	// App 为进程级配置（日志、追踪、管理端口、优雅退出），默认 name=iam。
 	App app.Config `koanf:"app"`
 	// GRPC 为 gRPC 服务端配置，默认 :9000。
@@ -326,6 +329,7 @@ const minLogRetention = 180 * 24 * time.Hour
 // DefaultConfig 返回默认配置。
 func DefaultConfig() Config {
 	c := Config{
+		Units:      "api",
 		App:        app.DefaultConfig(Name),
 		GRPC:       grpcx.DefaultServerConfig(),
 		HTTP:       httpx.DefaultServerConfig(),
@@ -416,7 +420,7 @@ func (c Config) Validate() error {
 	errs := []error{
 		c.App.Validate(), c.DB.Validate(), c.DBDEK.Validate(), c.Migrate.Validate(), c.NATS.Validate(),
 		c.Outbox.Validate(), c.KMS.Validate(prod), c.Password.Hash.Validate(), c.validateKeys(),
-		c.validateInternal(), c.validateLimits(), c.validatePolicy(prod), c.validateRetention(),
+		c.validateInternal(), c.validateLimits(), c.validatePolicy(prod), c.validateRetention(), c.validateDeployment(),
 	}
 	if c.PlatformPoolEnabled() {
 		errs = append(errs, c.DBPlatform.Validate())

@@ -1,10 +1,11 @@
 # Starling 身份、接入、规则与分析应用
 
-本 Chart 部署 [P1～P3](../../../docs/architecture/platform-design.md#10-分阶段实施) 的十五个服务。默认转发组对应 20 个常驻工作负载、10 个迁移 Job 与 4 个分区维护 CronJob。每增加一个转发组就增加一个隔离的 sink 工作负载。本地全栈仍用 Compose。数据库、消息系统、网格、控制器由集群提供，全量依赖和生产 HA 演练在 P5 交付。
+本 Chart 部署 [P1～P3](../../../docs/architecture/platform-design.md#10-分阶段实施) 的十五个服务和 P4 的 IAM 出站单元。默认转发组对应 21 个常驻工作负载、10 个迁移 Job 与 4 个分区维护 CronJob。每增加一个转发组就增加一个隔离的 sink 工作负载。本地全栈仍用 Compose。数据库、消息系统、网格、控制器由集群提供，全量依赖和生产 HA 演练在 P5 交付。
 
 | 工作负载 | 内部端口 | 依赖及专用配置 |
 |---|---|---|
 | iam | gRPC 9000、JWKS 8080 | 独立的应用池、DEK 池与分区维护直连池，Valkey、Transit，JWT、刷新令牌与内部公钥策略 |
+| iam-egress | gRPC 9000 | 与 iam 共用镜像，只接受 iam 的专用 SERVICE 令牌。网络仅放行 DNS、OTel 和明确指定的身份源 |
 | product | gRPC 9000 | PgBouncer、Transit、iam、device 和产品脚本池 |
 | device | gRPC 9000 | PgBouncer、Transit、Valkey、S3、iam、product。配置 `cache.addrs` 与 `device` 账号，`CACHE__PASSWORD` 由凭据卷提供。将 `oss.access_key` 设为授权的访问标识，`oss.secret_key` 由凭据卷提供 |
 | pki | gRPC 9000 | PgBouncer、Transit、iam、device。先用隔离作业导入 CA 密封包，签发进程不挂载根私钥或导入凭据 |
@@ -24,7 +25,11 @@
 | notify-api | gRPC 9000 | PgBouncer、Transit、iam、alarm、rule-eval |
 | notify-egress | 仅管理端口 | 仅访问 notify-api 的四个派发方法和明确批准的外发目标 |
 
-常驻服务都访问 OTel Collector，除 script 和 notify-egress 外还访问 NATS。管理端口 9090 提供探针与指标，网络策略只允许 Prometheus 抓取。内部 Service 类型为 ClusterIP，脚本池使用无头 Service，gRPC 客户端从 DNS 解析到各就绪副本。ServiceMonitor 保留告警依赖的 `job`、`service` 短名。两个 data 单元分别使用工作负载名，所有脚本池共用 `script`，使用 `workload` 区分工作负载。每个目标另带 `release`。
+常驻服务都访问 OTel Collector，除 script、notify-egress、iam-egress 外还访问 NATS。管理端口 9090 提供探针与指标，网络策略只允许 Prometheus 抓取。内部 Service 类型为 ClusterIP，脚本池使用无头 Service，gRPC 客户端从 DNS 解析到各就绪副本。ServiceMonitor 保留告警依赖的 `job`、`service` 短名。两个 data 单元分别使用工作负载名，所有脚本池共用 `script`，使用 `workload` 区分工作负载。每个目标另带 `release`。
+
+IAM 出站单元使用独立的 `<release>-iam-egress-config` ConfigMap，键为 `iam.yaml`。以 [iam-egress.yaml](../../../configs/iam-egress.yaml) 为起点，按集群替换 OTel 地址和 `principal_token.keys` 中的 kid。为 `keyIDs.iam` 及轮换窗口中的 `additionalKeyIDs.issuers.iam` 逐个声明 `{service: iam, principal_types: [service]}`，按第 6 节先加公钥、再切签发方。出站单元只投影这些公钥和开发材料指纹。配置身份源网络时将平台网段列入 `egress.platformCIDRs`，仅在 `egress.destinations.iam-egress` 放行具体网段和 443、636 或 389 端口。批次 2 不开启企业登录。
+
+主单元 `iam.yaml` 另补三组验签策略，分别对 `keyIDs.processor`、`keyIDs.scheduler` 和 `keyIDs.ota` 指定对应的服务名与 `principal_types: [service]`，调用权限由具体功能启用。仅主单元持有出站签名私钥（专用 PKCS#8 私钥，不与用户令牌共用，远端属性名为 `EXTERNAL_IDENTITY__PRINCIPAL_KEY__<KID>`，`<KID>` 是大写的 `keyIDs.iam`）和 `iot-iam` 的 `OSS__SECRET_KEY`。升级前准备[锁定桶与身份](../../../docs/design/p4-operations.md#34-对象存储)，网络只向主单元开放 S3 端口。
 
 ## 1. 准备依赖
 
@@ -56,6 +61,7 @@
 | alarm | 2～8 | CPU 70% |
 | notify-api | 2～8 | NOTIFY 的 `notify-send` 积压与 CPU 70% |
 | notify-egress | 2～16 | CPU 70% |
+| iam-egress | 2～4 | CPU 70% |
 | 其余服务 | 2～6 | CPU 70% |
 
 - 为 connector 和新增工作负载预留跨主机反亲和所需的节点数。通过 `custom.metrics.k8s.io` 按 Pod 暴露 `iot_connector_connections`。若使用独立优先级，预置 PriorityClass 再指定 `dataPlanePriorityClass`，只对 connector、processor 生效。
@@ -255,4 +261,4 @@ nats consumer info TIMERS command-timer
 
 ## 6. 轮换内部调用签名
 
-按签发身份配置 `additionalKeyIDs.issuers`。例如在 `rule` 签名仍用 `rule1` 时，将 `additionalKeyIDs.issuers.rule` 设为 `[rule2]`，并在接收方的外置配置中为新 kid 预置同一身份与允许主体类型。模板仅在需要验签的工作负载增加公钥。验证所有接收方同时接受两个 kid，再将 `keyIDs.rule` 切到 `rule2`、重叠列表切到 `[rule1]`。每一阶段都递增 `configRevision`，验证全部副本后再继续。旧签发停止至少 60 秒且超过允许时钟偏差后，检查无旧令牌再撤旧公钥与远端材料。
+按签发身份配置 `additionalKeyIDs.issuers`。例如在 `rule` 签名仍用 `rule1` 时，将 `additionalKeyIDs.issuers.rule` 设为 `[rule2]`，并在接收方的外置配置中为新 kid 预置同一身份与允许主体类型。模板仅在需要验签的工作负载增加公钥。验证所有接收方同时接受两个 kid，再将 `keyIDs.rule` 切到 `rule2`、重叠列表切到 `[rule1]`。每一阶段都递增 `configRevision`，验证全部副本后再继续。私钥的远端属性名都带 kid，切换前先写入新属性并保留旧属性，缺少时新 Pod 无法挂载，旧副本继续服务。旧签发停止至少 60 秒且超过允许时钟偏差后，检查无旧令牌再撤旧公钥与远端材料。

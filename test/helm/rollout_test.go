@@ -162,7 +162,7 @@ func checkScaling(t *testing.T, workload string, all map[string]object) {
 		require.Equal(t, "iot_connector_connections", field(t, hpa, "spec.metrics.1.pods.metric.name"))
 		require.Equal(t, "25000", field(t, hpa, "spec.metrics.1.pods.target.averageValue"))
 		require.Equal(t, "AverageValue", field(t, hpa, "spec.metrics.1.pods.target.type"))
-	case "data-api":
+	case "data-api", "iam-egress":
 		maximum = 4
 	case "alarm":
 		maximum = 8
@@ -220,6 +220,7 @@ func checkResources(t *testing.T, name string, deploy object) {
 		"alarm":             {"4", "4Gi", "3200MiB"},
 		"notify-api":        {"4", "4Gi", "3200MiB"},
 		"notify-egress":     {"2", "1Gi", "800MiB"},
+		"iam-egress":        {"1", "512Mi", "400MiB"},
 		"data-api":          {"4", "2Gi", "1600MiB"},
 		"data-writer":       {"2", "2Gi", "1600MiB"},
 		"processor":         {"2", "3Gi", "2400MiB"},
@@ -330,7 +331,7 @@ func TestWriterBootstrap(t *testing.T) {
 	const stage = "writerBootstrap=true"
 	bootstrap := renderObjects(t, "p1", "--set", stage)
 	full := renderObjects(t, "p1", "--is-upgrade")
-	selected := []string{"iam", "product", "device", "pki", "scheduler", "data-writer", "script-p0", "script-p1"}
+	selected := []string{"iam", "iam-egress", "product", "device", "pki", "scheduler", "data-writer", "script-p0", "script-p1"}
 	deps := calls()
 	require.Len(t, bootstrap, 7*len(selected)+len(migrationServices())+4+1)
 	for _, service := range migrationServices() {

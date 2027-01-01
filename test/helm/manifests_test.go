@@ -21,7 +21,7 @@ type object = map[string]any
 
 func workloads() []string {
 	return []string{
-		"iam", "product", "device", "pki", "apigw", "scheduler", "command",
+		"iam", "iam-egress", "product", "device", "pki", "apigw", "scheduler", "command",
 		"processor", "connector", "data-api", "data-writer", "script-p0", "script-p1", "push",
 		"script-r0", "rule-eval", "rule-sink-default", "alarm", "notify-api", "notify-egress",
 	}
@@ -33,6 +33,8 @@ func migrationServices() []string {
 
 func serviceName(workload string) string {
 	switch {
+	case workload == "iam-egress":
+		return "iam"
 	case strings.HasPrefix(workload, "script-"):
 		return "script"
 	case strings.HasPrefix(workload, "rule-"):

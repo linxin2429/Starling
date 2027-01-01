@@ -4,6 +4,7 @@
 {{- else if hasPrefix "script-" . -}}script
 {{- else if or (eq . "rule-eval") (hasPrefix "rule-sink-" .) -}}rule
 {{- else if hasPrefix "notify-" . -}}notify
+{{- else if eq . "iam-egress" -}}iam
 {{- else -}}{{ . }}
 {{- end -}}
 {{- end -}}
@@ -34,7 +35,8 @@
 {{- $rules := list -}}
 {{- range .Values.script.rulePools }}{{ $rules = append $rules (printf "script-%s" .) }}{{ end -}}
 {{- $calls := dict
-  "iam"         (list)
+  "iam"         (list "iam-egress")
+  "iam-egress"  (list)
   "apigw"       (list "iam" "product" "device" "pki" "connector" "processor" "data-api" "command" "rule-eval" "alarm" "notify-api")
   "device"      (list "iam" "product")
   "product"     (concat (list "iam" "device") $pools)
@@ -60,6 +62,8 @@
 
 {{- define "starling.issuers" -}}
 {{- $issuers := list -}}
+{{/* 先登记验签方，不提前授予新调用方网络访问和内部权限。 */}}
+{{- if eq .name "iam" }}{{ $issuers = list "processor" "ota" "scheduler" }}{{ end -}}
 {{- range $caller, $targets := include "starling.calls" .root | fromJson -}}
   {{- if has $.name $targets -}}
     {{- $issuers = append $issuers (include "starling.issuer" (dict "root" $.root "name" $caller)) -}}
@@ -73,7 +77,7 @@
 {{- define "starling.activeCalls" -}}
 {{- $calls := include "starling.calls" . | fromJson -}}
 {{- if .Values.writerBootstrap -}}
-  {{- $startup := pick $calls "data-writer" "scheduler" "iam" "product" "device" "pki" -}}
+  {{- $startup := pick $calls "data-writer" "scheduler" "iam" "iam-egress" "product" "device" "pki" -}}
   {{- range $name, $targets := $calls -}}
     {{- if and (hasPrefix "script-" $name) (not (has (trimPrefix "script-" $name) $.Values.script.rulePools)) -}}
       {{- $_ := set $startup $name $targets -}}

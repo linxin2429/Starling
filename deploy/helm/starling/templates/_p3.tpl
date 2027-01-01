@@ -127,7 +127,7 @@
 - name: {{ $prefix }}APP__SHUTDOWN__TIMEOUT
   value: {{ $timeout | quote }}
 {{- end }}
-{{- if has .name (list "device" "alarm" "data-api" "data-writer") }}
+{{- if has .name (list "iam" "device" "alarm" "data-api" "data-writer") }}
 - name: {{ $prefix }}OSS__ACCESS_KEY
   value: {{ get $v.objectIdentities .name | quote }}
 {{- end }}

@@ -149,7 +149,7 @@ func TestServiceConfig(t *testing.T) {
 					loaded, err := load(service, cfg, vars)
 					require.NoError(t, err)
 					identity := service
-					if workload == "notify-egress" {
+					if workload == "notify-egress" || workload == "iam-egress" {
 						identity = workload
 					}
 					require.Equal(t, identity, loaded.Name)
@@ -161,7 +161,7 @@ func TestServiceConfig(t *testing.T) {
 					checkProcessShutdown(t, workload, loaded, time.Duration(r.pods[workload].GracePeriod)*time.Second)
 					// 将每个值分别加入拒绝清单，确认真实加载器把每份投影读到了预期的字段，
 					// 包括口令可选的 DB、NATS 等。可捕获拼错变量名后静默忽略的情况。
-					checkRuntime(t, workload, cfg, vars)
+					checkRuntime(t, workload, cfg, vars, r.KeyIDs["iam"])
 					if slices.Contains(rolloutWorkloads(), workload) {
 						prefix := "IOT_" + strings.ToUpper(service) + "_ROLLOUT__"
 						for _, key := range []string{"INTERNAL=*", "EXTERNAL=" + tenant} {
@@ -320,9 +320,14 @@ func (r release) project(t *testing.T, pod podSpec, keys map[string]string) ([]s
 				if volume.Name == "maintenance" {
 					property = "WRITER__INGEST__PLAN_MAINTAINER_" + property
 				}
+				source := property
+				if kid, ok := strings.CutPrefix(property, "EXTERNAL_IDENTITY__PRINCIPAL_KEY__"); ok {
+					// 键名携带 kid，配置项与卷内路径不含。
+					source, property = "EXTERNAL_IDENTITY__KEYS__"+kid+"__PRIVATE_KEY", item.Path
+				}
 				require.True(t, filepath.IsLocal(property))
 				file := filepath.Join(dir, property)
-				require.NoError(t, os.WriteFile(file, []byte(credential(t, keys, property)+"\n"), 0o600))
+				require.NoError(t, os.WriteFile(file, []byte(credential(t, keys, source)+"\n"), 0o600))
 				if volume.Name == "nats-slot" {
 					paths[mount] = file
 				} else {
@@ -377,7 +382,7 @@ func (r release) project(t *testing.T, pod podSpec, keys map[string]string) ([]s
 	return vars, files
 }
 
-func checkRuntime(t *testing.T, workload, file string, vars []string) {
+func checkRuntime(t *testing.T, workload, file string, vars []string, iamKey string) {
 	t.Helper()
 	opt := conf.WithEnviron(func() []string { return vars })
 	services := func(bus mq.Config, kv *cache.Config) {
@@ -414,9 +419,18 @@ func checkRuntime(t *testing.T, workload, file string, vars []string) {
 	}
 	const jwks = "http://p1-iam:8080/.well-known/jwks.json"
 	switch workload {
+	case iam.EgressName:
+		c, err := iam.LoadEgress(file, opt)
+		require.NoError(t, err)
+		require.Equal(t, ":9000", c.GRPC.Addr)
+		require.Len(t, c.PrincipalToken.Keys, 1)
+		require.Contains(t, c.PrincipalToken.Keys, iamKey)
 	case iam.Name:
 		c, err := iam.LoadConfig(file, opt)
 		require.NoError(t, err)
+		check(map[string]string{"iam-egress": c.ExternalIdentity.EgressAddr})
+		require.Equal(t, "iot-iam", c.OSS.AccessKey)
+		require.Equal(t, iamKey, c.ExternalIdentity.KeyID)
 		services(c.NATS, &c.Cache)
 		pools(c.DB.DSN, c.DBDEK.DSN)
 		require.Contains(t, c.Migrate.DSN, "@postgres.databases.svc:5432/iot_iam?")
@@ -621,6 +635,10 @@ func load(service, file string, vars []string) (app.Config, error) {
 	opt := conf.WithEnviron(func() []string { return vars })
 	switch service {
 	case iam.Name:
+		if slices.Contains(vars, "IOT_IAM_UNITS=egress") {
+			c, err := iam.LoadEgress(file, opt)
+			return c.App, err
+		}
 		c, err := iam.LoadConfig(file, opt)
 		return c.App, err
 	case apigw.Name:
@@ -724,7 +742,7 @@ func loadMigration(service, file string, vars []string) (app.Config, error) {
 func checkFingerprints(t *testing.T, workload, cfg string, vars []string, files map[string]string) {
 	t.Helper()
 	service := serviceName(workload)
-	if workload == "notify-egress" {
+	if workload == "notify-egress" || workload == "iam-egress" {
 		require.NotContains(t, files, "DB__PASSWORD")
 		require.NotContains(t, files, "NATS__PASSWORD")
 		checkDenied(t, service, cfg, vars, files, load)

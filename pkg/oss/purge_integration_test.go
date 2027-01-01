@@ -33,7 +33,7 @@ type s3Deployment struct {
 func startDeployment(ctx context.Context) (*s3Deployment, error) {
 	const script = "/etc/iot/seaweedfs/start.sh"
 	secrets := map[string]string{}
-	for _, name := range []string{"ADMIN", "APP", "DEVICE", "ALARM", "DATA_API", "DATA_WRITER"} {
+	for _, name := range []string{"ADMIN", "APP", "DEVICE", "ALARM", "DATA_API", "DATA_WRITER", "IAM"} {
 		secrets["IOT_S3_"+name+"_SECRET_KEY"] = rand.Text()
 	}
 	secrets["IOT_S3_ADMIN_ACCESS_KEY"] = "admin"
@@ -45,7 +45,7 @@ func startDeployment(ctx context.Context) (*s3Deployment, error) {
 		testcontainers.WithFiles(testcontainers.ContainerFile{
 			HostFilePath: "../../deploy/seaweedfs/start.sh", ContainerFilePath: script, FileMode: 0o644,
 		}, testcontainers.ContainerFile{
-			// 四个桶只写少量数据，默认每桶一次申请 7 个卷会耗尽小磁盘的可分配卷数。
+			// 测试桶只写少量数据，默认每桶一次申请 7 个卷会耗尽小磁盘的可分配卷数。
 			Reader:            strings.NewReader("[master.volume_growth]\ncopy_1 = 1\n"),
 			ContainerFilePath: "/etc/seaweedfs/master.toml", FileMode: 0o644,
 		}),
@@ -69,7 +69,7 @@ func startDeployment(ctx context.Context) (*s3Deployment, error) {
 		_ = s.Terminate(context.WithoutCancel(ctx))
 		return nil, fmt.Errorf("获取 SeaweedFS S3 端口: %w", err)
 	}
-	for _, name := range []string{testBucket, lifecycleBucket, "iot-exports", "iot-files"} {
+	for _, name := range []string{testBucket, lifecycleBucket, "iot-exports", "iot-files", "iot-archive"} {
 		if err := s.CreateBucket(ctx, name); err != nil {
 			_ = s.Terminate(context.WithoutCancel(ctx))
 			return nil, err
@@ -108,6 +108,8 @@ func TestPurgeAccess(t *testing.T) {
 		{"iot-device", "iot-exports", "device", "data"},
 		{"iot-device", "iot-files", "device", "alarm"},
 		{"iot-alarm", "iot-exports", "alarm", "device"},
+		{"iot-iam", "iot-exports", "iam", "alarm"},
+		{"iot-iam", "iot-archive", "iam", "device"},
 		{"iot-data-api", "iot-exports", "data", "alarm"},
 		{"iot-data-writer", "iot-exports", "data", "device"},
 	} {
@@ -144,6 +146,27 @@ func TestPurgeAccess(t *testing.T) {
 			requireForbidden(t, b.Checker().Check(ctx))
 		})
 	}
+}
+
+func TestArchiveIsolation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	tenant := idgen.New()
+	key, err := oss.TenantKey(tenant, "iam", "audit", "part")
+	require.NoError(t, err)
+	prefix, err := oss.TenantPrefix(tenant, "iam")
+	require.NoError(t, err)
+	iam := serviceBucket(t, "iot-iam", "iot-archive")
+	require.NoError(t, iam.Put(ctx, key, []byte("x"), ""))
+	app := serviceBucket(t, "iot-app", "iot-archive")
+	_, err = app.Head(ctx, key)
+	requireForbidden(t, err)
+	requireForbidden(t, app.Put(ctx, key, []byte("y"), ""))
+	requireForbidden(t, app.Delete(ctx, key))
+	_, _, err = app.ListPrefix(ctx, prefix, "", 1)
+	requireForbidden(t, err)
+	_, err = iam.Head(ctx, key)
+	require.NoError(t, err)
 }
 
 func TestPurgeListPages(t *testing.T) {

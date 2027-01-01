@@ -155,7 +155,7 @@ func (uc *DeviceUsecase) Get(ctx context.Context, id uuid.UUID) (*Device, error)
   - 自定义 HTTP 接收端必须使用 HMAC 签名头与 `X-Iot-Message-Id`。P3 的非 HTTP 转发按[适配器契约](../design/rule-sink.md)在协议属性、列、信封或对象元数据中携带等价的签名、稳定业务 ID 和摘要。消息不能只靠传输成功去重。
   - 仅[固定厂商协议](../design/notify.md)允许采用协议原生认证和请求关联字段。记录本地尝试与厂商受理 ID 的映射，无法证明对端幂等时不得因响应超时自动重发。此项不放宽拨号、TLS、密钥和数据最小化限制。
   - 不传播内部的 baggage 与认证头。
-- **SEC-71 必须**。出站工作负载如 rule-sink、notify-egress、video 外部拉流独立部署，使用单独身份与 NetworkPolicy。P3 外部通知全部经 notify-egress，禁止为其配备 NATS、PG、KMS 或控制面通用凭据。rule-sink 每组隔离，按尝试获取短期材料。控制面不能连接租户地址。连接测试、回证查询和实际投递受同一限制，见 [ADR-0052](../adr/0052-p3-access-and-isolation.md)。
+- **SEC-71 必须**。出站工作负载如 rule-sink、notify-egress、iam-egress、video 外部拉流独立部署，使用单独身份与 NetworkPolicy。外部通知经 notify-egress，外部身份源访问经 iam-egress。两者均不得持有 NATS、PG、KMS 或控制面通用凭据。iam-egress 只信任 iam 专用 SERVICE 密钥与受众，见 [ADR-0063](../adr/0063-mfa-and-external-identity.md)。rule-sink 每组隔离，按尝试获取短期材料。控制面不能连接租户地址。连接测试、回证查询和实际投递受同一限制，见 [ADR-0052](../adr/0052-p3-access-and-isolation.md)。
 - **SEC-72 必须**：`services/**` 的非测试代码禁止绕过 `pkg/egress` 直接建立出站连接，由 forbidigo 拦截（消息标签 `[SEC-02]`）：`http.Get`、`http.Head`、`http.Post`、`http.PostForm`、`http.DefaultClient`、`http.DefaultTransport`、`http.Client`、`http.Transport`、`net.Dial*`、`net.Dialer`、`tls.Dial`、`tls.DialWithDialer`、`tls.Dialer`。
   - `http.Client`、`http.Transport` 在 services 中**不允许书写类型名**（含复合字面量 `&http.Client{}`、`new(http.Client)`、字段与函数签名中的类型引用）：forbidigo 无法区分「构造」与「引用」，而自建客户端（隐式使用 `DefaultTransport`）是最常见的绕过方式。服务持有 `*egress.Client`，需要标准客户端的第三方 SDK 直接传入 `egressClient.HTTPClient()` 的返回值，不另存为 `*http.Client` 字段。
   - 受控例外：只访问平台自身固定地址（如集群内的 OIDC 发现、对象存储 SDK 的自定义 Transport）且确认不涉及租户输入时，逐行写 `//nolint:forbidigo // <理由>`（nolintlint 强制写理由并限定 linter），评审时逐条核对理由；禁止整文件或整包豁免。

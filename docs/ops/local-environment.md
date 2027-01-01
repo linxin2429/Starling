@@ -72,7 +72,7 @@ flowchart LR
     sw[("SeaweedFS<br/>weed server -s3")]
     zlm["ZLMediaKit"]
     tdinit["tdengine-init<br/>业务账号"]
-    s3init["s3-init<br/>7 个 bucket"]
+    s3init["s3-init<br/>8 个 bucket"]
   end
 
   subgraph obs["profile: observability"]
@@ -191,6 +191,7 @@ sequenceDiagram
 | notify-api | 19033 / 19133 | `IOT_NOTIFY_API_GRPC_PORT` / `IOT_NOTIFY_API_ADMIN_PORT` | 9000 / 9090 | 固定 127.0.0.1 | 内部 gRPC 与管理端口 |
 | notify-egress | 19134 | `IOT_NOTIFY_EGRESS_ADMIN_PORT` | 9090 | 固定 127.0.0.1 | 隔离网络，经 local-ingress 透传管理端口 |
 | script-r0 | 19035 / 19135 | `IOT_SCRIPT_R0_GRPC_PORT` / `IOT_SCRIPT_R0_ADMIN_PORT` | 9000 / 9090 | 固定 127.0.0.1 | 隔离网络，经 local-ingress 透传 gRPC 和管理端口 |
+| iam-egress | 19037 / 19137 | `IOT_IAM_EGRESS_GRPC_PORT` / `IOT_IAM_EGRESS_ADMIN_PORT` | 9000 / 9090 | 固定 127.0.0.1 | 隔离网络，经 local-ingress 透传 gRPC 和管理端口 |
 | local-ingress | 18443 | `IOT_LOCAL_HTTPS_PORT` | 8443 | 固定 127.0.0.1 | 本地 HTTPS 与 WSS |
 | simulator | 19120 | `IOT_SIMULATOR_APP__ADMIN__ADDR` 或 `make load` 的 `IOT_LOAD_SIMULATOR_PORT` | 宿主进程 | 默认 127.0.0.1，压测时使用 Docker 宿主网关地址 | `/metrics`、`/healthz`，独立开发运行另可开 pprof |
 | device-2 | 19025 | `IOT_LOAD_DEVICE2_GRPC_PORT` | 9000 | 固定 127.0.0.1 | 仅压测环境，供接入节点 2 和 4 调用设备认证 gRPC |
@@ -310,13 +311,16 @@ iam、product、device、pki、scheduler、command、data、rule、alarm 和 not
 | 身份 | 变量 | 权限 |
 |---|---|---|
 | `admin` | `IOT_S3_ADMIN_ACCESS_KEY` / `IOT_S3_ADMIN_SECRET_KEY` | 全部（建桶、生命周期等运维操作） |
-| `iot-app` | `IOT_S3_APP_ACCESS_KEY` / `IOT_S3_APP_SECRET_KEY` | 允许读写、列举和标记固件、视频、边缘、归档及可观测性桶，无权访问 `iot-files` 和 `iot-exports`，不能建删桶 |
+| `iot-app` | `IOT_S3_APP_ACCESS_KEY` / `IOT_S3_APP_SECRET_KEY` | 允许读写、列举和标记固件、视频、边缘及可观测性桶，不能建删桶 |
+| `iot-iam` | `p4/s3_iam_secret_key` | 仅允许读写和列举 `iot-archive/{tenant}/iam/*`、`iot-exports/{tenant}/iam/*` 与 `iot-audit-seal`，无权修改对象保留期 |
 | `iot-device` | `IOT_S3_DEVICE_ACCESS_KEY` / `IOT_S3_DEVICE_SECRET_KEY` | 仅允许读写和列举 `iot-exports/{tenant}/device/*` 与 `iot-files/{tenant}/device/*` |
 | `iot-alarm` | `p3/s3_alarm_secret_key` | 仅允许读写和列举 `iot-exports/{tenant}/alarm/*` |
 | `iot-data-api` | `p3/s3_data_api_secret_key` | 仅允许读写和列举 `iot-exports/{tenant}/data/*`，暂存对象不签发 |
 | `iot-data-writer` | `p3/s3_data_writer_secret_key` | 仅允许读写和列举 `iot-exports/{tenant}/data/*`，供清理导出结果、聚合暂存和降采样对象 |
 
-bucket：`iot-firmware`、`iot-files`、`iot-exports`、`iot-video`、`iot-edge`、`iot-archive`、`iot-observability`（设计文档 §5.5），由 s3-init 幂等创建。客户端使用 path-style 访问，endpoint 为 `http://127.0.0.1:8333`，region 任意（如 `us-east-1`），校验和设为 `WhenRequired`。
+s3-init 幂等创建 `iot-firmware`、`iot-files`、`iot-exports`、`iot-video`、`iot-edge`、`iot-archive`、`iot-observability` 和 `iot-audit-seal`。客户端使用 path-style 访问，endpoint 为 `http://127.0.0.1:8333`，region 任意（如 `us-east-1`），校验和设为 `WhenRequired`。
+
+首次升级先按 `.env.example` 补齐端口，运行 `make env` 在 `data/secrets/p4` 成套生成独立凭据，已存在且缺件时须从同一份备份恢复。封口桶在创建时开启版本与 COMPLIANCE 锁，开发环境的 `AUDIT_SEAL_RETENTION_DAYS` 默认为 1 天，不能缩短。生产默认 790 天，创建前须核实留存要求。冒烟验证会留下受保护的测试版本，本地调试端口不能用于生产部署。
 
 生命周期：s3-init 为 `iot-exports` 写入「对象 7 天后过期」与「未完成分片上传 1 天后中止」两条规则（ADR-0013 约定 5，device 设计第 8.5 节）。SeaweedFS 4.52 支持这两条规则，执行者是 `weed admin` 调度的 `weed worker -jobType=s3_lifecycle`；本地全栈只运行 `weed server`，不包含这两个进程，因此规则只保存、不执行，导入导出的残留对象与未完成分片上传会一直保留，直到 `make clean-data CONFIRM=1` 删除数据卷（实测见改动记录 0061 第 2.3 节）。生产存储上的规则由部署配置并实测（device 设计附录 A D-N-26）。
 
@@ -330,7 +334,7 @@ bucket：`iot-firmware`、`iot-files`、`iot-exports`、`iot-video`、`iot-edge`
 
 ### 6.7 iam 的 secret 与密钥
 
-iam 的非 secret 配置只来自 `configs/iam.yaml`（只读挂载为容器内的 `/etc/iot/iam.yaml`）；secret 全部由 `make env` 写到 `deploy/compose/data/secrets/`，以 compose secret 挂载为 `/run/secrets/<名称>`，经 `IOT_IAM_*_FILE` 注入。`iam-migrate` 仅挂载迁移口令与开发材料指纹清单。常驻的 `iam` 通过独立连接执行分区维护，仍需迁移口令。`iam-bootstrap`、`iam-seed` 与 `iam-dek-rewrap` 都不挂载迁移口令。引导口令只挂载给 `iam-bootstrap`，演示口令只挂载给 `iam-seed`。平台连接（`iam_platform`，`BYPASSRLS`）只供 `iam dek rewrap`：`configs/iam.yaml` 不配置 `db_platform`，只有一次性服务 `iam-dek-rewrap` 以环境变量 `IOT_IAM_DB_PLATFORM__DSN` 与 `IOT_IAM_DB_PLATFORM__PASSWORD_FILE` 注入，常驻的 `iam serve` 不打开平台连接池。
+iam 与 iam-egress 分别将 `configs/iam.yaml`、`configs/iam-egress.yaml` 只读挂载为 `/etc/iot/iam.yaml`，部署身份和地址由 Compose 注入。密钥由 `make env` 写到 `deploy/compose/data/secrets/`，挂载为 `/run/secrets/<名称>`，经 `IOT_IAM_*_FILE` 注入。`iam-migrate` 仅挂载迁移口令与开发材料指纹清单。常驻的 `iam` 通过独立连接执行分区维护，仍需迁移口令。`iam-bootstrap`、`iam-seed` 与 `iam-dek-rewrap` 均不挂载迁移口令、出站签名私钥与 S3 凭据。引导口令只挂载给 `iam-bootstrap`，演示口令只挂载给 `iam-seed`。平台连接（`iam_platform`，`BYPASSRLS`）只供 `iam dek rewrap`，由 `iam-dek-rewrap` 以环境变量 `IOT_IAM_DB_PLATFORM__DSN` 与 `IOT_IAM_DB_PLATFORM__PASSWORD_FILE` 注入。
 
 | 用途 | `.env` 变量 / 来源 | secret 文件 | 配置键 |
 |---|---|---|---|
@@ -341,10 +345,12 @@ iam 的非 secret 配置只来自 `configs/iam.yaml`（只读挂载为容器内�
 | HMAC 类密钥 | `IOT_IAM_REFRESH_KEY`、`IOT_IAM_CAPTCHA_KEY`、`IOT_IAM_PII_HMAC_KEY`、`IOT_IAM_KEY_HASH_KEY`、`IOT_IAM_PAGINATION_KEY`（各 ≥ 32 字符、互不相同） | `iam_refresh_key` 等 | `refresh.keys.refreshdev1.key`、`captcha.key`、`pii.hmac_key`、`login.key_hash_key`、`pagination.key` |
 | 平台超级管理员初始口令 | `IOT_IAM_BOOTSTRAP_PASSWORD` | `iam_bootstrap_password` | `iam bootstrap --admin-password-file`（首次登录须修改） |
 | 演示用户口令 | `IOT_IAM_SEED_PASSWORD` | `iam_seed_password` | `iam seed demo --password-file` |
+| IAM 出站调用 | `make env` 生成，kid `iamegressdev1` | iam 挂载私钥，iam-egress 仅挂载公钥和开发指纹清单 | `external_identity.principal_key` 与 `principal_token.keys.iamegressdev1.public_key` |
+| IAM 新调用方公钥 | `processordev1`、`schedulerdev1`、`otadev1` | `keys/<kid>.pub` | Compose 为每个调用方指定对应的服务身份，预置公钥不授予调用权限 |
 | 用户令牌签名私钥 | `make env` 生成，kid `iamdev1` | `keys/iamdev1.key` | `jwt.keys.iamdev1.private_key`（`jwt.active: iamdev1`） |
 | 内部令牌公钥 | `make env` 生成，kid `apigwdev1`、`productdev1`、`devicedev1`、`pkidev1`、`datadev1`、`connectordev1`、`commanddev1`、`pushdev1` | `keys/<kid>.pub` | `principal_token.keys.<kid>.public_key`（服务名与主体类型在 `configs/iam.yaml`：apigw 为 user / app / service，其余只有 service） |
 
-- 密钥对由 `bin/iotctl jwt keypair --dir deploy/compose/data/secrets/keys --kid <kid>` 生成：`<kid>.key` 为 PKCS#8 私钥，`<kid>.pub` 为 PKIX 公钥；两个文件都已存在时跳过。内部令牌私钥留给对应服务与测试签发方，不挂载进 iam。重新生成某个 kid 时删除它的两个文件后执行 `make env`，再重建相关容器。
+- 密钥对由 `bin/iotctl jwt keypair --dir deploy/compose/data/secrets/keys --kid <kid>` 生成，`<kid>.key` 为 PKCS#8 私钥，`<kid>.pub` 为 PKIX 公钥，两个文件都已存在时跳过。内部令牌私钥只给相应签发方。重新生成某个 kid 时删除它的两个文件后执行 `make env`，再重建相关容器。
 - kid 一律为小写字母数字：`pkg/conf` 会把环境变量键转为小写，大小写混合的 kid 与 `configs/iam.yaml` 中的键对不上。
 - `.env.example` 中 iam 使用的固定开发值（含 KEK）登记在 `services/iam/conf` 的 `DevSecretFingerprints`，生产环境命中即拒绝启动；单元测试逐项比对 `.env.example`，修改这些值时同步更新指纹。
 
@@ -549,7 +555,7 @@ count by (job) (up{job=~"tdengine-adapter|taoskeeper|otel-tdengine-reader"} == 1
    | alarm | `dom.alarm.instance.changed`、`notify.*.request`、`task.alarm.export`、`rt.*.alarm`、`rt.*.task`、`audit.alarm.>`，选主 `outbox.alarm`、`task-cleanup.alarm` | 授权失效事件、`dom.iam.app.changed`、`dom.product.product.changed`、`dom.device.device.updated`、`dom.device.group.members_changed` | `alarm-timer`（TIMERS）、`alarm-notify`（DOMAIN）、`alarm-task-export`（TASKS） |
    | notify-api | `dom.notify.delivery.changed`、`rt.*.inbox`、`audit.notify.>`，选主 `outbox.notify` | 授权失效事件 | `notify-send`（NOTIFY）、`notify-timer`（TIMERS） |
    | notify-egress | 无 NATS 账号 | — | — |
-   | iam | `dom.iam.>`、`audit.iam.>`，选主增加 `security-sample.iam` | `dom.iam.permission.changed` | `iam-audit`（AUDIT） |
+   | iam | `dom.iam.>`、`audit.iam.>`、`task.iam.>`、`rt.*.task`，选主含安全样本、封口、目录同步、授权与任务维护 | `dom.iam.permission.changed` | `iam-audit`（AUDIT），预置用户导入、审计与登录导出任务的消费权限 |
    | apigw | — | `dom.iam.permission.changed`、`dom.iam.app.changed` | `apigw-dom-token`、`apigw-dom-tenant`（DOMAIN） |
    | product | — | `dom.iam.permission.changed` | —（只经 outbox 发布 `dom.product.>`、`audit.product.>`） |
    | pki | `dom.pki.security.sampled`、`dom.pki.certificate.revoked`、[设计 §9](../design/pki.md#9-事件与审计) 列出的审计主题 | `dom.iam.permission.changed` | 无，选主使用 `outbox.pki`、`expiry.pki`、`security-sample.pki` |

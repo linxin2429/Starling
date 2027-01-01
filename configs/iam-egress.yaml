@@ -1,0 +1,15 @@
+# 只接收 iam 主单元的出站调用。不与主单元共用配置或凭据。
+app:
+  env: dev
+  telemetry:
+    enabled: true
+    endpoint: otel-collector:4317
+    insecure: true
+    sample_ratio: 1
+  shutdown:
+    drain_delay: 1s
+principal_token:
+  keys:
+    iamegressdev1:
+      service: iam
+      principal_types: [service]

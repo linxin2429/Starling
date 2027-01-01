@@ -30,6 +30,9 @@ externalSecrets:
 
 # 与服务配置中的 active 和 keys 使用同一组小写 kid。服务间只互换公钥。
 keyIDs:
+  iam: iamegress1
+  ota: ota1
+  scheduler: scheduler1
   jwt: iam1
   refresh: refresh1
   apigw: apigw1
@@ -145,6 +148,7 @@ telemetryLog:
 
 # 只写访问标识，密钥来自按工作负载分离的 ExternalSecret。
 objectIdentities:
+  iam: iot-iam
   device: iot-device
   data-api: iot-data-api
   data-writer: iot-data-writer
@@ -217,8 +221,12 @@ workloadResources:
   notify-egress:
     requests: {cpu: "1", memory: 512Mi}
     limits: {cpu: "2", memory: 1Gi}
+  iam-egress:
+    requests: {cpu: 250m, memory: 256Mi}
+    limits: {cpu: "1", memory: 512Mi}
 
 goMemoryLimit:
+  iam-egress: 400MiB
   rule-eval: 6400MiB
   rule-sink: 1600MiB
   alarm: 3200MiB
@@ -239,6 +247,7 @@ workloadScaling:
   alarm: {minReplicas: 2, maxReplicas: 8, cpuUtilization: 70}
   notify-api: {minReplicas: 2, maxReplicas: 8, cpuUtilization: 70}
   notify-egress: {minReplicas: 2, maxReplicas: 16, cpuUtilization: 70}
+  iam-egress: {minReplicas: 2, maxReplicas: 4, cpuUtilization: 70}
   connector: {minReplicas: 4, maxReplicas: 5, cpuUtilization: 70}
   data-api: {minReplicas: 2, maxReplicas: 4, cpuUtilization: 70}
   script: {minReplicas: 2, maxReplicas: 6, cpuUtilization: 60}

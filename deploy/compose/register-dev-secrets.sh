@@ -76,7 +76,7 @@ if [[ -e $dir/nats-data-api.env ]]; then
 fi
 
 # 包含运维手工替换过的本地口令；取值与 pkg/conf 的 *_FILE 处理一致。
-for path in "$dir"/*{_password,_key,_token,_kek} "$dir"/pki/*{_password,_key,kek.keys} "$dir"/p3/*{_password,_key,_kek}; do
+for path in "$dir"/*{_password,_key,_token,_kek} "$dir"/pki/*{_password,_key,kek.keys} "$dir"/p3/*{_password,_key,_kek} "$dir"/p4/*{_password,_key}; do
   check_file "$path"
   value=$(<"$path")
   printf '%s' "${value%$'\r'}" | digest

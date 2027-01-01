@@ -59,6 +59,11 @@ helm.sh/chart: {{ printf "%s-%s" .root.Chart.Name .root.Chart.Version | quote }}
 {{- $keys := list "APP__DEV_SECRET_SHA256" -}}
 {{- if eq .role "migrate" -}}
   {{- $keys = append $keys "MIGRATE__PASSWORD" -}}
+{{- else if eq .name "iam-egress" -}}
+  {{- $extra := .root.Values.additionalKeyIDs | default dict -}}
+  {{- range concat (list $kid.iam) (get ($extra.issuers | default dict) "iam" | default list) -}}
+    {{- $keys = append $keys (printf "PRINCIPAL_TOKEN__KEYS__%s__PUBLIC_KEY" (upper .)) -}}
+  {{- end -}}
 {{- else -}}
   {{- if eq $svc "connector" -}}
     {{- $keys = append $keys "NATS_SIGNING__SEED" -}}
@@ -93,6 +98,7 @@ helm.sh/chart: {{ printf "%s-%s" .root.Chart.Name .root.Chart.Version | quote }}
   {{- if eq $svc "apigw" -}}
     {{- $keys = append $keys (printf "PRINCIPAL_TOKEN__KEYS__%s__PRIVATE_KEY" ($kid.apigw | upper)) -}}
   {{- else if eq $svc "iam" -}}
+    {{- $keys = concat $keys (list "EXTERNAL_IDENTITY__PRINCIPAL_KEY" "OSS__SECRET_KEY") -}}
     {{- $keys = concat $keys (list "DB_DEK__PASSWORD" "CAPTCHA__KEY" "PII__HMAC_KEY" "LOGIN__KEY_HASH_KEY") -}}
     {{- range concat (list $kid.jwt) ($extra.jwt | default list) -}}
       {{- $keys = append $keys (printf "JWT__KEYS__%s__PRIVATE_KEY" (. | upper)) -}}
@@ -105,4 +111,13 @@ helm.sh/chart: {{ printf "%s-%s" .root.Chart.Name .root.Chart.Version | quote }}
   {{- end -}}
 {{- end -}}
 {{- $keys | toJson -}}
+{{- end -}}
+
+{{/* 字段在远端与 Secret 中的名称。IAM 出站私钥的配置项不含 kid，由名称携带，切换签发方时不会用新 kid 搭配旧私钥启动。 */}}
+{{- define "starling.property" -}}
+{{- if eq .field "EXTERNAL_IDENTITY__PRINCIPAL_KEY" -}}
+{{- printf "%s__%s" .field (upper .root.Values.keyIDs.iam) -}}
+{{- else -}}
+{{- .field -}}
+{{- end -}}
 {{- end -}}

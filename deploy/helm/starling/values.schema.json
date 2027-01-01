@@ -59,7 +59,7 @@
         },
         "canary": {
           "type": "object",
-          "propertyNames": { "pattern": "^(data-writer|script-[a-z0-9-]+|rule-eval|rule-sink-[a-z0-9-]+|alarm|notify-api|notify-egress)$" },
+          "propertyNames": { "pattern": "^(data-writer|script-[a-z0-9-]+|rule-eval|rule-sink-[a-z0-9-]+|alarm|notify-api|notify-egress|iam-egress)$" },
           "additionalProperties": { "$ref": "#/definitions/digest" }
         },
         "digests": {
@@ -108,7 +108,7 @@
     "keyIDs": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["jwt", "refresh", "apigw", "product", "device", "pki", "data", "connector", "command", "processor", "script", "push", "rule", "alarm", "notify", "notify-egress", "script-r0"],
+      "required": ["iam", "ota", "scheduler", "jwt", "refresh", "apigw", "product", "device", "pki", "data", "connector", "command", "processor", "script", "push", "rule", "alarm", "notify", "notify-egress", "script-r0"],
       "patternProperties": {
         "^rule-sink-[a-z]([a-z0-9-]{0,29}[a-z0-9])?$": { "$ref": "#/definitions/kid" }
       },
@@ -119,6 +119,9 @@
         "notify-egress": { "$ref": "#/definitions/kid" },
         "script-r0": { "$ref": "#/definitions/kid" },
         "jwt": { "$ref": "#/definitions/kid" },
+        "iam": { "$ref": "#/definitions/kid" },
+        "ota": { "$ref": "#/definitions/kid" },
+        "scheduler": { "$ref": "#/definitions/kid" },
         "refresh": { "$ref": "#/definitions/kid" },
         "apigw": { "$ref": "#/definitions/kid" },
         "product": { "$ref": "#/definitions/kid" },
@@ -263,8 +266,9 @@
     "objectIdentities": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["device", "alarm", "data-api", "data-writer"],
+      "required": ["iam", "device", "alarm", "data-api", "data-writer"],
       "properties": {
+        "iam": { "enum": ["iot-iam"] },
         "device": { "$ref": "#/definitions/accessID" },
         "alarm": { "$ref": "#/definitions/accessID" },
         "data-api": { "$ref": "#/definitions/accessID" },
@@ -337,7 +341,7 @@
         "platformCIDRs": { "$ref": "#/definitions/cidrs" },
         "destinations": {
           "type": "object",
-          "propertyNames": { "pattern": "^(rule-sink-[a-z0-9-]+|notify-egress)$" },
+          "propertyNames": { "pattern": "^(rule-sink-[a-z0-9-]+|notify-egress|iam-egress)$" },
           "additionalProperties": {
             "type": "array",
             "minItems": 1,
@@ -348,7 +352,7 @@
               "required": ["cidr", "port"],
               "properties": {
                 "cidr": { "$ref": "#/definitions/cidr" },
-                "port": { "enum": [443, 465, 9093, 5671, 8883, 4222, 6380, 5432, 3306] }
+                "port": { "enum": [443, 389, 636, 465, 9093, 5671, 8883, 4222, 6380, 5432, 3306] }
               }
             }
           }
@@ -358,13 +362,14 @@
     "workloadResources": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["scheduler", "processor", "command", "connector", "data-api", "data-writer", "push", "script", "rule-eval", "rule-sink", "alarm", "notify-api", "notify-egress"],
+      "required": ["scheduler", "processor", "command", "connector", "data-api", "data-writer", "push", "script", "rule-eval", "rule-sink", "alarm", "notify-api", "notify-egress", "iam-egress"],
       "properties": {
         "rule-eval": { "$ref": "#/definitions/resources" },
         "rule-sink": { "$ref": "#/definitions/resources" },
         "alarm": { "$ref": "#/definitions/resources" },
         "notify-api": { "$ref": "#/definitions/resources" },
         "notify-egress": { "$ref": "#/definitions/resources" },
+        "iam-egress": { "$ref": "#/definitions/resources" },
         "scheduler": { "$ref": "#/definitions/resources" },
         "processor": { "$ref": "#/definitions/resources" },
         "command": { "$ref": "#/definitions/resources" },
@@ -378,13 +383,14 @@
     "goMemoryLimit": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["command", "processor", "data-api", "data-writer", "connector", "script", "push", "rule-eval", "rule-sink", "alarm", "notify-api", "notify-egress"],
+      "required": ["command", "processor", "data-api", "data-writer", "connector", "script", "push", "rule-eval", "rule-sink", "alarm", "notify-api", "notify-egress", "iam-egress"],
       "properties": {
         "rule-eval": { "$ref": "#/definitions/heap" },
         "rule-sink": { "$ref": "#/definitions/heap" },
         "alarm": { "$ref": "#/definitions/heap" },
         "notify-api": { "$ref": "#/definitions/heap" },
         "notify-egress": { "$ref": "#/definitions/heap" },
+        "iam-egress": { "$ref": "#/definitions/heap" },
         "command": { "$ref": "#/definitions/heap" },
         "processor": { "$ref": "#/definitions/heap" },
         "data-api": { "$ref": "#/definitions/heap" },
@@ -397,13 +403,14 @@
     "workloadScaling": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["connector", "data-api", "script", "processor", "command", "data-writer", "rule-eval", "rule-sink", "alarm", "notify-api", "notify-egress"],
+      "required": ["connector", "data-api", "script", "processor", "command", "data-writer", "rule-eval", "rule-sink", "alarm", "notify-api", "notify-egress", "iam-egress"],
       "properties": {
         "rule-eval": { "$ref": "#/definitions/scaling16" },
         "rule-sink": { "$ref": "#/definitions/scaling8" },
         "alarm": { "$ref": "#/definitions/scaling8" },
         "notify-api": { "$ref": "#/definitions/scaling8" },
         "notify-egress": { "$ref": "#/definitions/scaling16" },
+        "iam-egress": { "allOf": [{ "$ref": "#/definitions/hpa" }, { "properties": { "maxReplicas": { "maximum": 4 } } }] },
         "connector": { "$ref": "#/definitions/connectorScaling" },
         "data-api": { "$ref": "#/definitions/dataScaling" },
         "script": { "$ref": "#/definitions/hpa" },

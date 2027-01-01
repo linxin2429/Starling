@@ -15,7 +15,8 @@ import (
 // 逐条核对信任边界。名称和端口来自各服务的设计附录，不读取 Chart 自身的调用表。
 func calls() map[string][]string {
 	return map[string][]string{
-		"iam":               {},
+		"iam":               {"iam-egress"},
+		"iam-egress":        {},
 		"apigw":             {"command", "connector", "data-api", "device", "iam", "pki", "processor", "product", "rule-eval", "alarm", "notify-api"},
 		"pki":               {"iam", "device"},
 		"device":            {"iam", "product"},
@@ -95,7 +96,7 @@ func checkNetwork(t *testing.T, name string, all map[string]object) {
 		s3     = "storage/seaweedfs-s3:8333/TCP"
 	)
 	peers := map[string][]string{
-		"iam":               {db, direct, cache, kms},
+		"iam":               {db, direct, cache, kms, s3},
 		"apigw":             {cache},
 		"pki":               {db, kms},
 		"device":            {db, cache, kms, s3},
@@ -112,7 +113,7 @@ func checkNetwork(t *testing.T, name string, all map[string]object) {
 		"data-api":          {db, cache, s3, "databases/taosadapter-reader:6041/TCP"},
 	}
 	egress := []string{"kube-system/kube-dns:53/TCP", "kube-system/kube-dns:53/UDP", "monitoring/otel-collector:4317/TCP"}
-	if serviceName(name) != "script" && name != "notify-egress" {
+	if serviceName(name) != "script" && name != "notify-egress" && name != "iam-egress" {
 		egress = append(egress, "messaging/nats:4222/TCP")
 	}
 	egress = append(egress, peers[name]...)
@@ -152,6 +153,11 @@ func checkTarget(t *testing.T, env map[string]string, name, target string) {
 	}
 	prefix := strings.ToUpper("iot_" + serviceName(name) + "_")
 	want := "dns:///p1-" + target + ":9000"
+	if name == "iam" {
+		require.Equal(t, want, env[prefix+"EXTERNAL_IDENTITY__EGRESS_ADDR"])
+		require.NotContains(t, env, prefix+"IAM__TARGET")
+		return
+	}
 	require.Equal(t, want, env[prefix+strings.ToUpper(key)+"__TARGET"])
 	if name == "apigw" && target == "iam" {
 		require.Equal(t, want, env[prefix+"IAM_INTERNAL__TARGET"])
@@ -178,6 +184,9 @@ func checkCredentials(t *testing.T, name string, secret object) {
 		"iam": {
 			nats, cache, db, kms, migrate, page, "CAPTCHA__KEY", "DB_DEK__PASSWORD", "LOGIN__KEY_HASH_KEY", "PII__HMAC_KEY",
 			"JWT__KEYS__IAM1__PRIVATE_KEY", "REFRESH__KEYS__REFRESH1__KEY",
+			"EXTERNAL_IDENTITY__PRINCIPAL_KEY__IAMEGRESS1", "OSS__SECRET_KEY",
+			"PRINCIPAL_TOKEN__KEYS__PROCESSOR1__PUBLIC_KEY", "PRINCIPAL_TOKEN__KEYS__SCHEDULER1__PUBLIC_KEY",
+			"PRINCIPAL_TOKEN__KEYS__OTA1__PUBLIC_KEY",
 		},
 		"product":           {nats, db, kms, page},
 		"pki":               {nats, db, platform, kms, page},
@@ -198,12 +207,16 @@ func checkCredentials(t *testing.T, name string, secret object) {
 	if purgeWorkload(name) {
 		want = append(want, "PURGE__DB__PASSWORD")
 	}
-	if !slices.Contains([]string{"iam", "apigw", "scheduler"}, name) {
+	if !slices.Contains([]string{"iam", "iam-egress", "apigw", "scheduler"}, name) {
 		want = append(want, "SERVICE_TOKEN__KEYS__"+strings.ToUpper(strings.ReplaceAll(issuer(name), "-", ""))+"1__PRIVATE_KEY")
 	}
 	public := map[string]bool{}
 	for caller, targets := range calls() {
 		if slices.Contains(targets, name) {
+			if caller == "iam" {
+				public["PRINCIPAL_TOKEN__KEYS__IAMEGRESS1__PUBLIC_KEY"] = true
+				continue
+			}
 			public["PRINCIPAL_TOKEN__KEYS__"+strings.ToUpper(strings.ReplaceAll(issuer(caller), "-", ""))+"1__PUBLIC_KEY"] = true
 		}
 	}
@@ -297,4 +310,75 @@ func TestWriterAccess(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"kube-system/kube-dns:53/TCP", "kube-system/kube-dns:53/UDP", "tsdb/taosadapter-writer:6041/TCP",
 	}, connections(t, policy, "egress"))
+}
+
+func TestIdentityEgress(t *testing.T) {
+	t.Parallel()
+	const targets = "egress.platformCIDRs[0]=10.0.0.0/8,egress.destinations.iam-egress[0]."
+	all := renderObjects(t, "p1", "--set", targets+"cidr=192.168.12.0/24,egress.destinations.iam-egress[0].port=636,additionalKeyIDs.issuers.iam[0]=iamegress2")
+	env := envVars(t, all[workloadKey("iam-egress")])
+	require.Contains(t, env, "IOT_IAM_PRINCIPAL_TOKEN__KEYS__IAMEGRESS1__PUBLIC_KEY_FILE")
+	require.Contains(t, env, "IOT_IAM_PRINCIPAL_TOKEN__KEYS__IAMEGRESS2__PUBLIC_KEY_FILE")
+	require.NotContains(t, env, "IOT_IAM_EXTERNAL_IDENTITY__PRINCIPAL_KEY_FILE")
+	for _, name := range []string{"iam", "iam-egress"} {
+		var dest []string
+		for _, rule := range field(t, all["NetworkPolicy/p1-"+name], "spec.egress").([]any) {
+			peer := field(t, rule, "to.0").(object)
+			if _, ok := peer["ipBlock"]; ok {
+				dest = append(dest, fmt.Sprintf("%s:%d", field(t, peer, "ipBlock.cidr"), field(t, rule, "ports.0.port")))
+			}
+		}
+		if name == "iam" {
+			require.Empty(t, dest)
+		} else {
+			require.Equal(t, []string{"192.168.12.0/24:636"}, dest)
+		}
+	}
+	for _, bad := range []string{"10.1.0.0/16", "169.254.169.254/32", "127.0.0.1/32"} {
+		reject(t, "--set", targets+"cidr="+bad+",egress.destinations.iam-egress[0].port=389")
+	}
+	reject(t, "--set", targets+"cidr=192.168.12.0/24,egress.destinations.iam-egress[0].port=5432")
+	reject(t, "--set", "objectIdentities.device=iot-iam")
+}
+
+// TestIdentityEgressRotation 确认切换签发 kid 时私钥的远端属性一起变化。属性名不变时 ExternalSecret 不会立即同步，
+// iam 会以新 kid 和旧私钥启动并照常就绪，调用却全部被拒绝。
+func TestIdentityEgressRotation(t *testing.T) {
+	t.Parallel()
+	const mounted = "EXTERNAL_IDENTITY__PRINCIPAL_KEY"
+	for kid, flags := range map[string]string{
+		"iamegress1": "additionalKeyIDs.issuers.iam[0]=iamegress2",
+		"iamegress2": "keyIDs.iam=iamegress2,additionalKeyIDs.issuers.iam[0]=iamegress1",
+	} {
+		t.Run(kid, func(t *testing.T) {
+			t.Parallel()
+			all := renderObjects(t, "p1", "--set", flags)
+			want := mounted + "__" + strings.ToUpper(kid)
+			var synced []string
+			for _, item := range field(t, all["ExternalSecret/p1-iam"], "spec.data").([]any) {
+				if key := field(t, item, "secretKey").(string); strings.HasPrefix(key, mounted) {
+					require.Equal(t, key, field(t, item, "remoteRef.property"))
+					synced = append(synced, key)
+				}
+			}
+			require.Equal(t, []string{want}, synced)
+
+			iam := all[workloadKey("iam")]
+			env := envVars(t, iam)
+			require.Equal(t, kid, env["IOT_IAM_EXTERNAL_IDENTITY__KEY_ID"])
+			require.Equal(t, "/var/run/secrets/iot/"+mounted, env["IOT_IAM_EXTERNAL_IDENTITY__PRINCIPAL_KEY_FILE"])
+			var projected []any
+			for _, volume := range field(t, iam, "spec.template.spec.volumes").([]any) {
+				if volume.(object)["name"] != "credentials" {
+					continue
+				}
+				for _, item := range field(t, volume, "secret.items").([]any) {
+					if item.(object)["path"] == mounted {
+						projected = append(projected, item)
+					}
+				}
+			}
+			require.Equal(t, []any{object{"key": want, "path": mounted}}, projected)
+		})
+	}
 }

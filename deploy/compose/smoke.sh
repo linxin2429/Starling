@@ -102,7 +102,7 @@ check_loopback_ports() {
   for pair in seaweedfs:9333 seaweedfs:8888 nats:8222 otel-collector:4317 otel-collector:4318 \
     prometheus:9090 alertmanager:9093 loki:3100 tempo:3200 mailpit:8025 mailpit:1025 \
     {iam,product,device,pki,script-p0,script-p1,scheduler,processor,command,data-api,connector-1,connector-2}:{9000,9090} \
-    {rule-eval,alarm,notify-api}:{9000,9090} rule-eval:8080 local-ingress:{8443,19131,19134,19035,19135} \
+    {rule-eval,alarm,notify-api}:{9000,9090} rule-eval:8080 local-ingress:{8443,19131,19134,19035,19135,19037,19137} \
     data-writer:9090 push:8080 push:9090 apigw:8080 apigw:9090; do
     svc=${pair%%:*} port=${pair##*:}
     got=$("${compose_obs[@]}" port "$svc" "$port" 2>&1) || true
@@ -543,6 +543,13 @@ echo "ok   device、共用账号与重放账号的越权操作被拒绝"
 # 不向 dom.iam / audit.iam 发布（会进入 DOMAIN / AUDIT 并被消费）
 iam() { nats --user iam --password "$IOT_NATS_IAM_PASSWORD" "$@"; }
 iam req '$JS.API.INFO' '' --raw | grep -q 'account_info_response'
+iam req '$JS.API.STREAM.INFO.TASKS' '' --raw | grep -q 'stream_info_response'
+for durable in iam-task-user-import iam-task-audit-export iam-task-login-export; do
+  iam req "\$JS.API.CONSUMER.INFO.TASKS.$durable" '' --raw | grep -q 'consumer_info_response'
+done
+deny_publish iam '$JS.API.CONSUMER.INFO.TASKS.device-task-import'
+deny_publish iam '$KV.iot_leader.log-seal.device'
+deny_publish device '$KV.iot_leader.log-seal.iam'
 echo "ok   iam: 以独立口令连接，可调用已授权的 JetStream API"
 for subj in "dom.device.smoke.${S}" "audit.device.smoke.${S}" "$subject"; do
   if iam pub "$subj" "from-iam" >/dev/null 2>&1; then
@@ -812,13 +819,13 @@ check_tdengine() {
 }
 
 # ---------------------------------------------------------------------------
-# 6. S3：7 个 bucket 齐全；业务身份可读写对象、不能建桶
+# 6. S3：8 个 bucket 齐全；业务身份可读写对象、不能建桶
 # ---------------------------------------------------------------------------
 check_s3() {
   "${compose[@]}" run --rm -T --volume "$work:/work" --workdir /work --entrypoint sh aws-cli -s <<'SH'
 set -eu
 names=$(aws s3api list-buckets --query 'Buckets[].Name' --output text)
-for b in iot-firmware iot-files iot-exports iot-video iot-edge iot-archive iot-observability; do
+for b in iot-firmware iot-files iot-exports iot-video iot-edge iot-archive iot-observability iot-audit-seal; do
   case " $(echo $names) " in
     *" $b "*) echo "ok   bucket ${b}" ;;
     *) echo "FAIL 缺少 bucket ${b}"; exit 1 ;;
@@ -836,11 +843,12 @@ rollup=$tenant/data/rollup/$key
 echo smoke >./smoke.txt
 cleanup_s3() {
   export AWS_ACCESS_KEY_ID="$admin_id" AWS_SECRET_ACCESS_KEY="$admin_secret"
-  for k in "$device" "$alarm" "$aggregate" "$rollup"; do
+  for k in "$device" "$alarm" "$aggregate" "$rollup" "$tenant/iam/$key"; do
     aws s3api delete-object --bucket iot-exports --key "$k" >/dev/null
   done
   aws s3api delete-object --bucket iot-files --key "$file" >/dev/null
   aws s3api delete-object --bucket iot-edge --key "$key" >/dev/null
+  aws s3api delete-object --bucket iot-archive --key "$tenant/iam/$key" >/dev/null
 }
 trap cleanup_s3 EXIT
 
@@ -898,7 +906,26 @@ read_object iot-exports "$aggregate"
 roundtrip iot-exports "$aggregate"
 check_list iot-exports data alarm
 
+export AWS_ACCESS_KEY_ID=iot-iam AWS_SECRET_ACCESS_KEY="$IOT_S3_IAM_SECRET_KEY"
+for bucket in iot-exports iot-archive; do
+  roundtrip "$bucket" "$tenant/iam/$key"
+  check_list "$bucket" iam device
+done
+deny_stage
+# 只写开发环境的冒烟内容。受保护版本按本地桶策略保留。
+version=$(aws s3api put-object --bucket iot-audit-seal --key "$key" --body ./smoke.txt --query VersionId --output text)
+[ -n "$version" ] && [ "$version" != None ] || { echo "FAIL 缺少封口版本"; exit 1; }
+mode=$(aws s3api head-object --bucket iot-audit-seal --key "$key" --query ObjectLockMode --output text)
+[ "$mode" = COMPLIANCE ] || { echo "FAIL 未设置合规锁"; exit 1; }
+deny_s3 delete-object --bucket iot-audit-seal --key "$key" --version-id "$version"
+deny_s3 put-object-retention --bucket iot-audit-seal --key "$key" --version-id "$version" \
+  --retention Mode=COMPLIANCE,RetainUntilDate=2090-01-01T00:00:00Z
 export AWS_ACCESS_KEY_ID="$IOT_S3_APP_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$IOT_S3_APP_SECRET_KEY"
+deny_s3 get-object --bucket iot-archive --key "$tenant/iam/$key" ./smoke.denied
+deny_s3 put-object --bucket iot-archive --key "$tenant/iam/$key" --body ./smoke.txt
+deny_s3 delete-object --bucket iot-archive --key "$tenant/iam/$key"
+deny_s3 list-objects-v2 --bucket iot-archive --prefix "$tenant/iam/"
+deny_s3 get-object --bucket iot-audit-seal --key "$key" ./smoke.denied
 roundtrip iot-edge "$key"
 deny_device_files
 deny_s3 create-bucket --bucket "iot-smoke-$$"
@@ -953,7 +980,7 @@ check_prom_targets() {
     jq -er '
       .data.result | map({key:.metric.job, value:(.value[1] | tonumber)}) | from_entries as $live
       | {connector:2, script:3, processor:1, scheduler:1, command:1, push:1,
-         "rule-eval":1, "rule-sink-default":1, alarm:1, "notify-api":1, "notify-egress":1,
+         "rule-eval":1, "rule-sink-default":1, alarm:1, "notify-api":1, "notify-egress":1, "iam-egress":1,
          "data-writer":1, "data-api":1, "tdengine-adapter":2, taoskeeper:1, "otel-tdengine-reader":1}
       | to_entries | map(select($live[.key] != .value) | "\(.key) 期望 \(.value)，实际 \($live[.key] // 0)")
       | if length == 0 then "ok   数据面抓取目标齐全" else error(join("，")) end'
@@ -1075,7 +1102,7 @@ check "JetStream 可用、账号与授权正确" check_nats
 echo ">> TDengine"
 check "REST 可用，iot_writer / iot_reader 可登录" check_tdengine
 echo ">> S3（SeaweedFS）"
-check "7 个 bucket 齐全，业务身份权限正确" check_s3
+check "8 个 bucket 齐全，业务身份权限正确" check_s3
 echo ">> ZLMediaKit"
 check "HTTP API secret 生效" check_zlm
 echo ">> 可观测性"

@@ -16,6 +16,11 @@
   value: "2s"
 - name: {{ $pool }}MAX_ATTEMPTS
   value: "1"
+{{- else if eq $dest "iam-egress" }}
+- name: IOT_IAM_EXTERNAL_IDENTITY__EGRESS_ADDR
+  value: {{ $target | quote }}
+- name: IOT_IAM_EXTERNAL_IDENTITY__KEY_ID
+  value: {{ $v.keyIDs.iam | quote }}
 {{- else if eq $svc "apigw" }}
 - name: {{ $prefix }}BACKENDS__{{ include "starling.service" $dest | upper }}__TARGET
   value: {{ $target | quote }}
@@ -65,7 +70,10 @@
 - name: GOMEMLIMIT
   value: {{ . | quote }}
 {{- end }}
-{{- if eq $svc "script" }}
+{{- if eq $svc "iam" }}
+- name: IOT_IAM_UNITS
+  value: {{ ternary "egress" "api" (eq .name "iam-egress") | quote }}
+{{- else if eq $svc "script" }}
 - name: IOT_SCRIPT_POOL__NAME
   value: {{ trimPrefix "script-" .name | quote }}
 {{- else if eq $svc "data" }}

@@ -40,7 +40,7 @@ podSelector:
 {{- $peers := .Values.peers }}
 {{- $calls := include "starling.activeCalls" . | fromJson }}
 {{- $deps := dict
-    "iam"         (list "pool" "postgres" "transit" "valkey")
+    "iam"         (list "pool" "postgres" "transit" "valkey" "s3")
     "apigw"       (list "valkey")
     "product"     (list "pool" "transit")
     "device"      (list "pool" "transit" "s3" "valkey")
@@ -102,7 +102,7 @@ spec:
     {{- include "starling.dns" $peers.dns | nindent 4 }}
     {{- $endpoints := list "postgres" }}
     {{- if not $access }}
-      {{- if or (hasPrefix "script-" $name) (eq $name "notify-egress") }}
+      {{- if or (hasPrefix "script-" $name) (has $name (list "notify-egress" "iam-egress")) }}
         {{- $endpoints = list "otel" }}
       {{- else }}
         {{- $endpoints = concat (list "otel" "nats") (get $deps (include "starling.resourceKey" $name)) }}

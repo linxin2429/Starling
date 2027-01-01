@@ -65,8 +65,8 @@ func serviceFile(t *testing.T, workload string, kids map[string]string) string {
 		filename = "rule-sink"
 	case "script-r0":
 		filename = "script-rule"
-	case "notify-egress":
-		filename = "notify-egress"
+	case "notify-egress", "iam-egress":
+		filename = workload
 	}
 	raw, err := os.ReadFile("../../configs/" + filename + ".yaml")
 	require.NoError(t, err)
@@ -125,7 +125,7 @@ func serviceFile(t *testing.T, workload string, kids map[string]string) string {
 			"transit":  map[string]string{"address": "https://openbao.security.svc:8200", "key_name": name},
 		}
 	}
-	switch name {
+	switch workload {
 	case "apigw":
 		cfg["principal_token"].(object)["active"] = kids[name]
 		cfg["state_store"] = object{"durable_replicas": 1}
@@ -134,7 +134,10 @@ func serviceFile(t *testing.T, workload string, kids map[string]string) string {
 		cfg["platform"].(object)["require_login_allowlist"] = true
 		cfg["jwt"].(object)["active"] = kids["jwt"]
 		cfg["refresh"].(object)["active"] = kids["refresh"]
-	case "device", "alarm", "data":
+		for _, caller := range []string{"processor", "ota", "scheduler"} {
+			field(t, cfg, "principal_token.keys").(object)[kids[caller]] = object{"service": caller, "principal_types": []string{"service"}}
+		}
+	case "device", "alarm", "data-api", "data-writer":
 		delete(cfg["oss"].(object), "access_key")
 		cfg["oss"].(object)["endpoint"] = "https://seaweedfs-s3.storage.svc:8333"
 		cfg["oss"].(object)["public_endpoint"] = "https://downloads.example"
