@@ -31,16 +31,16 @@ const (
 type binding struct {
 	stream, durable, filter string
 	ackWait                 time.Duration
-	attempts, pending       int
+	pending                 int
 }
 
 // 参数和 iotctl nats init 的 P3 部署契约一致，不缩短服务端确认期限。
 func interests(events string) []binding {
 	return []binding{
-		{events, td, mq.EventsFilter(), time.Minute, 8, 6512},
-		{events, latest, mq.EventTypeFilter(mq.EventTypeProp), 30 * time.Second, 8, 2560},
-		{events, eval, mq.EventsFilter(), 30 * time.Second, 5, 4096},
-		{mq.StreamRuleExec, archive, mq.RuleExecFilter(), time.Minute, 8, 8192},
+		{events, td, mq.EventsFilter(), time.Minute, 6512},
+		{events, latest, mq.EventTypeFilter(mq.EventTypeProp), 30 * time.Second, 2560},
+		{events, eval, mq.EventsFilter(), 30 * time.Second, 4096},
+		{mq.StreamRuleExec, archive, mq.RuleExecFilter(), time.Minute, 8192},
 	}
 }
 
@@ -56,7 +56,7 @@ func prepare(t *testing.T, c *natscluster.Cluster) []binding {
 	for _, b := range bindings {
 		_, err := c.JS.CreateConsumer(ctx, b.stream, jetstream.ConsumerConfig{
 			Durable: b.durable, FilterSubjects: []string{b.filter}, AckPolicy: jetstream.AckExplicitPolicy,
-			DeliverPolicy: jetstream.DeliverAllPolicy, AckWait: b.ackWait, MaxDeliver: b.attempts, MaxAckPending: b.pending,
+			DeliverPolicy: jetstream.DeliverAllPolicy, AckWait: b.ackWait, MaxDeliver: mq.ServerMaxDeliver, MaxAckPending: b.pending,
 		})
 		require.NoError(t, err)
 	}

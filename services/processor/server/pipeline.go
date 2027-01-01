@@ -191,7 +191,7 @@ func (w *wiring) consumer(spec mq.ConsumerSpec, gate *biz.Gate, ready <-chan str
 		case <-ctx.Done():
 			return ctx.Err()
 		default:
-			return errors.New("processor: 等待分区消费与通告订阅启动")
+			return errors.New("processor: 等待分区消费启动")
 		}
 	}))
 	return nil

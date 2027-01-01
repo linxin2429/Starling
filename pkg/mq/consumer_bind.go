@@ -21,7 +21,7 @@ func (s *ConsumerSpec) bind(ctx context.Context, stream jetstream.Stream) (jetst
 	}
 	if c.Durable != s.Durable || c.HeadersOnly || c.DeliverSubject != "" ||
 		c.AckPolicy != jetstream.AckExplicitPolicy ||
-		c.DeliverPolicy != s.DeliverPolicy || c.AckWait != s.AckWait || c.MaxDeliver != s.MaxDeliver ||
+		c.DeliverPolicy != s.DeliverPolicy || c.AckWait != s.AckWait || c.MaxDeliver != ServerMaxDeliver ||
 		c.MaxAckPending != s.MaxAckPending || !slices.Equal(c.BackOff, s.BackOff) ||
 		!sameSubjects(filters, s.FilterSubjects) {
 		return nil, fmt.Errorf("mq: 预置 durable %s 参数或过滤范围不一致", s.Durable)

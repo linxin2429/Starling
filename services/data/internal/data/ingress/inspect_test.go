@@ -34,7 +34,7 @@ func TestInspectRejectsAmbiguousViews(t *testing.T) {
 	require.Error(t, verifyStreamConfig(&bad, &want))
 	sub := consumer{Name: "test", Filters: []string{"iot.up.>"}, AckWait: int64(time.Second), MaxDeliver: 8, MaxPending: 1}
 	info := &jetstream.ConsumerInfo{Created: time.Unix(1, 0), Config: jetstream.ConsumerConfig{
-		Durable: sub.Name, FilterSubject: "iot.up.>", AckWait: time.Second, MaxDeliver: 8, MaxAckPending: 1,
+		Durable: sub.Name, FilterSubject: "iot.up.>", AckWait: time.Second, MaxDeliver: mq.ServerMaxDeliver, MaxAckPending: 1,
 		AckPolicy: jetstream.AckExplicitPolicy,
 	}}
 	require.NoError(t, checkConsumer(&sub, info))

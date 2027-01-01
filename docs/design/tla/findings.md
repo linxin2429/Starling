@@ -10,7 +10,7 @@
 
 下一步见[反例治理待实施清单](../counterexample-backlog.md)，按优先级列出剩余工作和验收证据。[0304](../../0304-counterexample-followup.md) 记录已交付的修复与隔离环境实测。原轨迹与受限对照继续保留。
 
-- **实现缺口 10 条**。产品删除空批已复核。定时器两条已由 [0385](../../0385-timer-first-content.md) 修复，同一版本以首次登记为准。接入两条中，旧实例续租已由 [0386](../../0386-connector-lease.md) 阻止，墓碑须经从库确认，签发满 12 小时且键缺失时拒绝续约。在途登记晚到仍会留下无索引的条目，processor 核对节点租约后不再因此漏发离线，是否采用写入截止待定。设备执行两条有[业务去重示例](../../../sdk/device-go/business_sequence_test.go)，依赖业务效果与结果一同持久化。Outbox 的旧主发布、DLQ 的末次与补转同时失败、归档的跨任期迟写均已复现，见[消息恢复](../../ops/runbooks/mq/iot-mq-dlq-unconfirmed.md)和[归档核对](../../ops/command-log-recovery.md)。Outbox 的重叠已按 ADR-0082 接受为边界，死信补偿与归档旧写排空仍待解决。
+- **实现缺口 10 条**。产品删除空批已复核。定时器两条已由 [0385](../../0385-timer-first-content.md) 修复，同一版本以首次登记为准。接入两条中，旧实例续租已由 [0386](../../0386-connector-lease.md) 阻止，墓碑须经从库确认，签发满 12 小时且键缺失时拒绝续约。在途登记晚到仍会留下无索引的条目，processor 核对节点租约后不再因此漏发离线，是否采用写入截止待定。设备执行两条有[业务去重示例](../../../sdk/device-go/business_sequence_test.go)，依赖业务效果与结果一同持久化。Outbox 的旧主发布和归档的跨任期迟写均已复现，见[归档核对](../../ops/command-log-recovery.md)。Outbox 的重叠已按 ADR-0082 接受为边界。死信按 [ADR-0084](../../adr/0084-client-side-delivery-limit.md) 保留原消息直到写入成功。归档旧写排空仍待解决。
 - **P4 共 9 条**。见[实施任务与验收](../p4.md#54-反例对应的交付条件)。注销、重算与 OTA 分别需要真实存储终局、最后一次实际写入后的汇总修复、通知与主动查询的联合证据。
 - **既有边界 3 条**。保留设备首报合并、脚本并发和 Interest 保留模式。验证乱序、半开及丢失 durable 后的同 ID 重发。恢复须[冻结发布并核实缺口](../../ops/runbooks/mq/iot-mq-pipeline-durable-missing.md)。
 
@@ -50,7 +50,7 @@
 |---|---|---|---|
 | [长期暂停](access/README.md#节点回收超过-24-小时后旧进程可以重新登记) | 旧进程未见墓碑，24 小时后恢复并续租 | 暂停时长没有上限。已按[最后一次确认的签发时刻](access/LeaseFailover.cfg)限制续约，键缺失且满 12 小时须重启并换用新的节点 ID。墓碑经从库确认后才清理会话，单次换主不再丢失它 | [NoReturnAfterReap](access/NodeLease.expired.violation.cfg) |
 | [节点换主](messaging/README.md#m1-租约检查与发布之间可以换主) | A 核验后换主，取消尚未到达时仍可发送 | 实测旧主可发出已核验的一批，下一批被拒，消费端只接管一次。[ADR-0082](../../adr/0082-outbox-handover-overlap.md) 接受这一重叠，MQ-39 已按此写明。[持久许可方案](../../adr/0077-outbox-publication-handover.md)已否决 | [PublishWithLease](messaging/OutboxRelay.takeover.violation.cfg) |
-| [死信补转](messaging/README.md#m2-最后一投和通告补转都失败) | 最后一投与补转均失败，死信不存在 | MQ-50 通告没有持久重试。需要完整性证明时核对源序号与业务接管记录，DLQ 为空不能证明成功 | [AlwaysArchived](messaging/DeadLetter.advisory.violation.cfg) |
+| [死信转存](messaging/README.md#m2-死信写入之前服务端不放弃消息) | 服务端限制投递次数时，最后一投与通告补转均失败，死信不存在 | [ADR-0084](../../adr/0084-client-side-delivery-limit.md) 改由客户端判断次数，原消息保留到死信写入。[死信流恢复后](messaging/DeadLetter.recovered.cfg)必有结果。原消息超过保留期仍会丢失，由告警提示 | [NeverStranded](messaging/DeadLetter.advisory.violation.cfg) |
 | [指令归档](ingest/README.md#指令流水的已知残余) | 任期检查后旧写最后落盘，归档修订倒退 | 以 command 的 PG 为准。断连无法证明旧写结清。TD-25 跨任期串行仍有缺口，实测两库不一致按 data G4 失败 | [MonotoneHistory](ingest/CommandHistory.inflight.violation.cfg) |
 | [兴趣保留](operations/README.md#放流后丢失消费者) | 丢失一个 durable，另一读者确认，保留失去保障 | 按 P3 §6.2 冻结发布与派发，核准缺口与损失后恢复。单 Pod 退出不等同于丢失 durable，补建不能证明补齐 | [NoSilentLoss](operations/InterestCutover.disappeared.violation.cfg) |
 | [告警解除](alarm/README.md#配额告警的解除条件) | 忽略断档后首个完整低值桶会错过唯一的解除样本 | 断档中止连续计数，当前可信桶可重新计为第一桶。配额 ≤ 80% 即解除，与规则引擎一致。P4 新来源及范围待接通 | [CompleteLowClears](alarm/QuotaSignal.gap.violation.cfg) |
@@ -76,7 +76,7 @@
 | [UsageDay.timely](ota/UsageDay.timely.cfg) | 日末首次采样前，最后一次拒绝增量已刷新 |
 | [TimerDispatch.before-due](command/TimerDispatch.before-due.cfg) | 允许同版替换，且仅在旧 ID 到期前提交 |
 | [OutboxRelay.coordinated](messaging/OutboxRelay.coordinated.cfg) | 在旧批退出后交接 |
-| [DeadLetter.backup](messaging/DeadLetter.backup.cfg) | 通告送达，原文可取，补转可提交 |
+| [DeadLetter.recovered](messaging/DeadLetter.recovered.cfg) | 死信流反复可用，原消息没有超过保留期 |
 | [CommandHistory.drained](ingest/CommandHistory.drained.cfg) | 换主时旧主的在途写已全部结束 |
 | [InterestCutover](operations/InterestCutover.cfg) | 放流前建齐读者，放流后匹配的 durable 保持存在 |
 | [QuotaSignal](alarm/QuotaSignal.cfg) | 断档后的首个完整低值桶可以作为新连续段的第一桶 |

@@ -1471,14 +1471,14 @@ erDiagram
 
 ### 11.1 NATS 账号
 
-每个部署单元独立 NATS 用户（MQ-64）。下表只列业务 subject；拉取 durable 所需的 JetStream API（`$JS.API.INFO`、`STREAM.INFO`、`CONSUMER.CREATE`、`CONSUMER.DURABLE.CREATE`、`CONSUMER.INFO`、`CONSUMER.MSG.NEXT`、`$JS.ACK.<stream>.<durable>.>`、`STREAM.MSG.GET`）、`MAX_DELIVERIES` 通告、`dlq.{svc}.>` 与 `_INBOX.>` 按 MQ 第 13 节模板逐个 durable 写全（stream 名逐个列出，`*` 不能代替 `UPLINK_*`）。
+每个部署单元独立 NATS 用户（MQ-64）。下表只列业务 subject；拉取 durable 所需的 JetStream API（`$JS.API.INFO`、`STREAM.INFO`、`CONSUMER.CREATE`、`CONSUMER.DURABLE.CREATE`、`CONSUMER.INFO`、`CONSUMER.MSG.NEXT`、`$JS.ACK.<stream>.<durable>.>`）、`dlq.{svc}.>` 与 `_INBOX.>` 按 MQ 第 13 节模板逐个 durable 写全（stream 名逐个列出，`*` 不能代替 `UPLINK_*`）。
 
 | 用户 | publish | subscribe | durable | 选主键 |
 |---|---|---|---|---|
 | connector（每节点） | `iot.up.*`（不含 `iot.up.*.sim`）、`iot.trace.*`、`iot.node.*.ctl`、`audit.connector.>`（踢线的同步审计，ADR-0043）、对 `iot.down.<自身>` 请求的应答（`allow_responses`） | `iot.down.<自身>`、`iot.node.<自身>.ctl`、`dom.device.device.changed`、`dom.product.product.changed`、`dom.iam.permission.changed` | `connector-dom-device`、`connector-dom-pki`、`connector-dom-tenant` | `reaper.connector` |
 | processor | `iot.evt.*.prop.>`、`iot.evt.*.event.>`、`iot.evt.*.status.>`、`iot.evt.*.reply.>`、`iot.evt.*.raw.>`、`iot.evt.*.delivery.>`、`iot.scriptretry.>`、`iot.trace.*`、`iot.down.*`、`rt.*.prop`、`rt.*.status`、`audit.processor.>`（脚本熔断的人工干预，同步发布，ADR-0043） | `dom.product.product.changed` | `processor-uplink`、`processor-timer`、各池的 `processor-script-{pool}`（按池名逐个列出） | — |
 | data-writer | `audit.data.>`（DDL 审计与 data-api 的重放审计）、`task.data.>`（data-api 写入的任务步骤），均经 data 的 outbox relay（第 5.16 节） | `dom.product.product.changed` | `data-writer-tdengine`、`data-writer-cmdlog`、`data-writer-latest`、`data-writer-trace`、`data-dom-tsl`、`data-dom-tenant` | `outbox.data`、`schema.data`、`cmdlog.data` |
-| data-api | `dom.>`、`audit.>`、`iot.evt.>`、`iot.up.*`、`iot.up.*.sim`、`iot.scriptretry.>`、`timer.>`（只用于 DLQ 重放，deny MQ-19 的前四项 core 广播 subject）；`rt.*.task`（批量重放任务的状态推送）；`dlq.data.>`；DLQ 流读取与删除所需 API；TASKS 的 `STREAM.INFO` 与 `$JS.API.STREAM.MSG.GET.TASKS` | `dom.product.product.changed`、`dom.iam.permission.changed`；`data-task-dlq-replay` 的 MAX_DELIVERIES 通告 | `data-task-dlq-replay`（TASKS 上的查询、创建、拉取与 ack） | `task-cleanup.data`（`pkg/lro` 清理者） |
+| data-api | `dom.>`、`audit.>`、`iot.evt.>`、`iot.up.*`、`iot.up.*.sim`、`iot.scriptretry.>`、`timer.>`（只用于 DLQ 重放，deny MQ-19 的前四项 core 广播 subject）；`rt.*.task`（批量重放任务的状态推送）；`dlq.data.>`；DLQ 流读取与删除所需 API；TASKS 的 `STREAM.INFO` | `dom.product.product.changed`、`dom.iam.permission.changed` | `data-task-dlq-replay`（TASKS 上的查询、创建、拉取与 ack） | `task-cleanup.data`（`pkg/lro` 清理者） |
 | command | `iot.down.*`、`iot.evt.*.cmd.>`、`iot.rpc.reply.*`、`rt.*.cmd`、`audit.command.>` | `iot.rpc.reply.*`、`dom.product.product.changed`、`dom.iam.permission.changed` | `command-reply`、`command-delivery`、`command-status`、`command-timer` | `outbox.command`、`finalize.command`（终结扫描与定时器登记者）、`cq-rebuild.command`（离线队列重建者，第 12.5 节） |
 | scheduler | `timer.>`（发布时只能写 `timer.{owner}.{kind}`，owner 由服务端从调用方身份取得）、`audit.scheduler.>`（分片租约审计，经 outbox relay） | — | — | `shard-00.scheduler`～`shard-15.scheduler`（16 个分片租约）、`outbox.scheduler` |
 | push | — | `rt.>`、`dom.iam.permission.changed`、`dom.iam.token.revoked`、`dom.iam.tenant.disabled`（后两项见第 5.15 节，ADR-0045） | — | — |
@@ -1794,7 +1794,7 @@ P2 接受上述窗口，不承诺掉电零丢失（TD-08、ADR-0019 约定 7）�
 | apigw 后端登记、G-N-6 | connector、processor、command、data-api | push 不经 apigw |
 | 0093 §3.4 | 本文与 P2 验收 | 第 12.7 节 |
 | L-02 | 本文 | 第 6、7 节 |
-| L-20～L-22、L-30、L-21 | T2-17 | 独立 NATS 与 Valkey 用户、durable 通告放行 |
+| L-20～L-22、L-30、L-21 | T2-17 | 独立 NATS 与 Valkey 用户 |
 | L-18 | P2 压测 | ERROR 日志风暴评估 |
 | jetstream 重新评估 | 本文第 13 节、T2-17 | 修订 `docs/design/jetstream.md` |
 | 0099：全链路掉电持久性 | 本文 | 第 12.6 节 |

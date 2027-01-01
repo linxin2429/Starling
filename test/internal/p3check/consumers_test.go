@@ -22,8 +22,8 @@ func TestConsumerInventory(t *testing.T) {
 		}
 	}
 	// 两个旧写者沿用原名和预算，与新增消费者一起核实。
-	require.Equal(t, managed(30, 8, 2560, "iot.evt.*.prop.>"), plan["EVENTS_7"]["data-writer-latest"])
-	require.Equal(t, managed(60, 8, 6512, "iot.evt.*.>"), plan["EVENTS_7"]["data-writer-tdengine"])
+	require.Equal(t, managed(30, 2560, "iot.evt.*.prop.>"), plan["EVENTS_7"]["data-writer-latest"])
+	require.Equal(t, managed(60, 6512, "iot.evt.*.>"), plan["EVENTS_7"]["data-writer-tdengine"])
 	delete(newItems, "data-writer-latest")
 	delete(newItems, "data-writer-tdengine")
 	require.Len(t, newItems, 19) // 18 项，第二个分组增加一个 sink。
@@ -54,13 +54,13 @@ func TestCheckConfiguration(t *testing.T) {
 		{"excess_filter", func(c *jetstream.ConsumerConfig) { c.FilterSubject = "dom.>" }},
 		{"push", func(c *jetstream.ConsumerConfig) { c.DeliverSubject = "inbox" }},
 		{"ack_wait", func(c *jetstream.ConsumerConfig) { c.AckWait++ }},
-		{"delivery_limit", func(c *jetstream.ConsumerConfig) { c.MaxDeliver++ }},
+		{"delivery_limit", func(c *jetstream.ConsumerConfig) { c.MaxDeliver = 5 }},
 		{"in_flight", func(c *jetstream.ConsumerConfig) { c.MaxAckPending-- }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := jetstream.ConsumerConfig{
 				AckPolicy: jetstream.AckExplicitPolicy, DeliverPolicy: jetstream.DeliverAllPolicy,
-				AckWait: 30 * time.Second, MaxDeliver: 5, MaxAckPending: 1024,
+				AckWait: 30 * time.Second, MaxDeliver: -1, MaxAckPending: 1024,
 				FilterSubjects: []string{
 					"dom.device.security.sampled", "dom.pki.security.sampled",
 					"dom.iam.security.sampled", "dom.data.security.sampled",

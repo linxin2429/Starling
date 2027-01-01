@@ -301,7 +301,7 @@ func (e *itEnv) waitState(tenant, id uuid.UUID, want lro.State) *lro.Task {
 func runnerSpec(maxDeliver int) mq.ConsumerSpec {
 	return mq.ConsumerSpec{
 		AckWait: 2 * time.Second, HandlerTimeout: time.Second, MaxDeliver: maxDeliver,
-		Retry: mq.Backoff{Base: 20 * time.Millisecond, Max: 100 * time.Millisecond}, DisableAdvisory: true,
+		Retry: mq.Backoff{Base: 20 * time.Millisecond, Max: 100 * time.Millisecond},
 	}
 }
 

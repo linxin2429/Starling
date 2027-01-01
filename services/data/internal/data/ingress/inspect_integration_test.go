@@ -68,7 +68,7 @@ func realInspector(t *testing.T) *Inspector {
 		s := &sources[i]
 		for _, c := range s.Consumers {
 			_, err := js.CreateConsumer(ctx, s.Position.Name, jetstream.ConsumerConfig{
-				Durable: c.Name, FilterSubjects: c.Filters, AckWait: time.Duration(c.AckWait), MaxDeliver: c.MaxDeliver,
+				Durable: c.Name, FilterSubjects: c.Filters, AckWait: time.Duration(c.AckWait), MaxDeliver: mq.ServerMaxDeliver,
 				MaxAckPending: c.MaxPending, AckPolicy: jetstream.AckExplicitPolicy,
 			})
 			require.NoError(t, err)
@@ -139,7 +139,7 @@ func TestWriterIdentity(t *testing.T) {
 		t.Helper()
 		_, err := js.CreateConsumer(ctx, name, jetstream.ConsumerConfig{
 			Durable: c.Name, FilterSubjects: c.Filters, AckWait: time.Duration(c.AckWait),
-			MaxDeliver: c.MaxDeliver, MaxAckPending: c.MaxPending, AckPolicy: jetstream.AckExplicitPolicy,
+			MaxDeliver: mq.ServerMaxDeliver, MaxAckPending: c.MaxPending, AckPolicy: jetstream.AckExplicitPolicy,
 		})
 		require.NoError(t, err)
 	}

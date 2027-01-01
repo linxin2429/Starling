@@ -763,6 +763,14 @@ deny_publish sink '$JS.API.STREAM.MSG.GET.SINK_other'
 deny_publish sink "notify.$tenant.request"
 deny_publish alarm '$JS.API.STREAM.MSG.GET.EVENTS_0'
 deny_publish notify '$JS.API.STREAM.MSG.GET.SINK_default'
+# 消费与转存死信都不读取原消息，自己消费的流也不能按序号读取正文。
+deny_publish iam '$JS.API.STREAM.MSG.GET.AUDIT'
+deny_publish apigw '$JS.API.STREAM.MSG.GET.DOMAIN'
+deny_publish device '$JS.API.STREAM.MSG.GET.EVENTS_0'
+deny_publish cmdsvc '$JS.API.STREAM.MSG.GET.EVENTS_0'
+deny_publish processor '$JS.API.STREAM.MSG.GET.UPLINK_0'
+deny_publish writer '$JS.API.STREAM.MSG.GET.EVENTS_0'
+deny_publish sink '$JS.API.STREAM.MSG.GET.SINK_default'
 echo "ok   P3 来源代、验证槽、重放、转发分组和订阅租户授权"
 
 # 遥测日志。没有启用时不建流，只核对反例。正例须有流接收，才能确认发布已通过 ACL。

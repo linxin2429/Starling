@@ -17,9 +17,14 @@ import (
 func (c *Consumer) processBatch(ctx context.Context, q *msgQueue, items []*queued) {
 	ds := make([]*Delivery, 0, len(items))
 	links := make([]trace.Link, 0, len(items))
+	var spent []*Delivery
 	for _, it := range items {
 		d := c.delivery(it)
-		if d == nil {
+		switch {
+		case d == nil:
+			continue
+		case c.spec.spent(d.NumDelivered()):
+			spent = append(spent, d)
 			continue
 		}
 		if sc := trace.SpanContextFromContext(ExtractTrace(ctx, d.Header)); sc.IsValid() {
@@ -28,7 +33,7 @@ func (c *Consumer) processBatch(ctx context.Context, q *msgQueue, items []*queue
 		items[len(ds)] = it
 		ds = append(ds, d)
 	}
-	if len(ds) == 0 {
+	if len(ds)+len(spent) == 0 {
 		return
 	}
 	ctx = principal.WithPrincipal(ctx, servicePrincipal(c.spec.Service))
@@ -38,29 +43,48 @@ func (c *Consumer) processBatch(ctx context.Context, q *msgQueue, items []*queue
 			attribute.String("messaging.system", "nats"),
 			attribute.String("messaging.operation.type", "process"),
 			attribute.String("messaging.consumer.group.name", c.spec.Durable),
-			attribute.Int("messaging.batch.message_count", len(ds)),
+			attribute.Int("messaging.batch.message_count", len(ds)+len(spent)),
 		))
 	defer span.End()
+	pending := c.handleBatch(ctx, q, span, items, ds)
+	for _, d := range spent {
+		pending = c.settleBatchItem(ctx, span, c.decide(ctx, d, errSpent), pending)
+	}
+	c.finishDeadLetters(ctx, span, pending)
+}
+
+// handleBatch 调用批处理器并逐条确认，返回需要转存死信的消息。
+func (c *Consumer) handleBatch(
+	ctx context.Context, q *msgQueue, span trace.Span, items []*queued, ds []*Delivery,
+) (pending []settlement) {
+	if len(ds) == 0 {
+		return nil
+	}
 	start := c.conn.clock.Now()
 	results := c.invokeBatch(ctx, ds)
 	elapsed := c.conn.clock.Since(start).Seconds()
 	// 先放回需续期的消息，避免前序死信的同步发布拖延后续消息的续期。
 	held := c.holdBatch(ctx, q, items, results)
 	histogram := c.conn.metrics.handlerSeconds.WithLabelValues(c.spec.Durable)
-	var pending []settlement
 	for i, d := range ds {
 		metrics.ObserveCtx(ctx, histogram, elapsed)
 		if held && isHold(results[i]) {
 			continue
 		}
-		s := c.decide(ctx, d, results[i])
-		if s.result == ResultDLQ && !c.spec.DisableDLQ {
-			pending = append(pending, s)
-			continue
-		}
-		c.finishBatchItem(ctx, span, s)
+		pending = c.settleBatchItem(ctx, span, c.decide(ctx, d, results[i]), pending)
 	}
-	c.finishDeadLetters(ctx, span, pending)
+	return pending
+}
+
+// settleBatchItem 立即确认不需要转存的消息，其余追加到 pending 由整批统一转存。
+func (c *Consumer) settleBatchItem(
+	ctx context.Context, span trace.Span, s settlement, pending []settlement,
+) []settlement {
+	if s.result == ResultDLQ && !c.spec.DisableDLQ {
+		return append(pending, s)
+	}
+	c.finishBatchItem(ctx, span, s)
+	return pending
 }
 
 // invokeBatch 将 panic 或长度不匹配视为整批暂时失败，不能凭猜测确认其中一部分。

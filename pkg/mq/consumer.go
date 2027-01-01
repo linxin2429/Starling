@@ -2,7 +2,6 @@ package mq
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -48,14 +47,10 @@ const (
 const (
 	DLQReasonPermanent  = "permanent"
 	DLQReasonMaxDeliver = "max_deliver"
-	DLQReasonAdvisory   = "max_deliver_advisory"
 )
 
-const (
-	dlqStageDelivery        = "delivery"
-	dlqStageAdvisoryRead    = "advisory_read"
-	dlqStageAdvisoryPublish = "advisory_publish"
-)
+// errSpent 表示处理机会已经用完，本次投递只补做死信。
+var errSpent = errors.New("mq: 处理次数已用完，此前没有确认结果")
 
 // errDuplicate 表示 inbox 判定消息已处理完成。
 var errDuplicate = errors.New("mq: 重复消息")
@@ -132,9 +127,10 @@ type ConsumerSpec struct {
 	// HandlerTimeout 为单条消息或整批消息的处理超时，默认 AckWait 的一半；不得超过 AckWait 的 80%，
 	// 余量用于给已拉取、尚未开始处理的消息续期（InProgress）与确认。
 	HandlerTimeout time.Duration
-	// MaxDeliver 为最大投递次数，默认 8（有副作用的消费者建议 5，MQ-50）。
+	// MaxDeliver 为处理次数上限，默认 8（有副作用的消费者建议 5，MQ-50）。由客户端按 NumDelivered 判断，
+	// 服务端不限投递次数（ServerMaxDeliver）：超过上限的投递不再调用 handler，只补做死信（ADR-0084）。
 	MaxDeliver int
-	// Unlimited 为 true 时服务端不限制投递次数，MaxDeliver 须留空。处理方必须自己持久记录次数并在用尽后收尾，
+	// Unlimited 为 true 时客户端也不限制处理次数，MaxDeliver 须留空。处理方必须自己持久记录次数并在用尽后收尾，
 	// 否则坏消息会一直重投。只用于遥测重试（遥测日志设计 §4.3）。
 	Unlimited bool
 	// BackOff 为 consumer 级的 ack 超时重投间隔（可选，一般不需要，MQ-49）。
@@ -150,8 +146,6 @@ type ConsumerSpec struct {
 	Retry Backoff
 	// DisableDLQ 为 true 时永久错误与超过 MaxDeliver 的消息直接 Term，不写 DLQ（仅限辅助数据，如 TRACE）。
 	DisableDLQ bool
-	// DisableAdvisory 为 true 时不订阅 MAX_DELIVERIES 通告补转 DLQ（账号无相应权限时使用）。
-	DisableAdvisory bool
 	// Dedup 为可选的 inbox 去重存储：以 <durable>:<ce-id> 为键，处理期间以 HandlerTimeout 为租期登记「处理中」，
 	// 处理成功后登记「已完成」并保留 DedupTTL，处理失败时释放。
 	Dedup Deduper
@@ -186,11 +180,10 @@ type ConsumerSpec struct {
 	// 有消息被删除时，流中最早消息的时间（空流取 LastTime）不晚于此时刻则无缺口。返回错误时退避重试。
 	// 未配置时沿用 AckFloor.Stream + 1 < FirstSeq 判定。
 	CoveredUntil func(ctx context.Context) (time.Time, error)
-	// OnDeadLetter 为可选的 DLQ 回调：消息经 Permanent、超过 MaxDeliver、MAX_DELIVERIES 通告补转三条路径
-	// 写入 DLQ 成功（含命中去重窗口的重复写入）时同步调用，至少调用一次，须幂等，class 为
-	// DLQReasonPermanent / DLQReasonMaxDeliver / DLQReasonAdvisory。首次写入 DLQ 后、回调或 Term
-	// 执行前进程退出时，重投或通告补转仍会触发该回调。回调可能由不同分区、同一批的转存协程或通告
-	// 并发调用。不得阻塞（只置标记，由后台组件处理），也不得在返回后继续使用 ctx。
+	// OnDeadLetter 为可选的 DLQ 回调：消息因 Permanent 或用完 MaxDeliver 写入 DLQ 成功（含命中去重窗口的
+	// 重复写入）时同步调用，至少调用一次，须幂等，class 为 DLQReasonPermanent / DLQReasonMaxDeliver。
+	// 首次写入 DLQ 后、回调或 Term 执行前进程退出时，重投仍会触发该回调。回调可能由不同分区或同一批的
+	// 转存协程并发调用。不得阻塞（只置标记，由后台组件处理），也不得在返回后继续使用 ctx。
 	OnDeadLetter func(ctx context.Context, class string)
 }
 
@@ -202,7 +195,7 @@ func (s ConsumerSpec) withDefaults() ConsumerSpec {
 		s.HandlerTimeout = s.AckWait / 2
 	}
 	if s.MaxDeliver == 0 && s.Unlimited {
-		s.MaxDeliver = unlimitedDeliver
+		s.MaxDeliver = ServerMaxDeliver
 	}
 	if s.MaxDeliver == 0 {
 		s.MaxDeliver = DefaultMaxDeliver
@@ -251,7 +244,7 @@ func (s ConsumerSpec) validate() error {
 		errs = append(errs, err)
 	}
 	switch {
-	case s.Unlimited && s.MaxDeliver != unlimitedDeliver:
+	case s.Unlimited && s.MaxDeliver != ServerMaxDeliver:
 		errs = append(errs, fmt.Errorf("设置 Unlimited 时 MaxDeliver 须留空，实际为 %d", s.MaxDeliver))
 	case !s.Unlimited && s.MaxDeliver <= 0:
 		errs = append(errs, fmt.Errorf("MaxDeliver 必须为正，实际为 %d", s.MaxDeliver))
@@ -265,12 +258,19 @@ func (s ConsumerSpec) validate() error {
 	return errors.Join(errs...)
 }
 
-// unlimitedDeliver 是服务端配置中表示不限次数的取值。
-const unlimitedDeliver = -1
+// ServerMaxDeliver 是全部 durable 的服务端投递上限，-1 表示不限。服务端达到上限后不再投递，
+// 消息既没有处理结果也没有死信时无法恢复，所以次数只由客户端判断。
+const ServerMaxDeliver = -1
 
 // exhausted 判断投递次数是否用尽。不限次数的消费者永远不会用尽。
 func (s ConsumerSpec) exhausted(delivered uint64) bool {
 	return !s.Unlimited && delivered >= uint64(s.MaxDeliver) //nolint:gosec // MaxDeliver 已校验为正数
+}
+
+// spent 判断处理机会是否在此前就已用完，例如最后一次处理时进程退出、超过 AckWait 或死信未确认。
+// 这类投递不再调用 handler，否则使进程退出的消息会无限重试。
+func (s ConsumerSpec) spent(delivered uint64) bool {
+	return !s.Unlimited && delivered > uint64(s.MaxDeliver) //nolint:gosec // MaxDeliver 已校验为正数
 }
 
 func (s ConsumerSpec) validateHandlers() error {
@@ -302,7 +302,7 @@ func (s ConsumerSpec) validateHandlers() error {
 //   - Hold(err)：暂停时保留到恢复，未暂停时按普通错误处理；
 //   - Permanent(err)：发布到 DLQ（收到 PubAck）后 Term；
 //   - 其他错误：按投递次数指数退避后 Nak；
-//   - 已达 MaxDeliver 仍失败：发布到 DLQ 后 Term。转存未确认则 Nak 并报告源序号，此时不能依赖再次投递。
+//   - 已达 MaxDeliver 仍失败：发布到 DLQ 后 Term。转存未确认则 Nak，之后的投递不再调用 handler，只重试转存。
 //
 // 排队、凑批与保留的消息周期调用 InProgress，排队时间不计入 AckWait。每个流的本地在途消息数
 // 至多约为 BatchSize + Concurrency × MaxBatch（逐条模式 MaxBatch 视为 1）。
@@ -317,7 +317,6 @@ type Consumer struct {
 	ready       chan struct{}
 	readyOnce   sync.Once
 	mu          sync.Mutex
-	stream      map[string]jetstream.Stream
 	queues      map[*msgQueue]struct{}
 	paused      bool
 }
@@ -345,35 +344,26 @@ func NewConsumer(conn *Conn, spec ConsumerSpec) (*Consumer, error) {
 		pub:         NewPublisher(conn, PublisherOptions{Service: spec.Service}),
 		ensureRetry: Backoff{Base: ensureRetryBase, Max: ensureRetryMax},
 		ready:       make(chan struct{}),
-		stream:      make(map[string]jetstream.Stream, len(spec.Streams)),
 		queues:      make(map[*msgQueue]struct{}, len(spec.Streams)),
 	}, nil
 }
 
-// preinitDLQ 预置转存原因和未确认阶段的零值，抓取后 increase() 才能观察到首次增长。
+// preinitDLQ 预置转存原因和未确认次数的零值，抓取后 increase() 才能观察到首次增长。
 func preinitDLQ(m *Metrics, spec ConsumerSpec) {
 	if spec.DisableDLQ {
 		return
 	}
-	reasons := []string{DLQReasonPermanent, DLQReasonMaxDeliver}
-	if !spec.DisableAdvisory {
-		reasons = append(reasons, DLQReasonAdvisory)
-	}
-	for _, r := range reasons {
+	for _, r := range []string{DLQReasonPermanent, DLQReasonMaxDeliver} {
 		m.dlq.WithLabelValues(spec.Service, spec.Durable, r)
 	}
-	// 一个服务可跨 1024 个分区、多个 durable，未确认告警只按服务和阶段计数（OBS-12）。
-	m.dlqUnconfirmed.WithLabelValues(spec.Service, dlqStageDelivery)
-	if !spec.DisableAdvisory {
-		m.dlqUnconfirmed.WithLabelValues(spec.Service, dlqStageAdvisoryRead)
-		m.dlqUnconfirmed.WithLabelValues(spec.Service, dlqStageAdvisoryPublish)
-	}
+	// 一个服务可跨 1024 个分区、多个 durable，未确认告警只按服务计数（OBS-12）。
+	m.dlqUnconfirmed.WithLabelValues(spec.Service)
 }
 
 // Name 返回组件名。
 func (c *Consumer) Name() string { return "mq-consumer-" + c.spec.Durable }
 
-// Ready 返回首次启动完成时关闭的通道，此时全部流的 durable 已建立、启用的通告已订阅、消费循环已启动。
+// Ready 返回首次启动完成时关闭的通道，此时全部流的 durable 已建立、消费循环已启动。
 // 启动完成前取消或失败不会关闭通道。调用方应同时等待 ctx 取消或 Run 返回，运行期故障以 Run 返回值为准。
 func (c *Consumer) Ready() <-chan struct{} { return c.ready }
 
@@ -396,11 +386,11 @@ func (c *Consumer) setPaused(paused bool) {
 	c.conn.metrics.observePause(c.spec.Durable, c.spec.Streams, paused)
 }
 
-// Run 确保各 stream 上的 durable、订阅 MAX_DELIVERIES 通告并开始消费，阻塞直到 ctx 取消且在途消息处理完成。
+// Run 确保各 stream 上的 durable 并开始消费，阻塞直到 ctx 取消且在途消息处理完成。
 //
 // 确保阶段（查询 durable、缺口回调 OnGap、创建或更新）任一步失败都按 1s 起、上限 30s 退避重试，
 // 计 iot_mq_consumer_ensure_errors_total{consumer} 并记 WARN 日志，不返回错误（依赖暂时不可用不让进程退出）；
-// 全部 stream 确保成功后才订阅通告并开始拉取。确保期间 ctx 取消时直接返回 nil。
+// 全部 stream 确保成功后才开始拉取。确保期间 ctx 取消时直接返回 nil。
 func (c *Consumer) Run(ctx context.Context) error {
 	consumers := make(map[string]jetstream.Consumer, len(c.spec.Streams))
 	for _, name := range c.spec.Streams {
@@ -409,24 +399,6 @@ func (c *Consumer) Run(ctx context.Context) error {
 			return nil // 确保期间 ctx 已取消：尚未开始消费，正常退出
 		}
 		consumers[name] = cons
-	}
-	if !c.spec.DisableAdvisory && !c.spec.DisableDLQ {
-		confirm := c.conn.SubscriptionBarrier()
-		subs, err := c.subscribeAdvisories()
-		if err != nil {
-			return err
-		}
-		defer func() {
-			for _, s := range subs {
-				_ = s.Unsubscribe() // 退出时尽力取消订阅，连接关闭时会自动清理
-			}
-		}()
-		if err := confirm(ctx); err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return fmt.Errorf("mq: 确认 MAX_DELIVERIES 通告订阅: %w", err)
-		}
 	}
 	g, gctx := errgroup.WithContext(ctx)
 	for name, cons := range consumers {
@@ -494,9 +466,6 @@ func (c *Consumer) ensure(ctx context.Context, streamName string) (jetstream.Con
 	if err != nil {
 		return nil, fmt.Errorf("mq: 获取 stream %s: %w", streamName, err)
 	}
-	c.mu.Lock()
-	c.stream[streamName] = s
-	c.mu.Unlock()
 	if c.spec.BindExisting {
 		return c.spec.bind(ctx, s)
 	}
@@ -515,7 +484,7 @@ func (c *Consumer) ensure(ctx context.Context, streamName string) (jetstream.Con
 		DeliverPolicy:  c.spec.DeliverPolicy,
 		AckPolicy:      jetstream.AckExplicitPolicy,
 		AckWait:        c.spec.AckWait,
-		MaxDeliver:     c.spec.MaxDeliver,
+		MaxDeliver:     ServerMaxDeliver,
 		BackOff:        c.spec.BackOff,
 		MaxAckPending:  c.spec.MaxAckPending,
 		FilterSubjects: c.spec.FilterSubjects,
@@ -778,10 +747,13 @@ func (c *Consumer) process(ctx context.Context, q *msgQueue, it *queued) {
 			attribute.Int64("messaging.message.delivery_count", int64(min(d.NumDelivered(), 1<<62))),
 		))
 	defer span.End()
-	start := c.conn.clock.Now()
-	herr := c.handle(ctx, d)
-	metrics.ObserveCtx(ctx, c.conn.metrics.handlerSeconds.WithLabelValues(c.spec.Durable),
-		c.conn.clock.Since(start).Seconds())
+	herr := errSpent
+	if !c.spec.spent(d.NumDelivered()) {
+		start := c.conn.clock.Now()
+		herr = c.handle(ctx, d)
+		metrics.ObserveCtx(ctx, c.conn.metrics.handlerSeconds.WithLabelValues(c.spec.Durable),
+			c.conn.clock.Since(start).Seconds())
+	}
 	if isHold(herr) && c.retain(ctx, q, []*queued{it}) {
 		span.SetAttributes(attribute.String("messaging.result", "hold"))
 		return
@@ -868,8 +840,8 @@ func (c *Consumer) acquire(ctx context.Context, d *Delivery, key string) error {
 	}
 }
 
-// awaitLease 用于最后一次投递命中「处理中」的情形：此时再 Nak 服务端也不会再投递，直接按 MaxDeliver 转入 DLQ
-// 又可能误报（另一处理方可能正在成功处理）。因此在本地等待租约结束（至多 HandlerTimeout）后再登记一次：
+// awaitLease 用于最后一次投递命中「处理中」的情形：此时再 Nak，下一次投递只会补做死信，而另一处理方可能正在
+// 成功处理，会造成误报。因此在本地等待租约结束（至多 HandlerTimeout）后再登记一次：
 // 另一方已完成则按重复确认，已释放或租约过期则由本次处理，仍在处理中才按 MaxDeliver 转入 DLQ。
 // 等待前消息最后一次续期距今不超过续期间隔，等待至多 HandlerTimeout，合计小于 AckWait；
 // 等待结束后再调用 InProgress 重置 AckWait，为随后的处理留出完整的 HandlerTimeout。
@@ -914,7 +886,7 @@ func (c *Consumer) nak(ctx context.Context, d *Delivery, delay time.Duration) {
 	}
 }
 
-// deadLetter 把消息写入 DLQ 后 Term。投递次数耗尽后的 Nak 不能保证再次收到消息。
+// deadLetter 把消息写入 DLQ 后 Term。未取得确认时 Nak，原消息留在服务端，按退避重试直到写入成功或超过流的保留期。
 func (c *Consumer) deadLetter(ctx context.Context, d *Delivery, class string, cause error) string {
 	reason := dlqReason(class, cause)
 	if c.spec.DisableDLQ {
@@ -925,15 +897,11 @@ func (c *Consumer) deadLetter(ctx context.Context, d *Delivery, class string, ca
 		}
 		return ResultTerm
 	}
-	raw := &jetstream.RawStreamMsg{Subject: d.Subject, Sequence: d.Sequence(), Header: d.Header, Data: d.Data}
-	dup, err := c.publishDLQ(ctx, d.Stream(), raw, d.NumDelivered(), class, reason)
+	dup, err := c.publishDLQ(ctx, d, class, reason)
 	if err != nil {
-		if c.spec.exhausted(d.NumDelivered()) {
-			c.unconfirmedDLQ(ctx, d.Stream(), d.Sequence(), d.NumDelivered(), dlqStageDelivery, err)
-		} else {
-			c.logger.ErrorContext(ctx, "写入 DLQ 失败，申请重投", "stream", d.Stream(),
-				"seq", d.Sequence(), "delivered", d.NumDelivered(), "reason", reason, log.Err(err))
-		}
+		c.conn.metrics.dlqUnconfirmed.WithLabelValues(c.spec.Service).Inc()
+		c.logger.ErrorContext(ctx, "未确认转入 DLQ，保留原消息并稍后重试", "svc", c.spec.Service, "stream", d.Stream(),
+			"seq", d.Sequence(), "delivered", d.NumDelivered(), "reason", reason, "cause", cause.Error(), log.Err(err))
 		c.nak(ctx, d, c.spec.Retry.Delay(d.NumDelivered()))
 		return ResultNak
 	}
@@ -943,20 +911,13 @@ func (c *Consumer) deadLetter(ctx context.Context, d *Delivery, class string, ca
 			"seq", d.Sequence(), "delivered", d.NumDelivered(), log.Err(err))
 	}
 	if dup {
-		// 已由通告补转或上一次投递转入 DLQ：仍已触发回调（至少一次），本次只终止消息、不重复计数。
+		// 已由上一次投递转入 DLQ：仍已触发回调（至少一次），本次只终止消息、不重复计数。
 		c.logger.InfoContext(ctx, "消息此前已转入 DLQ", "reason", reason, "delivered", d.NumDelivered())
 		return ResultTerm
 	}
 	c.logger.ErrorContext(ctx, "消息已转入 DLQ", "reason", reason, "delivered", d.NumDelivered(),
 		"type", d.Type(), log.Err(cause))
 	return ResultDLQ
-}
-
-// unconfirmedDLQ 只报告未取得确认的尝试。即使补转也失败，原写仍可能已成功而回执丢失。
-func (c *Consumer) unconfirmedDLQ(ctx context.Context, stream string, seq, delivered uint64, stage string, err error) {
-	c.conn.metrics.dlqUnconfirmed.WithLabelValues(c.spec.Service, stage).Inc()
-	c.logger.ErrorContext(ctx, "已达投递上限，未确认转入 DLQ，须按源序号对账",
-		"svc", c.spec.Service, "stream", stream, "seq", seq, "delivered", delivered, "stage", stage, log.Err(err))
 }
 
 // notifyDeadLetter 在消息写入 DLQ 成功（含命中去重窗口）后调用 OnDeadLetter（未配置时无操作）。
@@ -968,11 +929,9 @@ func (c *Consumer) notifyDeadLetter(ctx context.Context, class string) {
 
 // publishDLQ 保留消息体和原始事件头，目标 subject 与来源由本消费者确定，追加 Iot-Dlq-* 头（MQ-58）。
 // 返回的 duplicate 为 true 表示该消息此前已转入 DLQ（命中去重窗口），本次未重复写入，也不计入 DLQ 指标。
-func (c *Consumer) publishDLQ(ctx context.Context, stream string, raw *jetstream.RawStreamMsg,
-	delivered uint64, class, reason string,
-) (duplicate bool, err error) {
-	h := make(nats.Header, len(raw.Header)+8)
-	for k, v := range raw.Header {
+func (c *Consumer) publishDLQ(ctx context.Context, d *Delivery, class, reason string) (duplicate bool, err error) {
+	h := make(nats.Header, len(d.Header)+8)
+	for k, v := range d.Header {
 		// 原流的发布前置条件、过期与调度选项不能作用于死信流。
 		if strings.HasPrefix(k, "Nats-Expected-") || strings.HasPrefix(k, jetstream.ScheduleHeader) ||
 			k == jetstream.MsgTTLHeader || k == jetstream.MsgRollup {
@@ -980,18 +939,19 @@ func (c *Consumer) publishDLQ(ctx context.Context, stream string, raw *jetstream
 		}
 		h[k] = append([]string(nil), v...)
 	}
-	set(h, HeaderMsgID, "dlq-"+stream+"-"+strconv.FormatUint(raw.Sequence, 10)+"-"+c.spec.Durable)
+	seq := strconv.FormatUint(d.Sequence(), 10)
+	set(h, HeaderMsgID, "dlq-"+d.Stream()+"-"+seq+"-"+c.spec.Durable)
 	set(h, jetstream.ExpectedStreamHeader, StreamDLQ)
-	set(h, HeaderDLQStream, stream)
+	set(h, HeaderDLQStream, d.Stream())
 	set(h, HeaderDLQConsumer, c.spec.Durable)
-	set(h, HeaderDLQSubject, raw.Subject)
-	set(h, HeaderDLQSequence, strconv.FormatUint(raw.Sequence, 10))
-	set(h, HeaderDLQDelivered, strconv.FormatUint(delivered, 10))
+	set(h, HeaderDLQSubject, d.Subject)
+	set(h, HeaderDLQSequence, seq)
+	set(h, HeaderDLQDelivered, strconv.FormatUint(d.NumDelivered(), 10))
 	set(h, HeaderDLQReason, reason)
 	set(h, HeaderDLQTime, c.conn.clock.Now().UTC().Format(TimeLayout))
-	msg := &nats.Msg{Subject: DLQSubject(c.spec.Service, c.spec.Durable), Header: h, Data: raw.Data}
+	msg := &nats.Msg{Subject: DLQSubject(c.spec.Service, c.spec.Durable), Header: h, Data: d.Data}
 	// 原事件即使缺少必填头也要隔离，不能补造租户、mid 或来源。外部发布仍须通过 checkMsg。
-	// 批量收尾和通告已各自限定整段操作的时限，单条处理也要在续期后的 AckWait 内结束。
+	// 批量收尾已限定整段操作的时限，单条处理也要在续期后的 AckWait 内结束。
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, min(settleTimeout, c.spec.AckWait/2))
@@ -1006,68 +966,6 @@ func (c *Consumer) publishDLQ(ctx context.Context, stream string, raw *jetstream
 	}
 	c.conn.metrics.dlq.WithLabelValues(c.spec.Service, c.spec.Durable, class).Inc()
 	return false, nil
-}
-
-// maxDeliveriesAdvisory 是 $JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES 通告的消息体。
-type maxDeliveriesAdvisory struct {
-	Stream     string `json:"stream"`
-	Consumer   string `json:"consumer"`
-	StreamSeq  uint64 `json:"stream_seq"`
-	Deliveries uint64 `json:"deliveries"`
-}
-
-// subscribeAdvisories 以队列组订阅各 stream 的 MAX_DELIVERIES 通告：多实例时每条通告只处理一次（MQ-50）。
-func (c *Consumer) subscribeAdvisories() ([]*nats.Subscription, error) {
-	subs := make([]*nats.Subscription, 0, len(c.spec.Streams))
-	for _, s := range c.spec.Streams {
-		subject := "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES." + s + "." + c.spec.Durable
-		sub, err := c.conn.nc.QueueSubscribe(subject, c.spec.Durable+"-advisory", c.onAdvisory)
-		if err != nil {
-			for _, prev := range subs {
-				_ = prev.Unsubscribe() // 回滚已建立的订阅
-			}
-			return nil, fmt.Errorf("mq: 订阅 MAX_DELIVERIES 通告: %w", err)
-		}
-		subs = append(subs, sub)
-	}
-	return subs, nil
-}
-
-// onAdvisory 按序号取回超过 MaxDeliver 而未能转入 DLQ 的消息（进程崩溃、处理超过 AckWait 等）并补转。
-func (c *Consumer) onAdvisory(m *nats.Msg) {
-	var adv maxDeliveriesAdvisory
-	if err := json.Unmarshal(m.Data, &adv); err != nil {
-		c.logger.Error("解析 MAX_DELIVERIES 通告失败", log.Err(err))
-		return
-	}
-	if adv.Consumer != c.spec.Durable || adv.StreamSeq == 0 || adv.Deliveries == 0 {
-		c.logger.Error("MAX_DELIVERIES 通告与本消费者不符或缺少投递信息")
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), settleTimeout)
-	defer cancel()
-	c.mu.Lock()
-	s := c.stream[adv.Stream]
-	c.mu.Unlock()
-	if s == nil {
-		return
-	}
-	raw, err := s.GetMsg(ctx, adv.StreamSeq)
-	if err != nil {
-		c.unconfirmedDLQ(ctx, adv.Stream, adv.StreamSeq, adv.Deliveries, dlqStageAdvisoryRead, err)
-		return
-	}
-	dup, err := c.publishDLQ(ctx, adv.Stream, raw, adv.Deliveries, DLQReasonAdvisory, DLQReasonAdvisory)
-	if err != nil {
-		c.unconfirmedDLQ(ctx, adv.Stream, adv.StreamSeq, adv.Deliveries, dlqStageAdvisoryPublish, err)
-		return
-	}
-	c.notifyDeadLetter(ctx, DLQReasonAdvisory)
-	if dup {
-		return // 处理协程或先前的通告已把该消息转入 DLQ：仍已触发回调（至少一次），不重复计数
-	}
-	c.conn.metrics.handled.WithLabelValues(c.spec.Durable, ResultDLQ).Inc()
-	c.logger.ErrorContext(ctx, "超过 MaxDeliver 的消息已补转 DLQ", "stream", adv.Stream, "seq", adv.StreamSeq)
 }
 
 // refreshMetrics 定期刷新各 stream 上 durable 的积压与在途数（KEDA 扩缩与告警依据）。
@@ -1086,6 +984,7 @@ func (c *Consumer) refreshMetrics(ctx context.Context, consumers map[string]jets
 			}
 			c.conn.metrics.pending.WithLabelValues(name, c.spec.Durable).Set(float64(info.NumPending))
 			c.conn.metrics.ackPending.WithLabelValues(name, c.spec.Durable).Set(float64(info.NumAckPending))
+			c.restoreLimit(ctx, name, info.Config)
 		}
 		select {
 		case <-ctx.Done():
@@ -1093,4 +992,19 @@ func (c *Consumer) refreshMetrics(ctx context.Context, consumers map[string]jets
 		case <-t.C():
 		}
 	}
+}
+
+// restoreLimit 重新取消服务端投递上限。旧版副本重启会把上限写回，用完次数的消息随后会被服务端放弃。
+// 只改这一项，投递位置和在途消息不变。预置的 durable 由 iotctl 维护，此处不修改。
+func (c *Consumer) restoreLimit(ctx context.Context, stream string, cfg jetstream.ConsumerConfig) {
+	limit := cfg.MaxDeliver
+	if limit == ServerMaxDeliver || c.spec.BindExisting {
+		return
+	}
+	cfg.MaxDeliver = ServerMaxDeliver
+	if _, err := c.conn.js.UpdateConsumer(ctx, stream, cfg); err != nil {
+		c.logger.WarnContext(ctx, "取消服务端投递上限失败，下个周期重试", "stream", stream, "limit", limit, log.Err(err))
+		return
+	}
+	c.logger.WarnContext(ctx, "服务端投递上限被改回，已重新取消", "stream", stream, "limit", limit)
 }

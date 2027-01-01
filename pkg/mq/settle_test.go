@@ -2,7 +2,6 @@ package mq
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -109,48 +107,6 @@ func checkBrokenHeaders(t *testing.T, env *testEnv) {
 		assert.Equal(t, "1", h.Get(HeaderDLQDelivered))
 		assert.Equal(t, DLQReasonPermanent, h.Get(HeaderDLQReason))
 	}
-}
-
-func TestBrokenAdvisorySource(t *testing.T) {
-	t.Parallel()
-	checkAdvisorySource(t, newEnv(t))
-}
-
-func checkAdvisorySource(t *testing.T, env *testEnv) {
-	t.Helper()
-	ctx, conn := t.Context(), env.conn
-	other := DLQStream(StreamOptions{})
-	other.Name = "OTHER"
-	require.NoError(t, EnsureStreams(ctx, conn.js, TasksStream(StreamOptions{}), other))
-	spec := baseSpec(func(context.Context, *Delivery) error { return nil })
-	c, err := NewConsumer(conn, spec)
-	require.NoError(t, err)
-	_, err = c.ensure(ctx, StreamTasks)
-	require.NoError(t, err)
-	c.onAdvisory(&nats.Msg{Data: []byte(`{"stream":"TASKS","consumer":"svc-task-job","stream_seq":1,"deliveries":3}`)})
-	assert.InDelta(t, 1, testutil.ToFloat64(conn.metrics.dlqUnconfirmed.WithLabelValues(spec.Service, "advisory_read")), 0)
-	ack, err := conn.js.Publish(ctx, TaskSubject("svc", "job"), []byte("broken"))
-	require.NoError(t, err)
-	notify := func(consumer string) {
-		adv, e := json.Marshal(maxDeliveriesAdvisory{
-			Stream: StreamTasks, Consumer: consumer, StreamSeq: ack.Sequence, Deliveries: 3,
-		})
-		require.NoError(t, e)
-		c.onAdvisory(&nats.Msg{Data: adv})
-	}
-	notify(spec.Durable)
-	assert.Zero(t, streamCount(t, conn.js, other.Name), "同 subject 的其他流不能接收死信")
-	require.NoError(t, conn.js.DeleteStream(ctx, other.Name))
-	require.NoError(t, EnsureStreams(ctx, conn.js, DLQStream(StreamOptions{})))
-	notify("another-consumer")
-	assert.Zero(t, streamCount(t, conn.js, StreamDLQ), "其他 durable 的通告不能写入本消费者的死信")
-	notify(spec.Durable)
-	notify(spec.Durable)
-	letters := streamMsgs(t, conn.js, StreamDLQ)
-	require.Len(t, letters, 1)
-	assert.Equal(t, DLQReasonAdvisory, letters[0].Header.Get(HeaderDLQReason))
-	assert.NotContains(t, letters[0].Header, HeaderID)
-	assert.InDelta(t, 1, handled(env, spec.Durable, ResultDLQ), 0)
 }
 
 func TestBatchDisconnectBeforeRenewal(t *testing.T) {

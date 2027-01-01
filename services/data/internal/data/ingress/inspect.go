@@ -33,9 +33,11 @@ type Inspector struct {
 }
 
 type consumer struct {
-	Name                   string
-	Filters                []string
-	AckWait                int64
+	Name    string
+	Filters []string
+	AckWait int64
+	// MaxDeliver 是客户端的处理次数上限，参与持久化的来源摘要。修改它会使已有检查点判为来源变化。
+	// 服务端不限投递次数，由 checkConsumer 核对。
 	MaxDeliver, MaxPending int
 	CreatedAt              time.Time
 }
@@ -310,7 +312,7 @@ func checkConsumer(want *consumer, info *jetstream.ConsumerInfo) error {
 	if cfg.Durable != want.Name || info.Created.IsZero() || cfg.AckPolicy != jetstream.AckExplicitPolicy ||
 		cfg.DeliverPolicy != jetstream.DeliverAllPolicy || int64(cfg.AckWait) != want.AckWait ||
 		cfg.MaxAckPending != want.MaxPending ||
-		cfg.MaxDeliver != want.MaxDeliver || len(cfg.BackOff) > 0 || cfg.DeliverSubject != "" || cfg.HeadersOnly ||
+		cfg.MaxDeliver != mq.ServerMaxDeliver || len(cfg.BackOff) > 0 || cfg.DeliverSubject != "" || cfg.HeadersOnly ||
 		!sameSubjects(filters, want.Filters) {
 		return fmt.Errorf("持久消费者 %s 参数或过滤范围不一致", want.Name)
 	}

@@ -145,7 +145,7 @@ func TestIntegrationOutbox(t *testing.T) {
 		got := make(chan *mq.Delivery, 4)
 		cons, err := mq.NewConsumer(env.conn, mq.ConsumerSpec{
 			Service: "data", Durable: "data-dom-device", Streams: []string{mq.StreamDomain},
-			FilterSubjects: []string{"dom.device.>"}, DisableAdvisory: true,
+			FilterSubjects: []string{"dom.device.>"},
 			Handler: func(hctx context.Context, d *mq.Delivery) error {
 				if trace.SpanContextFromContext(hctx).TraceID() != span.SpanContext().TraceID() {
 					return mq.Permanent(errors.New("追踪未续接"))

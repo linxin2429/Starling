@@ -11,7 +11,7 @@
 | [IotMqConsumerBacklogGrowing](iot-mq-consumer-backlog-growing.md) | warning | 区分分区倾斜、入流增加与处理变慢 |
 | [IotMqConsumerNoAck](iot-mq-consumer-no-ack.md) | critical | 保留消费位置，恢复拉取和依赖 |
 | [IotMqDlqMessages](iot-mq-dlq-messages.md) | warning / critical | 确认转入来源，保护死信，判断是否有审计或吊销缺口 |
-| [IotMqDlqUnconfirmed](iot-mq-dlq-unconfirmed.md) | critical | 末次转存或通告补转失败，按源序号核对接管、死信和未决效果 |
+| [IotMqDlqUnconfirmed](iot-mq-dlq-unconfirmed.md) | warning | 死信持续写不进去，原消息仍在重试，恢复 DLQ 写入 |
 | [IotMqPublishErrorRateHigh](iot-mq-publish-error-rate-high.md) | warning | 按发布方、流族和错误类型定位失败 |
 | [IotInfraNatsJetstreamStorageHigh](../infra/iot-infra-nats-jetstream-storage-high.md) | warning | 核对实例文件存储与卷空间 |
 
@@ -78,10 +78,10 @@ sum by (election) (iot_leader_is_leader{election=~"outbox\\..+"})
 ```bash
 cd pkg
 go test -race -count=1 -tags integration ./mq/outbox -run 'TestIntegrationOutbox/批前核验后换主' -v
-go test -race -count=1 -tags integration ./mq -run 'TestIntegrationDLQSettlement/最后一投|TestIntegrationPublishAndInspect/丢失兴趣' -v
+go test -race -count=1 -tags integration ./mq -run 'TestIntegrationDLQSettlement/死信流恢复|TestIntegrationPublishAndInspect/丢失兴趣' -v
 ```
 
-核对三条结果。暂停旧主续约后，新主已接任，但旧批仍能写入一条消息并完成标记，旧主下一批被拒。同 MID 重投只接管一次。保持源流与订阅不变让 DLQ 拒收，最后一投及补转均未获确认，待投数和死信数都为零，仍能按原序号取回。仅关闭 writer 连接时原 durable 和待投消息仍在，删除该 durable 后另一读者确认，重建再发同 ID 收到重复确认，原位无法读取。以上结果复现现有保证边界，验收不得据此宣称旧发布已受阻、缺口已补齐或灾备恢复成功。
+核对三条结果。暂停旧主续约后，新主已接任，但旧批仍能写入一条消息并完成标记，旧主下一批被拒。同 MID 重投只接管一次。让 DLQ 拒收时原消息保留在流中，恢复后自动补做死信，业务处理不再执行。仅关闭 writer 连接时原 durable 和待投消息仍在，删除该 durable 后另一读者确认，重建再发同 ID 收到重复确认，原位无法读取。第一、三条复现现有保证边界，验收不得据此宣称旧发布已受阻、缺口已补齐或灾备恢复成功。
 
 ## 响应与升级
 

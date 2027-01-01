@@ -8,7 +8,6 @@ import (
 	"os"
 	"slices"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -389,36 +388,29 @@ func (b bus) arrivals(ctx context.Context, clk clock.Clock, start time.Time, r *
 	return nil
 }
 
-// JetStream 对 NAK 和达到 MaxDeliver 都发出包含投递次数的通告。
+// JetStream 对 NAK 发出包含投递次数的通告。服务端不限投递次数，处理次数由客户端判断。
 func (b bus) deliveries(ctx context.Context, clk clock.Clock, pool string, end time.Time, r *record) (err error) {
 	var high atomic.Uint64
 	var malformed atomic.Bool
-	var subs []*nats.Subscription
-	defer func() { err = errors.Join(err, unsubscribe(subs)) }()
-	for _, kind := range []string{"MSG_NAKED", "MAX_DELIVERIES"} {
-		subject := strings.Join([]string{
-			"$JS.EVENT.ADVISORY.CONSUMER", kind,
-			mq.StreamScriptRetry, "processor-script-" + pool,
-		}, ".")
-		sub, err := b.conn.Subscribe(subject, func(msg *nats.Msg) {
-			var data struct {
-				Deliveries uint64 `json:"deliveries"`
-			}
-			if json.Unmarshal(msg.Data, &data) != nil || data.Deliveries == 0 {
-				malformed.Store(true)
-				return
-			}
-			for n := high.Load(); n < data.Deliveries; n = high.Load() {
-				if high.CompareAndSwap(n, data.Deliveries) {
-					break
-				}
-			}
-		})
-		if err != nil {
-			return err
+	subject := advisory + "MSG_NAKED." + mq.StreamScriptRetry + ".processor-script-" + pool
+	sub, err := b.conn.Subscribe(subject, func(msg *nats.Msg) {
+		var data struct {
+			Deliveries uint64 `json:"deliveries"`
 		}
-		subs = append(subs, sub)
+		if json.Unmarshal(msg.Data, &data) != nil || data.Deliveries == 0 {
+			malformed.Store(true)
+			return
+		}
+		for n := high.Load(); n < data.Deliveries; n = high.Load() {
+			if high.CompareAndSwap(n, data.Deliveries) {
+				break
+			}
+		}
+	})
+	if err != nil {
+		return err
 	}
+	defer func() { err = errors.Join(err, unsubscribe([]*nats.Subscription{sub})) }()
 	if err := b.conn.FlushTimeout(5 * time.Second); err != nil {
 		return err
 	}
@@ -444,7 +436,7 @@ func (b bus) retryWindow(ctx context.Context, clk clock.Clock, pool string, end 
 		return err
 	}
 	before := c.CachedInfo()
-	if before.Config.MaxDeliver != 20 {
+	if before.Config.MaxDeliver != mq.ServerMaxDeliver {
 		return invalid("SCRIPT_RETRY 目标消费者投递上限不符")
 	}
 	if err := b.deliveries(ctx, clk, pool, end, r); err != nil {

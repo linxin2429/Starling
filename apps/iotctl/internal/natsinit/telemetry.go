@@ -49,7 +49,6 @@ func (p Plan) telemetryStreams(replicas int) ([]jetstream.StreamConfig, error) {
 }
 
 // telemetryBindings 返回三个读者的重试消费者。两级日志使用临时的有序消费者，不预先创建。
-// 服务端不限投递次数，次数由读者记录。
 func (p Plan) telemetryBindings() []binding {
 	if !p.Telemetry.Enabled {
 		return nil
@@ -59,7 +58,7 @@ func (p Plan) telemetryBindings() []binding {
 	for i, name := range names {
 		spec := telemetry.RetrySpec(name, p.Partitions)
 		rows[i] = binding{
-			mq.StreamTelemetryRetry, spec.Durable, spec.MaxAckPending, -1, int(spec.AckWait / time.Second),
+			mq.StreamTelemetryRetry, spec.Durable, spec.MaxAckPending, int(spec.AckWait / time.Second),
 			spec.FilterSubjects,
 		}
 	}

@@ -368,12 +368,12 @@ sequenceDiagram
 
 ### 8.1 NATS 增量清单
 
-各消费单元按第 7 节逐流逐名授予 consumer info、拉取、确认、回包、所属流的必要查询，以及 MQ-50 的通告和按序号补转死信所需权限。初始化身份独立。运行身份不得管理整账号、删流或修改其他 durable。配置与实际客户端逐项对照，详见[消息规范 §13](../standards/messaging-nats.md)。
+各消费单元按第 7 节逐流逐名授予 consumer info、拉取、确认、回包、所属流的必要查询和自身死信的发布权。初始化身份独立。运行身份不得管理整账号、删流或修改其他 durable。配置与实际客户端逐项对照，详见[消息规范 §13](../standards/messaging-nats.md)。
 
 | 部署单元 | 允许业务发布 | 允许读取和限制 |
 |---|---|---|
 | rule-eval | 白名单租户的 `sink.<tenant32>.*`、`sub.<tenant32>.*`，`rule.exec.*`、`notify.*.request`、`task.rule.publish`、`task.rule.recompute`、`rt.*.task` | 第 7 节 rule 各项中除 sink 外的 durable。SUB 内容按序号取。范围及 IAM、产品失效广播。不为业务查询授予跨组 SINK 读取 |
-| 每组 rule-sink | 仅本组死信及协议必要应答，不发业务消息 | 本组 SINK 的指定 durable 与本流补转权限。不能读取 SUB、EVENTS、其他组、目标明文表或主密钥 |
+| 每组 rule-sink | 仅本组死信及协议必要应答，不发业务消息 | 本组 SINK 的指定 durable。不能读取 SUB、EVENTS、其他组、目标明文表或主密钥 |
 | alarm | `dom.alarm.instance.changed`、`notify.*.request`、`task.alarm.export`、`rt.*.alarm`、`rt.*.task` | alarm 的三个 durable 与必要失效广播，不订阅 EVENTS 判条件 |
 | notify-api | `dom.notify.delivery.changed`、`rt.*.inbox` | `notify-send`、`notify-timer` 与授权失效广播。notify-egress 无 NATS 身份 |
 | processor | 新增 `ingest.receipt.{p}` 与 `ingest.receipt.script`、已授分区的计划头、片及本槽 verify | 限本代的计划流和控制流普通 MSG.GET。不能改 guard、删记录、清流 |
@@ -386,7 +386,7 @@ sequenceDiagram
 
 - 另只对各库的 relay 开 `audit.<svc>.>`，死信按实际 consumer 的 `dlq.<svc>.<consumer>`，选主 KV 按实际 key，回包使用各自 inbox 前缀。失效广播沿用 `pkg/mq/broadcast` 无队列组，每副本订阅。仅授权需要的主体访问 `dom.iam.permission.changed`、`dom.iam.token.revoked`、`dom.iam.tenant.disabled`、`dom.iam.app.changed`、`dom.product.product.changed` 和设备两项广播。
 - data-api 在既有 ACL 上显式排除 §4.3 **全部七个**具体 subject、`timer.*.orphan_check`、`notify.>`、`sink.>`、`sub.>`、`rule.exec.>`、`task.>`、`ingest.>`。对 timer 仅开放原 processor、command 和已登记的 rule、alarm、data 业务种类。保持 MQ-65 的历史受信边界和拒绝项。验证允许与拒绝两侧真实请求，不能仅审查生成的 YAML。
-- SUB 内容仅由授权的 eval 从 `$JS.API.STREAM.MSG.GET.SUB` 取原序号。客户只提交组内租约和回执，不得指定流名、流序号或 subject。运维按序号补转另受最小化的 API 权限限制。
+- SUB 内容仅由授权的 eval 从 `$JS.API.STREAM.MSG.GET.SUB` 取原序号。客户只提交组内租约和回执，不得指定流名、流序号或 subject。
 
 ### 8.2 数据与服务身份
 
@@ -418,7 +418,7 @@ flowchart TD
 2. [outbox.Writer.Add](../../pkg/mq/outbox/outbox.go) 以事件 ID 为记录主键。未获 PubAck 的原行按退避继续发送，隔离行经审核用 `outbox.Requeue` 恢复。已获 PubAck 的记录不能再以相同主键插入。SINK、SUB 由事务同写的 `rule_dispatch` 接手，不占通用领域 outbox。SUB 已淘汰不得借补偿重建旧位置。
 3. 确需**传输补偿**时，原服务在租户事务中锁意图与受理证据，记录 `rule_replay` 或 `alarm_replay`。唯一键 `(tenant_id,original_mid,replay_no)`，另存原始 subject、头与正文、摘要、审批人、理由、授权修订、截止和处置结果。锁内单调分配 n。发送时沿用原 `ce-id`、业务时间与载荷，更新 `Nats-Msg-Id=<mid>-r<n>` 和 `Iot-Replay: n`，同次通信重试复用 n。受理方仍按原动作去重。事后证据不足不得合成原始字节。
 4. 业务补偿从授权的资源方法进入，核实原结果和可重试目标。已写出又无可靠幂等或收件证明的项只查证或人工处置。新下单才创建新业务 ID。不能通过改 mid、改请求 ID 或删 inbox 绕过。
-5. DLQ 由 `pkg/mq` 补上原始路由、流序号、消费者、次数、原因和时间，单列转存的消息 ID。只在转存得到确认后结束原消息。消费者进程死亡的末次投递按 MQ-50 补转，超过原流保留期无法补转时告警并登记缺口。死信也受容量和 14 天期限限制。
+5. DLQ 由 `pkg/mq` 补上原始路由、流序号、消费者、次数、原因和时间，单列转存的消息 ID。只在转存得到确认后结束原消息。最后一次处理时进程退出的消息会再次投递，只补做死信（MQ-50）。持续写不进死信时告警，超过原流保留期时登记缺口。死信也受容量和 14 天期限限制。
 
 ### 9.2 data-api 的处置矩阵
 

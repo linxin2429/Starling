@@ -50,7 +50,6 @@ func writerSubjects() map[string][]string {
 
 func (j *job) writerSnapshot(ctx context.Context) (writerSnapshot, error) {
 	state := make(writerSnapshot)
-	limits := writerLimits()
 	for name, streams := range writerSubjects() {
 		for _, stream := range streams {
 			at := j.clk.Now()
@@ -59,7 +58,7 @@ func (j *job) writerSnapshot(ctx context.Context) (writerSnapshot, error) {
 				return nil, err
 			}
 			v := c.CachedInfo()
-			if v.Config.AckPolicy != jetstream.AckExplicitPolicy || v.Config.MaxDeliver != limits[name] ||
+			if v.Config.AckPolicy != jetstream.AckExplicitPolicy || v.Config.MaxDeliver != mq.ServerMaxDeliver ||
 				v.Created.IsZero() {
 				return nil, invalid("%s/%s 的确认策略、投递上限或创建时间不符合要求", stream, name)
 			}

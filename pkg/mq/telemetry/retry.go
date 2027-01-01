@@ -257,7 +257,7 @@ func RetrySpec(reader string, partitions int) mq.ConsumerSpec {
 		Durable: RetryDurable(reader), Streams: []string{mq.StreamTelemetryRetry},
 		FilterSubjects: []string{mq.TelemetryRetryFilter(reader)}, AckWait: time.Minute,
 		HandlerTimeout: 40 * time.Second, Unlimited: true, MaxAckPending: RetryPending(partitions),
-		BatchSize: 4, Concurrency: 4, DisableAdvisory: true,
+		BatchSize: 4, Concurrency: 4,
 	}
 }
 

@@ -75,7 +75,7 @@ func createStreams(t *testing.T, b bus, replicas int) {
 		for durable, spec := range consumers {
 			_, err := b.js.CreateConsumer(ctx, name, jetstream.ConsumerConfig{
 				Durable: durable, AckPolicy: jetstream.AckExplicitPolicy, FilterSubjects: spec.Filters,
-				AckWait: spec.AckWait, MaxDeliver: spec.MaxDeliver, MaxAckPending: spec.MaxAckPending,
+				AckWait: spec.AckWait, MaxDeliver: mq.ServerMaxDeliver, MaxAckPending: spec.MaxAckPending,
 			})
 			require.NoError(t, err)
 		}
@@ -365,7 +365,7 @@ func advisoryObservation(t *testing.T, b bus) {
 	defer func() { cancel(); wg.Wait() }()
 	const name = "processor-script-p0"
 	c, err := b.js.CreateConsumer(ctx, mq.StreamScriptRetry, jetstream.ConsumerConfig{
-		Durable: name, AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: mq.ScriptRetrySubject("p0", false), MaxDeliver: 20,
+		Durable: name, AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: mq.ScriptRetrySubject("p0", false), MaxDeliver: mq.ServerMaxDeliver,
 	})
 	require.NoError(t, err)
 	subject := "$JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED." + mq.StreamScriptRetry + "." + name

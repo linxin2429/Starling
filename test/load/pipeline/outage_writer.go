@@ -25,6 +25,7 @@ const (
 	maxWriterNAK = 2 * (2*1000 + 2*500)
 )
 
+// writerLimits 是各写者的处理次数上限，由客户端判断，服务端不限投递次数。
 func writerLimits() map[string]int {
 	return map[string]int{tdWriter: 8, cmdWriter: 8, traceWriter: 5, tslWriter: 12}
 }
@@ -69,7 +70,6 @@ func (b bus) watchWriters(clk clock.Clock) (*writerMonitor, error) {
 		subjects := []string{
 			advisory + "MSG_NAKED.*." + durable,
 			advisory + "MSG_TERMINATED.*." + durable,
-			advisory + "MAX_DELIVERIES.*." + durable,
 		}
 		for n := 2; n <= limit; n++ {
 			subjects = append(subjects, "$JS.ACK.*."+durable+"."+strconv.Itoa(n)+".>")
@@ -106,7 +106,7 @@ func (w *writerMonitor) capture(m *nats.Msg) {
 	case strings.HasPrefix(m.Subject, advisory+"MSG_TERMINATED."):
 		w.err = w.events.captureEviction(m)
 	default:
-		w.err = failed("写入消息达到最大投递次数")
+		w.err = invalid("收到未登记的观测消息 %s", m.Subject)
 	}
 }
 

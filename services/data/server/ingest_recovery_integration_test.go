@@ -73,19 +73,19 @@ func recoveryInspector(t *testing.T, at time.Time) *ingress.Inspector {
 	require.NoError(t, err)
 	b.Guards = []proof.Guard{g}
 	b.GuardStream.LastSeq = g.GuardSeq
-	sub := func(name, durable string, wait, maxDeliver, pending int, filters ...string) {
+	sub := func(name, durable string, wait, pending int, filters ...string) {
 		_, err := js.CreateConsumer(ctx, name, jetstream.ConsumerConfig{
-			Durable: durable, FilterSubjects: filters, AckWait: time.Duration(wait) * time.Second, MaxDeliver: maxDeliver,
+			Durable: durable, FilterSubjects: filters, AckWait: time.Duration(wait) * time.Second, MaxDeliver: mq.ServerMaxDeliver,
 			MaxAckPending: pending, AckPolicy: jetstream.AckExplicitPolicy,
 		})
 		require.NoError(t, err)
 	}
-	sub(b.Uplink[0].Name, "processor-uplink", 30, 8, 1024, "iot.up.>")
-	sub(b.ScriptRetry.Name, "processor-script-fast", 30, 20, 4096,
+	sub(b.Uplink[0].Name, "processor-uplink", 30, 1024, "iot.up.>")
+	sub(b.ScriptRetry.Name, "processor-script-fast", 30, 4096,
 		mq.ScriptRetrySubject("fast", false), mq.ScriptRetrySubject("fast", true))
-	sub(b.Events[0].Name, "data-writer-tdengine", 60, 8, 6512, mq.EventsFilter())
-	sub(b.Events[0].Name, "data-writer-latest", 30, 8, 2560, mq.EventTypeFilter(mq.EventTypeProp))
-	sub(b.Receipts.Name, "data-ingest-receipt", 30, 8, 2048, mq.IngestReceiptFilter())
+	sub(b.Events[0].Name, "data-writer-tdengine", 60, 6512, mq.EventsFilter())
+	sub(b.Events[0].Name, "data-writer-latest", 30, 2560, mq.EventTypeFilter(mq.EventTypeProp))
+	sub(b.Receipts.Name, "data-ingest-receipt", 30, 2048, mq.IngestReceiptFilter())
 	return &ingress.Inspector{
 		Conn: conn, Maintainer: conn, Clock: clock.Real(), Baseline: b, Pools: []string{"fast"}, Replicas: 1,
 	}

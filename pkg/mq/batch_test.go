@@ -21,7 +21,6 @@ import (
 func batchSpec(h BatchHandler) ConsumerSpec {
 	spec := baseSpec(nil)
 	spec.BatchHandler = h
-	spec.DisableAdvisory = true
 	spec.MaxBatch = 4
 	spec.MaxWait = 250 * time.Millisecond
 	spec.BatchSize = 2

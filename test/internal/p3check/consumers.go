@@ -13,11 +13,11 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// Consumer 描述业务 durable 应有的过滤器。P3 还固定起点、确认时限和背压预算。
+// Consumer 描述业务 durable 应有的过滤器。P3 还固定起点、确认时限和背压预算。服务端一律不限投递次数，
+// 否则处理次数用尽又没有写入死信的消息无法恢复。
 type Consumer struct {
 	Filters       []string
 	AckWait       time.Duration
-	MaxDeliver    int
 	MaxAckPending int
 }
 
@@ -34,23 +34,23 @@ func Consumers(partitions int, pools, groups []string) map[string]map[string]Con
 			"device-task-import":   existing("task.device.import"),
 			"device-task-export":   existing("task.device.export"),
 			"data-task-dlq-replay": existing("task.data.dlq_replay"),
-			"rule-task-publish":    managed(30, 5, 512, "task.rule.publish"),
-			"rule-task-recompute":  managed(30, 5, 512, "task.rule.recompute"),
-			"alarm-task-export":    managed(180, 5, 32, "task.alarm.export"),
-			"data-task-export":     managed(180, 5, 32, "task.data.export"),
+			"rule-task-publish":    managed(30, 512, "task.rule.publish"),
+			"rule-task-recompute":  managed(30, 512, "task.rule.recompute"),
+			"alarm-task-export":    managed(180, 32, "task.alarm.export"),
+			"data-task-export":     managed(180, 32, "task.data.export"),
 		},
 		"TIMERS": {
 			"processor-timer": existing("timer.processor.>"),
 			"command-timer":   existing("timer.command.>"),
-			"rule-timer":      managed(30, 5, 4096, "timer.rule.>"),
-			"alarm-timer":     managed(30, 5, 1024, "timer.alarm.>"),
-			"data-timer":      managed(30, 5, 128, "timer.data.>"),
-			"notify-timer":    managed(30, 5, 32, "timer.notify.orphan_check"),
+			"rule-timer":      managed(30, 4096, "timer.rule.>"),
+			"alarm-timer":     managed(30, 1024, "timer.alarm.>"),
+			"data-timer":      managed(30, 128, "timer.data.>"),
+			"notify-timer":    managed(30, 32, "timer.notify.orphan_check"),
 		},
-		"NOTIFY":          {"notify-send": managed(30, 5, 1024, "notify.*.request")},
-		"SUB":             {"rule-sub-index": managed(30, 5, 4096, "sub.>")},
-		"RULE_EXEC":       {"data-rule-exec": managed(60, 8, 8192, "rule.exec.*")},
-		"INGEST_RECEIPTS": {"data-ingest-receipt": managed(30, 8, 2048, "ingest.receipt.*")},
+		"NOTIFY":          {"notify-send": managed(30, 1024, "notify.*.request")},
+		"SUB":             {"rule-sub-index": managed(30, 4096, "sub.>")},
+		"RULE_EXEC":       {"data-rule-exec": managed(60, 8192, "rule.exec.*")},
+		"INGEST_RECEIPTS": {"data-ingest-receipt": managed(30, 2048, "ingest.receipt.*")},
 		"PROC_GUARD":      {},
 		"DLQ":             {},
 	}
@@ -68,9 +68,9 @@ func Consumers(partitions int, pools, groups []string) map[string]map[string]Con
 			"device-request":       existing("iot.evt.*.req.config.>", "iot.evt.*.req.tag.>", "iot.evt.*.req.topo.>"),
 			"device-file":          existing("iot.evt.*.req.file.>"),
 			"data-writer-cmdlog":   existing("iot.evt.*.cmd.>"),
-			"data-writer-latest":   managed(30, 8, 2560, "iot.evt.*.prop.>"),
-			"data-writer-tdengine": managed(60, 8, 6512, "iot.evt.*.>"),
-			"rule-eval":            managed(30, 5, 4096, "iot.evt.*.>"),
+			"data-writer-latest":   managed(30, 2560, "iot.evt.*.prop.>"),
+			"data-writer-tdengine": managed(60, 6512, "iot.evt.*.>"),
+			"rule-eval":            managed(30, 4096, "iot.evt.*.>"),
 		}
 	}
 	for _, pool := range pools {
@@ -78,7 +78,7 @@ func Consumers(partitions int, pools, groups []string) map[string]map[string]Con
 		byStream["SCRIPT_RETRY"]["processor-script-"+pool] = existing(filter, filter+".sim")
 	}
 	for _, group := range groups {
-		byStream["SINK_"+group] = map[string]Consumer{"rule-sink-" + group: managed(30, 5, 4096, "sink.>")}
+		byStream["SINK_"+group] = map[string]Consumer{"rule-sink-" + group: managed(30, 4096, "sink.>")}
 	}
 	return byStream
 }
@@ -93,19 +93,19 @@ func domain() map[string]Consumer {
 		"connector-dom-tenant": existing("dom.iam.tenant.disabled", "dom.iam.tenant.enabled"),
 		"data-dom-tsl":         existing("dom.product.tsl.published"),
 		"data-dom-tenant":      existing("dom.iam.tenant.created", "dom.iam.tenant.updated"),
-		"rule-alarm":           managed(30, 5, 1024, "dom.alarm.instance.changed"),
-		"rule-security": managed(30, 5, 1024,
+		"rule-alarm":           managed(30, 1024, "dom.alarm.instance.changed"),
+		"rule-security": managed(30, 1024,
 			"dom.iam.security.sampled", "dom.device.security.sampled",
 			"dom.pki.security.sampled", "dom.data.security.sampled"),
-		"rule-notify":  managed(30, 5, 1024, "dom.notify.delivery.changed"),
-		"alarm-notify": managed(30, 5, 1024, "dom.notify.delivery.changed"),
+		"rule-notify":  managed(30, 1024, "dom.notify.delivery.changed"),
+		"alarm-notify": managed(30, 1024, "dom.notify.delivery.changed"),
 	}
 }
 
 func existing(filters ...string) Consumer { return Consumer{Filters: filters} }
 
-func managed(wait time.Duration, deliver, pending int, filters ...string) Consumer {
-	return Consumer{filters, wait * time.Second, deliver, pending}
+func managed(wait time.Duration, pending int, filters ...string) Consumer {
+	return Consumer{filters, wait * time.Second, pending}
 }
 
 // Check 对比单项配置。不会改动注册表，也不把扩大过滤器解释成扩大补偿权限。
@@ -119,10 +119,13 @@ func (c Consumer) Check(cfg jetstream.ConsumerConfig) error {
 		!slices.Equal(got, slices.Sorted(slices.Values(c.Filters))) {
 		return fmt.Errorf("%w，要求显式确认、拉取模式、过滤 %v，实际 %v", ErrConsumerDrift, c.Filters, got)
 	}
+	if cfg.MaxDeliver != -1 {
+		return fmt.Errorf("%w，服务端投递次数应不限，实际上限 %d", ErrConsumerDrift, cfg.MaxDeliver)
+	}
 	if c.AckWait > 0 && (cfg.DeliverPolicy != jetstream.DeliverAllPolicy || cfg.AckWait != c.AckWait ||
-		cfg.MaxDeliver != c.MaxDeliver || cfg.MaxAckPending != c.MaxAckPending) {
-		return fmt.Errorf("%w，起点、AckWait、MaxDeliver、MaxAckPending 实际为 %v/%v/%d/%d", ErrConsumerDrift,
-			cfg.DeliverPolicy, cfg.AckWait, cfg.MaxDeliver, cfg.MaxAckPending)
+		cfg.MaxAckPending != c.MaxAckPending) {
+		return fmt.Errorf("%w，起点、AckWait、MaxAckPending 实际为 %v/%v/%d", ErrConsumerDrift,
+			cfg.DeliverPolicy, cfg.AckWait, cfg.MaxAckPending)
 	}
 	return nil
 }

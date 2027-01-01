@@ -15,10 +15,13 @@ func TestIntegrationDLQSettlement(t *testing.T) {
 		run  func(*testing.T, *testEnv)
 	}{
 		{"缺失或冲突的事件头", checkBrokenHeaders},
-		{"补转核对消费者与目标流", checkAdvisorySource},
 		{"转存前断线后由其他消费者接管", checkDisconnectBeforeRenewal},
 		{"整批死信丢失回执后重启", checkMissingDLQAck},
-		{"最后一投与通告补转均被拒绝", checkExhaustedDLQ},
+		{"死信流恢复后补做死信", checkExhaustedDLQ},
+		{"处理次数用完后不再调用处理函数", func(t *testing.T, env *testEnv) {
+			checkSpentAfterExit(t, env, true, false)
+		}},
+		{"原地取消服务端次数限制", checkLiftServerLimit},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			env := newEnvAt(t, url)

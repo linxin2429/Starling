@@ -1332,7 +1332,7 @@ P1 的补偿控制（均为 P1 实现任务的验收项）：
 
 - outbox 指标在非 leader 副本上为 0、consumer 积压由各副本上报同值，因此按 `max` 聚合。
 - partman 指标只由 `partman.iam` 的 leader 写入，前任 leader 与维护失败时 `iot_db_partman_future_partitions` 停在旧值，`IotIamPartitionShortage` 因此可能不触发；维护停止由 `IotIamPartmanStalled` 发现（列出分区或预建分区出错都计为 `result="error"`）。
-- 「增长」类告警只用 `increase(...) > 0`：所用的固定标签组合在启动时预先输出为 0（iam：平台租户的 `failed` / `locked` 登录、`access_key_resolves{result="denied"}`、`audit_records{result="duplicate_tenant_mismatch"}`、登记调用方与 `unknown` × `InternalService` 各方法的 `internal_calls{result="denied"}`；`pkg/mq`：消费者的 DLQ 原因 `permanent`、`max_deliver`、`max_deliver_advisory`），首次事件、进程重启后的计数与单次抓取失败都能正确判断。
+- 「增长」类告警只用 `increase(...) > 0`：所用的固定标签组合在启动时预先输出为 0（iam：平台租户的 `failed` / `locked` 登录、`access_key_resolves{result="denied"}`、`audit_records{result="duplicate_tenant_mismatch"}`、登记调用方与 `unknown` × `InternalService` 各方法的 `internal_calls{result="denied"}`；`pkg/mq`：消费者的 DLQ 原因 `permanent`、`max_deliver`），首次事件、进程重启后的计数与单次抓取失败都能正确判断。
 - 带 `team: security` 的平台登录及访问密钥解析突增告警由 Alertmanager 在 info 静默路由之前按 `team="security"` 路由到安全值班。
 
 **SLO**（T7 交付 Sloth 规格 `deploy/observability/slo/iam.yaml`，并在 `iam.rules.yaml` 中按 Sloth 默认窗口（google-30d）手写多窗口燃烧率告警；仓库尚无 Sloth 生成工具链，引入工具链后改为生成并删除手写规则，见遗留 N-6，P5）

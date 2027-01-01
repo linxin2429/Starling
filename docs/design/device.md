@@ -1603,7 +1603,7 @@ P2：`menus.yaml` 的「设备」页面追加操作「在线调试」（`device:
 
 **消费**
 
-`/readyz` 首次返回成功前，除了业务连接池与 NATS 检查通过，还须由 `mq.Consumer.Ready()` 确认 `device-dom-product` 和全部分区的 `device-status` 已建立 durable 并订阅通告。EVENTS 按兴趣保留，空环境应在此后才发布首批状态事件。运行中短暂暂停拉取不会撤销该首次启动信号，业务池与 NATS 仍持续接受检查。
+`/readyz` 首次返回成功前，除了业务连接池与 NATS 检查通过，还须由 `mq.Consumer.Ready()` 确认 `device-dom-product` 和全部分区的 `device-status` 已建立 durable 并开始消费。EVENTS 按兴趣保留，空环境应在此后才发布首批状态事件。运行中短暂暂停拉取不会撤销该首次启动信号，业务池与 NATS 仍持续接受检查。
 
 | Stream | Subject 过滤 | 消费者 | 有无副作用 | 幂等方式（MQ-32） | MaxDeliver / AckWait / HandlerTimeout / DLQ | 可容忍的依赖故障时长 |
 |---|---|---|---|---|---|---|
@@ -1626,8 +1626,8 @@ P2：`menus.yaml` 的「设备」页面追加操作「在线调试」（`device:
 
 | 方向 | 允许 |
 |---|---|
-| publish | `dom.device.>`、`audit.device.>`、`task.device.>`、`dlq.device.>`；leader 租约 KV：`outbox.device`、`task-cleanup.device`（按 key 逐个授权，MQ-65 补充）；JetStream API：`$JS.API.INFO`、`$JS.API.STREAM.INFO.{DOMAIN,AUDIT,TASKS,DLQ,EVENTS_0..EVENTS_7,KV_iot_leader}`、四类 durable 的 `CONSUMER.CREATE` / `DURABLE.CREATE` / `INFO` / `MSG.NEXT`（`DOMAIN.device-dom-product`、`EVENTS_{p}.device-status`、`TASKS.device-task-import`、`TASKS.device-task-export`）、对应的 `$JS.ACK.….>`、`$JS.API.STREAM.MSG.GET.{DOMAIN,EVENTS_{p},TASKS}`（MAX_DELIVERIES 转 DLQ）。P2 增加 `iot.up.*.sim`（在线调试注入）、`rt.*.task`（任务状态推送）与 `$JS.API.STREAM.INFO.UPLINK_{0..7}`（逐个列出，启动时校验流存在且包含 `.sim` subject，MQ-11） |
-| subscribe | `dom.iam.permission.changed`、`dom.product.product.changed`（core 广播）；上述 durable 的 MAX_DELIVERIES 通告；`_INBOX.>` |
+| publish | `dom.device.>`、`audit.device.>`、`task.device.>`、`dlq.device.>`；leader 租约 KV：`outbox.device`、`task-cleanup.device`（按 key 逐个授权，MQ-65 补充）；JetStream API：`$JS.API.INFO`、`$JS.API.STREAM.INFO.{DOMAIN,AUDIT,TASKS,DLQ,EVENTS_0..EVENTS_7,KV_iot_leader}`、四类 durable 的 `CONSUMER.CREATE` / `DURABLE.CREATE` / `INFO` / `MSG.NEXT`（`DOMAIN.device-dom-product`、`EVENTS_{p}.device-status`、`TASKS.device-task-import`、`TASKS.device-task-export`）、对应的 `$JS.ACK.….>`。P2 增加 `iot.up.*.sim`（在线调试注入）、`rt.*.task`（任务状态推送）与 `$JS.API.STREAM.INFO.UPLINK_{0..7}`（逐个列出，启动时校验流存在且包含 `.sim` subject，MQ-11） |
+| subscribe | `dom.iam.permission.changed`、`dom.product.product.changed`（core 广播）；`_INBOX.>` |
 | 同步修改 | 共用的 `SERVICE_PERMISSIONS` 增加 deny：`dom.device.>`、`audit.device.>`、`task.device.>`（device 有副作用的输入与审计只能由 device 发布）；device 四类 durable 的 `$JS.API.CONSUMER.{CREATE,DURABLE.CREATE,DELETE,MSG.NEXT}.<stream>.<durable>` 与 `$JS.ACK.<stream>.<durable>.>`（`EVENTS_{p}` 按分区逐个列出），以及 leader 租约键 `$KV.iot_leader.outbox.device`、`$KV.iot_leader.task-cleanup.device`（共用口令的服务不能拉走并 ack device 的任务步骤、状态与产品删除事件，不能删除 device 的 consumer，也不能抢占 relay 的租约而推迟 `access_revoked`）。状态事件 `iot.evt.*.status.>` 的发布权只授予 processor（与重放的 data-api），作为 P2 processor 部署的前置条件登记在附录 A D-N-21；`iot.evt` 的其他 type 由各自的生产者设计决定（P1 没有状态事件的生产者，device-status 另做租户一致性校验，第 6.6 节）。data-api 的重放权增加 `iot.evt.>`（MQ-59 / MQ-60，EVENTS 消费者的 DLQ 由它重放），拒绝清单增加广播 `dom.device.device.changed`（没有 durable 消费者，不会进入 DLQ）；`smoke.sh` 中原先借用 device 用户验证「发布 `dom.product.>` 被拒」的用例改用仍使用共用口令的用户（如 pki），并新增 device 的越权用例（发布他人领域事件与审计、订阅他人 durable、删除 stream），以及「共用口令用户拉取 device 的 durable、写 device 的 leader 键被拒」 |
 
 NATS 的 `*` 只匹配完整 token，`EVENTS_{p}` 按分区逐个列出（P=8，MQ-12）。0075 由 `iotctl nats init` 预建，每个分区限制 512 MiB（`events_max_bytes`），本地单副本共 4 GiB，给 10 GB 文件存储中的其他流和租约留出空间。生产容量按 MQ-10 测算。P1 已禁止共用账号发布状态，P2 由 processor 以独立账号接入。

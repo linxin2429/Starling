@@ -280,7 +280,7 @@ processor 的到期判定需要读取 `iot:node:index`。升级已有环境时�
 | `SYS` | `sys` | `IOT_NATS_SYS_PASSWORD` | 系统账号：`nats server list / report` 等运维查询 |
 | `IOT` | `iotctl` | `IOT_NATS_IOTCTL_PASSWORD` | 账号内不受限：stream、KV bucket 的创建、更新、清空、删除 |
 | `IOT` | `iam` | `IOT_NATS_IAM_PASSWORD` | 最小授权（`IAM_PERMISSIONS`）：发布 `dom.iam.>`、`audit.iam.>`、`dlq.iam.>`；拉取 AUDIT 上的 `iam-audit`；订阅 `dom.iam.permission.changed`；leader 租约 key `outbox.iam`、`partman.iam`、`cleanup.iam`、`catalog.iam`、`access-key-cleanup.iam`、`security-sample.iam` |
-| `IOT` | `apigw` | `IOT_NATS_APIGW_PASSWORD` | 最小授权（`APIGW_PERMISSIONS`）：发布 `audit.apigw.>`（代租户审计）、`dlq.apigw.>`；查询 DOMAIN 与 DLQ stream，创建、查询、拉取与 ack DOMAIN 上的 `apigw-dom-token`、`apigw-dom-tenant`，读取 DOMAIN 的单条消息（MAX_DELIVERIES 补转）；订阅 `dom.iam.app.changed` 与两个 durable 的 MAX_DELIVERIES 通告 |
+| `IOT` | `apigw` | `IOT_NATS_APIGW_PASSWORD` | 最小授权（`APIGW_PERMISSIONS`）：发布 `audit.apigw.>`（代租户审计）、`dlq.apigw.>`；查询 DOMAIN 与 DLQ stream，创建、查询、拉取与 ack DOMAIN 上的 `apigw-dom-token`、`apigw-dom-tenant`；订阅 `dom.iam.app.changed` |
 | `IOT` | `product` | `IOT_NATS_PRODUCT_PASSWORD` | 最小授权（`PRODUCT_PERMISSIONS`）：发布 `dom.product.>`（含产品缓存失效广播）、`audit.product.>`；查询 DOMAIN 与 AUDIT stream；leader 租约 key `outbox.product`；订阅 `dom.iam.permission.changed`；没有 durable consumer，不需要 `dlq.product.>` |
 | `IOT` | `device` | `IOT_NATS_DEVICE_PASSWORD` | 独立授权，发布 `dom.device.>`、`audit.device.>`、`task.device.>`、`dlq.device.>`、`iot.up.*.sim` 与 `rt.*.task`。按流授权四类消费者，以及 `outbox.device`、`task-cleanup.device`、`security-sample.device` 三把租约和 iam、product 广播 |
 | `IOT` | `data-api` | `make env` 随机生成 `data/secrets/nats-data-api.env` | 查询和受控重放 DLQ，消费重放任务、导出任务与定时事件。按分区查询 PROC_PLAN 元数据，禁止读取计划内容。监听产品和授权失效广播，含 APP 变更。第 8 节列出重放限制。 |
@@ -537,8 +537,6 @@ count by (job) (up{job=~"tdengine-adapter|taoskeeper|otel-tdengine-reader"} == 1
    | publish | `$JS.API.CONSUMER.CREATE.<stream>.<durable>`、`$JS.API.CONSUMER.DURABLE.CREATE.<stream>.<durable>`、`$JS.API.CONSUMER.INFO.<stream>.<durable>` | 幂等创建与查询自己的 durable（`pkg/mq` 以 `FilterSubjects` 建 durable，请求 subject 不带过滤 subject） |
    | publish | `$JS.API.CONSUMER.MSG.NEXT.<stream>.<durable>` | 拉取 |
    | publish | `$JS.ACK.<stream>.<durable>.>` | ack / nak / term |
-   | subscribe | `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.<stream>.<durable>` | `pkg/mq` 补转超过最大投递次数的消息（MQ-50） |
-   | publish | `$JS.API.STREAM.MSG.GET.<stream>`（stream 开启 `allow_direct` 时为 `$JS.API.DIRECT.GET.<stream>`） | 按通告中的序号取回原消息转入 DLQ（MQ-50） |
    | publish | `dom.<svc>.>`、`audit.<svc>.>`、`dlq.<svc>.>`、`task.<svc>.>` | outbox relay、业务审计、死信、内部任务 |
    | publish | 选主 key 逐个授权（key 为「用途.服务」，如 `outbox.iam`）：`$KV.iot_leader.<key>`、`$JS.API.DIRECT.GET.KV_iot_leader.$KV.iot_leader.<key>`、`$JS.API.CONSUMER.CREATE.KV_iot_leader.*.$KV.iot_leader.<key>`；bucket 级的 `$JS.API.STREAM.INFO.KV_iot_leader`、`$JS.API.CONSUMER.DELETE.KV_iot_leader.*`、`$JS.FC.KV_iot_leader.>` | `pkg/leader` 选主：竞选 / 续约 / 让出、读取、watch（bucket `iot_leader` 由 `iotctl nats init` 预建，messaging-nats.md 第 13 节） |
    | subscribe | `_INBOX.>` | PubAck、JetStream API 应答、拉取与 watch 的投递（`pkg/mq` 未设置自定义 inbox 前缀；需要按服务隔离应答时先在 `pkg/mq` 支持 inbox 前缀，再收紧为 `_INBOX.<svc>.>`） |
@@ -602,28 +600,22 @@ count by (job) (up{job=~"tdengine-adapter|taoskeeper|otel-tdengine-reader"} == 1
          "$JS.API.CONSUMER.INFO.UPLINK_0.processor-uplink",
          "$JS.API.CONSUMER.MSG.NEXT.UPLINK_0.processor-uplink",
          "$JS.ACK.UPLINK_0.processor-uplink.>",
-         "$JS.API.STREAM.MSG.GET.UPLINK_0",
          "$JS.API.CONSUMER.CREATE.TIMERS.processor-timer",
          "$JS.API.CONSUMER.DURABLE.CREATE.TIMERS.processor-timer",
          "$JS.API.CONSUMER.INFO.TIMERS.processor-timer",
          "$JS.API.CONSUMER.MSG.NEXT.TIMERS.processor-timer",
          "$JS.ACK.TIMERS.processor-timer.>",
-         "$JS.API.STREAM.MSG.GET.TIMERS",
          "$JS.API.CONSUMER.CREATE.SCRIPT_RETRY.processor-script-p0",
          "$JS.API.CONSUMER.DURABLE.CREATE.SCRIPT_RETRY.processor-script-p0",
          "$JS.API.CONSUMER.INFO.SCRIPT_RETRY.processor-script-p0",
          "$JS.API.CONSUMER.MSG.NEXT.SCRIPT_RETRY.processor-script-p0",
-         "$JS.ACK.SCRIPT_RETRY.processor-script-p0.>",
-         "$JS.API.STREAM.MSG.GET.SCRIPT_RETRY"
+         "$JS.ACK.SCRIPT_RETRY.processor-script-p0.>"
        ]
      }
      subscribe: {
        allow: [
          "_INBOX.>",
-         "dom.product.product.changed",
-         "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.UPLINK_0.processor-uplink",
-         "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.TIMERS.processor-timer",
-         "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.SCRIPT_RETRY.processor-script-p0"
+         "dom.product.product.changed"
        ]
      }
    }

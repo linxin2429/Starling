@@ -3,70 +3,92 @@
 | 项目 | 内容 |
 |---|---|
 | 服务与负责人 | `mq`，平台基础设施组与原消费者负责人 |
-| 严重级别 | critical |
+| 严重级别 | warning |
 | 值班组 | 平台值班 |
 | 看板 | [IoT 平台 / 基础设施](http://127.0.0.1:3000/d/iot-infra)，UID `iot-infra` |
 | 关联 SLO | 无 |
-| 最后验证 | 2026-12-29，隔离 JetStream 故障注入和 promtool 触发、合并及恢复测试 |
+| 最后验证 | 2027-01-01，隔离 JetStream 故障注入和 promtool 触发、合并及恢复测试 |
 
 ## 1. 告警定义
 
 ```yaml
 - alert: IotMqDlqUnconfirmed
-  expr: |
-    sum by (svc) (
-      (iot_mq_dlq_unconfirmed_total > 0
-        and on (job, instance) (
-          time() - process_start_time_seconds >= 0 and time() - process_start_time_seconds < 300
-        ))
-      or increase(iot_mq_dlq_unconfirmed_total[5m])
-    ) > 0
+  expr: sum by (svc) (increase(iot_mq_dlq_unconfirmed_total[10m])) > 0
+  for: 15m
   labels:
-    severity: critical
+    severity: warning
     service: mq
   annotations:
-    summary: "JetStream 投递耗尽且死信转存未获确认"
-    description: "{{ $labels.svc }} 近 5 分钟约 {{ $value | humanize }} 次末次转存或补转未确认，请从日志取得原流、消费者和序号，核对业务接管与死信"
+    summary: "死信持续写入失败"
+    description: "{{ $labels.svc }} 近 10 分钟约 {{ $value | humanize }} 次死信写入未确认，已持续 15 分钟。原消息仍在重试，须在超过流的保留期之前恢复 DLQ 写入"
     runbook_url: "docs/ops/runbooks/mq/iot-mq-dlq-unconfirmed.md"
 ```
 
 ## 2. 含义
 
-至少一次末次写入（`delivery`）、通告取原件（`advisory_read`）或通告补写（`advisory_publish`）未确认。第一次失败即需排查，因为最后一次 Nak 后可能不再投递。一次源消息可贡献多次失败。补转也可能已经成功，或原写只丢了 PubAck。
+消费者要把消息转入 DLQ，但连续 15 分钟没有取得写入确认。原消息没有丢失，它留在原来的流中，按最长 5 分钟的间隔重试。处理次数已用完的消息不再执行业务处理，只重试写入死信。未确认也可能是已经写入而回执丢失，DLQ 中可能因此出现同一原序号的两条记录。
+
+偶发失败会自动恢复，不触发告警。
 
 ## 3. 影响
 
-业务接管、死信、两者皆无或两者同时存在都可能。新进程启动后 5 分钟内用正计数覆盖首次抓取前的失败，其余时间看增量。进程在抓取前退出、前 5 分钟漏抓、启动时间异常或 Core 通告漏收均可能漏报。即使没有告警或积压归零，要求完整性的链路仍须核对实际前缀。
+- 每条等待转存的消息占用一个 `MaxAckPending` 名额。名额占满后，该消费者停止接收新消息，随后出现[积压](iot-mq-consumer-backlog-growing.md)或[无确认](iot-mq-consumer-no-ack.md)告警。
+- 原消费者在该流上的连续确认位置停在这条消息之前，其他消息照常处理。依赖这个位置的功能会等待：`data-writer-tdengine` 受影响时，该分区设备的最新值回填超时。`rule-eval` 受影响时，该分区的窗口规则不再前进。
+- 每次写入若因无应答而超时，会占用一个处理协程约 10 秒，该消费者处理健康消息的速度随之下降。
+- 原消息超过流的保留期后被删除，此时既没有处理结果，也没有死信。各流的保留期见[容量设计](../../../design/jetstream.md)。
+- 依赖死信回调的处置会推迟到写入成功之后，例如 apigw 在吊销事件进入死信时要求重新核对令牌。
 
 ## 4. 严重级别与响应时限
 
-critical 在 5 分钟内确认，目标 30 分钟内缓解。涉及不可逆操作时先冻结相关新增派发，避免重复执行。
+warning 在 30 分钟内确认，目标 4 小时内缓解。同时出现消费者无确认告警，或涉及审计、吊销和租户边界时，按 critical 响应。
 
 ## 5. 排查步骤
 
-1. 按[共同检查](README.md#共同检查)验证抓取、总线仲裁、磁盘及 ACL。告警按消费服务 `svc` 聚合。把下列查询中的 `data` 替换成告警的 `svc`，查看告警时刻前后至少 5 分钟的计数曲线和日志，找出相关副本、阶段和每条原消息。若采集或进程中断，从最后可信检查点查到冻结后的实测流尾。
+1. 按[共同检查](README.md#共同检查)确认 NATS 存活、各流有 leader、磁盘有空间。把查询中的 `data` 替换成告警的 `svc`，取得涉及的流、消费者、原序号和错误原因。
 
    ```promql
    iot_mq_dlq_unconfirmed_total{svc="data"}
    ```
 
    ```logql
-   {service_name=~".+"} |= "未确认转入 DLQ" | svc="data" | line_format "{{.stream}} {{.consumer}} {{.seq}} {{.delivered}} {{.stage}}"
+   {service_name=~".+"} |= "未确认转入 DLQ" | svc="data" | line_format "{{.stream}} {{.consumer}} {{.seq}} {{.delivered}} {{.reason}} {{.cause}} {{.error}}"
    ```
 
-2. 使用受控只读上下文，`STREAM` 和 `CONSUMER` 分别取日志中的物理流名 `stream` 和 durable 名 `consumer`。核对创建时间、过滤范围和 MaxDeliver。按来源代、原流、原序号、消费者合并工单。不要把命令原始输出贴入工单。
+2. 使用受控只读上下文核对 DLQ 与原消费者，`STREAM` 和 `CONSUMER` 取日志中的 `stream` 和 `consumer`。不要把命令的原始输出贴入工单。
 
    ```bash
+   nats stream info DLQ
    nats stream info "$STREAM"
    nats consumer info "$STREAM" "$CONSUMER"
-   nats stream info DLQ
    ```
 
-3. 通过受控查询按 MQ-58 的原流、原序号和消费者核对死信及重放审计。另查服务的事务 inbox、条件更新后的业务版本或下游持久回执。仅匹配某个 MID、JetStream AckFloor 已越过、`NumPending=0` 或查不到死信都不足以结案。涉及接入证据时按下节逐段核对。
+   消费者不应有投递次数上限。若 `Maximum Deliveries` 显示具体数字，说明旧版本副本把上限写了回来，这时服务端会在次数用完后放弃消息，按第 6 节处理。
 
-### 按源序号核对接入证据
+   `cause` 是业务处理失败的原因。次数用完后的重试只显示“处理次数已用完”，原始原因在同一 `seq` 更早的日志中。
 
-只适用于 processor 的 UPLINK、SCRIPT_RETRY 和 data-writer-tdengine 的 EVENTS。使用已有权限的只读会话查询 `iot_data` 平台表，先从可信基线核对物理流创建时刻、消费者拓扑和来源代。把 psql 变量 `epoch`、`stream` 设为原代与原流，`lo`、`hi` 为正的原序号闭区间，每页至多 8192 个位置。不得按 DLQ 自身的序号查询。
+3. 按错误原因定位。
+
+   | 现象 | 原因与处理 |
+   |---|---|
+   | 全部服务同时出现 | DLQ 没有 leader、磁盘写满或 NATS 集群失去仲裁。先恢复集群 |
+   | 只有一个服务，日志有 `Permissions Violation` | 该账号缺少 `dlq.<svc>.<consumer>` 的发布权。补上授权 |
+   | 只有个别消息，错误为超过大小上限 | 原消息加上死信头之后超过 NATS 的 `max_payload`（1 MB）。临时调大该值并重载 NATS，再重启该服务的一个副本。已建立的连接沿用旧值，重新连接后才生效。写入后恢复原值 |
+
+4. 比较原序号与流的首序号，以及消息时间与保留期，估算剩余时间。
+
+## 6. 处置
+
+1. 恢复 DLQ 的写入能力。修复后消费者在 5 分钟内自动补做死信，不需要手工搬运消息。除调整 `max_payload` 外也不需要重启服务。
+2. 剩余保留期不足以完成修复时，先按[恢复手册](../../p3-upgrade.md)限制受影响的入口，导出原消息作为受控证据。
+3. 服务端上限被写回时，新版副本会在 15 秒内重新取消，日志为“服务端投递上限被改回，已重新取消”。上限反复出现或没有取消时，确认该服务的全部副本已经升级，且账号有更新消费者的权限。预建的 durable 用 `iotctl nats init` 取消，再用 `nats status` 核对。上限生效期间被放弃的消息不会恢复投递，按下节核对。
+4. 不要手工确认原消息、删除或重建 durable、清理原流，也不要把原文直接发布到 DLQ。
+5. 恢复后 DLQ 中的消息按[死信处置](iot-mq-dlq-messages.md#6-处置)审计、重放或丢弃。同一原序号有两条记录时只处置一次。
+
+### 原消息已经丢失时核对接入证据
+
+原消息已超过保留期或被服务端放弃，且 DLQ 中没有对应记录时，按原流、原序号和消费者核对业务记录、事务 inbox 或下游回执。`NumPending=0` 和 DLQ 为空都不能说明业务已经完成。
+
+processor 的 UPLINK、SCRIPT_RETRY 和 data-writer-tdengine 的 EVENTS 另有处理凭证。使用已有权限的只读会话查询 `iot_data` 平台表，先从可信基线核对物理流创建时刻、消费者拓扑和来源代。把 psql 变量 `epoch`、`stream` 设为原代与原流，`lo`、`hi` 为正的原序号闭区间，每页至多 8192 个位置。不得按 DLQ 自身的序号查询。
 
 ```sql
 WITH bounds AS (
@@ -90,20 +112,17 @@ ORDER BY s.seq;
 
 结果行数必须等于 `hi-lo+1`。空结果、身份不符、已冻结或尾部未核实，保持隔离并查原始记录。`baseline` 只代表切换前的边界。`folded` 已进连续前缀，`recorded` 已有未折叠的处理位，二者只说明该段处理凭证。`unproven` 包括在途和缺失，排空后仍未证的逐项核实。所有位置都不能代替下游副作用证明，尤其不能用 writer 的位置证明 rule 已接管。
 
-## 6. 处置
-
-- 保全原流、durable、现有死信、来源代、业务记录和备份。入流快于取证或剩余保留期不足时，按[恢复手册](../../p3-upgrade.md)限制受影响入口。修复 DLQ 的容量、授权、消息大小或连接故障，复核原件是否仍可读取。禁止伪造通告、直接发布原文、手工确认或填位。
-- 已有业务接管时核对终态和未决副作用，禁止再次执行。只有死信时走[受审计处置](iot-mq-dlq-messages.md#6-处置)。接入证据还须核对原位、重放见证及新位置，按[原位补证](../../../design/p3-ingest-recovery.md#31-逐个原始位置补证)处理。
-- 原件仍在但无死信时，保存受控证据索引，联系业务负责人核实可信备份和原处理决定。缺少原死信时不能直接使用上述原位补证。无可核实的补救路径则登记损失，严格来源按[旧代封存与新边界](../../../design/p3-ingest-recovery.md#4-无法核实的旧代与新边界)双人审批。其余链路按各自故障手册隔离未决效果。
+- 已有业务接管时核对终态和未决副作用，禁止再次执行。接入证据还须核对原位、重放见证及新位置，按[原位补证](../../../design/p3-ingest-recovery.md#31-逐个原始位置补证)处理。
+- 没有可核实的补救途径时登记损失，严格来源按[旧代封存与新边界](../../../design/p3-ingest-recovery.md#4-无法核实的旧代与新边界)双人审批。其余链路按各自故障手册处理。
 
 ## 7. 升级路径
 
-立即通知原消费者负责人，15 分钟未缓解升级消息总线负责人，30 分钟未缓解升级架构组。审计、吊销和租户边界问题同步安全值班。
+30 分钟未定位时通知消息总线负责人和原消费者负责人，4 小时未缓解或剩余保留期不足一半时升级架构组。审计、吊销和租户边界问题同步安全值班。
 
 ## 8. 事后
 
-逐个源位置登记处理结论、审计索引和未解决范围，确认已恢复的链路能连续接管受控样本，观察 30 分钟。告警自然消退仅表示观察窗内未见新失败。回退旧副本后监控会失去该指标，继续核对来源和业务记录。
+确认 `iot_mq_dlq_unconfirmed_total` 不再增长、原消费者的未确认数回落，DLQ 收到了日志中列出的每个原序号。登记丢失的消息和处理结论，观察 30 分钟。
 
 ## 9. 相关链接
 
-[MQ-50、MQ-58](../../../standards/messaging-nats.md) · [转存反例](../../../design/tla/messaging/README.md#m2-最后一投和通告补转都失败) · [位图折叠](../../../../services/data/internal/biz/coverage/progress.go) · [告警规则](../../../../deploy/observability/prometheus/rules/mq.rules.yaml)
+[MQ-50、MQ-58](../../../standards/messaging-nats.md) · [ADR-0084](../../../adr/0084-client-side-delivery-limit.md) · [转存模型](../../../design/tla/messaging/README.md#m2-死信写入之前服务端不放弃消息) · [位图折叠](../../../../services/data/internal/biz/coverage/progress.go) · [告警规则](../../../../deploy/observability/prometheus/rules/mq.rules.yaml)

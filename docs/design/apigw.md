@@ -471,7 +471,7 @@ sequenceDiagram
   else 成功
     G->>N: Ack，观测 iot_apigw_revocation_lag_seconds（现在 − occur_time）
   end
-  opt 消息转入 DLQ（Permanent、超过 MaxDeliver 或 MAX_DELIVERIES 通告补转）
+  opt 消息转入 DLQ（Permanent 或用完 MaxDeliver）
     G->>G: OnDeadLetter 置待处理标记后立即返回
     G->>V: 后台覆盖 {rev} 纪元（reason dlq）+ WAITAOF，失败按 1s 起、上限 30s 退避持续重试直到成功
   end
@@ -512,7 +512,7 @@ sequenceDiagram
   else 成功
     G->>N: Ack，观测 iot_apigw_tenant_state_lag_seconds（现在 − occur_time）
   end
-  opt 消息转入 DLQ（Permanent、超过 MaxDeliver 或 MAX_DELIVERIES 通告补转）
+  opt 消息转入 DLQ（Permanent 或用完 MaxDeliver）
     G->>G: OnDeadLetter 置待处理标记，后台触发全量重建（trigger dlq），失败退避重试直到成功
   end
   Note over G,V: 请求读到 _synced 缺失 → 503 并触发异步重建（每副本 singleflight，最小间隔 5s）
@@ -857,10 +857,10 @@ P3 增加了数据与告警导出下载地址、规则脚本试跑、消费组�
 | `dom.iam.app.changed` | core 订阅（每副本、无队列组；MQ-19 第二项受控例外） | `DOMAIN` 的 subject | — | — | 不适用（至多一次） | `iamclient.NewBroadcast` 默认缓冲 | 失效列出的 AK；`app_id` 为空或 `CHANGE_TENANT_APPS_DISABLED` 失效该租户全部 AK；订阅经服务器确认之后与重连 / slow consumer 时清空（此前开始的回源由失效代数阻止写入）；60 秒 TTL 兜底 |
 
 - handler 经 `mq.Route` 按 ce-type 分发，未知类型 `ErrSkip`（MQ-51）；`DomainEvent.tenant_id` 必须非空且等于 `ce-tenant`，解码失败或字段缺失 `mq.Permanent` 进 DLQ 并告警（`IotApigwConsumerDLQ`）。
-- Valkey 写失败或 `WAITAOF` 计数不足返回普通错误（退避重投）；消息转入 DLQ 时（Permanent、超过 MaxDeliver 或 MAX_DELIVERIES 通告补转，经 `ConsumerSpec.OnDeadLetter`，P-B；写入 DLQ 后先于 `Term` 至少调用一次，含命中去重窗口的重复写入，回调幂等）自动覆盖纪元（吊销）或在已同步的表上触发全量重建（租户），Valkey 不可用时持续重试直到成功。进入 DLQ 的 `tenant.disabled` 在重建完成前不生效，`tenant.enabled` 在重建完成前租户保持封禁。runbook 只保留排查原因与 DLQ 消息的处置（丢弃或重放）。
+- Valkey 写失败或 `WAITAOF` 计数不足返回普通错误（退避重投）；消息转入 DLQ 时（Permanent 或用完 MaxDeliver，经 `ConsumerSpec.OnDeadLetter`，P-B；写入 DLQ 后先于 `Term` 至少调用一次，含命中去重窗口的重复写入，回调幂等）自动覆盖纪元（吊销）或在已同步的表上触发全量重建（租户），Valkey 不可用时持续重试直到成功。DLQ 暂时写不进去时原消息保留并重试，回调随写入成功触发（ADR-0084）。进入 DLQ 的 `tenant.disabled` 在重建完成前不生效，`tenant.enabled` 在重建完成前租户保持封禁。runbook 只保留排查原因与 DLQ 消息的处置（丢弃或重放）。
 - durable 确保（P-B）：在组件 `Run` 内执行，先 `Stream.Consumer(ctx, durable)` 查询；返回 `jetstream.ErrConsumerNotFound`（将新建），或已存在但按下文「缺口判定」有消息在消费之前被删除时，视为「有缺口」（本文各处的「序号缺口」含义相同），先调用 `ConsumerSpec.OnGap`，成功后才创建 durable 或开始拉取；回调失败不创建、不拉取。确保阶段的任何失败（获取 stream、查询 durable、读取覆盖时刻、回调、创建）都按 1s 起、上限 30s 退避重试，每次失败记日志与 `iot_mq_consumer_ensure_errors_total{consumer}`，直到成功或 ctx 取消，不让进程退出。进程在任何时刻退出，下次启动仍能查到缺口，回调会再次执行；并发启动或「回调成功、创建失败」只会多覆盖一次纪元（或多删除一次标记），属于安全方向。
 - **顺序与时间语义**：吊销按 sid 集合与 uv 下限判定，重复与乱序都安全；租户状态按版本单调；`app.changed` 天然幂等。吊销生效延迟 = iam outbox 发布延迟（200ms 轮询）+ 消费延迟（含 `WAITAOF`，everysec 下最多约 1 秒），目标 P99 ≤ 5 秒，以 `iot_apigw_revocation_lag_seconds`（`now − occur_time`）观测；租户状态生效延迟目标同样是 P99 ≤ 5 秒，以 `iot_apigw_tenant_state_lag_seconds` 观测。
-- **NATS 授权**（`deploy/nats/nats-server.conf` 的 `APIGW_PERMISSIONS`，messaging-nats.md 第 13 节）：`audit.apigw.>` 发布（代租户审计，ADR-0032）、`dlq.apigw.>`、`$JS.API.INFO`、DOMAIN 与 DLQ 的 stream 查询、两个 durable 的查询、创建、拉取与 ack、`$JS.API.STREAM.MSG.GET.DOMAIN`、MAX_DELIVERIES 通告与 `dom.iam.app.changed` 订阅；不含 `$JS.API.STREAM.INFO.AUDIT` 与 `dom.iam.permission.changed` 订阅（T6 删除，ADR-0031，部分取代 ADR-0026 约定 6）；不使用 leader，不需要 KV 授权。
+- **NATS 授权**（`deploy/nats/nats-server.conf` 的 `APIGW_PERMISSIONS`，messaging-nats.md 第 13 节）：`audit.apigw.>` 发布（代租户审计，ADR-0032）、`dlq.apigw.>`、`$JS.API.INFO`、DOMAIN 与 DLQ 的 stream 查询、两个 durable 的查询、创建、拉取与 ack、`dom.iam.app.changed` 订阅；不含 `$JS.API.STREAM.INFO.AUDIT` 与 `dom.iam.permission.changed` 订阅（T6 删除，ADR-0031，部分取代 ADR-0026 约定 6）；不使用 leader，不需要 KV 授权。
 
 **缺口判定**（ADR-0031 约定 3，由 `pkg/mq` 实现）
 

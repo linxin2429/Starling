@@ -28,7 +28,7 @@ func TestBindExisting(t *testing.T) {
 	_, err = c.ensure(ctx, gapStream)
 	require.ErrorIs(t, err, jetstream.ErrConsumerNotFound)
 	saved, err := s.CreateConsumer(ctx, jetstream.ConsumerConfig{
-		Durable: gapDurable, FilterSubject: "gap.one", MaxDeliver: spec.MaxDeliver, AckWait: spec.AckWait,
+		Durable: gapDurable, FilterSubject: "gap.one", MaxDeliver: ServerMaxDeliver, AckWait: spec.AckWait,
 		MaxAckPending: DefaultMaxAckPending, AckPolicy: jetstream.AckExplicitPolicy,
 	})
 	require.NoError(t, err)
@@ -41,4 +41,10 @@ func TestBindExisting(t *testing.T) {
 	info, err := saved.Info(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "gap.one", info.Config.FilterSubject)
+	c.spec.FilterSubjects = []string{"gap.one"}
+	info.Config.MaxDeliver = spec.MaxDeliver
+	_, err = s.UpdateConsumer(ctx, info.Config)
+	require.NoError(t, err)
+	_, err = c.ensure(ctx, gapStream)
+	require.ErrorContains(t, err, "参数", "服务端限制投递次数的预置 durable 不能绑定")
 }

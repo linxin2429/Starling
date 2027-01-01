@@ -259,7 +259,7 @@ func writerObservation(t *testing.T, b bus, endpoint, password string) {
 	stream, err := b.js.CreateStream(ctx, cfg)
 	require.NoError(t, err)
 	_, err = stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
-		Durable: traceWriter, AckPolicy: jetstream.AckExplicitPolicy, MaxDeliver: writerLimits()[traceWriter],
+		Durable: traceWriter, AckPolicy: jetstream.AckExplicitPolicy, MaxDeliver: mq.ServerMaxDeliver,
 	})
 	require.NoError(t, err)
 	c, err := js.Consumer(ctx, cfg.Name, traceWriter)

@@ -861,7 +861,7 @@ JetStream 使用 `pkg/mq` 的 durable pull、`AckExplicit`、按流独立建消�
 
 - NATS 按[工作负载](p3-operations.md)分离 eval 与每组 sink 用户。eval 只具上表业务发布，SINK 与 SUB 发布仅限清单内租户的 `sink.<tenant32>.*` 与 `sub.<tenant32>.*`。另有 §10.1 对应的消费者、必要 JetStream 控制与回复、core 失效提示和本服务租约权限。sink 只取本组流、确认与对应死信权限。生产禁用 P2 的共用宽权限项。
 - 设备、分组的 `dom.device.device.updated`、`dom.device.group.members_changed` 以及物模型和 IAM 撤权失效提示需要每副本可见。收到只作失效和拉取提示，目录水位和授权校验仍是必要条件。无共享 `rule-scope` durable。
-- `Iot-Replay`、`ce-source` 和通知提示均不能证明原始权限。启动建消费者时检查缺口，每分钟复核实际首序号、未确认、持续阻塞和业务对账队列。`OnGap`、最大投递次数通告和 DLQ 只覆盖部分故障。失去历史时标出影响的范围和时间，禁止重建空消费者后追认全部完成。
+- `Iot-Replay`、`ce-source` 和通知提示均不能证明原始权限。启动建消费者时检查缺口，每分钟复核实际首序号、未确认、持续阻塞和业务对账队列。`OnGap` 和 DLQ 只覆盖部分故障。失去历史时标出影响的范围和时间，禁止重建空消费者后追认全部完成。
 
 **规则输入的恢复与窗口保护**
 

@@ -26,7 +26,7 @@
 
 ## 2. 含义
 
-- 触发条件：吊销或租户状态事件转入 `dlq.apigw.<consumer>`。`reason`：`permanent`（校验失败：ce-type、`tenant_id` 与 `ce-tenant` 不一致、载荷无法解码）、`max_deliver`（重投耗尽）、`max_deliver_advisory`（由 MAX_DELIVERIES 通告补转）。
+- 触发条件：吊销或租户状态事件转入 `dlq.apigw.<consumer>`。`reason`：`permanent`（校验失败：ce-type、`tenant_id` 与 `ce-tenant` 不一致、载荷无法解码）、`max_deliver`（处理次数用完，含最后一次处理时进程退出或超时）。DLQ 写入曾经中断时，校验失败的事件也会记为 `max_deliver`，须按原序号在日志“未确认转入 DLQ”的 `reason` 与 `cause` 中核对原始原因。
 - apigw 已自动处置（设计 §9、§12）：
   - `apigw-dom-token`：后台覆盖吊销表纪元（`reason="dlq"`，同时触发 [IotApigwRevocationEpochReset](iot-apigw-revocation-epoch-reset.md)），失败时按 1s～30s 退避持续重试。覆盖后 20 分钟内签发早于纪元的用户令牌须刷新，刷新时 iam 判定会话是否已被吊销。
   - `apigw-dom-tenant`：在已同步的表上全量重建（`trigger="dlq"`），不删除 `_synced`。重建完成前，进入 DLQ 的 `tenant.disabled` 不生效、`tenant.enabled` 未生效时租户保持封禁。
@@ -57,7 +57,7 @@ flowchart TD
   C -->|是| E["查 DLQ 后台处置日志"]
   B -->|完成| F{"reason"}
   F -->|permanent| G["读取 DLQ 消息头<br/>确认发布方与载荷"]
-  F -->|"max_deliver*"| H["确认重投耗尽的原因已消除"]
+  F -->|"max_deliver"| H["确认重投耗尽的原因已消除"]
   G --> I{"伪造或非法事件"}
   I -->|是| J["按安全事件处置，不重放"]
   I -->|否| K["丢弃（已由自动处置覆盖）"]

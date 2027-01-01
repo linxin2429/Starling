@@ -63,14 +63,14 @@ func registerConsumers(w *wireCtx) ([]app.Component, error) {
 	return []app.Component{deleted, status}, nil
 }
 
-// consumerStartup 只检查首次启动。Ready 在全部流建好 durable 并订阅通告后关闭，暂停拉取不影响它。
+// consumerStartup 只检查首次启动。Ready 在全部流建好 durable 后关闭，暂停拉取不影响它。
 func consumerStartup(name string, ready <-chan struct{}) health.Checker {
 	return health.Func(name, func(context.Context) error {
 		select {
 		case <-ready:
 			return nil
 		default:
-			return errors.New("device: 等待消费者建立全部 durable 并订阅通告")
+			return errors.New("device: 等待消费者建立全部 durable")
 		}
 	})
 }

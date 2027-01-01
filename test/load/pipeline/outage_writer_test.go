@@ -30,7 +30,7 @@ func observedWriter(t *testing.T) (bus, *writerMonitor, jetstream.Consumer) {
 	ctx := t.Context()
 	stream, err := js.CreateStream(ctx, mq.EventsStream(0, mq.StreamOptions{MaxBytes: 1 << 20, Replicas: 1}))
 	require.NoError(t, err)
-	c, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: tdWriter, AckPolicy: jetstream.AckExplicitPolicy, MaxDeliver: 8})
+	c, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: tdWriter, AckPolicy: jetstream.AckExplicitPolicy, MaxDeliver: mq.ServerMaxDeliver})
 	require.NoError(t, err)
 	w, err := b.watchWriters(clock.Real())
 	require.NoError(t, err)
@@ -135,7 +135,7 @@ func writerBus(t *testing.T) (bus, jetstream.Consumer) {
 	var writer jetstream.Consumer
 	for name, streams := range writerSubjects() {
 		for _, s := range streams {
-			cfg := jetstream.ConsumerConfig{Durable: name, MaxDeliver: writerLimits()[name], AckPolicy: jetstream.AckExplicitPolicy}
+			cfg := jetstream.ConsumerConfig{Durable: name, MaxDeliver: mq.ServerMaxDeliver, AckPolicy: jetstream.AckExplicitPolicy}
 			switch name {
 			case tdWriter:
 				cfg.FilterSubject = mq.EventTypeFilter(mq.EventTypeProp)
@@ -268,7 +268,7 @@ func TestWriterTraceEviction(t *testing.T) {
 	cfg := mq.TraceStream(0, mq.StreamOptions{MaxBytes: 2048, Replicas: 1})
 	s, err := b.js.CreateStream(ctx, cfg)
 	require.NoError(t, err)
-	c, err := s.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: traceWriter, MaxDeliver: 5, AckPolicy: jetstream.AckExplicitPolicy})
+	c, err := s.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: traceWriter, MaxDeliver: mq.ServerMaxDeliver, AckPolicy: jetstream.AckExplicitPolicy})
 	require.NoError(t, err)
 	publish := func(size int) {
 		t.Helper()

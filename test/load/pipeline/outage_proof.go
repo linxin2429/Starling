@@ -90,7 +90,7 @@ func (p writerEvidence) observed(freeze, end time.Time) error {
 func writerSubscriptionCount() int {
 	count := 0
 	for _, limit := range writerLimits() {
-		count += 3 + limit - 1 // NAK、Term、超过最大投递次数，以及第二次到最后一次投递的 ACK。
+		count += 2 + limit - 1 // NAK、Term，以及第二次到最后一次处理的 ACK。
 	}
 	return count
 }

@@ -24,15 +24,15 @@ func TestVerifyConsumers(t *testing.T) {
 	// 独立列出两个原写者和规则消费者的实际配置，不能用待测清单生成服务端参数。
 	eval := jetstream.ConsumerConfig{
 		Durable: "rule-eval", FilterSubjects: []string{"iot.evt.*.>"}, AckPolicy: jetstream.AckExplicitPolicy,
-		AckWait: 30 * time.Second, MaxDeliver: 5, MaxAckPending: 4096,
+		AckWait: 30 * time.Second, MaxDeliver: -1, MaxAckPending: 4096,
 	}
 	latest := jetstream.ConsumerConfig{
 		Durable: "data-writer-latest", FilterSubjects: []string{"iot.evt.*.prop.>"}, AckPolicy: jetstream.AckExplicitPolicy,
-		AckWait: 30 * time.Second, MaxDeliver: 8, MaxAckPending: 2560,
+		AckWait: 30 * time.Second, MaxDeliver: -1, MaxAckPending: 2560,
 	}
 	td := jetstream.ConsumerConfig{
 		Durable: "data-writer-tdengine", FilterSubjects: []string{"iot.evt.*.>"}, AckPolicy: jetstream.AckExplicitPolicy,
-		AckWait: 60 * time.Second, MaxDeliver: 8, MaxAckPending: 6512,
+		AckWait: 60 * time.Second, MaxDeliver: -1, MaxAckPending: 6512,
 	}
 	m := Consumers(1, nil, nil)[stream]
 	plan := map[string]map[string]Consumer{stream: {
@@ -63,7 +63,7 @@ func TestVerifyConsumers(t *testing.T) {
 			change func(*jetstream.ConsumerConfig)
 		}{
 			{"AckWait", func(c *jetstream.ConsumerConfig) { c.AckWait += time.Second }},
-			{"MaxDeliver", func(c *jetstream.ConsumerConfig) { c.MaxDeliver++ }},
+			{"MaxDeliver", func(c *jetstream.ConsumerConfig) { c.MaxDeliver = 8 }},
 			{"MaxAckPending", func(c *jetstream.ConsumerConfig) { c.MaxAckPending-- }},
 		} {
 			t.Run(cfg.Durable+"/"+tc.field, func(t *testing.T) {

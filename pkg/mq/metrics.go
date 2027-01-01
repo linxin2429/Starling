@@ -94,8 +94,8 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{"svc", "consumer", "reason"}),
 		dlqUnconfirmed: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: ns, Subsystem: sub, Name: "dlq_unconfirmed_total",
-			Help: "最后一投或通告补转未能确认转入 DLQ 的次数，同一源消息可计多次。",
-		}, []string{"svc", "stage"}),
+			Help: "写入 DLQ 未取得确认的次数。原消息保留并按退避重试，同一源消息可计多次。",
+		}, []string{"svc"}),
 		ensureErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: ns, Subsystem: sub, Name: "consumer_ensure_errors_total",
 			Help: "确保 durable 失败的次数（查询 stream 或 durable、缺口回调、创建或更新），失败后按退避重试。",

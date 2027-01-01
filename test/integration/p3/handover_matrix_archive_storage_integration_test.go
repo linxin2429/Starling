@@ -135,22 +135,22 @@ func archiveMatrixDurables(t *testing.T, js jetstream.JetStream) {
 	t.Helper()
 	ev := mq.EventsStreamNames(1)[0]
 	for _, d := range []struct {
-		name, stream     string
-		filters          []string
-		wait             time.Duration
-		deliver, pending int
+		name, stream string
+		filters      []string
+		wait         time.Duration
+		pending      int
 	}{
-		{"processor-uplink", mq.UplinkStreamNames(1)[0], []string{"iot.up.>"}, 30 * time.Second, 8, 1024},
+		{"processor-uplink", mq.UplinkStreamNames(1)[0], []string{"iot.up.>"}, 30 * time.Second, 1024},
 		{"processor-script-p0", mq.StreamScriptRetry, []string{
 			mq.ScriptRetrySubject("p0", false), mq.ScriptRetrySubject("p0", true),
-		}, 30 * time.Second, 20, 4096},
-		{"data-writer-tdengine", ev, []string{mq.EventsFilter()}, time.Minute, 8, 6512},
-		{"data-writer-latest", ev, []string{mq.EventTypeFilter(mq.EventTypeProp)}, 30 * time.Second, 8, 2560},
-		{"data-ingest-receipt", mq.StreamIngestReceipts, []string{mq.IngestReceiptFilter()}, 30 * time.Second, 8, 2048},
-		{matrixArchiveWriter, mq.StreamRuleExec, []string{mq.RuleExecFilter()}, time.Minute, 8, 8192},
+		}, 30 * time.Second, 4096},
+		{"data-writer-tdengine", ev, []string{mq.EventsFilter()}, time.Minute, 6512},
+		{"data-writer-latest", ev, []string{mq.EventTypeFilter(mq.EventTypeProp)}, 30 * time.Second, 2560},
+		{"data-ingest-receipt", mq.StreamIngestReceipts, []string{mq.IngestReceiptFilter()}, 30 * time.Second, 2048},
+		{matrixArchiveWriter, mq.StreamRuleExec, []string{mq.RuleExecFilter()}, time.Minute, 8192},
 	} {
 		_, err := js.CreateConsumer(t.Context(), d.stream, jetstream.ConsumerConfig{
-			Durable: d.name, FilterSubjects: d.filters, AckWait: d.wait, MaxDeliver: d.deliver,
+			Durable: d.name, FilterSubjects: d.filters, AckWait: d.wait, MaxDeliver: mq.ServerMaxDeliver,
 			MaxAckPending: d.pending, AckPolicy: jetstream.AckExplicitPolicy,
 		})
 		require.NoError(t, err)

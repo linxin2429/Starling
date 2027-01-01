@@ -24,7 +24,7 @@ const (
 func gapSpec(handled *atomic.Int32, onGap func(context.Context) error) ConsumerSpec {
 	return ConsumerSpec{
 		Service: "svc", Durable: gapDurable, Streams: []string{gapStream},
-		AckWait: 2 * time.Second, MaxDeliver: 3, DisableAdvisory: true,
+		AckWait: 2 * time.Second, MaxDeliver: 3,
 		Retry: Backoff{Base: 5 * time.Millisecond, Max: 20 * time.Millisecond},
 		Handler: func(context.Context, *Delivery) error {
 			handled.Add(1)

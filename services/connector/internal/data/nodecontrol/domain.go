@@ -94,7 +94,7 @@ func (d *Domain) specs() []mq.ConsumerSpec {
 	return []mq.ConsumerSpec{device, cert, tenant}
 }
 
-// Ready 在三个 durable 均已确保、缺口回调成功且通告订阅完成后关闭。
+// Ready 在三个 durable 均已确保且缺口回调成功后关闭。
 func (d *Domain) Ready() <-chan struct{} { return d.ready }
 
 // Run 同时维护三个 durable。ctx 取消后回收补偿任务并等待在途消息处理完毕。

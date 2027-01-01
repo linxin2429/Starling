@@ -121,6 +121,7 @@
 
 - 规则服务可以接收结构体、数组和事件参数中超出 int64 范围的浮点数，正负都包括。此前一条这样的合规上报就会使同一分区的窗口规则停止判断，见 [0383](docs/0383-property-field-budget.md)。
 - 接入节点被回收后，旧实例不再因 Valkey 换主丢失墓碑或长时间停顿而重新取得租约，避免设备实际在线却一直显示离线。回收者等墓碑在从库落盘后才清理会话，从库不可用时回收推迟。宕机节点残留的会话条目也不再压掉离线事件。升级 processor 前须先为 Valkey 用户 `processor` 增加 `%R~iot:node:index`，`registry.wait_replicas` 须等于每个分片的从库数，见 [0386](docs/0386-connector-lease.md)。
+- 死信写不进去时不再丢失消息。原消息留在流中反复重试，DLQ 恢复后自动补写，不依赖服务端通告。升级时先执行 `iotctl nats init`，再滚动服务，最后收紧 NATS 授权，步骤见 [iotctl 手册](docs/ops/iotctl.md#74-取消服务端投递上限)。指标 `iot_mq_dlq_unconfirmed_total` 去掉 `stage` 标签，死信原因不再有 `max_deliver_advisory`，见 [0387](docs/0387-dead-letter-hold.md)。
 - processor 将 `batch/post` 中校时点与显式上报的同毫秒属性点合并到同一组，两个空 struct 合并后仍为 `{}`。P2 兼容模式升级和回滚前须按 [processor 发布与回滚](docs/design/processor.md#18-发布与回滚)排空原版本的消息，见 [0337](docs/0337-batch-millisecond.md)。
 - 托管订阅的 WebSocket 客户端读到拉取响应后立即再次拉取，不再偶发收到 `CONFLICT`（0326）。
 - 物模型在试算和发布时检查数值镜像列数，累计最多 4088 个数值列，含已废弃的列。属性表仍可容纳 4092 个混合类型的属性列，见 [0314](docs/0314-mirror-budget.md)。

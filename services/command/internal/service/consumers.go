@@ -35,10 +35,9 @@ func NewConsumers(use *biz.UseCase, n Notifications, metrics Skips) *Consumers {
 	return &Consumers{use: use, notifications: n, metrics: metrics}
 }
 
-// consumerMaxDeliver 是 command 四个消费者的最大投递次数（均按 ADR-0041 幂等）：
+// consumerMaxDeliver 是 command 四个消费者的处理次数上限（均按 ADR-0041 幂等）：
 // 配合默认指数退避（基础 1s、上限 5m，MQ-49），8 次投递的最短累计退避（抖动下限 50%）为 63.5s、
-// 名义 127s，可覆盖约 17s 的 PostgreSQL 停顿与常规主从切换；升级时由 JetStream 原地更新，
-// 不依赖 consumer 级 BackOff。
+// 名义 127s，可覆盖约 17s 的 PostgreSQL 停顿与常规主从切换，不依赖 consumer 级 BackOff。
 const consumerMaxDeliver = 8
 
 // Specs 为每个分区创建独立的同名 durable，定时器只消费 TIMERS。

@@ -305,8 +305,8 @@ iotctl nats init --replicas 3     # 显式指定副本数
 iotctl nats status                # 只校验；不一致时逐项报告，退出码非 0
 ```
 
-- **init**：先只读预检所有目标流，已有正上限大于目标、已用字节超过目标、非空流将缩短 MaxAge、保留策略或存储类型不兼容时汇总失败，不改动任何资源。预检通过后逐流复核并幂等创建或更新。bucket 不存在时创建，已存在时校验副本数、TTL 与删除标记，不做修改。
-- **status**：校验所有预期 stream 存在且关键参数与服务启动校验一致，逐个显示 subject、检查各流及分区的 MaxBytes。核查业务流与 KV 的副本数量及多副本选主、跟随者状态。显式指定的副本数须在 status 时用相同的 `--replicas`。同时检查租约 TTL 与删除标记。适合放在部署流水线或排障时使用。
+- **init**：先只读预检所有目标流，已有正上限大于目标、已用字节超过目标、非空流将缩短 MaxAge、保留策略或存储类型不兼容时汇总失败，不改动任何资源。预检通过后逐流复核并幂等创建或更新。预建的 durable 若带有服务端投递上限则原地取消，不改变投递位置和在途消息（MQ-50）。bucket 不存在时创建，已存在时校验副本数、TTL 与删除标记，不做修改。
+- **status**：校验所有预期 stream 存在且关键参数与服务启动校验一致，逐个显示 subject、检查各流及分区的 MaxBytes。核查业务流与 KV 的副本数量及多副本选主、跟随者状态。显式指定的副本数须在 status 时用相同的 `--replicas`。同时检查预建 durable 的参数、租约 TTL 与删除标记。适合放在部署流水线或排障时使用。
 - **连接**：使用配置的 `nats` 段（`pkg/mq.Config`）与 iotctl 用户；本地 `deploy/nats/nats-server.conf` 中该用户不受服务授权限制，负责 stream 与 KV bucket 的创建、更新与运维。本地由 compose 的一次性服务 `nats-init` 在服务启动前执行 `nats init`。
 
 升级已有环境前，先运行 `iotctl nats status` 和 `nats stream report`，保存已有上限、已用量和副本配置。历史上限为 -1 的流可以迁入有限容量。迁移前暂停相关写入并确认有足够磁盘余量。复核与更新之间存在并发窗口，JetStream 不提供跨流事务。中途失败时用 `status` 复查，修复后幂等重试，不删除业务流。
@@ -388,6 +388,25 @@ iotctl nats guard-evidence --out "$protected_dir/guards.json"
 - iotctl 看不到各服务的版本。登记前由操作者确认没有旧版副本，步骤见[启用手册](telemetry-log.md#2-打开)。
 
 容量按每条 500 字节估算，取值依据见 [JetStream 容量设计](../design/jetstream.md#7-遥测日志)。扩容只能增大，扩容后重新执行 `nats init`。
+
+### 7.4 取消服务端投递上限
+
+旧版把处理次数上限写在 durable 的服务端配置中，新版改由客户端判断（[ADR-0084](../adr/0084-client-side-delivery-limit.md)）。从旧版升级时按以下顺序执行：
+
+1. 确认 DLQ 可写、`iot_mq_dlq_unconfirmed_total` 近期没有增长，并按[缓冲不足手册](runbooks/data/iot-data-events-buffer-low.md)确认 EVENTS 的可用时间足够完成第 2、3 步。
+2. 用新版 `iotctl nats init` 取消预建 durable 的上限。旧版 data-writer 每秒核对写入链，发现上限变化后暂停写入，消息留在 EVENTS 中。
+3. 立即升级 data-writer，再升级 processor。data-writer 升级后自动恢复写入并补齐积压。它的检查点还要核对 processor 的 durable，要等新版 processor 启动后才能前进。停顿超过 15 秒会登记接入中断，窗口规则把这段时间记为缺口，期间出现检查点停滞告警属于预期。
+4. 滚动升级其余服务。它们在启动时取消自己 durable 的上限，之后每 15 秒核对一次。旧版副本重启写回上限时，新版副本会重新取消并记录 WARN 日志。
+5. 最后收紧 NATS 授权，去掉 `MAX_DELIVERIES` 通告订阅和只为补转授予的 `STREAM.MSG.GET`。提前收紧会使旧版副本无法启动消费。
+
+不要长期混跑。上限取消后，旧版副本对使进程退出的消息没有次数限制。上限被写回到重新取消之间，用完次数的消息仍可能被服务端放弃。
+
+回退时按以下顺序执行，写入同样会停顿：
+
+1. 确认 DLQ 可写，且 `iot_mq_dlq_unconfirmed_total` 不再增长。恢复上限后，仍在等待写入死信的消息会被服务端放弃。
+2. 恢复旧版的 NATS 授权。
+3. 用 `nats consumer edit` 把 data-writer 绑定的 `data-writer-tdengine`、`data-writer-latest`、`data-ingest-receipt` 和 `data-rule-exec` 的投递上限改回旧版的值，随即回退 data-writer 和 processor，再回退其余服务。旧版服务启动时写回自己的上限。
+4. 全部副本回退后，用 `nats consumer info` 核对服务自建的 durable。iam、apigw 和 device 滚动时先起新副本再停旧副本，仍在运行的新版副本可能在旧版写回之后又取消上限。上限仍为 -1 时，重启该服务的一个旧版副本。
 
 ## 8. 种子数据
 

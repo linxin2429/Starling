@@ -52,13 +52,13 @@ func (r *writerRig) activateWriter(t *testing.T) proof.Guard {
 	u := mq.UplinkStreamNames(1)[0]
 	_, err := js.CreateConsumer(ctx, u, jetstream.ConsumerConfig{
 		Durable: "processor-uplink", AckPolicy: jetstream.AckExplicitPolicy,
-		FilterSubjects: []string{"iot.up.>"}, AckWait: 30 * time.Second, MaxDeliver: 8, MaxAckPending: 1024,
+		FilterSubjects: []string{"iot.up.>"}, AckWait: 30 * time.Second, MaxDeliver: mq.ServerMaxDeliver, MaxAckPending: 1024,
 	})
 	require.NoError(t, err)
 	_, err = js.CreateConsumer(ctx, mq.StreamScriptRetry, jetstream.ConsumerConfig{
 		Durable:        "processor-script-p0",
 		FilterSubjects: []string{mq.ScriptRetrySubject("p0", false), mq.ScriptRetrySubject("p0", true)},
-		AckWait:        30 * time.Second, MaxDeliver: 20, MaxAckPending: 4096, AckPolicy: jetstream.AckExplicitPolicy,
+		AckWait:        30 * time.Second, MaxDeliver: mq.ServerMaxDeliver, MaxAckPending: 4096, AckPolicy: jetstream.AckExplicitPolicy,
 	})
 	require.NoError(t, err)
 	guard, err := proof.NewStore(r.conn).InitGuard(ctx, proof.Guard{Epoch: epoch.String(), BlockSize: 1})
@@ -285,7 +285,7 @@ func (r *writerRig) prebuildWriter(t *testing.T) {
 		}
 		_, err := js.CreateConsumer(t.Context(), s.Streams[0], jetstream.ConsumerConfig{
 			Durable: name, FilterSubjects: s.FilterSubjects, AckWait: s.AckWait, MaxAckPending: s.MaxAckPending,
-			MaxDeliver: s.MaxDeliver, AckPolicy: jetstream.AckExplicitPolicy,
+			MaxDeliver: mq.ServerMaxDeliver, AckPolicy: jetstream.AckExplicitPolicy,
 		})
 		require.NoError(t, err)
 	}
