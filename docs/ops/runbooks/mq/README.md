@@ -51,7 +51,7 @@ sum by (svc,result) (increase(iot_mq_outbox_relayed_total[5m]))
 sum by (election) (iot_leader_is_leader{election=~"outbox\\..+"})
 ```
 
-**换主交接。** 计划内切换先停旧 relay 拉取，等待发布协程、数据库事务和 NATS 连接排空，核对旧实例已退出后再启新。非计划接管时若旧主可能继续运行，冻结相关派发，隔离旧主并保全原库、KV 及消息流证据。按原时间线、服务和记录 ID 核对 `mq_outbox.published_at`、原流 MID 和消费端业务接管，分别统计发送尝试、入流位置与实际接管数。PG 标记为空也可能已发出，稳定 ID 的流去重只覆盖窗口内重发。无法证明接管的外部效果继续隔离。当前 KV revision 只在批前检查，无法阻止检查后换主的迟到发送，见 [MQ-39 反例](../../../design/tla/messaging/README.md#m1-租约检查与发布之间可以换主)。
+**换主交接。** 计划内切换先停旧 relay 拉取，等待发布协程、数据库事务和 NATS 连接排空，核对旧实例已退出后再启新。非计划接管由新主自动完成，不需要冻结派发。旧主可能发完已核验的一批，重复由流去重和消费端幂等吸收（[ADR-0082](../../../adr/0082-outbox-handover-overlap.md)）。只有外部系统的效果无法判明时，才隔离对应的派发，按服务和记录 ID 核对 `mq_outbox.published_at`、原流 MID 和消费端业务接管。PG 标记为空也可能已发出，流去重只覆盖窗口内的重发。
 
 | 服务 | 延迟 | 隔离 | 死信 |
 |---|---|---|---|

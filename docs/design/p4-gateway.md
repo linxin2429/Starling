@@ -4,7 +4,7 @@
 |---|---|
 | 范围 | `services/connector`、`services/device`、`services/processor`（子设备身份与登录核实）、`services/command`、`services/alarm`，共享库 `pkg/session`、`pkg/downlink`、`pkg/deviceclient`，`sdk/device-go`、`apps/simulator` |
 | 负责人 / 评审人 | 接入组 / 架构组 |
-| 状态与日期 | 设计已确定，2026-12-28，实施阶段 P4。同刻归属请求的判定见 [0300](../0300-tla-findings.md)，待评审，GW-4 待实施 |
+| 状态与日期 | 设计已确定，2026-12-28，实施阶段 P4。同刻归属请求的判定来自 [0300](../0300-tla-findings.md)，由 [0382](../0382-adr-review.md) 确认，GW-4 待实施 |
 | 代码基线 | `main` 的 `62fcc7b9`。批次 1 交付见[GW-1](../0272-p4-gateway-contracts.md)，服务实现与部署见后续任务 |
 | 决策 | [ADR-0055](../adr/0055-gateway-topology-and-sub-sessions.md)，设备请求走事件见 [ADR-0056](../adr/0056-device-request-events.md) |
 | 上游 | [共享契约](p4-contracts.md)、[设备接入协议](../protocol/device-protocol-v1.md) §3.4、§5.7、§9，[P2 数据面契约](data-plane.md) §5.12、§7.2、§7.3 |
@@ -103,7 +103,7 @@ flowchart LR
 
 ### 5.1 挂载与改挂
 
-**同刻冲突处理待评审。** 本节及第 5.2、6.1、9 节对同一微秒内设备请求的判定是拟议规则。原协议只约定较早、较晚请求的次序，没有可用于还原同刻先后的序号。
+**同刻冲突以先提交的为准。** 两个网关的请求来自不同连接和分区，接收时刻精确到微秒后仍相同时，没有可以还原先后的序号。同一网关收到 409 后换新的 `id` 重试即可收敛，因此不为它引入流序号。评审依据见 [0382](../0382-adr-review.md)。
 
 `thing/topo/add`、`delete`、`get` 与 `thing/sub/register` 由 processor 转成 `req.topo` 事件（[契约 §3](p4-contracts.md)），device 的 `device-request` 消费并应答。
 
@@ -191,7 +191,7 @@ sequenceDiagram
 
 ### 5.2 子设备动态注册
 
-**同刻代注册待评审。** 同一网关先后发出不同 `id` 的 R1、R2，平台分配不同的 `mid`，记录的接收时间相同。若 R2 先提交，R1 在此后才准备，即使旧规则复核了修订号，仍能再次更换密钥，导致网关按 R2 应答保存的密钥失效。第 5 步拟让该时刻最多一次换密钥，沿用 409 重试，不推断哪个请求先发出。
+**同刻代注册至多更换一次密钥。** 同一网关先后发出不同 `id` 的 R1、R2，平台分配不同的 `mid`，记录的接收时间相同。若 R2 先提交，R1 在此后才准备，即使旧规则复核了修订号，仍能再次更换密钥，导致网关按 R2 应答保存的密钥失效。第 5 步只允许该时刻换一次密钥，其余请求回 409 后重试，不推断哪个请求先发出。
 
 `sub/register` 每批 1～50 台，整批成功或整批失败。模拟消息、发布者节点类型、网关限速与格式检查和 `topo/add` 第 1～3 步相同，两者共用限速名额。产品资格（同租户、节点类型、动态注册开关，不满足回 6600）、产品限速（6602）和密钥生成使用[设备凭据](p4-credentials.md)第 5.7 节的 `PrepareRegistration`、`RegisterInTx` 与 `LoadPendingSecrets`，本节规定其余部分：
 

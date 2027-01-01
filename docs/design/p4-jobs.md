@@ -26,12 +26,12 @@ Jobs 引擎用一个任务资源承载这类操作：先确定目标设备，再
 | J2 | 放行不超速、不超在途 | 任意时间窗口 `t` 秒内的放行数 ≤ `rate_per_minute × (t + 2) / 60 + 1`；`releasing + in_progress` 从不超过 `max_in_flight`。换主、双主与重启期间同样成立 |
 | J3 | 每次尝试结果唯一 | 在第 5.5 节每个崩溃点杀进程、每条消息重投两次，每台设备的每次尝试至多结算并归档一次，计数与逐行统计相等 |
 | J4 | 失败率熔断有明确上界 | 放行事务读到满足触发条件的计数时不再放行，并把任务转为暂停。两次判定之间短暂达到阈值又回落的，不要求暂停。本轮放行的设备数 ≤ 本轮已结束或已取消的设备数 + `max_in_flight` |
-| J5 | 离线设备不消耗资源 | 离线设备不创建指令、不占速率、在途与阶段名额，也不计失败；上线后 10 秒内可放行 |
+| J5 | 离线设备不消耗资源 | 首次放行前离线的设备不创建指令，不占速率、在途与阶段名额，也不计失败；上线后 10 秒内可放行。`ota_upgrade` 准备成功或结果未知后掉线的，保留在途与阶段名额。已准备成功且在截止前重新上线的，任务运行时 10 秒内重新通知。到截止仍无结果，按超时计入失败率 |
 | J6 | 持续型任务及时纳入设备 | 设备加入分组或标签变化后 10 秒内生成执行并可放行（D-N-25） |
 | J7 | 不影响单设备指令 | 任务以平台上限速率运行时，100 条/秒单设备指令的 P99 相对基线增加不超过 10% |
 | J8 | 权限不扩大 | 任务不能操作发起人当前数据范围以外的设备；撤权后 5 秒内停止放行 |
 
-**OTA 上线阻断项**。J5 若包含准备后掉线的设备，就要求归还一份仍可通过 `firmware/get` 使用的名额，与灰度上限冲突。[ADR-0071 提议](../adr/0071-ota-stage-admission.md)将 J5 的免占用条件限定在首次放行前，已可查询或准备结果未知的设备掉线后仍计入名额，也可能超时。下文的 OTA 专项规则描述这一提议。原 J5 与第 16 节退避验收仍有效，仓库所有者与架构组确认两项验收边界前不得按提议开放 OTA。
+**OTA 的名额口径**。准备成功的设备可以通过 `firmware/get` 取得升级，归还它的名额会突破灰度上限，因此 J5 的免占用条件只适用于首次放行前（[ADR-0071](../adr/0071-ota-stage-admission.md)）。OTA 开放前须满足：`PrepareUpgrades` 的客户端关闭自动重试，E15 专项通过，全部 command 与 ota 副本版本一致。创建任务的界面与文档应提示，执行时限要长于常见离线时长加下载时间，首阶段不宜少于 10 台，否则一台失联就可能触发暂停。
 
 ### 1.3 非目标
 
@@ -256,7 +256,7 @@ stateDiagram-v2
 | 新建 → `ready` / `waiting` | 展开、设备变化消费者 | `next_at` 取当前时间，等待上线时为空 |
 | `waiting` → `ready` / `retrying` | `command-status`、对账、补查 | `next_at = 上线时间 + resend.delay`（5 秒，等待设备完成订阅），`release_tries`、`deferred_count` 归零 |
 | `ready` / `retrying` → `releasing` | 循环，任务行锁内 | `next_at ≤ now`，额度足够。`message_id` 为空时开始新的尝试：`attempt + 1`、生成新的报文 ID，清空上一次尝试的 `progress`、`status_details_json`、`notified_at`、`device_started_at`、`error_reason`、`conflict_job_id` 与 `delivery_unconfirmed`，`release_tries`、`deferred_count` 归零。首次放行写 `stage_index` |
-| `releasing` → `in_progress` | 循环、送达、应答、设备上报、ota 回报 | 仅当 `message_id` 相同。写出有证据时记录 `notified_at`。写 `deadline_at`、`next_at = deadline_at`。截止从写出或处理时刻起算，OTA 沿用占用时固定的截止，见第 5.4 节 |
+| `releasing` → `in_progress` | 循环、送达、应答、设备上报、ota 回报 | 仅当 `message_id` 相同。写出有证据时记录 `notified_at`。写 `deadline_at`、`next_at = deadline_at`。截止从写出或处理时刻起算。OTA 沿用占用时固定的截止，没有写出时 `next_at` 为 30 秒后，见第 5.4、5.7 节 |
 | `releasing` → `waiting` 或可放行 | 循环、指令结算 | 报文确定没有写给设备，OTA 另须满足第 5.4 节的退还条件。`attempt` 与 `message_id` 保留，不算用掉尝试；`notified_at` 与 `last_result` 都为空，即从未写出过、也没有结束过尝试时，清空 `stage_index`，归还阶段名额 |
 | → 结束状态 | 见第 5.6 节 | `next_at = NULL`、`finished_at`、`last_result`、归档记录。从 `waiting`、`ready`、`retrying` 直接结束时不补写 `stage_index` |
 | → `retrying`（重试） | 同一次结算 | 结果为 `failed` 或 `timed_out`、`attempt ≤ max_retries`、任务未取消且未到 `end_at`。`message_id = NULL`，`next_at` 加退避。`stage_index` 为空时转 `ready` |
@@ -324,14 +324,14 @@ stateDiagram-v2
 | `ota_upgrade` | 每 100 台调用一次 `PrepareUpgrades`，`message_id` 为执行行的值，`deadline_time = deadline_at + 30 秒`；`READY` 的按执行行的产品标识与设备名拼出 Topic，发送返回的报文 | 结论映射见契约 §4.3，优先按下述 OTA 规则处理 |
 | `shadow_update` | 每 200 台调用一次 `WriteJobShadow`，带 `job_id`、`desired` 与授权人当前范围 `scope`，以 `execution_id` 幂等 | 写入成功 → `succeeded`；`DEVICE_NOT_FOUND` → `canceled(JOB_TARGET_UNAVAILABLE)`；其他逐项错误 → `failed(<error_reason>)` |
 
-**OTA 阶段名额（[ADR-0071 提议](../adr/0071-ota-stage-admission.md)）**。任务的累计阶段目标限制通过通知或 `firmware/get` 取得参数的不同设备数。模块占用可能先于通知生效，执行先按第 5.3 节扣阶段与在途名额，再发准备请求。每份放行租约只发一次，不自动重试。准备应答、发送结果的合并事务必须匹配 `releasing`、原 `message_id` 和该次放行租约的 `next_at`。接管在锁内把 `next_at` 严格推进，旧结果随后不得改行。
+**OTA 阶段名额（[ADR-0071](../adr/0071-ota-stage-admission.md)）**。任务的累计阶段目标限制通过通知或 `firmware/get` 取得参数的不同设备数。模块占用可能先于通知生效，执行先按第 5.3 节扣阶段与在途名额，再发准备请求。每份放行租约只发一次，不自动重试。准备应答、发送结果的合并事务必须匹配 `releasing`、原 `message_id` 和该次放行租约的 `next_at`。接管在锁内把 `next_at` 严格推进，旧结果随后不得改行。
 
 | 准备或发送结果 | 执行和名额 |
 |---|---|
 | 原放行者在本次租约内确认准备没有建立占用，也没有遗留的未知请求 | `DEFERRED` 或明确未调用时可退回可放行，清空本次截止。整批明确拒绝时按下文暂停。首次放行即 `ALREADY_APPLIED`、`SKIPPED` 时按契约结算。仅在首次尝试从未开放过查询、没有写出或先前结算时，才清空 `stage_index` 并退还阶段名额 |
 | 请求已发，超时、响应丢失、退出或提交结果未知 | 先核对执行行。仍为 `releasing` 时保留两种名额，到期前按第 5.5 节接管。在原 `deadline_at` 前重做沿用相同尝试、报文 ID 和模块截止。到期仍无结论按超时结算 |
 | 接管后重做 | 不能用本次未建立占用推断原请求未生效。`DEFERRED` 保持 `releasing` 至回报、再次恢复或超时。操作失效时暂停并保留该行。`SKIPPED` 若按取消结算则保留阶段编号，`ALREADY_APPLIED` 按再次放行成功处理 |
-| `READY` | 写出、未订阅、掉线、发送失败或回执未知均进入 `in_progress`，保持截止。未写出不填 `notified_at`。设备可主动查询，重连后按第 5.7 节重新通知。OTA 回报已经推进状态时不覆盖 |
+| `READY` | 写出、未订阅、掉线、发送失败或回执未知均进入 `in_progress`，保持截止。未写出不填 `notified_at`，记录未写出的原因，`next_at` 取 30 秒后，按第 5.7 节重新通知，提交后按该节补查会话。回执未知时写 `delivery_unconfirmed`，同样重新通知，设备按报文 ID 去重。设备也可主动查询。OTA 回报已经推进状态时不覆盖 |
 
 仅在确认没有建立占用而退回后重新放行，或开始下一次尝试时，才重新计算截止。模块占用比执行晚 30 秒到期，小于最短重试间隔 60 秒。重做、暂停或迟到回报均不延长执行。执行超时或取消以后，仍有效的占用或地址可能继续被用到，已放行设备始终保留阶段编号。重试沿用同一设备的名额。每次从 ota 重新取短期地址，报文不落库、不写日志。
 
@@ -415,7 +415,7 @@ sequenceDiagram
 |---|---|---|
 | 指令状态变化 | `data/group.go` 的 `flush` 锁定一组指令后，对其中 `job_id` 非空的按 `id` 升序一次锁定执行行；`data/change.go` 的 `persist` 在写回指令的同一事务中结算 | 按 `(job_id, device_id)` 定位，`message_id` 必须等于该指令 ID |
 | 设备 `thing/job/update` | `command-job` 消费 `req.job` | 见下文 |
-| 送达回执 | `command-delivery` 先查指令，未命中时按 `(tenant_id, device_id, message_id)` 查未结束的执行 | `config_push` → `succeeded`；`message`、`ota_upgrade` 仍为 `releasing` 时 → `in_progress`，已为 `in_progress` 时只清除 `delivery_unconfirmed`；都未命中才计 `iot_command_reply_unmatched_total` |
+| 送达回执 | `command-delivery` 先查指令，未命中时按 `(tenant_id, device_id, message_id)` 查未结束的执行 | `config_push` → `succeeded`；`message`、`ota_upgrade` 仍为 `releasing` 时 → `in_progress`，已为 `in_progress` 时只清除 `delivery_unconfirmed`，`ota_upgrade` 的 `notified_at` 为空时另写 `notified_at` 并把 `next_at` 改为截止，不再重新通知；都未命中才计 `iot_command_reply_unmatched_total` |
 | ota 判定 | `ReportJobExecutions` | 见下文 |
 | 超时 | 循环扫描 `deadline_at ≤ now` 的 `in_progress`，指令类与 OTA 另含 `releasing` | 每事务 ≤ 1000 行。OTA 即使暂停也按原截止结算。指令类改为对指令调用 `Change.Expire`，由结算带动，避免两张表结论不同。指令已是终态而执行没有跟随时（旧版本曾处理过它），直接按指令的终态结算 |
 
@@ -473,8 +473,8 @@ sequenceDiagram
 ### 5.7 离线等待与唤醒
 
 - **上线**：`command-status` 收到 `ONLINE` 后，在既有 `Queue.NeedsResend` 之外，按 `(tenant_id, device_id)` 查未结束的执行。`waiting` 转为可放行。`NOTIFY` 类的 `in_progress` 把 `next_at` 提前到 `上线时间 + 5 秒`，循环据此重新通知，满足协议「上线时重新下发」。没有未结束执行的设备只多一次索引查询，实测 8719 次/秒（8 并发），重连尖峰为 1700 次/秒。
-- **重新通知**：循环取 `in_progress` 且 `next_at ≤ now < deadline_at` 的行，以同一 `attempt`、`message_id` 重做第二步。不扣速率、不改截止，没有发送成功时执行也保持 `in_progress`，之后 `next_at = deadline_at`。`ota_upgrade` 重新调用 `PrepareUpgrades` 取得新地址，`deadline_time = deadline_at + 30 秒`；返回 `ALREADY_APPLIED` 时直接 `succeeded`，返回 `DEFERRED` 或 `SKIPPED` 时不发送，等待 ota 回报或超时。操作本身失效时任务同样转 `PAUSED(OPERATION_INVALID)`。指令类不重新通知，写出之后没有应答的按超时处理。
-- **补查**：执行转 `waiting` 的事务提交后，再查一次会话。
+- **重新通知**：循环在 `RUNNING` 的任务中取 `in_progress` 且 `next_at ≤ now < deadline_at` 的行，以同一 `attempt`、`message_id` 重做第二步。不扣速率、不改截止，没有发送成功时执行也保持 `in_progress`，之后 `next_at = deadline_at`。`ota_upgrade` 从未写出过时例外，次数记在 `release_tries`，按 30、60、120、240 秒退避，之后每 240 秒一次，直到写出、收到回报或到达截止，不因次数多而提前判失败。到截止仍从未写出也没有回报的，超时原因取最后一次未写出的原因，同样计入失败率。`ota_upgrade` 重新调用 `PrepareUpgrades` 取得新地址，`deadline_time = deadline_at + 30 秒`；返回 `ALREADY_APPLIED` 时直接 `succeeded`，返回 `DEFERRED` 或 `SKIPPED` 时不发送，等待 ota 回报或超时。操作本身失效时任务同样转 `PAUSED(OPERATION_INVALID)`。指令类不重新通知，写出之后没有应答的按超时处理。
+- **补查**：执行转 `waiting` 的事务提交后，再查一次会话。通知类写回发送结果后也要补查，首次放行和重新通知都适用：会话 epoch 与发送前查到的不同，说明发送途中重新上线过，把 `next_at` 提前到 5 秒后。发送途中的上线事件不会留下记录，因为 `releasing` 的行不处理它，重新通知中的行 `next_at` 又已到期，不补查就会等到写回的退避时刻或截止。epoch 没有变化的不提前，一直在线而未订阅的设备仍按退避重发。
 - **对账**：循环每 10 分钟对每个 `RUNNING` 任务按 `(next_at, id)` 键集扫描 `waiting` 行，每页 1000，批量查会话，已在线的转为可放行。它修复进入 DLQ 或被错过的上线事件。对账唤醒占全部唤醒的比例超过 1% 时告警，正常应接近 0。
 - 首次放行前的离线行不占任何名额，直到 `end_at` 到期转 `canceled(JOB_ENDED)`。已经放行的设备等待重试期间离线仍保留原阶段编号。
 
@@ -507,7 +507,7 @@ sequenceDiagram
 
 #### TLA+ 模型
 
-[UpgradeStage](tla/ota/UpgradeStage.tla) 的[名额保留场景](tla/ota/UpgradeStage.charged.cfg)以两台设备、一个名额、一次租约接管、至多两次尝试探索 1704 个不同状态。阶段计数、已取得参数的设备数均不超过一，可查询的占用始终计入阶段。覆盖准备晚到、应答丢失、通知未写出、主动查询和取消，不含跨阶段、计时精度与实际下载。反例见[验证附录](tla/ota/README.md#灰度阶段内可取得升级的设备数)。[JB-3](../0361-job-state.md) 已按提议实现内部状态迁移，尚未接入 JB-6、JB-8。上线条件见第 1.2 节。
+[UpgradeStage](tla/ota/UpgradeStage.tla) 的[名额保留场景](tla/ota/UpgradeStage.charged.cfg)以两台设备、一个名额、一次租约接管、至多两次尝试探索 1704 个不同状态。阶段计数、已取得参数的设备数均不超过一，可查询的占用始终计入阶段。覆盖准备晚到、应答丢失、通知未写出、主动查询和取消，不含跨阶段、计时精度与实际下载。反例见[验证附录](tla/ota/README.md#灰度阶段内可取得升级的设备数)。[JB-3](../0361-job-state.md) 已实现名额规则，尚未接入 JB-6、JB-8。未写出后的退避重发是评审时增加的，现有 `start` 与 `Redeliver` 仍把下次通知推到截止时刻，由 JB-6 修改。模型只检查安全性质，发现不了漏发。上线条件见第 1.2 节。
 
 ### 5.9 授权快照与复核
 
@@ -694,7 +694,7 @@ erDiagram
 | `state` | `text NOT NULL` | `ck_job_execution_state`：第 4.2 节十种 |
 | `error_reason` | `text NOT NULL` | ≤ 63 字节。成功时为空串，设备已是目标版本时为 `ALREADY_APPLIED`。未结束时为最近一次没能写出或被推迟的原因，如 `VERSION_NOT_REPORTED`，写出后清空 |
 | `attempt` | `integer NOT NULL` | ≥ 0，0 表示从未放行 |
-| `release_tries` | `integer NOT NULL` | 本次尝试中未能写出的次数，用于退避与第 5 次后结束 |
+| `release_tries` | `integer NOT NULL` | 本次尝试中未能写出的次数，用于退避与第 5 次后结束。`ota_upgrade` 准备成功后只用于退避，不因次数结束 |
 | `deferred_count` | `integer NOT NULL` | 本次尝试中被 ota 推迟的次数，只用于退避 |
 | `last_result` | `text NULL` | 最近一次尝试的结果 |
 | `evaluation_round` | `integer NOT NULL` | 最近一次计入失败率的轮次，0 表示从未 |
@@ -709,7 +709,7 @@ erDiagram
 | `notified_at`、`device_started_at`、`finished_at` | `timestamptz NULL` | 本次尝试最近一次写出、本次尝试设备首次报告开始、执行结束 |
 | `created_at`、`updated_at`、`created_by`、`updated_by` | 必备列 | 主体固定为 `system:command` |
 
-`next_at` 表示循环下次需要处理该行的时刻：`ready`、`retrying` 为可放行时间；`releasing` 为租约到期（指令类为指令截止）；`in_progress` 为截止，或重连后的重新通知时间；`waiting` 与结束状态为空。
+`next_at` 表示循环下次需要处理该行的时刻：`ready`、`retrying` 为可放行时间；`releasing` 为租约到期（指令类为指令截止）；`in_progress` 为截止，或重新通知时间（重连后，以及 `ota_upgrade` 没有写出时）；`waiting` 与结束状态为空。
 
 `operation_json` 与 `status_details_json` 只保存和转发，不在库中查询，因此用文本列。`jsonb` 会拒绝合法的 `\u0000`，还会改变长度：实测 4087 字节的紧凑数组转为 `jsonb` 后文本为 6127 字节，`1e4000` 展开为 4001 位数字。设备报文只要含有这些内容，结算就会反复失败并进入死信。这是 PG-17 的例外，随 JB-14 登记。
 
@@ -1040,7 +1040,7 @@ command 作为调用方新增 `ota.GetUpgradePackage`、`ota.PrepareUpgrades`、
 - 额度：速率 1、16、1000、10000 台/分钟，循环周期 0.2～30 秒随机抖动，验证 J2 的公式；换主时游标不变、平台桶为空。
 - 失败率：重试成功移出分子；恢复后旧轮次结果被忽略；恰好等于阈值与差一台；阶段收尾时样本不足 `min_finished` 仍判定，样本为 0 时不触发；在已收尾的阶段上恢复后进入下一阶段；`ALREADY_APPLIED` 首次与重试两种情况。
 - 退避：先被推迟 4 次再遇到一次 `NOT_SUBSCRIBED` 时不判失败；上一次尝试以 5 次 `NOT_SUBSCRIBED` 结束后，新尝试的第一次发送失败仍按 30 秒退避。新尝试开始时第 4.2 节所列各列已清空，本次没有写出时归档的 `start_time` 为空，阶段名额不归还。
-- OTA 退避提议（待确认）：原验收对 `DEFERRED` 四次后首次 `NOT_SUBSCRIBED` 要求退回、30 秒后再发。按第 5.4 节，四次明确未建立占用时仍按推迟退避；第五次已 `READY`，首次通知未订阅也保留名额并进入 `in_progress`，不判失败、不伪造写出时间。用主动查询和重连补发两种顺序验证，原截止不变。其他通知仍执行上一项退避验收。
+- OTA 退避：四次 `DEFERRED` 后第五次 `READY`、首次通知 `NOT_SUBSCRIBED`，进入 `in_progress`，保留名额，`notified_at` 为空，不判失败。30 秒后以同一尝试和报文 ID 重新准备并通知，仍未写出按 60、120、240 秒退避，之后每 240 秒一次，直到写出、回报或原截止。重发不扣速率，不延长截止。主动查询先到、重连先到、放行途中重连、重新通知途中重连、通知中断 30 秒各验一次。任务暂停或取消后不再重新通知，到截止按超时结算。其他通知仍执行上一项退避验收。
 - 截止：任务暂停、租约过期 50 分钟后由 ota 回报推进为进行中时，`deadline_at` 仍早于占用的 `deadline_time`。
 - 窗口：跨午夜、按周、夏令时开始与结束的当天、开始时刻不存在的一天。
 - CSV 解析的 fuzz 测试：BOM、CRLF、超长行、非法字符、重复行、只有表头。
@@ -1093,9 +1093,9 @@ command 作为调用方新增 `ota.GetUpgradePackage`、`ota.PrepareUpgrades`、
 | JB-3 | `biz/job`：迁移函数、计数、额度、失败率、阶段、窗口 | JB-1 | 单元与属性测试，覆盖率 ≥ 70% |
 | JB-4 | 仓储：独立连接池与写合并、分片计数、占用与结算事务 | JB-2、JB-3 | 双循环、并发暂停、崩溃点用例通过；复测第 11 节吞吐 |
 | JB-5 | 指令侧改造：不入队、确定未写出立即结束、不登记定时器、终态结算执行、只发布终态事件 | JB-4 | 既有 command 全部用例不变，Job 指令用例通过 |
-| JB-6 | 选主循环：展开、放行两步、租约恢复、超时、对账、阶段、取消、结束、清理。一起提交租约键 `jobs.command` 与 `iot.evt.*.job.>`、`dom.command.>`、`rt.*.task` 的发布授权 | JB-4、JB-5 | 第 5.5 节崩溃矩阵；全栈中归档与任务事件能够发布 |
+| JB-6 | 选主循环：展开、放行两步、租约恢复、超时、对账、阶段、取消、结束、清理。同时按第 5.4、5.7 节修改 OTA 未写出后的重发时刻与超时原因，以及通知结果写回后的补查。一起提交租约键 `jobs.command` 与 `iot.evt.*.job.>`、`dom.command.>`、`rt.*.task` 的发布授权 | JB-4、JB-5 | 第 5.5 节崩溃矩阵；全栈中归档与任务事件能够发布 |
 | JB-7 | 消费者：`command-job`、`command-dom-device`、上线唤醒、送达匹配与应答；内部方法 `ReportJobExecutions`。一起提交两个 durable 的五处登记、消费权限与 `$JS.API.STREAM.INFO.DOMAIN`，以及 ota 的验签公钥与 `internal.callers` | JB-4、契约 `pkg/downlink` 改造 | 重投、乱序、持续型用例；全栈中 `req.job` 得到应答 |
-| JB-8 | 外部适配：ota、device 影子与配置、iam 限额与授权、对象存储。一起提交到 ota 的调用方向，各被调方的 `internal.callers`，以及对象存储身份 `iot-command` | JB-6；device、ota 对应接口 | 依赖故障用例；全栈中 CSV 上传与升级放行成功 |
+| JB-8 | 外部适配：ota（`PrepareUpgrades` 的 `MaxAttempts` 为 1）、device 影子与配置、iam 限额与授权、对象存储。一起提交到 ota 的调用方向，各被调方的 `internal.callers`，以及对象存储身份 `iot-command` | JB-6；device、ota 对应接口 | 依赖故障用例；全栈中 CSV 上传与升级放行成功 |
 | JB-9 | 北向服务、CSV 上传、越权矩阵、审计、推送登记；`security.md` SEC-120 登记逐设备审计例外 | JB-6 | apigw 路由、越权矩阵、`validate_only` 用例 |
 | JB-10 | Helm 渲染：`command` 的对象存储机密、出站网络策略、KEDA 触发器 `command-job`、连接预算。汇总核对 JB-6～JB-8 提交的租约键、durable、NATS 与对象存储授权、调用方向，并补全授权反例 | JB-6～JB-8 | `make lint-helm` 通过，每项授权至少一个被拒绝的反例 |
 | JB-11 | 指标、看板、四条告警与 runbook、SLO | JB-6 | 规则测试 |

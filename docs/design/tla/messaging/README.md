@@ -23,15 +23,15 @@
 
 [有序交接](OutboxRelay.coordinated.cfg) 将换主时刻限制在旧批退出之后。两任都可认领并发布，18 个状态通过 `PublishWithLease`。租约到期接管时未承诺这个前提。
 
-[OutboxRelay.takeover.violation.cfg](OutboxRelay.takeover.violation.cfg) 取与默认配置相同的两个开关，检查 MQ-39 中「只有持有租约的实例发布」。以发送瞬间为准，现有批前核验尚不能满足该要求。TLC 在第 5 个状态违反 `PublishWithLease`，退出 12。
+[OutboxRelay.takeover.violation.cfg](OutboxRelay.takeover.violation.cfg) 取与默认配置相同的两个开关，检查「发送瞬间只有租约持有者发布」。批前核验不能保证这一点，MQ-39 也不作此承诺（[ADR-0082](../../../adr/0082-outbox-handover-overlap.md)）。保留反例用来说明核验不等于独占。TLC 在第 5 个状态违反 `PublishWithLease`，退出 12。
 
 1. A 的 [FencingToken](../../../../pkg/leader/leader.go) 成功读到自己的 revision。`Relay.step` 在每批开始时检查一次。
 2. A 在进入 [claim](../../../../pkg/mq/outbox/store.go) 前暂停。租约到期，B 接手，A 还没处理取消信号，或取消尚未到达。
 3. B 尚未锁到该行。A 先拿到 PG 行锁，[Relay.publish](../../../../pkg/mq/outbox/relay.go) 向 NATS 发出该 mid。消息接收端不检查 KV revision。
 
-[真实 PG 与 JetStream 测试](../../../../pkg/mq/outbox/outbox_integration_test.go)暂停旧主续约时钟并阻塞已核验批次。KV 自然过期，新主接任后放行旧批。旧主可以发布并标记，下一批被拒。让消费者 Nak 后重投，inbox 只接管一次。这两个结果分别核对，单行锁与业务幂等不能证明 MQ-39。
+[真实 PG 与 JetStream 测试](../../../../pkg/mq/outbox/outbox_integration_test.go)暂停旧主续约时钟并阻塞已核验批次。KV 自然过期，新主接任后放行旧批。旧主可以发布并标记，下一批被拒。让消费者 Nak 后重投，inbox 只接管一次。这两个结果分别核对，单行锁与业务幂等不能证明发送时独占。
 
-[ADR-0077 提议](../../../adr/0077-outbox-publication-handover.md)单独定义持久执行权。模型允许 KV 更替后、冻结生效前又签出旧许可。发出、超时、退出、到达和取得证据分别推进。只有持续可执行的冻结、结清和转交动作要求弱公平。失联进程、已送出请求没有终局证据时可永久阻塞。只验证一次交接，未验证多次选举、实际存储能否提供证据、复制丢写、客户端后台重试和跨流并发。现行 KV 持有者的 `PublishWithLease` 反例保留。
+[PublishHandover](PublishHandover.tla) 对应已否决的 [ADR-0077](../../../adr/0077-outbox-publication-handover.md)，保留作为否决依据。它单独定义持久执行权，允许 KV 更替后、冻结生效前又签出旧许可。发出、超时、退出、到达和取得证据分别推进。只有持续可执行的冻结、结清和转交动作要求弱公平。失联进程、已送出请求没有终局证据时可永久阻塞。只验证一次交接，未验证多次选举、实际存储能否提供证据、复制丢写、客户端后台重试和跨流并发。现行 KV 持有者的 `PublishWithLease` 反例保留。
 
 ### M2 最后一投和通告补转都失败
 

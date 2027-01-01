@@ -100,7 +100,7 @@
 
 **代注册也会遇到同刻冲突。** 已挂在同一网关的未激活设备收到 R1、R2 两次不同的代注册申请。[原判定](Registration.tied.violation.cfg)允许 `Prepare(2) → Commit(2) → Prepare(1) → Commit(1)`。R1 读取的修订已是 2，复核也会放行，最后变成 3。R2 应答中的凭据随即失效，违反 `LatestRequestHolds`。正序也允许[同刻换代两次](Registration.twice.violation.cfg)。
 
-[同刻方案](Registration.simultaneous.cfg)在行锁内要求未命中 inbox 的申请严格晚于已有注册时刻，检查 `OneRotationAtSameTime`。`LatestRequestHolds` 只保证 R2 **已成功**后，R1 不能再改写。R1 先成功时，R2 可能需要换新 `id` 重试。模型中的接收时刻随发送顺序递增或相等，没有检查发送与接收先后相反的情形，也未检查应答是否送达。方案待评审。
+[同刻方案](Registration.simultaneous.cfg)在行锁内要求未命中 inbox 的申请严格晚于已有注册时刻，检查 `OneRotationAtSameTime`。`LatestRequestHolds` 只保证 R2 **已成功**后，R1 不能再改写。R1 先成功时，R2 可能需要换新 `id` 重试。模型中的接收时刻随发送顺序递增或相等，没有检查发送与接收先后相反的情形，也未检查应答是否送达。
 
 ### 查看完整轨迹
 

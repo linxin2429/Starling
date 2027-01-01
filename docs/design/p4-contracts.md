@@ -156,11 +156,11 @@
 | command | `ota.PrepareUpgrades`，`ota:upgrade:prepare` | `items[1..100]{execution_id, attempt, device_id, message_id, deadline_time}` 与任务级升级参数 → 逐项结论与待发报文，以 `(execution_id, attempt)` 幂等，3 s |
 | ota | `command.ReportJobExecutions`，`command:jobExecution:report` | `reports[1..100]{job_id, execution_id, attempt, state, progress, error_reason, status_details, occur_time}` → 逐项 `APPLIED`、`CONFLICT`、`NOT_FOUND`。只接受 `ota_upgrade` 类任务 |
 
-`PrepareUpgrades` 的结论与执行状态的对应关系如下。OTA 占用和阶段名额的衔接采用 [ADR-0071 提议](../adr/0071-ota-stage-admission.md)，执行逻辑尚未实施。
+`PrepareUpgrades` 的结论与执行状态的对应关系如下。OTA 占用和阶段名额的衔接见 [ADR-0071](../adr/0071-ota-stage-admission.md)，执行逻辑尚未实施。command 调用本方法时关闭传输层自动重试，否则一次放行可能发出两次准备请求，无法判断名额能否退还。
 
 | 结论 | 执行状态 | 是否计入失败率 |
 |---|---|---|
-| `READY` | 模块已可查询。发送升级通知，即使确定未写出也进入 `IN_PROGRESS`，不归还阶段与在途名额 | 结束后计入 |
+| `READY` | 模块已可查询。发送升级通知，即使确定未写出也进入 `IN_PROGRESS`，不归还阶段与在途名额，之后按 [Jobs 第 5.7 节](p4-jobs.md)退避重新通知 | 结束后计入 |
 | `ALREADY_APPLIED` | `SUCCEEDED`，原因 `ALREADY_APPLIED` | 首次放行即得出时不计。重试或重新通知时得出，按最近一次结果为成功处理 |
 | `SKIPPED`（产品不符、源版本不符、版本无法比较、不允许降级、模块被其他任务占用） | `CANCELED`，原因为具体值，附冲突任务 ID。冲突任务在 command 中已经结束或正在强制取消，或该设备在冲突任务中的执行已经结束时，占用只是尚未释放，按 `DEFERRED` 处理 | 不计 |
 | `DEFERRED`（设备尚未上报版本、上一次占用未释放或其结果尚未回报） | 保持 `QUEUED`，首次 60 s 后重新放行，之后每次翻倍，上限 1 小时 | 不计 |
@@ -184,7 +184,7 @@
 | data、command | `device.ListTenantDeviceIds`，`device:deviceTarget:list` | 分页返回租户设备 ID，含已软删除的行，供按键删除 |
 | 清理参与方 | `<编排者>.ResolvePurge`、`ReportPurge`，`<svc>:purge:resolve`、`<svc>:purge:report` | 编排者为 device、product、iam。device 同时参与产品级与租户级清理，product 同时参与租户级清理。消息与错误 `PURGE_NOT_FOUND`、`PURGE_ROUND_MISMATCH` 定义在 `iot.common.v1`，字段见[清理与注销](p4-purge.md) |
 
-[回执契约](../../api/proto/iot/common/v1/purge.proto)按 [ADR-0069 提议](../adr/0069-purge-completion-evidence.md)在 `ReportPurgeRequest` 追加字段 8 `bool zero_deletion_verified`。缺失或为假均表示本轮未证明零删除，不能从删除计数下限推导。旧编排方会忽略该字段，升级与回退条件见[运维设计 §5](p4-operations.md)。
+[回执契约](../../api/proto/iot/common/v1/purge.proto)按 [ADR-0069](../adr/0069-purge-completion-evidence.md) 在 `ReportPurgeRequest` 追加字段 8 `bool zero_deletion_verified`。缺失或为假均表示本轮未证明零删除，不能从删除计数下限推导。旧编排方会忽略该字段，升级与回退条件见[运维设计 §5](p4-operations.md)。
 
 iam 为调用 iam-egress 持有一把 SERVICE 主体的内部令牌密钥，受众只限 iam-egress。这是 [ADR-0027](../adr/0027-internal-principal-token-keys.md)「iam 不持有内部主体密钥」的唯一例外，见 [ADR-0063](../adr/0063-mfa-and-external-identity.md)。
 
@@ -248,7 +248,7 @@ sequenceDiagram
 
 ### 6.3 失败率与阶段的统一口径
 
-- **分母**：当前阶段内至少结束过一次尝试的设备数。取消、排队、等待上线、首次放行即得出的 `ALREADY_APPLIED` 不计。重试或重新通知时的 `ALREADY_APPLIED` 按第 4.3 节计为最近一次成功。按 [ADR-0071 提议](../adr/0071-ota-stage-admission.md)，接管后重做才得出该结论时，原准备可能已使升级可取，也按再次放行成功处理，同一设备只计一次。
+- **分母**：当前阶段内至少结束过一次尝试的设备数。取消、排队、等待上线、首次放行即得出的 `ALREADY_APPLIED` 不计。重试或重新通知时的 `ALREADY_APPLIED` 按第 4.3 节计为最近一次成功。按 [ADR-0071](../adr/0071-ota-stage-admission.md)，接管后重做才得出该结论时，原准备可能已使升级可取，也按再次放行成功处理，同一设备只计一次。
 - **分子**：分母中最近一次尝试结果为 `FAILED`、`TIMED_OUT` 或 `REJECTED` 的设备数。等待重试时仍计为失败，重试成功后移出。
 - **触发**：分母达到 `min_finished`（默认 10）且分子 ÷ 分母 ≥ 阈值时，任务转 `PAUSED`，停止放行与重试，在途执行继续到结束。阶段内已放行的设备全部结束时，不要求达到 `min_finished`，直接按比例判定一次，避免小阶段全部失败却自动进入下一阶段。分母为 0 时不触发。
 - **评估轮次**：进入新阶段或人工恢复时轮次加一，分子、分母从零开始，只计本轮次内结束过尝试的设备。不用「减去基线」的增量，旧设备重试成功会使增量为负并掩盖新的失败。
@@ -441,7 +441,7 @@ flowchart LR
 | `purge.enabled` | 全部有库的服务 | 关 | 先打开参与方，最后打开 device、product | 停在当前游标，两个内部方法照常应答 |
 | `features.tenant_purge` | iam | 关 | 全部参与方就绪，残留核对通过 | 拒绝 `DeleteTenant`。冷静期到期的注销不进入清除，已开始的不受影响 |
 
-除上表的部署依赖外，按[总览第 5.4 节](p4.md#54-反例对应的交付条件)核对待审决策和专项验收。重算没有独立开关，在第 2 步之前核对。具体步骤、回退与核对命令见[部署与运维第 5 节](p4-operations.md)。
+除上表的部署依赖外，按[总览第 5.4 节](p4.md#54-反例对应的交付条件)核对专项验收。重算没有独立开关，在第 2 步之前核对。具体步骤、回退与核对命令见[部署与运维第 5 节](p4-operations.md)。
 
 ## 11. EVENTS 预算
 

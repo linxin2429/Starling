@@ -619,9 +619,9 @@ done
 | 8 | iam `features.tenant_purge` | 第 7 项全部完成并稳定 7 天，预发布完成一次注销且残留为零，`purge.tenant.backup_retention` 已按第 6.4 节设置 | 先注销一个内部测试租户，核对证明与残留，再开放接口 |
 | 9 | 公布没有开关的接口 | 第 1～8 项稳定 | 影子、产品配置、用量、统计、仪表盘、重算、资源授权、身份源接口写入租户文档 |
 
-**灰度和注销的版本核对**（[ADR-0071 提议](../adr/0071-ota-stage-admission.md)、[ADR-0069 提议](../adr/0069-purge-completion-evidence.md)）
+**灰度和注销的版本核对**（[ADR-0071](../adr/0071-ota-stage-admission.md)、[ADR-0069](../adr/0069-purge-completion-evidence.md)）
 
-- 第 6 项前确认 [Jobs 的 J5 与未订阅退避口径](p4-jobs.md)已核准，[E15 专项](p4-acceptance.md#反例对应的专项验证)通过。核对全部 command 和 ota 副本，不能混入通知未写出就退还阶段名额的版本。回退前关闭新任务入口，终结存量任务并核实模块占用已释放。
+- 第 6 项前确认 [E15 专项](p4-acceptance.md#反例对应的专项验证)通过，[Jobs 第 1.2 节](p4-jobs.md)列出的其他开放条件也已满足。核对全部 command 和 ota 副本，不能混入通知未写出就退还阶段名额的版本。回退前关闭新任务入口，终结存量任务并核实模块占用已释放。
 - 第 7 项前先升级能识别零删除回执的 iam，再核对参与方、所有可写进程及其登记。旧写入进程全部退出且后端在途请求已结清，才可启动清理。核对[第 7.4 节演练](p4-acceptance.md#74-中断乱序与伪造)中各存储在中断后自动结清许可和旧写的证据，缺失时不得打开对应清理。第 8 项前演练一次缺字段回执，确认无法签发。注销运行中不能回退到忽略证明位的 iam。
 
 **`purge.enabled` 的次序**：
@@ -664,7 +664,7 @@ kubectl -n "$ns" rollout resume "deployment/$release-connector"
 |---|---|---|
 | processor | 关闭 `features.split_uplink` 与 `features.device_requests` 并重启。记录各分区 UPLINK 与 SCRIPT_RETRY 的末尾序号，等 `processor-uplink` 与全部 `processor-script-*` 的确认位置越过它们 | 设备请求、历史补传与打包回 501，日消息配额停止 |
 | rule-eval | 先按上一行关闭 `features.split_uplink` 并排空。再记录 EVENTS 各分区末尾序号，等 `rule-eval` 越过。停用含 `write_shadow` 的规则版本，把使用 `reported_tags` 的分组改为用户标签或停用。按 device、pki 两行先回退这两个服务，使注册异常与租户 CA 到期两类安全样本不再产生 | 多采样补传进入死信（未排空时）。规则数限额停止。device 与 pki 不能一起回退时，旧版会把这两类样本送入禁止重放的死信，须静默 `rule-security` 的死信告警 |
-| data-writer、data-api | 停止受理重算，取消未结束任务，确认存储侧在途写已结束、受影响的汇总已在最后一次落盘后修复。关闭 device、product、iam 的 `purge.enabled`，data 的清理做完。按 ADR-0069 提议，存在仍须拦截写入的墓碑时，禁止恢复不参与排空的旧写入进程。再按下文「停止归档」四步排空新类型 | 旧版本可能写回已清除租户的存储路由。若已发生，隔离旧进程、确认在途写已结束，重新升级后执行 `iam purge reopen --since <时刻> --participant data` |
+| data-writer、data-api | 停止受理重算，取消未结束任务，确认存储侧在途写已结束、受影响的汇总已在最后一次落盘后修复。关闭 device、product、iam 的 `purge.enabled`，data 的清理做完。按 ADR-0069，存在仍须拦截写入的墓碑时，禁止恢复不参与排空的旧写入进程。再按下文「停止归档」四步排空新类型 | 旧版本可能写回已清除租户的存储路由。若已发生，隔离旧进程、确认在途写已结束，重新升级后执行 `iam purge reopen --since <时刻> --participant data` |
 | connector | 依次关闭 `features.jitp`、`features.registration`、`features.sub_devices` 并滚动重启，`iot_connector_sub_sessions` 归零，回收者没有待处理节点。关闭 `features.split_uplink` 与 `features.device_requests`，按下一行回退 device，等 `connector-dom-device` 没有积压。pki 的 `retention.certificates` 调大到不再删除证书。告知使用租户证书的租户 | 使用租户证书的设备不能连接，子设备不能登录，全部设备请求回 501。旧版只接受来源为 processor 的系统应答与来源为 command 的下行，会丢弃 device、command、ota、pki 的请求应答和 device 的通知，因此前面各项不能省略 |
 | device | 关闭 `features.split_uplink` 与 `features.device_requests`，三个请求 durable 与 `device-ota` 排空。关闭 connector 的 `features.registration` 与 `features.sub_devices`。`features.jitp` 可以保持打开，关闭它会使全部使用租户证书的设备断线。停用含 `write_shadow` 的规则版本，处理使用 `reported_tags` 的分组 | 影子与文件清理暂停，设备请求、历史补传与打包回 501。子设备不能登录，动态注册停止，尚未绑定的租户证书首次连接被拒绝，已绑定的不受影响。旧版本软删除设备不扣减自动注册计数，重新升级后按下文重写 |
 | command | 关闭 `features.jobs`，等待在途执行结束或强制取消，不得保留未结束的任务 | 不能创建任务。单设备指令不受影响 |
@@ -732,18 +732,18 @@ make smoke
 
 以下动作在放开流量之前执行，全部写审计。`T` 为备份时间点。核对期间保持 `features.jobs`、`purge.enabled`、`features.tenant_purge`、`usage.sampling_enabled` 关闭。表中动作执行完后先打开 `purge.enabled`，确认重做的清理已开始、墓碑已生效，再放开流量。清理的 25 小时复查可以在恢复业务后继续。恢复过 iot_iam 时，`features.tenant_purge` 还要等下表列出的注销申请逐个核对完才能打开。
 
-按 [ADR-0069 提议](../adr/0069-purge-completion-evidence.md)，恢复任何参与方的库前都要隔离原删除执行器，核实后端旧删除请求已结束。备份可能缺失已发出的许可，不能靠重置任务或重启消除不确定性。完整回退顺序见[清理设计 §12.4](p4-purge.md#124-恢复备份之后)。
+按 [ADR-0069](../adr/0069-purge-completion-evidence.md)，恢复任何参与方的库前都要隔离原删除执行器，核实后端旧删除请求已结束。备份可能缺失已发出的许可，不能靠重置任务或重启消除不确定性。完整回退顺序见[清理设计 §12.4](p4-purge.md#124-恢复备份之后)。
 
 | 恢复的对象 | 恢复后的错误状态 | 修正 |
 |---|---|---|
-| **任一参与方的库、TDengine 或对象存储** | 已清除的设备、产品与租户数据重新出现 | 对 device、product、iam 分别执行 `<svc> purge reopen --since T --participant <服务>`。它把两类清理标记为重做：`T` 之后完成的，以及仍未完成、但该服务在 `T` 之后已有回执的，包括只报了进度的。data 重新写入墓碑，阻止旧数据再次写入 |
+| **任一参与方的库、TDengine 或对象存储** | 已清除的设备、产品与租户数据重新出现 | 对 device、product、iam 分别执行 `<svc> purge reopen --since T --participant <服务>`。它把两类清理标记为重做：`T` 之后完成的，以及该服务参与、仍未完成的全部清理，不论有没有回执。data 重新写入墓碑，阻止旧数据再次写入 |
 | **iot_device** | ① `T` 之后的删除丢失，设备重新出现。② 影子 `version` 变小，设备会丢弃版本不大于本地的 `control`，期望值再也送不到。③ `T` 之后注册的设备与新密钥丢失，这些设备不能连接。④ 子设备归属回退 | ① 按 iam 审计中 `T` 之后的 `DeleteDevice` 重新删除。② 逐租户、分批执行 `UPDATE device_shadow SET version = version + 1000000`。③ 使用密钥的设备按 `audit.device.device.registered` 列出，通知租户在平台重置密钥或重新注册。使用租户证书的按 `audit.pki.certificate.bound` 列出 `T` 之后绑定、签发者为租户 CA 且设备行已不存在的证书，不论设备由 JITP 还是由平台创建：pki 中仍有指向旧设备 ID 的绑定，设备每次重连都会被拒绝。其中 `T` 之后没有 `audit.device.device.deleted` 的，放开流量前用 pki 的清理账号按主键删除未吊销的证书行，方法同[设备凭据](p4-credentials.md)第 11.3 节保留期的第 2、3 步，设备重连时重新执行 JITP。需要保留部门与标签的，由租户先重建同名设备，证书会绑定到它。`T` 之后已被删除的设备保留证书行，不能借此再次自动注册。已吊销的行保留。平台签发的证书由租户重建设备后重新签发。④ 网关重连后按 `topo/get` 核对，由租户补挂载 |
 | **iot_product** | `T` 之后的删除丢失 | 按审计中的 `DeleteProduct` 重新删除 |
 | **iot_ota** | ① 模块行 `revision` 小于 device 已应用的值，新的版本变化被忽略。② `T` 之后结束的任务仍占用模块，对这些设备的新升级一直被推迟，执行停在 `QUEUED`，占用释放后自动放行，不需要重建任务 | ① 执行手册 `restore-revision.md`：分批、逐租户 `UPDATE ota_device_module SET revision = revision + 1000000`。② ota 启动后执行 `command job republish --since T`，按当前 `revision` 重新发布任务状态，ota 据此释放占用。核对完成后，在没有批量任务放行时对受影响租户执行 `ota reconcile-device-version`，或先把 `jobs.platform_rate_per_minute` 调低到 1200：该命令约占 0.09 MiB/s，与批量任务共用 0.14 MiB/s 的归档预算 |
 | **iot_command** | ① 已下发的执行回到未下发状态，继续放行会重复下发。② 任务 `revision` 小于 ota 已应用的值，结束事件被忽略，占用不释放 | ① 保持 `features.jobs` 关闭，按 `job_log` 与审计列出 `T` 之后有过动作的任务，全部 `CancelJob(force=true)`，由租户按剩余设备重建。无法核对时按有动作处理。② 先执行 `UPDATE job SET revision = revision + 1000000`，再取消 |
 | **iot_pki** | 吊销记录、吊销列表编号、`T` 之后轮换与绑定的证书丢失 | 按 [pki 设计第 11.2 节](pki.md#112-数据回退后的恢复)停止 pki 后补写吊销，并补写 `revoke_reason`。租户证书在 `T` 之后被吊销，或它的设备在 `T` 之后被删除，而库中已没有该证书的行时，按审计中的签发者与序列号写入 `tenant_ca_revoked_serial`，否则它会被当作未绑定的证书，经 JITP 重新绑定并放行。签发它的 CA 也在 `T` 之后登记的，等租户重新登记后按新的 CA 写入。写入的证书抽样核对，`AuthorizeCertificateProvisioning` 应返回 `PKI_CERTIFICATE_REVOKED`。按 `audit.pki.tenant_ca.*` 重做停用、移除产品与删除。通知租户重新导入吊销列表。丢失的新证书由设备重新申请，旧证书已过期的设备由平台重新签发 |
 | **iot_iam** | ① 注销进度回退：已清除的租户回到停用或冷静期，`T` 之后撤回的注销重新出现，到期后会清除正在营业的租户。② 封口与已锁定的清单不一致，停止推进。③ 套餐、覆盖值、授权、任免与 TOTP 绑定回退 | ① 执行 `iam purge reconcile`。有清除证明的租户按证明重新清理。仍处于 `deleting` 且没有证明的租户全部列出，`purge_time` 改为 max(原值, 现在 + `purge.tenant.grace_period`)，再逐个与租户及 Loki 中的审计记录核对，重新撤回或保留。`T` 之后开始清除而尚未完成的租户不在它的输出中，在打开 `purge.enabled` 之前按[清理与注销第 12.4 节](p4-purge.md#124-恢复备份之后)查出名单并停用，登记为不得启用。`features.tenant_purge` 打开后立即对它们重新申请注销，开关关闭时接口会拒绝。② 以锁定的清单为准，核对差异后 `iam audit acknowledge --from --to`，再对受影响区间执行 `iam audit verify`。③ 按审计逐项重做，三员任免与停用优先。重置 `T` 之后更换过验证器的用户。随后滚动重启 device 与 push，使它们丢弃版本更高的授权缓存 |
-| **iot_data** | 用量结算进度、墓碑和写入进程登记可能回退 | 重新采样补写用量。计数键已过期的日总量无法补齐，按告警手册登记。按 [ADR-0069 提议](../adr/0069-purge-completion-evidence.md)，先隔离恢复前全部可写实例并确认存储侧旧请求已结束，按[清理设计 §6.1](p4-purge.md) 重建登记与墓碑，重新核对排空证据。禁止复用备份中的确认 |
+| **iot_data** | 用量结算进度、墓碑和写入进程登记可能回退 | 重新采样补写用量。计数键已过期的日总量无法补齐，按告警手册登记。按 [ADR-0069](../adr/0069-purge-completion-evidence.md)，先隔离恢复前全部可写实例并确认存储侧旧请求已结束，按[清理设计 §6.1](p4-purge.md) 重建登记与墓碑，重新核对排空证据。禁止复用备份中的确认 |
 | **Valkey** | 注册 nonce、登录挑战、限速、当日计数与连接名额丢失 | 不需要修正。计数在 20 秒内由写者写回，进行到第二步的登录重新开始。已使用的注册签名在有效窗口内可以被重放一次，仍受同一设备的注册规则约束 |
 | **iot-files、iot-firmware** | 行存在而对象缺失 | 列出缺失对象，升级包标记后由用户重新上传，配置重新创建版本，设备文件登记为丢失 |
 

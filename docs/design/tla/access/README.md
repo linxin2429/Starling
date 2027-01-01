@@ -91,7 +91,7 @@ make tools-tla
 
 ## 回收后禁止回写的验证
 
-[NodeWriteLease](NodeWriteLease.tla) 对应 [ADR-0072 提议](../../../adr/0072-connector-write-lease.md)。[默认配置](NodeWriteLease.cfg) 从首次租约与索引确认后开始。时间从 1 到 8，保留写入截止、旧签发时间失效和墓碑到期的先后关系，分别距签发 2 步、3 步和距立碑 4 步。目标 slot 最多慢 1 步，检查预留 1 步。允许续约应答丢失或迟到、进程退出、在途写入任意晚执行。正向检查允许本地错过到期，反例仍只在本地租约有效时发送。TLC 状态转储中 7,264 个不同状态满足 `step = "applied"`，2,352 个同时满足 `step = "claim"` 和 `swept = TRUE`，覆盖成功登记和回收后登记仍在途。
+[NodeWriteLease](NodeWriteLease.tla) 对应 [ADR-0072](../../../adr/0072-connector-write-lease.md)，该提议因墓碑不丢失的前提不成立已退回。模型以这个前提为条件，通过不代表方案可用。[默认配置](NodeWriteLease.cfg) 从首次租约与索引确认后开始。时间从 1 到 8，保留写入截止、旧签发时间失效和墓碑到期的先后关系，分别距签发 2 步、3 步和距立碑 4 步。目标 slot 最多慢 1 步，检查预留 1 步。允许续约应答丢失或迟到、进程退出、在途写入任意晚执行。正向检查允许本地错过到期，反例仍只在本地租约有效时发送。TLC 状态转储中 7,264 个不同状态满足 `step = "applied"`，2,352 个同时满足 `step = "claim"` 和 `swept = TRUE`，覆盖成功登记和回收后登记仍在途。
 
 [单机及 Cluster 故障验证](../../../../services/connector/internal/data/registry/lease_integration_test.go)中，禁止驱动自动重发后，首次请求仍可在回收后迟到。[三主三从](../../../../test/chaos/connector/lease_integration_test.go)实测换主可丢失已确认的墓碑。共用宿主时钟无法验证跨主机偏差。目标分片截止和旧实例隔离未启用。
 

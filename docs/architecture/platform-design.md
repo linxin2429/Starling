@@ -440,7 +440,7 @@ TDengine 停机维护期间，EVENTS 起缓冲作用。有效缓冲时长取「M
 5. **节点宕机**：节点租约过期后，connector 选主的回收者对注册表中仍指向该节点的会话补发 `DISCONNECT(node_down)` 信封并删除条目，之后与普通断开一样经 processor 防抖，到期产出离线事件（node_down）。
 6. **领域事件**：
    1. 业务数据与 outbox 在同一事务中写入。
-   2. relay 通过 NATS KV 租约选主，用 revision 做 fencing。
+   2. relay 通过 NATS KV 租约选主，每批发布前核验租约。换主瞬间旧主可能发完已核验的一批，重复由去重与消费端幂等吸收（ADR-0082）。
    3. 发布时用 `Nats-Msg-Id` 去重。
 
 ```mermaid

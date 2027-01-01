@@ -339,8 +339,8 @@ func (r *notifyRepo) HandleOnce(ctx context.Context, mid uuid.UUID, fn func(ctx 
 ## 8. Outbox
 
 - **MQ-38 必须**：领域事件与业务审计一律经 outbox 发出：业务数据与 `mq_outbox` 记录在同一个 PostgreSQL 事务中写入。禁止在事务内直接发布 NATS，也禁止在事务提交后直接发布（两者都会导致数据与事件不一致）。业务审计的两项例外见 [日志规范](logging.md) LOG-01（ADR-0032、ADR-0043），都同步发布并等待 PubAck；领域事件没有例外。
-- **MQ-39 必须**：每个服务运行一个 outbox relay：多实例经 NATS KV 租约选主（`pkg/leader`），只有持有租约的实例发布；租约 revision 作为 fencing token，每批发布前校验租约仍然有效，失去租约立即停止。
-  - **实现差距**　批前核验失败会跳过该批。核验与实际发送之间仍可[换主](../design/tla/messaging/README.md#m1-租约检查与发布之间可以换主)，旧批仍可能发出。单靠批前检查无法保证发送瞬间独占。验收须区分这两个时刻，不能用 MQ-40 的行锁、稳定 ID 或消费端幂等证明 MQ-39 已满足。
+- **MQ-39 必须**：每个服务运行一个 outbox relay：多实例经 NATS KV 租约选主（`pkg/leader`），由持有租约的实例领取新批次。每批发布前核验租约，失败则放弃该批，失去租约后不再领取。
+  - 核验不等于发送瞬间独占。核验之后仍可[换主](../design/tla/messaging/README.md#m1-租约检查与发布之间可以换主)，旧主可能发完已核验的一批（[ADR-0082](../adr/0082-outbox-handover-overlap.md)）。重复由 MQ-40 的行锁、`Nats-Msg-Id` 去重和 MQ-33、MQ-34 的消费端幂等吸收，次序按 MQ-36、MQ-43。需要独占的写入不得依赖本条，由接收端以条件写入保证。
 - **MQ-40 必须**：relay 按记录 ID（UUIDv7，按时间有序）批量读取未发布的记录（`FOR UPDATE SKIP LOCKED`），发布时 `Nats-Msg-Id` 取记录 ID（即 mid），收到 PubAck 后标记已发布。新 leader 接手后从未标记的记录继续，重复发布由去重窗口与消费端幂等吸收。有时效要求的事件可以配置为优先 subject（`outbox.RelayConfig.PrioritySubjects`，配置项 `outbox.priority_subjects`，默认为空；只接受完整 subject，不含通配符）：每批先逐个优先 subject 按记录 ID 取待发布记录，再用其他记录补满本批；优先记录经部分索引 `idx_mq_outbox_subject_id (subject, id) WHERE published_at IS NULL AND dead_at IS NULL`（由 `outbox.SchemaUp` 幂等建立）定位，探测与年龄统计的代价不随普通积压增长；优先积压的年龄见 `iot_mq_outbox_priority_lag_seconds`（device 设计第 10 节，ADR-0036 约定 9）。
 - **MQ-41 必须**：relay 采用短间隔轮询（默认 200ms，空闲时退避），不依赖 `LISTEN` / `NOTIFY`（PgBouncer 事务池模式下不可用）。
 - **MQ-42 必须**：已发布的记录保留 7 天后由 relay 分批清理；`iot_mq_outbox_lag_seconds`（最老未发布记录的年龄）超过 60 秒时告警。发布失败的记录按失败次数指数退避（`next_attempt_at`，默认 1s 起、上限 30s），退避期内不参与拉取，不得阻塞后续记录；永久错误（消息非法、超过大小上限、消息头损坏）或失败次数达到 `max_attempts` 的记录被隔离（`dead_at`），`iot_mq_outbox_dead_records` 大于 0 时告警，排查根因后用 `outbox.Requeue` 放回。
@@ -359,7 +359,7 @@ sequenceDiagram
   participant C as 消费者
   participant IB as 消费方 inbox
   S->>PG: 同一事务写业务数据与 mq_outbox 记录
-  R->>KV: 续租，revision 作为 fencing token
+  R->>KV: 续租，每批发布前核验 revision
   R->>PG: 按 id 取一批未发布记录（FOR UPDATE SKIP LOCKED）
   R->>JS: 发布，Nats-Msg-Id 等于 mid
   JS-->>R: PubAck（重复发布时 duplicate 为 true）
@@ -754,7 +754,7 @@ processor: {
 | 消息头齐全，mid 只在源头生成，派生 mid 可重复推导 | MQ-26 至 MQ-28 |
 | ce-type 命名、版本号正确 | MQ-29 |
 | 消费者声明了幂等手段；有副作用的处理使用 inbox，MQ-32 登记的例外除外 | MQ-32 至 MQ-35 |
-| 领域事件经 outbox，relay 选主并带 fencing | MQ-38 至 MQ-42 |
+| 领域事件经 outbox，relay 选主并在每批发布前核验租约 | MQ-38 至 MQ-42 |
 | durable 命名、AckWait、MaxDeliver、错误分类正确 | MQ-44 至 MQ-52 |
 | 发布失败把背压传回上游，没有吞错 | MQ-53 至 MQ-56 |
 | DLQ 头与重放方式正确，有告警 | MQ-58 至 MQ-61 |

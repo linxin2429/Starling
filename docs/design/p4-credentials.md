@@ -300,7 +300,7 @@ HTTP 状态按协议 §13.1 映射。MQTT 应答阶段使用与 HTTPS 相同的�
 | 函数 | 在哪里调用 | 作用 |
 |---|---|---|
 | `PrepareRegistration(ctx, tenant_id, items)` | 事务外 | 第 5.5 节第一步，一次准备 1～50 台 |
-| `RegisterInTx(ctx, prepared, locked, at)` | 网关用例已开启的事务内 | 第 5.5 节第二步。`locked` 为调用方已锁定的设备行，非空时不再取产品状态行与设备行的锁。`at` 写入 `registered_at`，网关用例传事件的 `receive_time`，次序判定见[网关第 5.2 节](p4-gateway.md)的同刻待审方案。按请求次序返回每台的设备 ID、是否新建与明文密钥，或返回「需要重做」 |
+| `RegisterInTx(ctx, prepared, locked, at)` | 网关用例已开启的事务内 | 第 5.5 节第二步。`locked` 为调用方已锁定的设备行，非空时不再取产品状态行与设备行的锁。`at` 写入 `registered_at`，网关用例传事件的 `receive_time`，次序判定见[网关第 5.2 节](p4-gateway.md)的同刻规则。按请求次序返回每台的设备 ID、是否新建与明文密钥，或返回「需要重做」 |
 | `LoadPendingSecrets(ctx, tenant_id, gateway_id, items)` | 事务外 | 重投命中 inbox 后再次应答时使用。读取未删除、归属仍为该网关、`activate_time` 为空的设备，解密并按请求次序返回当前密钥，不生成新密钥。任何一台不满足时不返回密钥，指出第一台不满足的原因：已激活，或已删除、归属已变 |
 
 网关用例的调用次序：处理时刻晚于 `receive_time` 30 秒的消息直接确认，不调用这组函数，因为应答已经送不到网关，注册只会作废现有密钥；重投的消息先查 inbox，已处理的只调用 `LoadPendingSecrets`；其余先调用 `PrepareRegistration`，再开启事务写 inbox，按 `product_id` 升序对每个产品执行 `ShareProduct`，用一条语句按 `id` 升序锁定网关行与 `prepared` 中的已有设备行（`FOR NO KEY UPDATE`），调用 `RegisterInTx`，最后写入归属。返回「需要重做」时回滚整个事务，包括 inbox 行，从 `PrepareRegistration` 重新开始，最多 3 次。取得行锁后再核对一次 30 秒的期限，已超过时回滚并确认。重投的消息若不先查 inbox，会再次扣减限速，设备已上线时还会得到错误的结果码。
