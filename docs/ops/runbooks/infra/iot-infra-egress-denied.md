@@ -16,7 +16,7 @@
 ```yaml
 - alert: IotInfraEgressDenied
   expr: |
-    sum by (reason) (increase(iot_egress_blocked_total{service=~"rule-sink-.+|notify-egress"}[5m])) > 0
+    sum by (reason) (increase(iot_egress_blocked_total{service=~"rule-sink-.+|notify-egress|iam-egress"}[5m])) > 0
   labels:
     severity: warning
     service: infra
@@ -50,7 +50,7 @@ sum by (service,reason) (increase(iot_egress_blocked_total[5m]))
 在 Loki 限定相同时间窗，按结构化字段关联对应服务。经 exemplar 定位 Tempo，再由追踪关联授权业务查询。
 
 ```logql
-{service_name=~"rule.*|alarm|notify.*|script.*"} | level=~"WARN|ERROR"
+{service_name=~"rule.*|alarm|notify.*|script.*|iam-egress"} | level=~"WARN|ERROR"
 ```
 
 ## 6. 处置

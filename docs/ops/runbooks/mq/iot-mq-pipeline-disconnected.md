@@ -17,7 +17,7 @@
 - alert: IotMqPipelineDisconnected
   expr: |
     max by (unit) (
-      label_replace(iot_mq_connected{service=~"alarm|notify-api|rule-eval|rule-sink-.+"}, "unit", "$1", "service", "(.+)")
+      label_replace(iot_mq_connected{service=~"alarm|notify-api|ota|rule-eval|rule-sink-.+"}, "unit", "$1", "service", "(.+)")
     ) == 0
   for: 1m
   labels:
@@ -52,7 +52,7 @@ sum by (service, event) (increase(iot_mq_connection_events_total[5m]))
 在 Loki 限定相同时间窗，按结构化字段关联对应服务。经 exemplar 定位 Tempo，再由追踪关联授权业务查询。
 
 ```logql
-{service_name=~"rule.*|alarm|notify.*|processor|data.*"} | level=~"WARN|ERROR"
+{service_name=~"rule.*|alarm|notify.*|processor|data.*|ota"} | level=~"WARN|ERROR"
 ```
 
 ## 6. 处置

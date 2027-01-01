@@ -30,7 +30,8 @@ type (
 			Replicas int `json:"replicas"`
 		} `json:"deploy"`
 		Ports []struct {
-			IP string `json:"host_ip"`
+			IP        string `json:"host_ip"`
+			Published string `json:"published"`
 		} `json:"ports"`
 		Networks  map[string]struct{} `json:"networks"`
 		DependsOn map[string]struct {
@@ -157,7 +158,8 @@ func TestComposeClusterConfig(t *testing.T) {
 		require.NotContains(t, env, "IOT_CONNECTOR_CONN_EVENTS__DRAIN_RATE")
 		require.NotContains(t, env, "IOT_CONNECTOR_REAPER__RATE")
 	}
-	require.Contains(t, cfg.Services["postgres"].Command, "max_connections=800")
+	require.Contains(t, cfg.Services["postgres"].Command, "max_connections=1000")
+	require.Equal(t, 2, cfg.Services["iam-egress"].Deploy.Replicas)
 	init := cfg.Services["nats-init"]
 	require.Equal(t, []string{"nats", "init", "--replicas=3"}, init.Command)
 	require.Equal(t, "171798691840", init.Environment["IOT_IOTCTL_STREAM_BUDGET_BYTES"])
@@ -506,6 +508,18 @@ func TestComposeMigrationAccess(t *testing.T) {
 func TestComposeServiceConfig(t *testing.T) {
 	t.Parallel()
 	cfg := renderCompose(t)
+	require.Contains(t, cfg.Services["postgres"].Command, "max_connections=500")
+	require.Empty(t, cfg.Services["iam-egress"].Ports)
+	require.Contains(t, cfg.Services["local-ingress"].Networks, "iam-outbound")
+	for name, expected := range map[string][]string{"ota": {"19036", "19136"}, "local-ingress": {"19037", "19137"}} {
+		ports := cfg.Services[name].Ports
+		published := make([]string, 0, len(ports))
+		for _, port := range ports {
+			require.Equal(t, "127.0.0.1", port.IP, name)
+			published = append(published, port.Published)
+		}
+		require.Subset(t, published, expected, name)
+	}
 	signing := map[string]string{"jwt": "iamdev1"}
 	for _, service := range cfg.Services {
 		for _, secret := range service.Secrets {

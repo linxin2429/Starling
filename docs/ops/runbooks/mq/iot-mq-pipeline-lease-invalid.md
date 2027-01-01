@@ -17,7 +17,7 @@
 - alert: IotMqPipelineLeaseInvalid
   expr: |
     sum by (election) (
-      iot_leader_is_leader{service=~"alarm|notify-api|rule-eval"}
+      iot_leader_is_leader{service=~"alarm|notify-api|ota|rule-eval"}
     ) != 1
   for: 1m
   labels:
@@ -46,13 +46,13 @@ critical 由平台值班在 5 分钟内电话或 IM 确认，目标 30 分钟内
 先在看板核实告警时间、发布版本和抓取。先核查 IOT 账号的 leader 与 exporter，再比对原流的创建代次、保留策略和相关消费配置。
 
 ```promql
-max by (service,election,instance) (iot_leader_is_leader{service=~"alarm|notify-api|rule-eval"})
+max by (service,election,instance) (iot_leader_is_leader{service=~"alarm|notify-api|ota|rule-eval"})
 ```
 
 在 Loki 限定相同时间窗，按结构化字段关联对应服务。经 exemplar 定位 Tempo，再由追踪关联授权业务查询。
 
 ```logql
-{service_name=~"rule.*|alarm|notify.*|processor|data.*"} | level=~"WARN|ERROR"
+{service_name=~"rule.*|alarm|notify.*|processor|data.*|ota"} | level=~"WARN|ERROR"
 ```
 
 ## 6. 处置

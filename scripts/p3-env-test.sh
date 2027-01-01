@@ -104,9 +104,9 @@ echo '✓ P3 口令、来源代、证书、发布 ACL 与拒绝错误输入检�
 
 # 不启动任何容器，模拟宿主网络端口、Docker 映射、地址通配符和协议分离。
 ports() {
-  jq -nc --arg ip "$1" --arg protocol "$2" --arg port "$3" '
+  jq -nc --arg ip "$1" --arg protocol "$2" --arg port "$3" --arg unit "${4:-local-ingress}" '
     {services:{
-      "local-ingress":{ports:[{host_ip:$ip,protocol:$protocol,published:$port}]},
+      ($unit):{ports:[{host_ip:$ip,protocol:$protocol,published:$port}]},
       "connector-load-1":{network_mode:"host",environment:{
         IOT_CONNECTOR_MQTT__TCP_ADDR:"127.0.0.1:1883",
         IOT_CONNECTOR_GRPC__ADDR:"127.0.0.1:19021",
@@ -121,5 +121,8 @@ ports 127.0.0.1 tcp 19121
 for conflict in 1883 19021 18085 0 65536; do
   if ports 127.0.0.1 tcp "$conflict" 2>/dev/null; then echo "错误端口未被拒绝" >&2; exit 1; fi
 done
-if ports 0.0.0.0 tcp 18443 2>/dev/null; then echo '开发入口不能公开绑定' >&2; exit 1; fi
+for unit in local-ingress ota iam-egress; do
+  ports 127.0.0.1 tcp 18443 "$unit"
+  if ports 0.0.0.0 tcp 18443 "$unit" 2>/dev/null; then echo "$unit 不能公开绑定" >&2; exit 1; fi
+done
 echo '✓ 编排端口冲突与回环限制检查通过'

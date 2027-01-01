@@ -356,7 +356,7 @@ groups:
       - alert: IotMqPipelineDisconnected
         expr: |
           max by (unit) (
-            label_replace(iot_mq_connected{service=~"alarm|notify-api|rule-eval|rule-sink-.+"}, "unit", "$1", "service", "(.+)")
+            label_replace(iot_mq_connected{service=~"alarm|notify-api|ota|rule-eval|rule-sink-.+"}, "unit", "$1", "service", "(.+)")
           ) == 0
         for: 1m
         labels:
@@ -370,7 +370,7 @@ groups:
       - alert: IotMqPipelineLeaseInvalid
         expr: |
           sum by (election) (
-            iot_leader_is_leader{service=~"alarm|notify-api|rule-eval"}
+            iot_leader_is_leader{service=~"alarm|notify-api|ota|rule-eval"}
           ) != 1
         for: 1m
         labels:

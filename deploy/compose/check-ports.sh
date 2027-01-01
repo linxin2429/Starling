@@ -12,8 +12,8 @@ jq -er '
   NF != 4 || $2 !~ /^(tcp|udp)$/ || $4 !~ /^[1-9][0-9]*$/ || $4>65535 {
     print "编排存在缺失或不可验证的宿主端口" >"/dev/stderr"; failed=1; next
   }
-  $1 ~ /^(rule-|notify-|alarm$|script-r|local-ingress$)/ && $3!="127.0.0.1" {
-    print $1 " 的 P3 端口必须绑定回环" >"/dev/stderr"; failed=1
+  $1 ~ /^(rule-|notify-|alarm$|script-r|local-ingress$|ota$|iam-egress$)/ && $3!="127.0.0.1" {
+    print $1 " 的端口必须绑定回环" >"/dev/stderr"; failed=1
   }
   {
     k=$2 "/" $4

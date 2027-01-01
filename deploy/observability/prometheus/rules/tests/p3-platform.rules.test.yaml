@@ -6,6 +6,22 @@ evaluation_interval: 15s
 fuzzy_compare: true
 
 tests:
+  - name: 启用 P4 后缺少抓取目标也要触发单元告警
+    interval: 15s
+    input_series:
+      - series: 'stream:iot_mq_limit_bytes:max{stream_name="RULE_EXEC"}'
+        values: '1x20'
+      - series: 'up{job="prometheus",p4_units="enabled"}'
+        values: '1x20'
+    promql_expr_test:
+      - expr: 'count by (unit) (ALERTS{alertstate="firing",alertname="IotInfraP3UnitUnavailable",unit=~"ota|iam-egress"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{unit="ota"}'
+            value: 1
+          - labels: '{unit="iam-egress"}'
+            value: 1
+
   - name: 按 IOT 账号 leader 逐流采集，暂停不抑制满盘，滚动 SUB 除外
     interval: 15s
     input_series:

@@ -22,6 +22,12 @@
       or label_replace(vector(1), "unit", "script-r0", "", "")
       or label_replace(vector(1), "unit", "notify-api", "", "")
       or label_replace(vector(1), "unit", "notify-egress", "", "")
+      or (
+        (
+          label_replace(vector(1), "unit", "iam-egress", "", "")
+          or label_replace(vector(1), "unit", "ota", "", "")
+        ) and on () up{job="prometheus",p4_units="enabled"}
+      )
       or label_replace(
         0 * stream:iot_mq_limit_bytes:max{stream_name=~"SINK_[a-z][a-z0-9-]*"} + 1,
         "unit", "rule-sink-$1", "stream_name", "SINK_(.+)"
@@ -54,6 +60,8 @@
 
 ## 3. 影响
 
+本地 Prometheus 自抓取目标标记 `p4_units="enabled"` 时，同时检查 iam-egress 和 ota。升级期间只在两个单元都应运行时添加该标记。任一单元的全部抓取目标消失也会触发告警。
+
 控制面、告警接管或分组交付可能中断。只把有实际健康探测的副本计入。单独的抓取成功不能证明应用就绪。
 
 ## 4. 严重级别与响应时限
@@ -71,7 +79,7 @@ max by (service, instance) (iot_app_ready and on(job, instance) (time() - iot_ap
 在 Loki 限定相同时间窗，按结构化字段关联对应服务。经 exemplar 定位 Tempo，再由追踪关联授权业务查询。
 
 ```logql
-{service_name=~"rule.*|alarm|notify.*|script.*"} | level=~"WARN|ERROR"
+{service_name=~"rule.*|alarm|notify.*|script.*|iam-egress|ota"} | level=~"WARN|ERROR"
 ```
 
 ## 6. 处置

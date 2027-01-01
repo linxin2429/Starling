@@ -30,7 +30,7 @@
 
 - 触发条件：postgres-exporter 连续 1 分钟无法连接 PostgreSQL（`pg_up == 0`）。
 - 阈值依据：PostgreSQL 是全部业务服务的元数据存储，不可用即影响全部写入，需要尽快发现。
-- 常见原因：容器退出或 OOM、磁盘写满、`iot_monitor` 账号口令与 `.env` 不一致、连接数耗尽（`max_connections=400`）。
+- 常见原因：容器退出或 OOM、磁盘写满、`iot_monitor` 账号口令与 `.env` 不一致、连接数耗尽（日常环境 `max_connections=500`，压测环境 1000）。
 
 ## 3. 影响
 

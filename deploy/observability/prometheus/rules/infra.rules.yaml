@@ -138,6 +138,12 @@ groups:
             or label_replace(vector(1), "unit", "script-r0", "", "")
             or label_replace(vector(1), "unit", "notify-api", "", "")
             or label_replace(vector(1), "unit", "notify-egress", "", "")
+            or (
+              (
+                label_replace(vector(1), "unit", "iam-egress", "", "")
+                or label_replace(vector(1), "unit", "ota", "", "")
+              ) and on () up{job="prometheus",p4_units="enabled"}
+            )
             or label_replace(
               0 * stream:iot_mq_limit_bytes:max{stream_name=~"SINK_[a-z][a-z0-9-]*"} + 1,
               "unit", "rule-sink-$1", "stream_name", "SINK_(.+)"
@@ -165,7 +171,7 @@ groups:
 
       - alert: IotInfraEgressDenied
         expr: |
-          sum by (reason) (increase(iot_egress_blocked_total{service=~"rule-sink-.+|notify-egress"}[5m])) > 0
+          sum by (reason) (increase(iot_egress_blocked_total{service=~"rule-sink-.+|notify-egress|iam-egress"}[5m])) > 0
         labels:
           severity: warning
           service: infra
