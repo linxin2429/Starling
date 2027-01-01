@@ -93,6 +93,13 @@ type Device struct {
 	Enabled bool
 	// ActivateTime 为激活时间；nil 表示未激活。
 	ActivateTime *time.Time
+	// GatewayID 仅在当前网关有效且调用者可见时返回。
+	GatewayID  uuid.UUID
+	AttachTime *time.Time
+	// GatewayOwner 用于独立核对网关的可见性。
+	GatewayOwner Owner
+	// DetachedCount 只在删除结果中设置，用于网关删除审计。
+	DetachedCount int64
 	// CredentialRevision 为凭证版本：创建时为 1，每次重置加 1。
 	CredentialRevision int64
 	// Revision 为乐观锁版本号（etag），也是领域事件的 aggregate_version。
@@ -123,6 +130,10 @@ func (d *Device) Owner() Owner {
 func (d *Device) Clone() *Device {
 	out := *d
 	out.Tags = maps.Clone(d.Tags)
+	if d.AttachTime != nil {
+		t := *d.AttachTime
+		out.AttachTime = &t
+	}
 	if d.Location != nil {
 		loc := *d.Location
 		out.Location = &loc

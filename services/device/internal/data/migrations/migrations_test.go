@@ -57,6 +57,8 @@ func TestVersionSegment(t *testing.T) {
 		expandCounts, scope, security,
 		"20261227051903_index_device_scope.sql", "20261227051904_index_device_group_scope.sql",
 		"20270101010000_create_registration.sql", "20270101010001_validate_registration.sql",
+		"20270101020000_expand_device_topology.sql", "20270101020001_validate_device_gateway.sql",
+		"20270101020002_index_device_gateway.sql",
 	}
 	for _, f := range added {
 		require.Contains(t, files, f)

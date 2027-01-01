@@ -126,7 +126,7 @@ func validDeviceReason(req *eventv1.NodeControl) bool {
 	switch req.Reason {
 	case string(biz.Kicked):
 		return req.Revision == 0
-	case string(biz.Disabled), string(biz.AccessReset), string(biz.Deleted):
+	case string(biz.Disabled), string(biz.AccessReset), string(biz.Deleted), string(biz.TopoRemoved):
 		return req.Revision > 0
 	default:
 		return false

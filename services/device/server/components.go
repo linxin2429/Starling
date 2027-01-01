@@ -33,6 +33,7 @@ func components(w *wireCtx) ([]app.Component, error) {
 	}
 	permissions, err := iamclient.NewBroadcast(in.nats, a.Logger(), []iamclient.Handler{
 		iamclient.NewPermissionHandler(w.authorizer, in.expander, cfg.Broadcast.MaxVersionJump),
+		w.quotas,
 	}, iamclient.WithRegisterer(a.Metrics()))
 	if err != nil {
 		return nil, err

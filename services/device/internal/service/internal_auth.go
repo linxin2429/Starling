@@ -18,5 +18,6 @@ func (s *InternalService) ResolveDeviceAuthContext(ctx context.Context, req *dev
 		TenantId: ac.TenantID.String(), ProductId: ac.ProductID.String(), DeviceId: ac.DeviceID.String(),
 		DeviceSecret: ac.Secret, Disabled: ac.Disabled, Revision: ac.Revision,
 		CredentialRevision: ac.CredentialRevision,
+		GatewayId:          optionalID(ac.GatewayID),
 	}, nil
 }

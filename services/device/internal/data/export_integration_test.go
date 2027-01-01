@@ -39,6 +39,7 @@ func ModelSamples(tenant uuid.UUID, now time.Time) []ModelSample {
 		{"device", &deviceModel{
 			ID: id(), TenantID: tenant, ProductID: id(), ProductKey: "a1B2c3D4e5F", Name: "dev-0001",
 			DisplayName: "一号设备", Enabled: false, ActivateTime: &now, SecretCipher: []byte{1, 2, 3},
+			GatewayID: ref(id()), GatewayChangedAt: &now, TopologyRequestAt: &later,
 			KeyVersion: i32(2), CredentialRevision: 3, Tags: `{"region": "sh"}`, OrgID: ref(id()),
 			Longitude: f64(120.5), Latitude: f64(30.25), Altitude: f64(12.5), CoordinateSystem: str("gcj02"),
 			Revision: 4, DeletedAt: &later, CreatedAt: now, UpdatedAt: later, CreatedBy: "user:u1", UpdatedBy: "app:a1",

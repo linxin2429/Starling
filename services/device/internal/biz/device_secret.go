@@ -36,7 +36,7 @@ func (uc *DeviceUsecase) ResetSecret(ctx context.Context, tenantID, id uuid.UUID
 	}
 	var out *Device
 	err = uc.d.Tx.InTx(ctx, tenantID, func(ctx context.Context) error {
-		cur, err := uc.lockForWrite(ctx, tenantID, id, scope, expectedRevision)
+		cur, err := uc.lockForWrite(ctx, tenantID, id, scope, expectedRevision, LockUpdate)
 		if err != nil {
 			return err
 		}
@@ -45,6 +45,7 @@ func (uc *DeviceUsecase) ResetSecret(ctx context.Context, tenantID, id uuid.UUID
 			return err
 		}
 		updated.Connectivity = cur.Connectivity
+		updated.keepGateway(cur)
 		out = updated
 		err = uc.d.Events.Publish(ctx, changedEvent(updated, ChangeSecretReset),
 			revokedEvent(updated, RevokeCredentialReset))
@@ -59,6 +60,7 @@ func (uc *DeviceUsecase) ResetSecret(ctx context.Context, tenantID, id uuid.UUID
 	if err != nil {
 		return nil, err
 	}
+	out.filterGateway(scope)
 	uc.d.Metrics.SecretOperations(SecretOpReset, 1)
 	return &CreatedDevice{Device: out, Secret: secret}, nil
 }

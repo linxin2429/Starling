@@ -47,6 +47,9 @@ const (
 	PermGetRuleShadowWrite       = "device:ruleShadow:read"
 	PermWriteJobShadow           = "device:jobShadow:write"
 	PermBuildConfigPush          = "device:configPush:build"
+	PermResolveSubDevices        = "device:subDevice:resolve"
+	PermCheckAttachedProducts    = "device:subDevice:check"
+	PermReadDeviceGateway        = "device:deviceGateway:read"
 )
 
 // internalPermissions 是全部内部权限码。
@@ -55,6 +58,7 @@ var internalPermissions = []string{
 	PermCountProductDevices, PermResolveDeviceAuthContext, PermResolveDeviceTargets, PermResolveDeviceIdentity,
 	PermReadRuleScope, PermReportSecurity,
 	PermWriteRuleShadow, PermGetRuleShadowWrite, PermWriteJobShadow, PermBuildConfigPush,
+	PermResolveSubDevices, PermCheckAttachedProducts, PermReadDeviceGateway,
 }
 
 // exclusiveCallers 是只能授予单个调用方的内部权限码（配置校验强制，第 9.4 节）：认证上下文含明文密钥，只给 connector；
@@ -69,6 +73,9 @@ var exclusiveCallers = map[string]string{
 	PermGetRuleShadowWrite:       "rule",
 	PermWriteJobShadow:           "command",
 	PermBuildConfigPush:          "command",
+	PermResolveSubDevices:        "processor",
+	PermCheckAttachedProducts:    "connector",
+	PermReadDeviceGateway:        "alarm",
 }
 
 // 每副本的消费者并发（设计第 10、12 节）：T3、T5 构造 ConsumerSpec 时引用这些常量，业务池的连接预算据此校验。
@@ -171,7 +178,8 @@ type Config struct {
 	// Pagination 为 page_token 签名密钥。
 	Pagination PaginationConfig `koanf:"pagination"`
 	// Quota 为部署级配额（D16）。
-	Quota QuotaConfig `koanf:"quota"`
+	Quota      QuotaConfig      `koanf:"quota"`
+	QuotaCache QuotaCacheConfig `koanf:"quota_cache"`
 	// Import 为导入文件的上限。
 	Import ImportConfig `koanf:"import"`
 	// Export 为导出的行数上限。
@@ -276,6 +284,12 @@ type PaginationConfig struct {
 	Key string `koanf:"key" secret:"min=32"`
 	// PreviousKey 为轮换过渡期的旧密钥（只验签）。
 	PreviousKey string `koanf:"previous_key" secret:"optional,min=32"`
+}
+
+// QuotaCacheConfig 是每个副本的有效套餐限额缓存参数。
+type QuotaCacheConfig struct {
+	TTL      time.Duration `koanf:"ttl"`
+	Capacity int           `koanf:"capacity"`
 }
 
 // QuotaConfig 是部署级配额（按套餐区分的配额随 P4，D-N-11）。
@@ -391,9 +405,10 @@ func DefaultConfig() Config {
 			DevicesPerTenant: 100000, DeviceGroupsPerTenant: 1000, DevicesPerStaticGroup: 100000,
 			ActiveTasksPerTenant: 5, ImportUploadsPerTenantPerDay: 50, ExportTasksPerTenantPerDay: 20,
 		},
-		Import: ImportConfig{MaxRows: 10000, MaxBytes: 5 * mib},
-		Export: ExportConfig{MaxRows: 100000},
-		Task:   TaskConfig{Retention: 30 * 24 * time.Hour, StuckAfter: time.Hour, URLTTL: 15 * time.Minute},
+		QuotaCache: QuotaCacheConfig{TTL: 5 * time.Minute, Capacity: 20000},
+		Import:     ImportConfig{MaxRows: 10000, MaxBytes: 5 * mib},
+		Export:     ExportConfig{MaxRows: 100000},
+		Task:       TaskConfig{Retention: 30 * 24 * time.Hour, StuckAfter: time.Hour, URLTTL: 15 * time.Minute},
 		RateLimit: RateLimitConfig{
 			Batch:         ratelimit.Limit{Rate: 5, Burst: 10, Period: time.Second},
 			SecretDevices: ratelimit.Limit{Rate: 20, Burst: 2000, Period: time.Second},
@@ -611,6 +626,7 @@ func (c Config) validateLimits() error {
 	q := c.Quota
 	for _, r := range []intRange{
 		{"quota.devices_per_tenant", int64(q.DevicesPerTenant), 1, 10000000},
+		{"quota_cache.capacity", int64(c.QuotaCache.Capacity), 1000, 200000},
 		{"quota.device_groups_per_tenant", int64(q.DeviceGroupsPerTenant), 1, 100000},
 		{"quota.devices_per_static_group", int64(q.DevicesPerStaticGroup), 1, 1000000},
 		{"quota.active_tasks_per_tenant", int64(q.ActiveTasksPerTenant), 1, 100},
@@ -628,6 +644,7 @@ func (c Config) validateLimits() error {
 	if c.Scope.ChangeRetention < 7*24*time.Hour {
 		errs = append(errs, errors.New("scope.change_retention 至少为 168h"))
 	}
+	errs = append(errs, c.QuotaCache.validateTTL())
 	t := c.Task
 	if t.Retention <= 0 || t.StuckAfter <= 0 {
 		errs = append(errs, errors.New("task.retention 与 task.stuck_after 须大于 0"))
@@ -656,6 +673,13 @@ func (r RegistrationConfig) validate() error {
 		errs = append(errs, errors.New("registration.per_product 速率须为每秒 1～1000 次，突发量至少 50"))
 	}
 	return errors.Join(errs...)
+}
+
+func (c QuotaCacheConfig) validateTTL() error {
+	if c.TTL < time.Minute || c.TTL > 10*time.Minute {
+		return errors.New("quota_cache.ttl 须在 1 至 10 分钟之间")
+	}
+	return nil
 }
 
 // validate 校验限流规则；密钥操作的突发量须容纳单次批量查看密钥的设备数。

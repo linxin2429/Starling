@@ -20,13 +20,22 @@ import (
 // 读取设备时左连接连接状态（只用于取列，不参与过滤，第 5.5.2 节）。
 
 // deviceSelectColumns 是读取设备的列（别名 d 为设备、dc 为连接状态）。
-var deviceSelectColumns = "d." + strings.Join(deviceColumns, ", d.") +
+var exportColumns = "d." + strings.Join(deviceBaseColumns, ", d.") +
 	", dc.state AS conn_state, dc.change_time AS conn_change_time, dc.reason AS conn_reason, " +
 	"dc.protocol AS conn_protocol, dc.epoch AS conn_epoch"
 
+var deviceSelectColumns = exportColumns + ", d.gateway_id, d.gateway_changed_at," +
+	" gw.org_id AS gateway_org, gw.created_by AS gateway_creator"
+
 // deviceFrom 是读取设备的 FROM 子句。
-const deviceFrom = " FROM device d LEFT JOIN device_connectivity dc" +
+const exportFrom = " FROM device d LEFT JOIN device_connectivity dc" +
 	" ON dc.tenant_id = d.tenant_id AND dc.device_id = d.id"
+
+const deviceFrom = exportFrom + liveGatewayJoin
+
+// 兼容滚动升级期间旧副本删除网关留下的归属。
+const liveGatewayJoin = " LEFT JOIN device gw ON gw.tenant_id = d.tenant_id" +
+	" AND gw.id = d.gateway_id AND gw.deleted_at IS NULL"
 
 // deviceInsertOrder 是多行写入的列顺序：每行以 id（driver.Valuer）开头，避免 GORM 把紧跟左括号的 []byte 参数展开。
 var deviceInsertOrder = []string{
@@ -44,6 +53,8 @@ type deviceRow struct {
 	ConnChangeTime *time.Time  `gorm:"column:conn_change_time"`
 	ConnReason     *string     `gorm:"column:conn_reason"`
 	ConnProtocol   *string     `gorm:"column:conn_protocol"`
+	GatewayOrg     *uuid.UUID  `gorm:"column:gateway_org"`
+	GatewayCreator *string     `gorm:"column:gateway_creator"`
 }
 
 // DeviceRepo 实现 biz.DeviceRepo（业务池）。
@@ -81,7 +92,17 @@ func (r *DeviceRepo) GetDevice(ctx context.Context, tenantID, id uuid.UUID, lock
 	switch lock {
 	case biz.LockNone:
 	case biz.LockUpdate:
-		sql += " FOR UPDATE OF d"
+		var locked []uuid.UUID
+		err := tx.Raw("SELECT id FROM device WHERE tenant_id=? AND id=? AND deleted_at IS NULL FOR UPDATE",
+			tenantID, id).Scan(&locked).Error
+		if err != nil {
+			return nil, wrap("锁定设备", err)
+		}
+		if len(locked) == 0 {
+			return nil, deviceNotFound(id)
+		}
+	case biz.LockDelete:
+		return r.lockForDeletion(ctx, tx, tenantID, id)
 	default:
 		return nil, fmt.Errorf("device: 未知的行锁模式 %d", lock)
 	}
@@ -188,6 +209,7 @@ func (r *DeviceRepo) UpdateSettings(ctx context.Context, dv *biz.Device) (*biz.D
 		return nil, err
 	}
 	out.Connectivity = dv.Connectivity
+	out.GatewayID, out.AttachTime, out.GatewayOwner = dv.GatewayID, dv.AttachTime, dv.GatewayOwner
 	return out, nil
 }
 
@@ -264,13 +286,25 @@ WHERE g.tenant_id = ? AND g.id = counted.group_id AND g.id = ANY(?)`,
 			return nil, wrap("删除设备的分组成员", err)
 		}
 	}
-	err = tx.Exec("DELETE FROM device_connectivity WHERE tenant_id = ? AND device_id = ?", tenantID, id).Error
+	now := storedNow(r.d)
+	var detached int64
+	err = tx.Raw(`WITH cleared AS (
+DELETE FROM device_connectivity WHERE tenant_id = ? AND device_id = ?
+), detached AS (
+UPDATE device SET gateway_id=NULL, gateway_changed_at=?, topology_request_at=GREATEST(topology_request_at,?),
+revision=revision+1,updated_at=?,updated_by=? WHERE tenant_id=? AND gateway_id=? AND deleted_at IS NULL RETURNING id)
+SELECT count(*) FROM detached`, tenantID, id, now, now, now, biz.CreatedBy(ctx), tenantID, id).Row().Scan(&detached)
 	if err != nil {
-		return nil, wrap("删除设备的连接状态", err)
+		return nil, wrap("删除设备的连接状态并解除归属", err)
 	}
-	return r.update(ctx, tenantID, id, map[string]any{
-		"deleted_at": r.d.now(), "secret_cipher": nil, "key_version": nil,
+	deleted, err := r.update(ctx, tenantID, id, map[string]any{
+		"deleted_at": now, "secret_cipher": nil, "key_version": nil, "gateway_id": nil,
 	}, "删除设备")
+	if err != nil {
+		return nil, err
+	}
+	deleted.DetachedCount = detached
+	return deleted, nil
 }
 
 // keyVersion 把 DEK 版本转换为 integer 列的值。DEK 版本从 1 递增，超出 int32 说明加密器返回了异常版本：返回错误使写入
@@ -339,6 +373,13 @@ func deviceFromRow(row *deviceRow) (*biz.Device, error) {
 		dv.Connectivity = &biz.Connectivity{
 			State: biz.ConnState(*row.ConnState), ChangeTime: row.ConnChangeTime.UTC(), Reason: deref(row.ConnReason),
 			Protocol: deref(row.ConnProtocol), Epoch: *row.ConnEpoch,
+		}
+	}
+	if row.GatewayCreator != nil {
+		dv.GatewayID = derefUUID(row.Device.GatewayID)
+		dv.AttachTime = utcPtr(row.Device.GatewayChangedAt)
+		dv.GatewayOwner = biz.Owner{
+			TenantID: dv.TenantID, OrgID: derefUUID(row.GatewayOrg), CreatedBy: *row.GatewayCreator,
 		}
 	}
 	return dv, nil

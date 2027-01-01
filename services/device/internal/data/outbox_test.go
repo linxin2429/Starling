@@ -3,9 +3,11 @@ package data
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
@@ -32,38 +34,38 @@ type outboxRow struct {
 	event           *eventv1.DomainEvent
 }
 
-// callArgs 是一次 INSERT INTO mq_outbox 的参数。
-type callArgs struct{ args []any }
-
-func outboxRows(t *testing.T, calls []callArgs) []outboxRow {
-	t.Helper()
-	rows := make([]outboxRow, 0, len(calls))
-	for _, c := range calls {
-		de := &eventv1.DomainEvent{}
-		require.NoError(t, proto.Unmarshal(c.args[5].([]byte), de))
-		rows = append(rows, outboxRow{subject: c.args[2].(string), ceType: c.args[3].(string), event: de})
-	}
-	return rows
-}
-
-func newPublisher(t *testing.T, payloads Encoder) (*Data, *EventPublisher, func() []callArgs) {
+// newPublisher 的假驱动对写入 mq_outbox 的语句返回 affected 行，返回的函数按写入顺序解码整批事件。
+func newPublisher(t *testing.T, payloads Encoder, affected int64) (*Data, *EventPublisher, func() []outboxRow) {
 	t.Helper()
 	d, fake := newFakeData(t)
+	fake.On(`INSERT INTO mq_outbox`).Affect(affected)
 	w := outbox.NewWriter(outbox.WriterOptions{Service: ServiceName, Clock: clock.NewFake(testStart), IDs: &seqIDs{}})
-	return d, NewEventPublisher(d, w, payloads), func() []callArgs {
-		var out []callArgs
+	return d, NewEventPublisher(d, w, payloads), func() []outboxRow {
+		var batches [][]any
 		for _, c := range fake.Calls() {
-			if len(c.Args) == 7 && c.Tx > 0 {
-				out = append(out, callArgs{args: c.Args})
+			if strings.Contains(c.SQL, "INSERT INTO mq_outbox") {
+				assert.Positive(t, c.Tx, "与业务写入同一事务")
+				batches = append(batches, c.Args)
 			}
 		}
-		return out
+		require.Len(t, batches, 1, "同一次发布只写一批")
+		args := batches[0]
+		subjects := args[2].(pgtype.Array[string]).Elements
+		types := args[3].(pgtype.Array[string]).Elements
+		payloads := args[5].(pgtype.Array[[]byte]).Elements
+		rows := make([]outboxRow, len(payloads))
+		for i, payload := range payloads {
+			de := &eventv1.DomainEvent{}
+			require.NoError(t, proto.Unmarshal(payload, de))
+			rows[i] = outboxRow{subject: subjects[i], ceType: types[i], event: de}
+		}
+		return rows
 	}
 }
 
 func TestEventPublisher(t *testing.T) {
 	t.Parallel()
-	d, pub, calls := newPublisher(t, nil)
+	d, pub, written := newPublisher(t, nil, 3)
 	deviceID, productID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	user := &principal.Principal{Type: principal.TypeUser, ID: "u1", Name: "Alice", TenantID: testTenant.String()}
 	ctx := principal.WithPrincipal(context.Background(), user)
@@ -92,7 +94,7 @@ func TestEventPublisher(t *testing.T) {
 			},
 		)
 	}))
-	rows := outboxRows(t, calls())
+	rows := written()
 	require.Len(t, rows, 3)
 
 	changed := rows[0]
@@ -145,14 +147,14 @@ func TestEventPublisherSystemActorAndCodec(t *testing.T) {
 		require.True(t, ok)
 		return wrapperspb.String("x"), nil
 	})
-	d, pub, calls := newPublisher(t, payloads)
+	d, pub, written := newPublisher(t, payloads, 1)
 	require.NoError(t, NewTransactor(d).InTx(context.Background(), testTenant, func(ctx context.Context) error {
 		return pub.Publish(ctx, biz.Event{
 			TenantID: testTenant, AggregateID: uuid.Must(uuid.NewV7()),
 			Payload: unknownPayload{},
 		})
 	}))
-	rows := outboxRows(t, calls())
+	rows := written()
 	require.Len(t, rows, 1)
 	a := rows[0].event.GetActor()
 	assert.Equal(t, commonv1.PrincipalType_PRINCIPAL_TYPE_SERVICE, a.GetType())
@@ -170,7 +172,7 @@ func TestEventPublisherErrors(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("boom")
 	failing := encoderFunc(func(any) (proto.Message, error) { return nil, boom })
-	_, pub, _ := newPublisher(t, failing)
+	_, pub, _ := newPublisher(t, failing, 1)
 	agg := uuid.Must(uuid.NewV7())
 	ok := biz.Event{TenantID: testTenant, AggregateID: agg, Payload: biz.DeviceChanged{ProductKey: "k"}}
 
@@ -188,7 +190,7 @@ func TestEventPublisherErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			d, pub, _ := newPublisher(t, failing)
+			d, pub, _ := newPublisher(t, failing, 1)
 			err := NewTransactor(d).InTx(context.Background(), testTenant, func(ctx context.Context) error {
 				return pub.Publish(ctx, tt.ev)
 			})
@@ -197,7 +199,7 @@ func TestEventPublisherErrors(t *testing.T) {
 	}
 
 	// 没有注入编码器时，非本层编码的载荷报错
-	d2, pub2, _ := newPublisher(t, nil)
+	d2, pub2, _ := newPublisher(t, nil, 1)
 	err := NewTransactor(d2).InTx(context.Background(), testTenant, func(ctx context.Context) error {
 		return pub2.Publish(ctx, biz.Event{TenantID: testTenant, AggregateID: agg, Payload: unknownPayload{}})
 	})

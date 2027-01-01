@@ -33,6 +33,10 @@ app:
 grpc:
   addr: ":9000"
 
+quota_cache:
+  ttl: 5m
+  capacity: 20000
+
 # 本地没有 PgBouncer，直连 PostgreSQL；账号见 deploy/postgres/initdb/10-iot-databases.sh。
 # 业务池 24（消费者至多 19，其余留给北向点查询与写操作）；查询池、内部池与 DEKStore 池由业务池派生（同一账号）；
 # 平台池只供任务清理的只读列出

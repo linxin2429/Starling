@@ -139,3 +139,17 @@ func TestWrapAndNotFound(t *testing.T) {
 	assert.True(t, isNotFound(gorm.ErrRecordNotFound))
 	assert.False(t, isNotFound(errors.New("x")))
 }
+
+// 网关归属在锁定期间反复变化时只重试有限次，随后让调用方重试，不吞掉原因。
+func TestTransactorMembershipRetry(t *testing.T) {
+	t.Parallel()
+	d, _ := newFakeData(t)
+	var calls int
+	err := NewTransactor(d).InTx(t.Context(), testTenant, func(context.Context) error {
+		calls++
+		return errMembershipChanged
+	})
+	require.ErrorIs(t, err, biz.ErrConflict)
+	require.ErrorIs(t, err, errMembershipChanged)
+	assert.Equal(t, 3, calls)
+}

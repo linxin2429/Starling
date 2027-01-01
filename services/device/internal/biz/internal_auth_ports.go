@@ -13,6 +13,7 @@ import (
 // AuthRecord 是认证上下文所需的设备记录（含密文）。
 type AuthRecord struct {
 	DeviceID  uuid.UUID
+	GatewayID uuid.UUID
 	ProductID uuid.UUID
 	// Enabled 为管理状态。
 	Enabled bool

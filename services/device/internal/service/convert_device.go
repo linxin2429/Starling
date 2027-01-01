@@ -8,11 +8,13 @@ import (
 
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	commonv1 "github.com/linxin2429/Starling/api/gen/go/iot/common/v1"
 	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	"github.com/linxin2429/Starling/pkg/aip"
+	"github.com/linxin2429/Starling/pkg/audit"
 	"github.com/linxin2429/Starling/pkg/listing"
 	"github.com/linxin2429/Starling/pkg/pagination"
 	"github.com/linxin2429/Starling/services/device/internal/biz"
@@ -62,6 +64,12 @@ func deviceToProto(d *biz.Device) *devicev1.Device {
 	}
 	if d.ActivateTime != nil {
 		out.ActivateTime = timestamppb.New(*d.ActivateTime)
+	}
+	if d.GatewayID != uuid.Nil {
+		out.Gateway = DeviceName(d.GatewayID)
+	}
+	if d.AttachTime != nil {
+		out.AttachTime = timestamppb.New(*d.AttachTime)
 	}
 	if c := d.Connectivity; c != nil {
 		out.Connectivity = &devicev1.DeviceConnectivity{
@@ -193,6 +201,21 @@ func keysetOf(d *biz.Device) []string {
 
 // RegisterDeviceAudit 注册设备审计值的编码：设备（*biz.Device）、PATCH 的前后值（只含变化的字段）、密钥与调试摘要。
 func RegisterDeviceAudit(c *aip.Codec) {
+	aip.Register(c, func(v *biz.TopologyAudit) (proto.Message, error) {
+		if v.Before != nil {
+			value, err := audit.Redact(deviceToProto(v.Before))
+			if err != nil {
+				return nil, err
+			}
+			value.Fields["detached_count"] = structpb.NewNumberValue(float64(v.Detached))
+			return value, nil
+		}
+		names := make([]any, len(v.Changed))
+		for i, id := range v.Changed {
+			names[i] = DeviceName(id)
+		}
+		return structpb.NewStruct(map[string]any{"sub_devices": names})
+	})
 	aip.Register(c, func(v *biz.Device) (proto.Message, error) { return deviceToProto(v), nil })
 	aip.Register(c, func(v *biz.DevicePatchAudit) (proto.Message, error) { return patchToProto(v) })
 	aip.Register(c, func(v *biz.DeviceDebugAudit) (proto.Message, error) {

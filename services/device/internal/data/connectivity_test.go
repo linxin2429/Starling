@@ -53,7 +53,7 @@ func TestConnectivityRepoOutsideTx(t *testing.T) {
 	t.Parallel()
 	r := NewConnectivityRepo(New(nil, clock.Real(), idgen.V7{}))
 	ctx, id := context.Background(), idgen.New()
-	_, err := r.LockDevices(ctx, id, []uuid.UUID{id})
+	_, err := r.LockDevices(ctx, id, []uuid.UUID{id}, nil)
 	require.ErrorIs(t, err, errNotInTx)
 	_, err = r.MergeConnectivity(ctx, id, []biz.StatusEvent{{}})
 	require.ErrorIs(t, err, errNotInTx)

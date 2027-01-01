@@ -73,7 +73,7 @@ func newStatusConsumer(t *testing.T) (*StatusConsumer, *mock.MockConnectivityRep
 // TestStatusConsumerApplies 覆盖正常路径：字段映射（休眠、LwM2M）、以 device 的服务主体写入（created_by 为 system:device）。
 func TestStatusConsumerApplies(t *testing.T) {
 	c, repo, m := newStatusConsumer(t)
-	repo.EXPECT().LockDevices(gomock.Any(), convTenant, []uuid.UUID{convID}).
+	repo.EXPECT().LockDevices(gomock.Any(), convTenant, []uuid.UUID{convID}, map[uuid.UUID]time.Time{convID: statusTime}).
 		Return(map[uuid.UUID]*time.Time{convID: nil}, nil)
 	repo.EXPECT().MergeConnectivity(gomock.Any(), convTenant, []biz.StatusEvent{{
 		TenantID: convTenant, DeviceID: convID, State: biz.ConnSleeping, Epoch: 7, Reason: "keepalive_timeout",
@@ -108,8 +108,8 @@ func TestStatusConsumerIsolation(t *testing.T) {
 		delivery(t, statusSubject(convTenant), "iot.device.status.changed.v2", convTenant, statusEvent()),
 		event(failing, 2), event(convTenant, 2),
 	}
-	repo.EXPECT().LockDevices(gomock.Any(), failing, []uuid.UUID{convID}).Return(nil, errDB)
-	repo.EXPECT().LockDevices(gomock.Any(), convTenant, []uuid.UUID{convID}).
+	repo.EXPECT().LockDevices(gomock.Any(), failing, []uuid.UUID{convID}, map[uuid.UUID]time.Time{convID: statusTime}).Return(nil, errDB)
+	repo.EXPECT().LockDevices(gomock.Any(), convTenant, []uuid.UUID{convID}, map[uuid.UUID]time.Time{convID: statusTime}).
 		Return(map[uuid.UUID]*time.Time{convID: &statusTime}, nil)
 	repo.EXPECT().MergeConnectivity(gomock.Any(), convTenant, gomock.Len(1)).Return([]uuid.UUID{convID}, nil)
 	errs := c.HandleBatch(t.Context(), ds)
@@ -197,7 +197,7 @@ func TestStatusConsumerPermanent(t *testing.T) {
 func TestStatusConsumerTransientError(t *testing.T) {
 	c, repo, m := newStatusConsumer(t)
 	errDB := errors.New("db")
-	repo.EXPECT().LockDevices(gomock.Any(), convTenant, []uuid.UUID{convID}).Return(nil, errDB)
+	repo.EXPECT().LockDevices(gomock.Any(), convTenant, []uuid.UUID{convID}, map[uuid.UUID]time.Time{convID: statusTime}).Return(nil, errDB)
 	err := handle(t.Context(), c, delivery(t, statusSubject(convTenant), StatusEventType, convTenant, statusEvent()))
 	require.ErrorIs(t, err, errDB)
 	assert.False(t, mq.IsPermanent(err), "数据库错误由 pkg/mq 退避重投")

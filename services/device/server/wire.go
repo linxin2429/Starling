@@ -25,6 +25,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
 	"github.com/linxin2429/Starling/pkg/oss"
 	"github.com/linxin2429/Starling/pkg/pagination"
+	"github.com/linxin2429/Starling/pkg/quota"
 	"github.com/linxin2429/Starling/pkg/ratelimit"
 	"github.com/linxin2429/Starling/services/device/conf"
 	"github.com/linxin2429/Starling/services/device/internal/biz"
@@ -93,6 +94,7 @@ type wireCtx struct {
 	// scope 为数据范围展开器（经 orgExpander）；orgExpander 为带缓存的 iam 部门展开器（部门存在性确认）。
 	scope       biz.ScopeResolver
 	orgExpander *iamclient.OrgExpander
+	quotas      *iamclient.QuotaCache
 	// products 为产品目录（productclient 缓存与回源客户端）。
 	products *data.ProductCatalog
 
@@ -155,6 +157,13 @@ func newWireCtx(ctx context.Context, a *app.App, cfg *conf.Config, in *infra) (*
 		return nil, fmt.Errorf("device: %w", err)
 	}
 	w.data = data.New(in.db, a.Clock(), w.ids)
+	w.quotas, err = iamclient.NewQuotaCache(in.iam, iamclient.QuotaCacheOptions{
+		TTL: cfg.QuotaCache.TTL, Capacity: cfg.QuotaCache.Capacity,
+		Keys: []string{quota.SubDevicesPerGateway}, Clock: a.Clock(), Registerer: a.Metrics(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("device: 创建租户限额缓存: %w", err)
+	}
 	w.queryData = data.New(in.dbQuery, a.Clock(), w.ids)
 	w.internalData = data.New(in.dbInternal, a.Clock(), w.ids)
 	w.requestData = data.New(in.dbRequest, a.Clock(), w.ids)

@@ -117,6 +117,7 @@ func TestServerInitiatedDisconnect(t *testing.T) {
 		{biz.Disabled, 0x98},
 		{biz.AccessReset, 0x98},
 		{biz.Deleted, 0x98},
+		{biz.TopoRemoved, 0x98},
 		{biz.CertificateRevoked, 0x98},
 		{biz.Suspended, 0x98},
 		{biz.Kicked, 0x98},

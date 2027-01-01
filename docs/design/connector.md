@@ -283,7 +283,7 @@ sequenceDiagram
 
 1. 执行水位 Lua：水位取 `max(已有值, 事件 revision)`，刷新 TTL，并在同一脚本中返回该 ClientId 的会话条目。
 2. 等待持久化（见下文），失败则返回错误，NAK 退避。
-3. 条目的 `did` 与事件相同且 `rev` 小于事件值时踢线：本节点直接断开，其他节点发 `KICK_DEVICE`（`reason` 取 `disabled`、`credential_reset` 或 `deleted`）。条目不存在或不满足条件时不踢。
+3. 条目的 `did` 与事件相同且 `rev` 小于事件值时踢线：本节点直接断开，其他节点发 `KICK_DEVICE`（`reason` 取 `disabled`、`credential_reset`、`deleted` 或 `topo_removed`）。条目不存在或不满足条件时不踢。
 4. ack。
 
 - **持久化写入**（水位、代标记、租户状态）使用单独的 Valkey 客户端，读超时为普通读超时加 `registry.waitaof_timeout`。脚本与 `WAITAOF 1 <registry.wait_replicas> <registry.waitaof_timeout>` 在同一条连接的一个 pipeline 中发送，计数不足即失败。Cluster 下经 `MasterForKey` 发往键所在的主节点。

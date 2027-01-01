@@ -31,9 +31,11 @@ func registerInternal(w *wireCtx) ([]app.Component, error) {
 	if err != nil {
 		return nil, err
 	}
+	authRepo := data.NewAuthContextRepo(w.internalData)
 	auth := biz.NewInternalAuthUsecase(biz.InternalAuthDeps{
-		Tx: w.internalTx, Products: w.products, Repo: data.NewAuthContextRepo(w.internalData), Secrets: secrets,
-		Metrics: internalMetrics,
+		Tx: w.internalTx, Products: w.products, Repo: authRepo, Secrets: secrets,
+		Metrics:  internalMetrics,
+		Topology: authRepo,
 	})
 	identity := biz.NewInternalIdentityUsecase(biz.InternalIdentityDeps{
 		Tx: w.internalTx, Products: w.products, Scope: w.scope, Repo: data.NewIdentityRepo(w.internalData),

@@ -44,18 +44,18 @@ func (m *MockConnectivityRepo) EXPECT() *MockConnectivityRepoMockRecorder {
 }
 
 // LockDevices mocks base method.
-func (m *MockConnectivityRepo) LockDevices(ctx context.Context, tenantID uuid.UUID, deviceIDs []uuid.UUID) (map[uuid.UUID]*time.Time, error) {
+func (m *MockConnectivityRepo) LockDevices(ctx context.Context, tenantID uuid.UUID, deviceIDs []uuid.UUID, first map[uuid.UUID]time.Time) (map[uuid.UUID]*time.Time, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "LockDevices", ctx, tenantID, deviceIDs)
+	ret := m.ctrl.Call(m, "LockDevices", ctx, tenantID, deviceIDs, first)
 	ret0, _ := ret[0].(map[uuid.UUID]*time.Time)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // LockDevices indicates an expected call of LockDevices.
-func (mr *MockConnectivityRepoMockRecorder) LockDevices(ctx, tenantID, deviceIDs any) *gomock.Call {
+func (mr *MockConnectivityRepoMockRecorder) LockDevices(ctx, tenantID, deviceIDs, first any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockDevices", reflect.TypeOf((*MockConnectivityRepo)(nil).LockDevices), ctx, tenantID, deviceIDs)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockDevices", reflect.TypeOf((*MockConnectivityRepo)(nil).LockDevices), ctx, tenantID, deviceIDs, first)
 }
 
 // MergeConnectivity mocks base method.

@@ -2,6 +2,7 @@ package data
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -101,18 +102,52 @@ func (r *DeviceRepo) LockWindowDevices(ctx context.Context, tenantID, productID 
 		return nil, err
 	}
 	var rows []deviceRow
+	// 一批最多锁一台带成员的网关，其他设备继续使用窗口批次。
+	var gateways []uuid.UUID
+	err = tx.Raw(`SELECT w.id FROM (
+SELECT tenant_id,id FROM device WHERE tenant_id=? AND product_id=? AND deleted_at IS NULL AND created_at>?
+ORDER BY created_at,id LIMIT ?) w WHERE EXISTS (SELECT 1 FROM device m
+WHERE m.tenant_id=w.tenant_id AND m.gateway_id=w.id AND m.deleted_at IS NULL) LIMIT 1`,
+		tenantID, productID, since.UTC(), limit).Scan(&gateways).Error
+	if err != nil {
+		return nil, wrap("查找待删除的网关", err)
+	}
+	if len(gateways) > 0 {
+		gateway, err := r.lockForDeletion(ctx, tx, tenantID, gateways[0])
+		if errors.Is(err, biz.ErrDeviceNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return []*biz.Device{gateway}, nil
+	}
 	err = tx.Raw("SELECT "+deviceSelectColumns+deviceFrom+lockWindowDevicesSQL, tenantID, tenantID, productID,
 		since.UTC(), limit).Scan(&rows).Error
 	if err != nil {
 		return nil, wrap("锁定窗口内的设备", err)
 	}
 	out := make([]*biz.Device, 0, len(rows))
+	ids := make([]uuid.UUID, 0, len(rows))
 	for i := range rows {
 		dv, err := deviceFromRow(&rows[i])
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, dv)
+		ids = append(ids, dv.ID)
+	}
+	if len(ids) > 0 {
+		var changed bool
+		err = tx.Raw(`SELECT EXISTS (SELECT 1 FROM device
+WHERE tenant_id=? AND gateway_id=ANY(?) AND deleted_at IS NULL)`,
+			tenantID, db.Array(ids)).Row().Scan(&changed)
+		if err != nil {
+			return nil, wrap("复核待删除设备的挂载", err)
+		}
+		if changed {
+			return nil, errMembershipChanged
+		}
 	}
 	return out, nil
 }

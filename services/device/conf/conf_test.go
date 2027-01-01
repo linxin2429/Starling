@@ -539,6 +539,7 @@ func TestComposeConfigAndDevSecretsRejectedInProd(t *testing.T) {
 	assert.Equal(t, "device", cfg.Cache.Username)
 	assert.Equal(t, "dev-valkey-device", cfg.Cache.Password)
 	assert.Equal(t, int32(16), cfg.RequestPoolConfig().MaxConns)
+	assert.Equal(t, QuotaCacheConfig{TTL: 5 * time.Minute, Capacity: 20000}, cfg.QuotaCache)
 	vars[EnvPrefix+"APP__ENV"] = "staging"
 	_, err = LoadConfig(deviceYAMLPath, conf2Environ(vars))
 	require.ErrorContains(t, err, "预发布环境密钥检查未通过")
@@ -576,6 +577,25 @@ func TestComposeConfigAndDevSecretsRejectedInProd(t *testing.T) {
 	err = pkgconf.CheckSecrets(cfg, SecretPolicy())
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "kms.local.keys")
+}
+
+func TestTopologySettings(t *testing.T) {
+	t.Parallel()
+	vars := composeEnviron(t)
+	vars[EnvPrefix+"QUOTA_CACHE__CAPACITY"] = "3210"
+	vars[EnvPrefix+"QUOTA_CACHE__TTL"] = "2m"
+	cfg, err := LoadConfig(deviceYAMLPath, conf2Environ(vars))
+	require.NoError(t, err)
+	assert.Equal(t, QuotaCacheConfig{TTL: 2 * time.Minute, Capacity: 3210}, cfg.QuotaCache)
+	cfg.QuotaCache = QuotaCacheConfig{}
+	require.ErrorContains(t, cfg.Validate(), "quota_cache.capacity")
+	require.ErrorContains(t, cfg.Validate(), "quota_cache.ttl")
+	for name, perm := range map[string]string{"alarm": PermReadDeviceGateway, "connector": PermCheckAttachedProducts, "processor": PermResolveSubDevices} {
+		cfg.Internal.Callers = map[string][]string{name: {perm}}
+		require.NoError(t, cfg.validateInternal())
+		cfg.Internal.Callers["rogue"] = []string{perm}
+		require.ErrorContains(t, cfg.validateInternal(), name)
+	}
 }
 
 // conf2Environ 返回只包含给定变量的环境（隔离测试进程的真实环境变量）。

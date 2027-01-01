@@ -40,7 +40,7 @@ func exportListSQL(tenantID uuid.UUID, q biz.ExportQuery) (string, []any, error)
 		where += " AND (d.created_at, d.id) > (?, ?)"
 		args = append(args, q.After.CreatedAt.UTC(), q.After.ID)
 	}
-	return "SELECT " + deviceSelectColumns + deviceFrom + " WHERE " + where +
+	return "SELECT " + exportColumns + exportFrom + " WHERE " + where +
 		" ORDER BY d.created_at ASC, d.id ASC LIMIT ?", append(args, q.Limit), nil
 }
 
@@ -64,7 +64,7 @@ func (r *ExportQueryRepo) ListExport(ctx context.Context, tenantID uuid.UUID, q 
 	if err != nil {
 		return nil, err
 	}
-	return queryDevicePage(ctx, tx, query, args, q.Limit, "读取导出的设备")
+	return queryDevicePage(ctx, tx, query, args, q.Limit, "读取导出的设备", false)
 }
 
 // CountExport 实现 biz.ExportQueryRepo。

@@ -58,6 +58,9 @@ type DeviceDeps struct {
 	QueryLimiter QueryLimiter
 	Metrics      DeviceMetrics
 	Quota        DeviceQuota
+	Topology     TopologyRepo
+	SubDevices   TopologyList
+	GatewayLimit GatewayLimit
 }
 
 // DeviceUsecase 实现 DeviceService 的业务规则。
@@ -293,14 +296,15 @@ func (uc *DeviceUsecase) Get(ctx context.Context, tenantID, id uuid.UUID) (*Devi
 	if err != nil {
 		return nil, err
 	}
+	out.filterGateway(scope)
 	return out, nil
 }
 
 // lockForWrite 以 FOR UPDATE 读取设备，校验可见性（不可见返回 DEVICE_NOT_FOUND）与 etag（expected 为 0 表示不校验）。
 func (uc *DeviceUsecase) lockForWrite(ctx context.Context, tenantID, id uuid.UUID, scope authz.ScopeFilter,
-	expected int64,
+	expected int64, lock LockMode,
 ) (*Device, error) {
-	cur, err := uc.d.Devices.GetDevice(ctx, tenantID, id, LockUpdate)
+	cur, err := uc.d.Devices.GetDevice(ctx, tenantID, id, lock)
 	if err != nil {
 		return nil, err
 	}
@@ -347,7 +351,7 @@ func (uc *DeviceUsecase) Update(ctx context.Context, in UpdateDeviceInput) (*Dev
 	}
 	var out *Device
 	err = uc.d.Tx.InTx(ctx, in.TenantID, func(ctx context.Context) error {
-		cur, err := uc.lockForWrite(ctx, in.TenantID, in.ID, scope, in.ExpectedRevision)
+		cur, err := uc.lockForWrite(ctx, in.TenantID, in.ID, scope, in.ExpectedRevision, LockUpdate)
 		if err != nil {
 			return err
 		}
@@ -374,6 +378,7 @@ func (uc *DeviceUsecase) Update(ctx context.Context, in UpdateDeviceInput) (*Dev
 	if err != nil {
 		return nil, err
 	}
+	out.filterGateway(scope)
 	return out, nil
 }
 
@@ -448,7 +453,7 @@ func (uc *DeviceUsecase) setEnabled(ctx context.Context, tenantID, id uuid.UUID,
 	}
 	var out *Device
 	err = uc.d.Tx.InTx(ctx, tenantID, func(ctx context.Context) error {
-		cur, err := uc.lockForWrite(ctx, tenantID, id, scope, expectedRevision)
+		cur, err := uc.lockForWrite(ctx, tenantID, id, scope, expectedRevision, LockUpdate)
 		if err != nil {
 			return err
 		}
@@ -461,6 +466,7 @@ func (uc *DeviceUsecase) setEnabled(ctx context.Context, tenantID, id uuid.UUID,
 			return err
 		}
 		updated.Connectivity = cur.Connectivity
+		updated.keepGateway(cur)
 		out = updated
 		if err := uc.recordUpdate(ctx, cur, updated); err != nil {
 			return err
@@ -481,6 +487,7 @@ func (uc *DeviceUsecase) setEnabled(ctx context.Context, tenantID, id uuid.UUID,
 	if err != nil {
 		return nil, err
 	}
+	out.filterGateway(scope)
 	return out, nil
 }
 
@@ -493,7 +500,7 @@ func (uc *DeviceUsecase) Delete(ctx context.Context, tenantID, id uuid.UUID, exp
 		return err
 	}
 	err = uc.d.Tx.InTx(ctx, tenantID, func(ctx context.Context) error {
-		cur, err := uc.lockForWrite(ctx, tenantID, id, scope, expectedRevision)
+		cur, err := uc.lockForWrite(ctx, tenantID, id, scope, expectedRevision, LockDelete)
 		if err != nil {
 			return err
 		}
@@ -533,6 +540,9 @@ func (uc *DeviceUsecase) deleteLocked(ctx context.Context, cur *Device, cause De
 	}
 	entry := deviceAudit(cur, "deleted")
 	entry.Old, entry.Actor = cur, actor
+	if deleted.DetachedCount > 0 {
+		entry.Old = &TopologyAudit{Before: cur, Detached: deleted.DetachedCount}
+	}
 	return uc.d.Auditor.Record(ctx, entry)
 }
 

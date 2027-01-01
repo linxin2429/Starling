@@ -83,6 +83,9 @@ func (uc *DeviceUsecase) List(ctx context.Context, in DeviceListInput) (*DeviceL
 			return err
 		}
 		out.Total, out.Truncated = min(n, MaxCountedDevices), n > MaxCountedDevices
+		for _, row := range out.Devices {
+			row.filterGateway(scope)
+		}
 		return nil
 	})
 	if err != nil {

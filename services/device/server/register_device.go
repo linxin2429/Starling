@@ -1,8 +1,14 @@
 package server
 
 import (
+	"context"
+	stduuid "uuid"
+
+	"github.com/google/uuid"
+
 	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	"github.com/linxin2429/Starling/pkg/app"
+	"github.com/linxin2429/Starling/pkg/quota"
 	"github.com/linxin2429/Starling/services/device/internal/biz"
 	"github.com/linxin2429/Starling/services/device/internal/data"
 	"github.com/linxin2429/Starling/services/device/internal/service"
@@ -19,10 +25,19 @@ func registerDevice(w *wireCtx) ([]app.Component, error) {
 	if err != nil {
 		return nil, err
 	}
+	devices := data.NewDeviceRepo(w.data)
+	queries := data.NewDeviceQueryRepo(w.queryData)
 	uc := biz.NewDeviceUsecase(biz.DeviceDeps{
 		Journal: w.journal,
 		Tx:      w.tx, QueryTx: w.queryTx, Events: w.events, Auditor: w.auditor, Clock: w.clock, IDs: w.ids,
-		Devices: data.NewDeviceRepo(w.data), Queries: data.NewDeviceQueryRepo(w.queryData),
+		Devices: devices, Queries: queries, Topology: devices, SubDevices: queries,
+		GatewayLimit: func(ctx context.Context, tenant uuid.UUID) (int64, error) {
+			limits, err := w.quotas.Get(ctx, stduuid.UUID(tenant))
+			if err != nil {
+				return 0, err
+			}
+			return limits.Limit(quota.SubDevicesPerGateway), nil
+		},
 		FilterRefs: data.NewFilterRefRepo(w.queryData), ProductStates: data.NewProductStateRepo(w.data),
 		Usage: data.NewUsageRepo(w.data, w.metrics), Products: w.products, Scope: w.scope, Secrets: secrets,
 		BatchLimiter: w.batch, SecretLimiter: w.secret, QueryLimiter: w.queryLimiter, Metrics: metrics,

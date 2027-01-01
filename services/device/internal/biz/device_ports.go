@@ -24,6 +24,8 @@ const (
 	// LockUpdate 为 FOR UPDATE：随后修改设备行（PATCH、启停、重置密钥、删除），与成员增删、状态事件的
 	// FOR KEY SHARE 串行化。
 	LockUpdate
+	// LockDelete 按全局 ID 顺序一并锁定可能挂载在该设备下的子设备。
+	LockDelete
 )
 
 // DeviceRepo 是设备仓储（业务池）。只返回未删除的设备：不存在、已删除或属于其他租户都返回 DEVICE_NOT_FOUND（metadata
@@ -43,7 +45,7 @@ type DeviceRepo interface {
 	UpdateSecret(ctx context.Context, tenantID, id uuid.UUID, secret SealedSecret) (*Device, error)
 	// GetSecrets 读取设备与密文（查看密钥），返回找到的设备（不保证顺序；不存在或已删除的不在其中）。
 	GetSecrets(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]DeviceSecretRecord, error)
-	// SoftDeleteDevice 在已对设备行 FOR UPDATE 的事务内删除设备（第 6.1 节的加锁顺序）：所在的未删除静态分组按 id 排序
+	// SoftDeleteDevice 在 LockDelete 或 LockWindowDevices 已完成的事务内删除设备：所在的未删除静态分组按 id 排序
 	// FOR UPDATE → 删除成员行并把各分组的 member_count 减去对应行数 → 删除连接状态行 → 软删除（deleted_at、清空密文、
 	// revision + 1）。返回删除时的设备（revision 为删除后的值，UpdatedAt 为删除时间）。
 	SoftDeleteDevice(ctx context.Context, tenantID, id uuid.UUID) (*Device, error)

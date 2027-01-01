@@ -197,17 +197,21 @@ func TestWriteBOLAAndEtag(t *testing.T) {
 		},
 	}
 	for name, op := range ops {
+		lock := biz.LockUpdate
+		if name == "delete" {
+			lock = biz.LockDelete
+		}
 		t.Run(name+"_invisible", func(t *testing.T) {
 			t.Parallel()
 			e := newDeviceEnv(t)
-			e.expectLocked(device(deviceID, deptB, otherUser))
+			e.devices.EXPECT().GetDevice(gomock.Any(), testTenant, deviceID, lock).Return(device(deviceID, deptB, otherUser), nil)
 			err := op(e.uc, userCtx(principal.ScopeOrgAndBelow, deptA), 99)
 			assert.Equal(t, "DEVICE_NOT_FOUND", reasonOf(err))
 		})
 		t.Run(name+"_etag_conflict", func(t *testing.T) {
 			t.Parallel()
 			e := newDeviceEnv(t)
-			e.expectLocked(device(deviceID, deptA, otherUser))
+			e.devices.EXPECT().GetDevice(gomock.Any(), testTenant, deviceID, lock).Return(device(deviceID, deptA, otherUser), nil)
 			err := op(e.uc, adminCtx(), 2)
 			assert.Equal(t, errorx.ReasonConflict, reasonOf(err))
 		})
@@ -279,7 +283,7 @@ func TestDeleteDevice(t *testing.T) {
 	t.Parallel()
 	e := newDeviceEnv(t)
 	cur := device(deviceID, deptA, testUser)
-	e.expectLocked(cur)
+	e.devices.EXPECT().GetDevice(gomock.Any(), testTenant, deviceID, biz.LockDelete).Return(cur, nil)
 	deleted := cur.Clone()
 	deleted.Revision = 4
 	deleted.UpdatedAt = testNow.Add(1)
@@ -312,7 +316,7 @@ func TestDeleteDevice(t *testing.T) {
 func TestDeleteDeviceRollsBackOnUsageFailure(t *testing.T) {
 	t.Parallel()
 	e := newDeviceEnv(t)
-	e.expectLocked(device(deviceID, uuid.Nil, testUser))
+	e.devices.EXPECT().GetDevice(gomock.Any(), testTenant, deviceID, biz.LockDelete).Return(device(deviceID, uuid.Nil, testUser), nil)
 	e.devices.EXPECT().SoftDeleteDevice(gomock.Any(), testTenant, deviceID).Return(device(deviceID, uuid.Nil, testUser), nil)
 	e.events.EXPECT().Publish(gomock.Any(), gomock.Any()).Return(nil)
 	e.auditor.EXPECT().Record(gomock.Any(), gomock.Any()).Return(nil)

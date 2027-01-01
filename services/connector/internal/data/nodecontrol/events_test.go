@@ -141,6 +141,7 @@ func TestDecodeAndReplay(t *testing.T) {
 		devicev1.DeviceAccessRevokedPayload_REASON_DISABLED:         biz.Disabled,
 		devicev1.DeviceAccessRevokedPayload_REASON_CREDENTIAL_RESET: biz.AccessReset,
 		devicev1.DeviceAccessRevokedPayload_REASON_DELETED:          biz.Deleted,
+		devicev1.DeviceAccessRevokedPayload_REASON_TOPO_REMOVED:     biz.TopoRemoved,
 	} {
 		event := sample(t, deviceRevoked)
 		p := new(devicev1.DeviceAccessRevokedPayload)

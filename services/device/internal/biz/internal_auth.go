@@ -13,6 +13,7 @@ type InternalAuthDeps struct {
 	Tx       Transactor
 	Products ProductCatalog
 	Repo     AuthContextRepo
+	Topology TopologyReader
 	Secrets  DeviceSecrets
 	Metrics  AuthContextMetrics
 }
@@ -30,6 +31,7 @@ type AuthContext struct {
 	TenantID  uuid.UUID
 	ProductID uuid.UUID
 	DeviceID  uuid.UUID
+	GatewayID uuid.UUID
 	// Secret 为 deviceSecret 明文。
 	Secret string
 	// Disabled 为 true 表示设备已禁用（connector 在签名通过后拒绝）。
@@ -79,6 +81,7 @@ func (uc *InternalAuthUsecase) Resolve(ctx context.Context, productKey, deviceNa
 	uc.d.Metrics.AuthContextLookup(true)
 	return &AuthContext{
 		TenantID: product.TenantID, ProductID: rec.ProductID, DeviceID: rec.DeviceID, Secret: secret,
-		Disabled: !rec.Enabled, Revision: rec.Revision, CredentialRevision: rec.CredentialRevision,
+		GatewayID: rec.GatewayID,
+		Disabled:  !rec.Enabled, Revision: rec.Revision, CredentialRevision: rec.CredentialRevision,
 	}, nil
 }

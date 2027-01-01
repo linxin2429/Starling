@@ -338,7 +338,7 @@ func TestStatusSerializesWithDelete(t *testing.T) {
 		applied := make(chan error, 1)
 		go func() {
 			applied <- e.tx.InTx(context.Background(), tenant, func(ctx context.Context) error {
-				if _, err := e.conn.LockDevices(ctx, tenant, []uuid.UUID{d.ID}); err != nil {
+				if _, err := e.conn.LockDevices(ctx, tenant, []uuid.UUID{d.ID}, map[uuid.UUID]time.Time{d.ID: testNow}); err != nil {
 					return err
 				}
 				if _, err := e.merge(ctx, statusOf(d, biz.ConnOnline, 1, testNow)); err != nil {

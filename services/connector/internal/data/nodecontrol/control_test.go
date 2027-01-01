@@ -153,6 +153,7 @@ func controls() []biz.Control {
 		{Action: biz.KickCertificate, TenantID: tenant, DeviceID: device, Reason: string(biz.CertificateRevoked), Fingerprint: strings.Repeat("a9", 32)},
 		{Action: biz.KickTenant, TenantID: tenant, Reason: string(biz.Suspended)},
 		{Action: biz.Drain, Reason: string(biz.NodeDrain)},
+		{Action: biz.KickDevice, TenantID: tenant, DeviceID: device, Reason: string(biz.TopoRemoved), Revision: 4},
 	}
 }
 
@@ -195,7 +196,7 @@ func exerciseControl(t *testing.T, url string) {
 		}
 	}
 	counter := local.metrics.Kicks.WithLabelValues(string(biz.KickDevice), string(biz.Done))
-	require.Equal(t, 2.0, promtest.ToFloat64(counter))
+	require.Equal(t, 3.0, promtest.ToFloat64(counter))
 	require.NoError(t, remote.Drain(ctx))
 	require.Equal(t, biz.NoResponder, local.Send(ctx, remote.node, cases[1]))
 	require.Error(t, remote.Subscribe(ctx, r))
@@ -290,6 +291,7 @@ func TestInvalidRequest(t *testing.T) {
 		{4, func(c *biz.Control) { c.Reason = string(biz.NodeDrain) }},
 		{5, func(c *biz.Control) { c.TenantID = idgen.New() }},
 		{5, func(c *biz.Control) { c.Reason = string(biz.Suspended) }},
+		{6, func(c *biz.Control) { c.Revision = 0 }},
 	}
 	for i, tc := range bad {
 		c := all[tc.index]

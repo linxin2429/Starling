@@ -9,11 +9,13 @@ import (
 // 设备的模型（表结构见迁移 20261207010100_create_device.sql）。tags 是 jsonb（键值都是字符串的 JSON 对象），以 string 读写。
 
 // deviceColumns 是 device 读取与 RETURNING 的列：不含 secret_cipher / key_version（只有密钥相关的方法读写密文）与 deleted_at。
-var deviceColumns = []string{
+var deviceBaseColumns = []string{
 	"id", "tenant_id", "product_id", "product_key", "name", "display_name", "enabled", "activate_time",
 	"credential_revision", "tags", "org_id", "longitude", "latitude", "altitude", "coordinate_system", "revision",
 	"created_at", "updated_at", "created_by", "updated_by",
 }
+
+var deviceColumns = append(deviceBaseColumns, "gateway_id", "gateway_changed_at", "topology_request_at")
 
 // deviceInsertColumns 是写入新设备的列。
 var deviceInsertColumns = append([]string{"secret_cipher", "key_version"}, deviceColumns...)
@@ -45,6 +47,9 @@ type deviceModel struct {
 	UpdatedAt          time.Time  `gorm:"column:updated_at;autoUpdateTime:false"`
 	CreatedBy          string     `gorm:"column:created_by"`
 	UpdatedBy          string     `gorm:"column:updated_by"`
+	GatewayID          *uuid.UUID `gorm:"column:gateway_id"`
+	GatewayChangedAt   *time.Time `gorm:"column:gateway_changed_at"`
+	TopologyRequestAt  *time.Time `gorm:"column:topology_request_at"`
 }
 
 // TableName 实现 GORM 的 Tabler。

@@ -188,14 +188,16 @@ WHERE schemaname = 'public' ORDER BY 1`)
 	}
 	assert.ElementsMatch(t, wantPolicies, policies)
 
-	// 设备表 6 个索引（PG-35；标签 GIN 已删除，ADR-0038）；连接状态表调低 autovacuum 参数；任务表由 pkg/lro 建立 5 个索引
+	// 设备表在原 6 个索引外增加按网关计数的部分索引（PG-35，ADR-0055）。
 	indexCount := func(table string) int {
 		var n int
 		require.NoError(t, admin.QueryRow(t.Context(), "SELECT count(*) FROM pg_indexes WHERE tablename = $1",
 			table).Scan(&n))
 		return n
 	}
-	assert.Equal(t, 6, indexCount("device"))
+	assert.Equal(t, 7, indexCount("device"))
+	assert.Equal(t, []string{"idx_device_tenant_id_gateway_id"}, queryStrings(t, admin,
+		"SELECT indexname FROM pg_indexes WHERE tablename='device' AND indexname='idx_device_tenant_id_gateway_id'"))
 	assert.Equal(t, 5, indexCount("device_task"))
 	assert.Equal(t, 3, indexCount("device_connectivity"))
 	opts := queryStrings(t, admin, `SELECT unnest(reloptions) FROM pg_class WHERE relname = 'device_connectivity'`)

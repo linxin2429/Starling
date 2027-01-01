@@ -10,7 +10,7 @@ import (
 	"github.com/linxin2429/Starling/services/device/internal/biz"
 )
 
-// 连接状态仓储（设计第 5.3、6.6、8.2 节）：设备行 FOR KEY SHARE（只写锁标记，不产生新的元组版本，与删除设备的 FOR UPDATE
+// 连接状态仓储（设计第 5.3、6.6、8.2 节）：设备行按激活需要选择行锁（与删除设备的 FOR UPDATE
 // 串行化）→ 连接状态的条件 UPSERT → 激活时间的条件 UPDATE。全部语句带显式的 tenant_id 条件。
 
 // connRankSQL 返回连接状态的秩表达式（与 biz.ConnState.Rank 相同：online 1 < sleeping 2 < offline 3）。
@@ -44,17 +44,36 @@ func NewConnectivityRepo(d *Data) *ConnectivityRepo { return &ConnectivityRepo{d
 // LockDevices 实现 biz.ConnectivityRepo：按 ID 升序加锁。等锁结束后数据库重新检查 deleted_at，设备在等锁期间被删除时
 // 不在结果中。
 func (r *ConnectivityRepo) LockDevices(ctx context.Context, tenantID uuid.UUID, deviceIDs []uuid.UUID,
+	first map[uuid.UUID]time.Time,
 ) (map[uuid.UUID]*time.Time, error) {
 	tx, err := r.d.tx(ctx)
 	if err != nil {
 		return nil, err
+	}
+	// 已有激活时间只会提前。若预读判断整个批次均无需写入，取锁后仍无需写入。
+	// 未找到的行也按需写入处理，避免等待期间新设备提交造成锁升级。
+	times := make([]time.Time, len(deviceIDs))
+	for i, id := range deviceIDs {
+		times[i] = first[id]
+	}
+	var pending bool
+	err = tx.Raw(`SELECT EXISTS (SELECT 1 FROM unnest(?::uuid[],?::timestamptz[]) v(id,at)
+LEFT JOIN device d ON d.tenant_id=? AND d.id=v.id AND d.deleted_at IS NULL
+WHERE d.activate_time IS NULL OR d.activate_time>v.at)`,
+		db.Array(deviceIDs), db.Array(times), tenantID).Row().Scan(&pending)
+	if err != nil {
+		return nil, wrap("预读设备激活时间", err)
+	}
+	lock := " FOR KEY SHARE"
+	if pending {
+		lock = " FOR NO KEY UPDATE"
 	}
 	var rows []struct {
 		ID           uuid.UUID
 		ActivateTime *time.Time
 	}
 	err = tx.Raw(`SELECT id, activate_time FROM device WHERE tenant_id = ? AND id = ANY(?) AND deleted_at IS NULL
-ORDER BY id FOR KEY SHARE`, tenantID, db.Array(deviceIDs)).Scan(&rows).Error
+ORDER BY id`+lock, tenantID, db.Array(deviceIDs)).Scan(&rows).Error
 	if err != nil {
 		return nil, wrap("锁定设备行", err)
 	}

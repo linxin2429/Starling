@@ -21,9 +21,9 @@ type Activation struct {
 // 顺序调用：LockDevices → MergeConnectivity → 需要时 SetActivateTimes。每次调用中设备 ID 不重复且按升序排列，
 // 使包含相同设备的两批以相同顺序加锁。
 type ConnectivityRepo interface {
-	// LockDevices 以 FOR KEY SHARE 锁定未删除的设备行并返回其激活时间（nil 表示未激活）；设备不存在或已删除（含等锁期间
-	// 被删除）时不在返回值中。
-	LockDevices(ctx context.Context, tenantID uuid.UUID, deviceIDs []uuid.UUID) (map[uuid.UUID]*time.Time, error)
+	// LockDevices 按最早事件时间预判是否需要更新激活时间，确定整批锁模式后读取有效设备。
+	LockDevices(ctx context.Context, tenantID uuid.UUID, deviceIDs []uuid.UUID,
+		first map[uuid.UUID]time.Time) (map[uuid.UUID]*time.Time, error)
 	// MergeConnectivity 以条件 UPSERT 写入同一租户的连接状态：没有行时插入；已有行时只在 StatusSupersedes 成立时覆盖。
 	// 返回本次写入（插入或覆盖）生效的设备。
 	MergeConnectivity(ctx context.Context, tenantID uuid.UUID, evs []StatusEvent) (applied []uuid.UUID, err error)

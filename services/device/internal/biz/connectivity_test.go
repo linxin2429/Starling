@@ -187,7 +187,7 @@ func TestConnectivityApply(t *testing.T) {
 				}
 				e.repo.EXPECT().MergeConnectivity(gomock.Any(), ev.TenantID, []biz.StatusEvent{want}).Return(applied, nil)
 			}
-			e.repo.EXPECT().LockDevices(gomock.Any(), ev.TenantID, []uuid.UUID{ev.DeviceID}).Return(found, nil)
+			e.repo.EXPECT().LockDevices(gomock.Any(), ev.TenantID, []uuid.UUID{ev.DeviceID}, map[uuid.UUID]time.Time{ev.DeviceID: at}).Return(found, nil)
 			if tt.activate {
 				e.repo.EXPECT().SetActivateTimes(gomock.Any(), ev.TenantID,
 					[]biz.Activation{{DeviceID: ev.DeviceID, Time: at}}).Return(nil)
@@ -213,7 +213,7 @@ func (m *memoryConnectivity) ascending(ids []uuid.UUID) {
 	assert.Len(m.t, slices.Compact(slices.Clone(ids)), len(ids), "设备不重复")
 }
 
-func (m *memoryConnectivity) LockDevices(_ context.Context, _ uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]*time.Time, error) {
+func (m *memoryConnectivity) LockDevices(_ context.Context, _ uuid.UUID, ids []uuid.UUID, _ map[uuid.UUID]time.Time) (map[uuid.UUID]*time.Time, error) {
 	m.ascending(ids)
 	found := map[uuid.UUID]*time.Time{}
 	for _, id := range ids {
@@ -308,14 +308,14 @@ func TestConnectivityApplyFailures(t *testing.T) {
 		expect func(r *mock.MockConnectivityRepo)
 	}{
 		{"lock_failure", func(r *mock.MockConnectivityRepo) {
-			r.EXPECT().LockDevices(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, errDB)
+			r.EXPECT().LockDevices(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, errDB)
 		}},
 		{"merge_failure", func(r *mock.MockConnectivityRepo) {
-			r.EXPECT().LockDevices(gomock.Any(), gomock.Any(), gomock.Any()).Return(found, nil)
+			r.EXPECT().LockDevices(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(found, nil)
 			r.EXPECT().MergeConnectivity(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, errDB)
 		}},
 		{"activate_failure", func(r *mock.MockConnectivityRepo) {
-			r.EXPECT().LockDevices(gomock.Any(), gomock.Any(), gomock.Any()).Return(found, nil)
+			r.EXPECT().LockDevices(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(found, nil)
 			r.EXPECT().MergeConnectivity(gomock.Any(), gomock.Any(), gomock.Any()).Return([]uuid.UUID{ev.DeviceID}, nil)
 			r.EXPECT().SetActivateTimes(gomock.Any(), gomock.Any(), gomock.Any()).Return(errDB)
 		}},

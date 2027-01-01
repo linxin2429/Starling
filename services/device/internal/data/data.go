@@ -77,7 +77,13 @@ func NewQueryTransactor(d *Data, statementTimeout time.Duration) *Transactor {
 
 // InTx 实现 biz.Transactor。
 func (t *Transactor) InTx(ctx context.Context, tenantID uuid.UUID, fn func(ctx context.Context) error) error {
-	return t.db.InTx(db.WithTenant(ctx, tenantID.String()), t.withTimeout(fn))
+	for range 3 {
+		err := t.db.InTx(db.WithTenant(ctx, tenantID.String()), t.withTimeout(fn))
+		if !errors.Is(err, errMembershipChanged) {
+			return err
+		}
+	}
+	return biz.ErrConflict.WithCause(errMembershipChanged)
 }
 
 // InReadOnly 实现 biz.Transactor：READ COMMITTED 只读事务。

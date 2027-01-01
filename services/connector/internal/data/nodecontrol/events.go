@@ -67,6 +67,8 @@ func (d *Domain) deviceRevoked(ctx context.Context, msg *mq.Delivery) error {
 		reason = biz.AccessReset
 	case devicev1.DeviceAccessRevokedPayload_REASON_DELETED:
 		reason = biz.Deleted
+	case devicev1.DeviceAccessRevokedPayload_REASON_TOPO_REMOVED:
+		reason = biz.TopoRemoved
 	default:
 		return mq.Permanent(errors.New("设备吊销原因无效"))
 	}

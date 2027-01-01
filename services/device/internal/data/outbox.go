@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
@@ -45,13 +46,22 @@ func (p *EventPublisher) Publish(ctx context.Context, events ...biz.Event) error
 	if err != nil {
 		return err
 	}
-	for _, ev := range events {
-		msg, err := p.encode(ctx, ev)
-		if err != nil {
-			return err
+	for batch := range slices.Chunk(events, 1000) {
+		messages := make([]mq.Event, len(batch))
+		for i, ev := range batch {
+			messages[i], err = p.encode(ctx, ev)
+			if err != nil {
+				return err
+			}
 		}
-		if err := p.writer.Add(ctx, tx, msg); err != nil {
-			return fmt.Errorf("写入事件 %s: %w", msg.Type, err)
+		if err := p.writer.AddBatch(ctx, tx, func(yield func(context.Context, mq.Event) bool) {
+			for i := range messages {
+				if !yield(ctx, messages[i]) {
+					return
+				}
+			}
+		}); err != nil {
+			return fmt.Errorf("批量写入设备事件: %w", err)
 		}
 	}
 	return nil

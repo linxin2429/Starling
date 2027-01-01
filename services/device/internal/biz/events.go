@@ -45,6 +45,7 @@ const (
 	ChangeEnabled     DeviceChange = 3
 	ChangeSecretReset DeviceChange = 4
 	ChangeDeleted     DeviceChange = 5
+	ChangeTopology    DeviceChange = 6
 )
 
 // DeviceChanged 对应 dom.device.device.changed：设备对认证可见的状态已变化（connector 缓存失效广播，ADR-0035）。
@@ -78,6 +79,7 @@ const (
 	RevokeDisabled        RevokeReason = 1
 	RevokeCredentialReset RevokeReason = 2
 	RevokeDeleted         RevokeReason = 3
+	RevokeTopoRemoved     RevokeReason = 4
 )
 
 // DeviceAccessRevoked 对应 dom.device.device.access_revoked：设备的已建立连接需要断开（禁用、重置密钥、删除）。

@@ -168,7 +168,7 @@ func (m *statusMerge) pending(found map[uuid.UUID]*time.Time) ([]StatusEvent, []
 }
 
 // Apply 在一个事务内处理同一租户的一批已校验的状态事件（第 6.6 节），按输入顺序返回每条的处理结果（StatusApplied /
-// StatusStale / StatusIgnored）。事务内先对设备行 FOR KEY SHARE（与删除设备的 FOR UPDATE 串行化，已删除的设备得不到行，
+// StatusStale / StatusIgnored）。事务内先按激活需要锁设备（与删除设备的 FOR UPDATE 串行化，已删除的设备得不到行，
 // 不留下连接状态行），再按合并规则 UPSERT；激活时间为空或晚于事件时间时写入激活时间，与 UPSERT 是否生效无关。
 // 最终状态与逐条处理相同。数据库错误原样返回（消费者整批退避重投），结果只在提交后计数。
 func (uc *ConnectivityUsecase) Apply(ctx context.Context, tenantID uuid.UUID, evs []StatusEvent) ([]string, error) {
@@ -179,7 +179,7 @@ func (uc *ConnectivityUsecase) Apply(ctx context.Context, tenantID uuid.UUID, ev
 	)
 	err := uc.d.Tx.InTx(ctx, tenantID, func(ctx context.Context) error {
 		var err error
-		if found, err = uc.d.Repo.LockDevices(ctx, tenantID, m.ids); err != nil {
+		if found, err = uc.d.Repo.LockDevices(ctx, tenantID, m.ids, m.first); err != nil {
 			return err
 		}
 		rows, activations := m.pending(found)

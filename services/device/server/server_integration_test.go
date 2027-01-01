@@ -473,6 +473,12 @@ func implemented(method string) bool {
 		devicev1.InternalService_ListRuleScope_FullMethodName,
 		devicev1.InternalService_ListRuleScopeChanges_FullMethodName,
 		devicev1.InternalService_ReportSecurityWindow_FullMethodName,
+		devicev1.InternalService_BatchResolveSubDevices_FullMethodName,
+		devicev1.InternalService_CheckAttachedProducts_FullMethodName,
+		devicev1.InternalService_BatchGetDeviceGateways_FullMethodName,
+		devicev1.DeviceService_ListSubDevices_FullMethodName,
+		devicev1.DeviceService_AttachSubDevices_FullMethodName,
+		devicev1.DeviceService_DetachSubDevices_FullMethodName,
 	}, method)
 }
 

@@ -64,6 +64,7 @@ const (
 	AccessReset        Reason = "credential_reset"
 	Disabled           Reason = "disabled"
 	Deleted            Reason = "deleted"
+	TopoRemoved        Reason = "topo_removed"
 	Suspended          Reason = "tenant_suspended"
 	CertificateRevoked Reason = "certificate_revoked"
 	TooFrequent        Reason = "rate_limited"

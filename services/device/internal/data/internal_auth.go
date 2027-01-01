@@ -27,13 +27,14 @@ func NewAuthContextRepo(d *Data) *AuthContextRepo { return &AuthContextRepo{d: d
 
 // authRow 是认证上下文读取的一行。
 type authRow struct {
-	ID                 uuid.UUID `gorm:"column:id"`
-	ProductID          uuid.UUID `gorm:"column:product_id"`
-	Enabled            bool      `gorm:"column:enabled"`
-	Revision           int64     `gorm:"column:revision"`
-	CredentialRevision int64     `gorm:"column:credential_revision"`
-	SecretCipher       []byte    `gorm:"column:secret_cipher"`
-	KeyVersion         *int32    `gorm:"column:key_version"`
+	ID                 uuid.UUID  `gorm:"column:id"`
+	GatewayID          *uuid.UUID `gorm:"column:gateway_id"`
+	ProductID          uuid.UUID  `gorm:"column:product_id"`
+	Enabled            bool       `gorm:"column:enabled"`
+	Revision           int64      `gorm:"column:revision"`
+	CredentialRevision int64      `gorm:"column:credential_revision"`
+	SecretCipher       []byte     `gorm:"column:secret_cipher"`
+	KeyVersion         *int32     `gorm:"column:key_version"`
 }
 
 // GetAuthRecord 实现 biz.AuthContextRepo。
@@ -45,7 +46,8 @@ func (r *AuthContextRepo) GetAuthRecord(ctx context.Context, tenantID, productID
 	}
 	var rows []authRow
 	err = tx.Raw(`SELECT d.id, d.product_id, d.enabled, d.revision, d.credential_revision, d.secret_cipher,
-d.key_version`+sqlLiveDeviceByName, tenantID, productID, deviceName).Scan(&rows).Error
+d.key_version, (SELECT gw.id FROM device gw WHERE gw.tenant_id=d.tenant_id AND gw.id=d.gateway_id
+AND gw.deleted_at IS NULL) AS gateway_id`+sqlLiveDeviceByName, tenantID, productID, deviceName).Scan(&rows).Error
 	if err != nil {
 		return biz.AuthRecord{}, false, wrap("读取认证上下文", err)
 	}
@@ -58,6 +60,7 @@ d.key_version`+sqlLiveDeviceByName, tenantID, productID, deviceName).Scan(&rows)
 	}
 	return biz.AuthRecord{
 		DeviceID: row.ID, ProductID: row.ProductID, Enabled: row.Enabled, Revision: row.Revision,
+		GatewayID:          derefUUID(row.GatewayID),
 		CredentialRevision: row.CredentialRevision,
 		Sealed:             biz.SealedSecret{Cipher: row.SecretCipher, KeyVersion: uint32(*row.KeyVersion)},
 	}, true, nil
