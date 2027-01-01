@@ -297,9 +297,21 @@ func testCoordinatorProduct(t *testing.T, e *coordEnv) {
 	require.Equal(t, commonv1.ResolvePurgeResponse_STATE_WAITING, e.resolve(t, "device").State)
 	require.NoError(t, e.poll(e.ctx, coordinatorLease{}, e))
 	require.Equal(t, "waiting", e.state(t).State)
+	untouched := func() {
+		t.Helper()
+		before := e.state(t)
+		for _, svc := range []string{"", "data"} {
+			n, err := e.Reopen(e.ctx, e.clk.Now().Add(-time.Hour), svc)
+			require.NoError(t, err)
+			require.Zero(t, n, "设备没有归零的产品不能重开，否则会绕过归零检查")
+			require.Equal(t, before, e.state(t))
+		}
+	}
+	untouched()
 	e.clk.Advance(24 * time.Hour)
 	require.NoError(t, e.poll(e.ctx, coordinatorLease{}, e))
 	require.Equal(t, "DEVICES_REMAIN", e.state(t).Reason)
+	untouched()
 	require.Error(t, e.Resume(e.ctx, e.x.TenantID, e.x.ID))
 	empty = true
 	e.clk.Advance(10 * time.Minute)
@@ -316,16 +328,16 @@ func testCoordinatorProduct(t *testing.T, e *coordEnv) {
 	require.NoError(t, e.complete("product", 1, false))
 	require.Equal(t, "completed", e.state(t).State)
 	since := e.clk.Now().Add(-time.Second)
-	n, err := e.Reopen(e.ctx, since, "product")
-	require.NoError(t, err)
-	require.Equal(t, 1, n)
-	require.Equal(t, 2, e.state(t).Stage)
-	n, err = e.Reopen(e.ctx, since, "product")
-	require.NoError(t, err)
-	require.Zero(t, n)
-	require.NoError(t, e.complete("product", 2, false))
+	for round := int32(2); round < 4; round++ {
+		n, err := e.Reopen(e.ctx, since, "product")
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		require.Equal(t, 2, e.state(t).Stage)
+		require.Equal(t, round, e.state(t).Round)
+	}
+	require.NoError(t, e.complete("product", 3, false))
 	require.NoError(t, e.trim(e.ctx, coordinatorLease{}, e.clk.Now().Add(91*24*time.Hour)))
-	_, err = e.ResolvePurge(e.ctx, &commonv1.ResolvePurgeRequest{TenantId: e.x.TenantID.String(), PurgeId: e.x.ID.String()})
+	_, err := e.ResolvePurge(e.ctx, &commonv1.ResolvePurgeRequest{TenantId: e.x.TenantID.String(), PurgeId: e.x.ID.String()})
 	require.True(t, errorx.IsReason(err, errorx.ReasonPurgeNotFound))
 	var count int
 	require.NoError(t, e.d.Gorm().WithContext(e.ctx).Raw(
@@ -385,34 +397,55 @@ func testCoordinatorTenant(t *testing.T, e *coordEnv) {
 
 func testCoordinatorReopen(t *testing.T, e *coordEnv) {
 	e.create(t)
+	reopen := func(since time.Time, svc string, want int) {
+		t.Helper()
+		n, err := e.Reopen(e.ctx, since, svc)
+		require.NoError(t, err)
+		require.Equal(t, want, n)
+	}
+	// 走到第二轮，data 在本轮还没有任何回执，它可能已经登记许可并删完外部存储。
+	e.finishRound(t, 1, "")
 	since := e.clk.Now()
-	require.NoError(t, e.complete("pki", 1, false))
+	require.NoError(t, e.complete("pki", 2, true))
 	e.clk.Advance(time.Minute)
-	require.NoError(t, e.report("data", 1, commonv1.ReportPurgeRequest_STATE_RUNNING, false))
-	n, err := e.Reopen(e.ctx, since, "pki")
-	require.NoError(t, err)
-	require.Zero(t, n)
-	n, err = e.Reopen(e.ctx, since, "data")
-	require.NoError(t, err)
-	require.Equal(t, 1, n)
-	require.EqualValues(t, 2, e.state(t).FirstRound)
+	reopen(since, "pki", 0) // 备份时刻之前已完成本轮，备份里有它的结果。
+	require.EqualValues(t, 2, e.state(t).Round)
+	reopen(since, "data", 1)
+	require.EqualValues(t, 3, e.state(t).FirstRound)
 	require.Equal(t, commonv1.ResolvePurgeResponse_STATE_COMPLETED, e.resolve(t, "pki").State)
 	require.Equal(t, commonv1.ResolvePurgeResponse_STATE_RUNNING, e.resolve(t, "data").State)
-	n, err = e.Reopen(e.ctx, since, "data")
-	require.NoError(t, err)
-	require.Zero(t, n)
-	e.finishRound(t, 2, "")
-	e.finishRound(t, 3, "pki")
-	require.EqualValues(t, 4, e.state(t).Round)
+	// 进度早于备份时刻的同样选中，许可登记和删除可能都在备份之后。重复执行只多用一个轮次，沿用的回执不丢。
+	require.NoError(t, e.report("data", 3, commonv1.ReportPurgeRequest_STATE_RUNNING, false))
+	e.clk.Advance(time.Minute)
+	reopen(e.clk.Now(), "data", 1)
+	require.EqualValues(t, 4, e.state(t).FirstRound)
+	require.Equal(t, commonv1.ResolvePurgeResponse_STATE_COMPLETED, e.resolve(t, "pki").State)
+	// 新的首轮即使全部报零也不能签发，要再有一整轮零删除。
 	e.finishRound(t, 4, "")
+	require.Equal(t, 1, e.state(t).Stage)
+	e.finishRound(t, 5, "pki")
+	require.EqualValues(t, 6, e.state(t).Round)
+	// 挂起的清理，备份时刻之前已完成本轮的参与方不选，其余选中。
+	e.finishRound(t, 6, "pki")
+	require.Equal(t, "suspended", e.state(t).State)
+	reopen(e.clk.Now(), "data", 0)
+	reopen(since, "data", 1)
+	require.Equal(t, "running", e.state(t).State)
+	require.Empty(t, e.state(t).Reason)
+	// 其他参与方沿用上一轮的回执，只等 data。首轮不作证明，还要再做一整轮。
+	require.NoError(t, e.complete("data", 7, true))
+	require.Equal(t, 2, e.state(t).Stage)
+	e.clk.Advance(e.opts.Config.ResendMin) // 阶段 2 全部沿用旧回执，由下一次轮询推进。
+	require.NoError(t, e.poll(e.ctx, coordinatorLease{}, e))
+	require.EqualValues(t, 8, e.state(t).Round)
+	e.finishRound(t, 8, "")
 	require.Equal(t, 3, e.state(t).Stage)
-	require.NoError(t, e.complete("iam", 4, false))
-	n, err = e.Reopen(e.ctx, since, "")
-	require.NoError(t, err)
-	require.Equal(t, 1, n)
-	require.EqualValues(t, 5, e.state(t).FirstRound)
+	require.NoError(t, e.complete("iam", 8, false))
+	require.Equal(t, "completed", e.state(t).State)
+	reopen(e.clk.Now(), "", 0) // 备份之前已经完成。
+	reopen(since, "", 1)
+	require.EqualValues(t, 9, e.state(t).FirstRound)
 	require.Equal(t, commonv1.ResolvePurgeResponse_STATE_RUNNING, e.resolve(t, "pki").State)
-	n, err = e.Reopen(e.ctx, since, "")
-	require.NoError(t, err)
-	require.Zero(t, n)
+	reopen(since, "", 1)
+	require.EqualValues(t, 10, e.state(t).FirstRound)
 }

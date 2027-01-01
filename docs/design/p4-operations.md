@@ -664,7 +664,7 @@ kubectl -n "$ns" rollout resume "deployment/$release-connector"
 |---|---|---|
 | processor | 关闭 `features.split_uplink` 与 `features.device_requests` 并重启。记录各分区 UPLINK 与 SCRIPT_RETRY 的末尾序号，等 `processor-uplink` 与全部 `processor-script-*` 的确认位置越过它们 | 设备请求、历史补传与打包回 501，日消息配额停止 |
 | rule-eval | 先按上一行关闭 `features.split_uplink` 并排空。再记录 EVENTS 各分区末尾序号，等 `rule-eval` 越过。停用含 `write_shadow` 的规则版本，把使用 `reported_tags` 的分组改为用户标签或停用。按 device、pki 两行先回退这两个服务，使注册异常与租户 CA 到期两类安全样本不再产生 | 多采样补传进入死信（未排空时）。规则数限额停止。device 与 pki 不能一起回退时，旧版会把这两类样本送入禁止重放的死信，须静默 `rule-security` 的死信告警 |
-| data-writer、data-api | 停止受理重算，取消未结束任务，确认存储侧在途写已结束、受影响的汇总已在最后一次落盘后修复。关闭 device、product、iam 的 `purge.enabled`，data 的清理做完。按 ADR-0069，存在仍须拦截写入的墓碑时，禁止恢复不参与排空的旧写入进程。再按下文「停止归档」四步排空新类型 | 旧版本可能写回已清除租户的存储路由。若已发生，隔离旧进程、确认在途写已结束，重新升级后执行 `iam purge reopen --since <时刻> --participant data` |
+| data-writer、data-api | 停止受理重算，取消未结束任务，确认存储侧在途写已结束、受影响的汇总已在最后一次落盘后修复。关闭 device、product、iam 的 `purge.enabled`，data 的清理做完。按 ADR-0069，存在仍须拦截写入的墓碑时，禁止恢复不参与排空的旧写入进程。再按下文「停止归档」四步排空新类型 | 旧版本可能写回已清除租户的存储路由。若已发生，隔离旧进程、确认在途写已结束，重新升级后执行 `iam purge reopen --since <首个注销开始清除之前的时刻> --participant data` |
 | connector | 依次关闭 `features.jitp`、`features.registration`、`features.sub_devices` 并滚动重启，`iot_connector_sub_sessions` 归零，回收者没有待处理节点。关闭 `features.split_uplink` 与 `features.device_requests`，按下一行回退 device，等 `connector-dom-device` 没有积压。pki 的 `retention.certificates` 调大到不再删除证书。告知使用租户证书的租户 | 使用租户证书的设备不能连接，子设备不能登录，全部设备请求回 501。旧版只接受来源为 processor 的系统应答与来源为 command 的下行，会丢弃 device、command、ota、pki 的请求应答和 device 的通知，因此前面各项不能省略 |
 | device | 关闭 `features.split_uplink` 与 `features.device_requests`，三个请求 durable 与 `device-ota` 排空。关闭 connector 的 `features.registration` 与 `features.sub_devices`。`features.jitp` 可以保持打开，关闭它会使全部使用租户证书的设备断线。停用含 `write_shadow` 的规则版本，处理使用 `reported_tags` 的分组 | 影子与文件清理暂停，设备请求、历史补传与打包回 501。子设备不能登录，动态注册停止，尚未绑定的租户证书首次连接被拒绝，已绑定的不受影响。旧版本软删除设备不扣减自动注册计数，重新升级后按下文重写 |
 | command | 关闭 `features.jobs`，等待在途执行结束或强制取消，不得保留未结束的任务 | 不能创建任务。单设备指令不受影响 |
@@ -730,13 +730,13 @@ make smoke
 
 ### 6.2 恢复到较早时间点后的修正
 
-以下动作在放开流量之前执行，全部写审计。`T` 为备份时间点。核对期间保持 `features.jobs`、`purge.enabled`、`features.tenant_purge`、`usage.sampling_enabled` 关闭。表中动作执行完后先打开 `purge.enabled`，确认重做的清理已开始、墓碑已生效，再放开流量。清理的 25 小时复查可以在恢复业务后继续。恢复过 iot_iam 时，`features.tenant_purge` 还要等下表列出的注销申请逐个核对完才能打开。
+以下动作在放开流量之前执行，全部写审计。`T` 为备份时间点，`purge reopen` 的 `--since` 一律按[清理设计 §12.4](p4-purge.md#124-恢复备份之后)「`--since` 取值」确定，恢复多个存储时取最早的一个并减去时钟偏差余量。核对期间保持 `features.jobs`、`purge.enabled`、`features.tenant_purge`、`usage.sampling_enabled` 关闭。表中动作执行完后先打开 `purge.enabled`，确认重做的清理已开始、墓碑已生效，再放开流量。清理的 25 小时复查可以在恢复业务后继续。恢复过 iot_iam 时，`features.tenant_purge` 还要等下表列出的注销申请逐个核对完才能打开。
 
 按 [ADR-0069](../adr/0069-purge-completion-evidence.md)，恢复任何参与方的库前都要隔离原删除执行器，核实后端旧删除请求已结束。备份可能缺失已发出的许可，不能靠重置任务或重启消除不确定性。完整回退顺序见[清理设计 §12.4](p4-purge.md#124-恢复备份之后)。
 
 | 恢复的对象 | 恢复后的错误状态 | 修正 |
 |---|---|---|
-| **任一参与方的库、TDengine 或对象存储** | 已清除的设备、产品与租户数据重新出现 | 对 device、product、iam 分别执行 `<svc> purge reopen --since T --participant <服务>`。它把两类清理标记为重做：`T` 之后完成的，以及该服务参与、仍未完成的全部清理，不论有没有回执。data 重新写入墓碑，阻止旧数据再次写入 |
+| **任一参与方的库、TDengine 或对象存储** | 已清除的设备、产品与租户数据重新出现 | 对 device、product、iam 分别执行 `<svc> purge reopen --since T --participant <服务>`。它把两类清理标记为重做：`T` 之后完成的，以及仍未完成的清理，只排除该服务在 `T` 之前已经完成当前轮的。没有回执的同样重做。data 重新写入墓碑，阻止旧数据再次写入 |
 | **iot_device** | ① `T` 之后的删除丢失，设备重新出现。② 影子 `version` 变小，设备会丢弃版本不大于本地的 `control`，期望值再也送不到。③ `T` 之后注册的设备与新密钥丢失，这些设备不能连接。④ 子设备归属回退 | ① 按 iam 审计中 `T` 之后的 `DeleteDevice` 重新删除。② 逐租户、分批执行 `UPDATE device_shadow SET version = version + 1000000`。③ 使用密钥的设备按 `audit.device.device.registered` 列出，通知租户在平台重置密钥或重新注册。使用租户证书的按 `audit.pki.certificate.bound` 列出 `T` 之后绑定、签发者为租户 CA 且设备行已不存在的证书，不论设备由 JITP 还是由平台创建：pki 中仍有指向旧设备 ID 的绑定，设备每次重连都会被拒绝。其中 `T` 之后没有 `audit.device.device.deleted` 的，放开流量前用 pki 的清理账号按主键删除未吊销的证书行，方法同[设备凭据](p4-credentials.md)第 11.3 节保留期的第 2、3 步，设备重连时重新执行 JITP。需要保留部门与标签的，由租户先重建同名设备，证书会绑定到它。`T` 之后已被删除的设备保留证书行，不能借此再次自动注册。已吊销的行保留。平台签发的证书由租户重建设备后重新签发。④ 网关重连后按 `topo/get` 核对，由租户补挂载 |
 | **iot_product** | `T` 之后的删除丢失 | 按审计中的 `DeleteProduct` 重新删除 |
 | **iot_ota** | ① 模块行 `revision` 小于 device 已应用的值，新的版本变化被忽略。② `T` 之后结束的任务仍占用模块，对这些设备的新升级一直被推迟，执行停在 `QUEUED`，占用释放后自动放行，不需要重建任务 | ① 执行手册 `restore-revision.md`：分批、逐租户 `UPDATE ota_device_module SET revision = revision + 1000000`。② ota 启动后执行 `command job republish --since T`，按当前 `revision` 重新发布任务状态，ota 据此释放占用。核对完成后，在没有批量任务放行时对受影响租户执行 `ota reconcile-device-version`，或先把 `jobs.platform_rate_per_minute` 调低到 1200：该命令约占 0.09 MiB/s，与批量任务共用 0.14 MiB/s 的归档预算 |

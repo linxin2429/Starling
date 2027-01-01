@@ -175,7 +175,11 @@ func (c *Coordinator) trim(ctx context.Context, lease CoordinatorLease, now time
 }
 
 // Reopen 在恢复备份、隔离旧执行器后使用，participant 为空时重做全部参与方。
-// 每个租户各自提交，失败后调用方可以用相同参数重跑。
+// 每个租户各自提交，失败后调用方可以用相同参数重跑，已处理的只多用一个轮次。
+//
+// 未结束的清理中，只有所选参与方在备份时刻之前已完成本轮的不需要重做。没有回执不代表没有执行：
+// 参与方可能已登记许可并删完外部存储，恢复后这些记录都不在了，再查为空会误报零删除。
+// 阶段 0 是等待设备归零的产品，包括等待超时挂起的，任何参与方都没有执行，重开会绕过归零检查。
 func (c *Coordinator) Reopen(ctx context.Context, since time.Time, participant string) (int, error) {
 	if since.IsZero() || (participant != "" && !jobRoute(c.scope).allows(participant)) {
 		return 0, errorx.InvalidArgument(errorx.ReasonInvalidArgument, "备份时刻或参与方无效")
@@ -188,10 +192,10 @@ func (c *Coordinator) Reopen(ctx context.Context, since time.Time, participant s
 			return c.opts.DB.Conn(ctx).Raw(`SELECT r.id,r.tenant_id,r.revision FROM purge_run r
                 WHERE r.id>? AND r.scope=? AND (
                   (r.state='completed' AND r.completed_at>?) OR
-                  (r.state IN ('running','suspended') AND EXISTS (
+                  (r.state IN ('running','suspended') AND r.stage>0 AND NOT EXISTS (
                     SELECT 1 FROM purge_receipt p WHERE p.purge_id=r.id AND p.tenant_id=r.tenant_id
-                      AND p.round=r.round AND p.reported_at>? AND (?='' OR p.participant=?))))
-                ORDER BY r.id LIMIT 100`, after, c.scopeName, since, since, participant, participant).Scan(&keys).Error
+                      AND p.round=r.round AND p.participant=? AND p.state='completed' AND p.reported_at<=?)))
+                ORDER BY r.id LIMIT 100`, after, c.scopeName, since, participant, since).Scan(&keys).Error
 		}, db.TenantOptional(), db.ReadOnly())
 		if err != nil {
 			return total, fmt.Errorf("purge: 查找恢复范围: %w", err)

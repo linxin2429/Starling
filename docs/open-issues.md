@@ -28,7 +28,6 @@
 | `iam_platform` 可以修改和删除 `tenant_data_key`，代码只用它读取。该账号能绕过 RLS，泄露后可以破坏全部租户的数据密钥 | 0058 | `services/iam/internal/data/migrations/migrations.go` 授予了 `SELECT, UPDATE, DELETE`。新增迁移收回后两项，需独立审查 |
 | 单副本的计划流也启用原子发布，每批都要落盘，处理器吞吐由约 1.8 万降到 4,176 条/秒，影响默认的本地环境 | 0345 | `pkg/mq/pipeline.go` 无条件设置 `AllowAtomicPublish`。只在副本数大于 1 时启用 |
 | iam、product、device 的 15 个计数与排序列停在双写阶段，读取与配额仍用 `integer` 原列，10 个约束仍为 `NOT VALID` | 0091、0093、0094、0095、0096、0097 | [计数列升级手册](ops/p1-counts-upgrade.md)的后续发布条件都没有执行。软件尚未发布，不需要兼容旧版本，建议把回填、切读和删列合并为一次迁移 |
-| 恢复参与方的库或丢失主库提交后，`purge reopen` 漏选在途但还没有回执的清理，重做时可能把已删除的外部存储误报为零删除，并据此签发注销证明 | 0382 | `pkg/purge/coordinator_loop.go` 的 `Reopen` 只选 `reported_at` 晚于备份时刻的。按[清理设计](design/p4-purge.md)第 12.4 节改为选取全部未结束的清理，补上该节列出的用例。清理功能没有启用，PG4-10 开放之前修复 |
 | KMS 与信封加密没有错误指标，故障只能从间接现象推断 | 0035 | `pkg/crypto`、`pkg/dekstore` 没有指标，iam 设计中两处说法也不一致。按操作与结果增加计数和告警 |
 | 审计与数据行中的操作者格式不统一，违反 PG-15 | 0065、0351 | `pkg/mq` 注入的主体 ID 已带 `system:`。alarm 会写出 `service:system:…`，notify 写不带前缀的用户 ID。统一使用 `authz.CreatedBy`，同步修订 MQ-52 |
 | 三个订阅类错误没有英文消息，英文客户端收到中文 | 0292、0351 | 缺 `RULE_GROUP_PAUSED`、`RULE_SUBSCRIPTION_RANGE_INVALID`、`RULE_SUBSCRIPTION_QUOTA`。补齐并照 `services/ota/internal/service/errors_test.go` 增加遍历测试 |

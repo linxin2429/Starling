@@ -12,7 +12,7 @@
 | [TenantProof](TenantProof.tla)，清理 §5.2～5.6、§7.3、§8.1、§12.2 | 1 个租户、1 个申请，至多 3 轮，各轮 1 批，前任及接管者可以删除同一对象 | `WithdrawalWins` 撤回后不能启动。`ProofEvidence` 要求至少两轮，末轮上报零且核零，入终态前有证明。默认配置另查 `FullZeroPass`、`ExplicitZero`、`ClosedBeforeReport`、`DecisionProgress` | [默认](TenantProof.cfg) 194，[混合回执](TenantProof.rolling.cfg) 200，[原协议](TenantProof.baseline.cfg) 47 |
 | [ProductRelease](ProductRelease.tla)，清理 §5.3、§7.2、§8.4、§9.2 | 2 个执行器、1 个产品，阶段重置 1 次 | `ReleaseOnce` 新旧执行器交错、重试、重置后用量退还至多一次 | 28 |
 | [PurgeFence](PurgeFence.tla)，清理 §6 | 1 个仍有效的产品、1 台已删除设备、1 个可能落后的写入副本、1 个在途批次 | `NoWriteOnHit` 有效墓碑已加载时，重放不得获准。默认配置另查 `NoRecreation`、`CleanCompletion`、`CompletionProgress` | [默认](PurgeFence.cfg) 86，[混合版本](PurgeFence.rolling.cfg) 92，[原协议](PurgeFence.baseline.cfg) 18 |
-| [PurgeRecovery](PurgeRecovery.tla)，清理 §12.4、运维 §6.2 | 1 次回退，5 种恢复历史，2 个同阶段参与方中的 1 个恢复 | `RestoreBarrier` 先核实历史再开放清理，已撤回、未完成、有证明分别处理。`ReopenReported` 运行中已上报的参与方必须重做。没有回执的也要重做，模型不含这种历史 | 22 |
+| [PurgeRecovery](PurgeRecovery.tla)，清理 §12.4、运维 §6.2 | 1 次回退，5 种恢复历史，2 个同阶段参与方中的 1 个恢复 | `RestoreBarrier` 先核实历史再开放清理，已撤回、未完成、有证明分别处理。`ReopenReported` 运行中已上报的参与方必须重做。没有回执的也要重做，模型不含这种历史，由 `TestIntegrationCoordinator` 的恢复用例核对 | 22 |
 | [IdentityStep](IdentityStep.tla)，IAM §5.1、§5.2、§5.5、§6、§11 | 1 个用户、1 个身份源、2 个并发请求，最多 5 次读取 | `AtMostOne` 同一绑定、同一时间步或同一恢复码至多一次成功。`CurrentIdentity` 提交时身份源启用且关联仍在 | 1603 |
 | [Authority](Authority.tla)，IAM §5.6、§5.7 | 2 位在任安全管理员、1 个被分配角色的用户、1 个分组 | `HasOfficer` 保留最后一人。`Separation` 变更后权限只命中至多一类。`ScopeOnly` 范围外访问仍需功能权限和有效授权缓存 | 256 |
 | [AuditSeal](AuditSeal.tla)，IAM §5.10、§6、运维 §6.3 | 2 个相邻窗口，各有 0～1 条日志 | `StableWindow` 登记后无迟到写入。`LockedManifest` 登记需先通过保留锁检查。`MatchingPrefix` 登记的每段历史与相应对象一致 | 176 |
