@@ -26,7 +26,8 @@ func (g *gateway) p3Subscriber(t *testing.T) tenantAPI {
 	require.Equal(t, "019ba570-0000-7000-8000-000000000001", env["RULE_SUB_TENANT_ID"])
 	var login iamv1.LoginResponse
 	g.login(t, env["RULE_SUB_TENANT_CODE"], "admin", env["IAM_SEED_PASSWORD"], nil).decodePrivate(t, &login)
-	sub := tenantAPI{g: g, auth: gwBearer(login.GetTokens().GetAccessToken())}
+	session := &userSession{access: login.GetTokens().GetAccessToken(), refresh: login.GetTokens().GetRefreshToken()}
+	sub := tenantAPI{g: g, auth: session.auth(), cleanupSession: session}
 	var account iamv1.Account
 	sub.call(t, http.MethodGet, "/api/v1/account", nil).decodePrivate(t, &account)
 	require.Equal(t, env["RULE_SUB_TENANT_CODE"], account.GetTenantCode())

@@ -55,6 +55,8 @@ const (
 type tenantAPI struct {
 	g    *gateway
 	auth map[string]string
+	// 仅订阅种子租户的清理回调共用轮换后的会话，业务请求仍使用原始身份。
+	cleanupSession *userSession
 }
 
 // call 发送请求，失败即终止测试。

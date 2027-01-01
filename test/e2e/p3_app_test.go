@@ -27,7 +27,25 @@ func (p tenantAPI) p3Cleanup(t *testing.T, method, resource string, in proto.Mes
 	t.Helper()
 	ctx, done := context.WithTimeout(context.WithoutCancel(t.Context()), probeTimeout)
 	defer done()
-	reply, err := p.g.tryCall(ctx, method, "/api/v1/"+resource, in, p.auth)
+	headers := p.auth
+	if p.cleanupSession != nil {
+		headers = p.cleanupSession.auth()
+	}
+	reply, err := p.g.tryCall(ctx, method, "/api/v1/"+resource, in, headers)
+	// 删除角色会递增租户权限版本。只对明确拒绝的清理请求刷新一次，后续回调沿用新令牌。
+	if err == nil && p.cleanupSession != nil && reply.status == http.StatusUnauthorized &&
+		reply.body.Reason == authn.ErrTokenRefreshRequired.Reason() {
+		response, refreshErr := p.g.tryCall(ctx, http.MethodPost, "/api/v1/auth:refreshToken",
+			&iamv1.RefreshTokenRequest{RefreshToken: p.cleanupSession.refresh}, nil)
+		require.NoError(t, refreshErr)
+		var refreshed iamv1.RefreshTokenResponse
+		response.decodePrivate(t, &refreshed)
+		tokens := refreshed.GetTokens()
+		require.NotEmpty(t, tokens.GetAccessToken())
+		require.NotEmpty(t, tokens.GetRefreshToken())
+		*p.cleanupSession = userSession{access: tokens.GetAccessToken(), refresh: tokens.GetRefreshToken()}
+		reply, err = p.g.tryCall(ctx, method, "/api/v1/"+resource, in, p.cleanupSession.auth())
+	}
 	if assert.NoError(t, err) {
 		assert.Equal(t, 2, reply.status/100, "回收 %s 失败，HTTP %d %s", resource, reply.status, reply.body.Reason)
 	}

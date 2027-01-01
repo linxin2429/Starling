@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
@@ -22,7 +21,9 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	commandv1 "github.com/linxin2429/Starling/api/gen/go/iot/command/v1"
 	datav1 "github.com/linxin2429/Starling/api/gen/go/iot/data/v1"
+	devicev1 "github.com/linxin2429/Starling/api/gen/go/iot/device/v1"
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	iamv1 "github.com/linxin2429/Starling/api/gen/go/iot/iam/v1"
 	"github.com/linxin2429/Starling/pkg/clock"
@@ -115,13 +116,31 @@ func (g *gateway) invalidEventDLQ(t *testing.T, tn e2eTenant, owner tenantAPI, a
 	return first
 }
 
-// 用新设备的真实上报生成死信夹具，保留原物理位置与正文。只操作自建临时消费者，业务订阅照常处理原消息。
+// 普通属性上报可走遥测日志。读取属性的 get_reply 始终经 UPLINK 生成可在 EVENTS 上重放的属性事件。
+func (s *sdkTestProduct) fetchDLQProperties(t *testing.T, sensor *devicev1.Device, cfg device.Config, marker string) {
+	t.Helper()
+	client, err := device.New(cfg)
+	require.NoError(t, err)
+	require.NoError(t, client.HandlePropertyGet(func(context.Context, []string) (map[string]any, error) {
+		return map[string]any{"temp": 7.0, "label": marker}, nil
+	}))
+	sdkRun(t, client)
+	s.state(t, sensor, devicev1.Device_STATE_ONLINE)
+	get := s.call(t, sensor, "fetchProperties", &commandv1.FetchDevicePropertiesRequest{
+		PropertyIds: []string{"temp", "label"}, RequestId: idgen.NewString(),
+	})
+	require.Equal(t, commandv1.Command_STATE_SUCCEEDED, get.GetState())
+	require.EqualValues(t, http.StatusOK, get.GetReplyCode())
+	require.Equal(t, marker, get.GetOutput().GetStructValue().GetFields()["label"].GetStringValue())
+}
+
+// 用新设备的真实属性事件生成死信夹具，保留原物理位置与正文。只操作自建临时消费者，业务订阅照常处理原消息。
 func (g *gateway) replayPropertyDLQ(
 	t *testing.T, tn e2eTenant, owner tenantAPI, admin map[string]string, launch func(*datav1.DlqMessage),
 ) *datav1.DlqMessage {
 	t.Helper()
 	product := p3Product(t, owner, false)
-	sensor, client := p3Connect(t, product, owner, "dlq-sensor")
+	sensor, cfg := product.device(t, "dlq-sensor")
 	did := p3ID(t, sensor.GetName())
 	pid := p3ID(t, product.product.GetName())
 	partition := mq.Partition(uuid.MustParse(did), mq.DefaultPartitions)
@@ -130,7 +149,7 @@ func (g *gateway) replayPropertyDLQ(
 	bus := dataBus(t)
 	watch := watchDeviceEvents(t, bus, stream, subject)
 	marker := "private-" + idgen.NewString()
-	p3Report(t, client, clock.Real().Now().UTC().Truncate(time.Millisecond), device.Properties{"temp": 7.0, "label": marker})
+	product.fetchDLQProperties(t, sensor, cfg, marker)
 	original, err := watch.Next(jetstream.FetchContext(probeCtx(t)))
 	require.NoError(t, err)
 	meta, err := original.Metadata()
