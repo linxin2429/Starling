@@ -186,6 +186,18 @@ func startServer(t *testing.T) *testEnv {
 // startServerWith 与 startServer 相同，但在启动前用 mutate（可为 nil）调整配置；调整后的配置须仍能通过校验。
 func startServerWith(t *testing.T, mutate func(*conf.Config)) *testEnv {
 	t.Helper()
+	e := prepareServer(t)
+	if mutate != nil {
+		mutate(e.cfg)
+		require.NoError(t, e.cfg.Validate())
+	}
+	e.start(t)
+	return e
+}
+
+// prepareServer 准备独立测试库和服务配置，后台任务在 start 后才会写入。
+func prepareServer(t *testing.T) *testEnv {
+	t.Helper()
 	d := testutil.NewDB(t, pg, clock.Real())
 	e := &testEnv{
 		db:     d,
@@ -197,10 +209,11 @@ func startServerWith(t *testing.T, mutate func(*conf.Config)) *testEnv {
 	e.cfg = testConfig(t, d.Database, map[string]signer{
 		"gw-1": e.apigw, "device-1": e.device, "data-1": e.data, "rogue-1": e.rogue,
 	})
-	if mutate != nil {
-		mutate(e.cfg)
-		require.NoError(t, e.cfg.Validate())
-	}
+	return e
+}
+
+func (e *testEnv) start(t *testing.T) {
+	t.Helper()
 	ctx := context.Background()
 	h, err := New(ctx, e.cfg)
 	require.NoError(t, err)
@@ -223,7 +236,6 @@ func startServerWith(t *testing.T, mutate func(*conf.Config)) *testEnv {
 	e.conn, err = grpcx.Dial(grpcx.DefaultClientConfig(h.GRPCAddr()), nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = e.conn.Close() })
-	return e
 }
 
 func (e *testEnv) stop() {

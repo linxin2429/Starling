@@ -125,10 +125,10 @@ func cmdITSystemActor(t *testing.T, rec *eventv1.AuditRecord, name string) {
 	assert.Equal(t, name, rec.GetActor().GetId())
 }
 
-// TestBootstrapCommand 在与运行中的 iam 共享的库上验证 bootstrap：创建、已存在时不修改任何数据（含删除口令文件、不带任何
-// 创建参数、生产配置重跑），以及创建出的超级管理员经 gRPC 建租户成功（端到端）。
+// TestBootstrapCommand 在后台任务启动前检查 bootstrap 的创建和幂等性，避免把周期采样审计算成命令写入。
+// 随后在同一个库上启动 IAM，验证创建出的超级管理员经 gRPC 建租户成功。
 func TestBootstrapCommand(t *testing.T) {
-	e := startServer(t)
+	e := prepareServer(t)
 	loader := staticLoader(*e.cfg)
 	platform := biz.PlatformTenantID
 
@@ -171,10 +171,10 @@ JOIN role r ON r.id = b.role_id WHERE b.tenant_id = ? AND b.subject_id = ?`, pla
 	assert.Equal(t, biz.CaptchaAlways, stored.Captcha.Mode, "平台钳制后的策略（完整取值）")
 	assert.NotZero(t, stored.Password.MaxAge)
 
-	outbox := cmdITOutbox(t, e.db, platform)
-	for _, s := range []string{"dom.iam.tenant.created", "dom.iam.user.created"} {
-		assert.Equal(t, 1, outbox[s], s)
-	}
+	require.Equal(t, map[string]int{
+		"dom.iam.tenant.created": 1, "dom.iam.user.created": 1,
+		"audit.iam.tenant.created": 1, "audit.iam.user.created": 1,
+	}, cmdITOutbox(t, e.db, platform))
 	for _, s := range []string{"audit.iam.tenant.created", "audit.iam.user.created"} {
 		recs := cmdITAudits(t, e.db, platform, s)
 		require.Len(t, recs, 1, s)
@@ -206,6 +206,7 @@ JOIN role r ON r.id = b.role_id WHERE b.tenant_id = ? AND b.subject_id = ?`, pla
 	assert.Equal(t, before, snapshot())
 
 	// 端到端：超级管理员经 gRPC 建租户。
+	e.start(t)
 	padm := withToken(e.apigw.token(t, &principal.Principal{
 		Type: principal.TypeUser, ID: adminID.String(), Name: "root", TenantID: platform.String(), PlatformAdmin: true,
 		DataScope: principal.ScopeAll,
