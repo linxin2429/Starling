@@ -104,10 +104,10 @@ func TestIntentMaturityBoundary(t *testing.T) {
 	now := time.Unix(1712345678, 0)
 	a := &Timer{State: Pending, Version: 1, FireAt: now}
 	b := Spec{Version: 1, FireAt: now.Add(time.Second)}
-	require.False(t, decideSchedule(a, b, now.Add(-time.Microsecond), true).Supplement)
-	require.True(t, decideSchedule(a, b, now, true).Supplement)
-	require.False(t, Decide(a, b, now).Supplement)
-	require.False(t, decideSchedule(a, Spec{Version: 1, FireAt: now}, now, true).Supplement)
+	require.Equal(t, Decision{Replaced, 1, true, false, false}, decideIntent(a, b, now.Add(-time.Microsecond)))
+	require.Equal(t, Decision{Replaced, 1, true, false, true}, decideIntent(a, b, now))
+	require.Equal(t, Decision{Unchanged, 1, false, false, false},
+		decideIntent(a, Spec{Version: 1, FireAt: now.Add(999)}, now))
 }
 
 func TestIntentMaxDelayAtMicrosecondPrecision(t *testing.T) {

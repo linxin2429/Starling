@@ -255,11 +255,12 @@ func TestTimerEvidenceBytes(t *testing.T) {
 			k.Kind = "escalation"
 		}
 		tenant := idgen.New()
-		spec := biz.Spec{TenantID: tenant, Key: k, Version: 7, FireAt: d.clk.Now()}
+		spec := biz.Spec{TenantID: tenant, Key: k, Version: 4, FireAt: d.clk.Now()}
 		key := biz.TimerKey{TenantID: tenant, Owner: owner, Key: k}
 		var previous uuid.UUID
 		for _, payload := range [][]byte{nil, bytes.Repeat([]byte{0, 0xff}, 2048), nil} {
 			spec.Payload = payload
+			spec.Version++ // 改内容必须升版。末轮为第 7 版。
 			_, err := d.calendar.Schedule(ctx, owner, []biz.Spec{spec})
 			require.NoError(t, err)
 			p, err := d.calendar.GetTimer(ctx, key)

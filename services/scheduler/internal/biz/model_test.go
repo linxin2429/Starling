@@ -30,9 +30,9 @@ func (m *reference) change(t *testing.T, x byte, got Result, now time.Time) {
 	expected := NotFound
 	if x>>6 == 0 {
 		switch {
-		case v < old || (v == old && !pending):
+		case v < old || (v == old && (!pending || overdue)):
 			expected = Superseded
-		case v == old && due.Equal(m.due) && body == m.body:
+		case v == old:
 			expected = Unchanged
 			require.Equal(t, m.fire, got.FireID)
 		default:
@@ -40,7 +40,7 @@ func (m *reference) change(t *testing.T, x byte, got Result, now time.Time) {
 			if old == -1 {
 				expected = Created
 			}
-			if overdue && v > old {
+			if overdue {
 				m.supplements = append(m.supplements, m.fire)
 			}
 			require.NotEqual(t, m.fire, got.FireID)
@@ -92,6 +92,8 @@ func (m *reference) advance(x byte, b *testBook, key identity, c *clock.Fake) {
 func FuzzTimerModel(f *testing.F) {
 	f.Add([]byte{1, 2, 66, 3, 130, 131, 67, 129, 131, 5})
 	f.Add([]byte{8, 8, 9, 32, 129, 77, 5, 6, 7, 128, 130, 131})
+	// 同版本以不同内容、到期后以相同内容再登记。
+	f.Add([]byte{9, 49, 9, 132, 1, 49})
 	f.Fuzz(func(t *testing.T, actions []byte) {
 		if len(actions) > 256 {
 			return
@@ -124,6 +126,8 @@ func FuzzTimerModel(f *testing.F) {
 				require.Equal(t, m.state, row.State)
 				if row.State == Pending {
 					require.Equal(t, m.fire, row.FireID)
+					require.True(t, m.due.Equal(row.FireAt))
+					require.Equal(t, []byte{m.body}, row.Payload)
 				}
 			} else {
 				require.Empty(t, b.rows)

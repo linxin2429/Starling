@@ -12,13 +12,20 @@ type Decision struct {
 	Write, NeedsQuota, Supplement bool
 }
 
-// Decide 按当前最高版本判断登记。已到期版本被更高版本替换时仍要补发原消息。
+// Decide 按当前最高版本判断登记。同一版本以首次登记的内容为准，到期后不再接受，不比较内容。
+// 内容不同时也返回原登记的 ID，重试因此不会再分配新 ID。
 func Decide(current *Timer, spec Spec, now time.Time) Decision {
-	return decideSchedule(current, spec, now, false)
+	if current != nil && current.State == Pending && current.Version == spec.Version {
+		if current.FireAt.After(now) {
+			return Decision{Outcome: Unchanged, Version: current.Version}
+		}
+		return Decision{Outcome: Superseded, Version: current.Version}
+	}
+	return decideIntent(current, spec, now)
 }
 
-// 只有经稳定意图判重的登记可以在同版替换时补投，旧接口保留原语义。
-func decideSchedule(current *Timer, spec Spec, now time.Time, hasIntent bool) Decision {
+// decideIntent 供已按意图判重的登记使用，同版本可以改内容。已到期的版本被替换时补发原消息。
+func decideIntent(current *Timer, spec Spec, now time.Time) Decision {
 	if current == nil {
 		return Decision{Outcome: Created, Version: spec.Version, Write: true, NeedsQuota: true}
 	}
@@ -29,10 +36,9 @@ func decideSchedule(current *Timer, spec Spec, now time.Time, hasIntent bool) De
 		bytes.Equal(current.Payload, spec.Payload) {
 		return Decision{Outcome: Unchanged, Version: current.Version}
 	}
-	matured := current.State == Pending && !current.FireAt.After(now)
 	return Decision{
 		Outcome: Replaced, Version: spec.Version, Write: true, NeedsQuota: current.State != Pending,
-		Supplement: matured && (hasIntent || current.Version < spec.Version),
+		Supplement: current.State == Pending && !current.FireAt.After(now),
 	}
 }
 

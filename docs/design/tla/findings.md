@@ -4,13 +4,13 @@
 
 第一列给出复现顺序、依据及未覆盖条件。最后一列保留原机制或原文强解释的反例，按[运行与复现](README.md#运行与复现)查看轨迹。修订配置检查新的保护，文末的受限对照只隔离触发条件。TLC 命中预期反例也计作检查成功。
 
-**相关决策的状态**（[评审记录](../../0382-adr-review.md)）。[ADR-0069](../../adr/0069-purge-completion-evidence.md) 要求回执能证明零删除并核实在途请求已结束，[ADR-0070](../../adr/0070-matured-timer-replacement.md) 规定已到期 ID 的补投，[ADR-0071](../../adr/0071-ota-stage-admission.md) 规定灰度名额，[ADR-0082](../../adr/0082-outbox-handover-overlap.md) 规定 Outbox 换主时允许的重叠，四项已接受。文件完成与同刻拓扑的 P4 协议修订已确认。[ADR-0072](../../adr/0072-connector-write-lease.md) 与 [ADR-0076](../../adr/0076-timer-intent-receipts.md) 已退回修改，[ADR-0077](../../adr/0077-outbox-publication-handover.md) 已否决。接受只确定规则，实现与验收仍按下文跟踪。
+**相关决策的状态**（[评审记录](../../0382-adr-review.md)）。[ADR-0069](../../adr/0069-purge-completion-evidence.md) 要求回执能证明零删除并核实在途请求已结束，[ADR-0070](../../adr/0070-matured-timer-replacement.md) 规定已到期 ID 的补投，[ADR-0071](../../adr/0071-ota-stage-admission.md) 规定灰度名额，[ADR-0082](../../adr/0082-outbox-handover-overlap.md) 规定 Outbox 换主时允许的重叠，四项已接受。文件完成与同刻拓扑的 P4 协议修订已确认。[ADR-0083](../../adr/0083-timer-first-content.md) 随后取消定时器同版改内容，也已接受。[ADR-0072](../../adr/0072-connector-write-lease.md) 已退回修改，[ADR-0076](../../adr/0076-timer-intent-receipts.md)、[ADR-0077](../../adr/0077-outbox-publication-handover.md) 已否决。接受只确定规则，实现与验收仍按下文跟踪。
 
 ## 实施与验证进度
 
 下一步见[反例治理待实施清单](../counterexample-backlog.md)，按优先级列出剩余工作和验收证据。[0304](../../0304-counterexample-followup.md) 记录已交付的修复与隔离环境实测。原轨迹与受限对照继续保留。
 
-- **实现缺口 10 条**。产品删除空批已复核。定时器两条由新入口及扫描复核覆盖，旧调用方未切换。接入两条实测存在迟写和墓碑丢失，停用驱动隐式重发后仍缺旧实例隔离，方案已退回。设备执行两条有[业务去重示例](../../../sdk/device-go/business_sequence_test.go)，依赖业务效果与结果一同持久化。Outbox 的旧主发布、DLQ 的末次与补转同时失败、归档的跨任期迟写均已复现，见[消息恢复](../../ops/runbooks/mq/iot-mq-dlq-unconfirmed.md)和[归档核对](../../ops/command-log-recovery.md)。Outbox 的重叠已按 ADR-0082 接受为边界，死信补偿与归档旧写排空仍待解决。
+- **实现缺口 10 条**。产品删除空批已复核。定时器两条已由 [0385](../../0385-timer-first-content.md) 修复，同一版本以首次登记为准。接入两条实测存在迟写和墓碑丢失，停用驱动隐式重发后仍缺旧实例隔离，方案已退回。设备执行两条有[业务去重示例](../../../sdk/device-go/business_sequence_test.go)，依赖业务效果与结果一同持久化。Outbox 的旧主发布、DLQ 的末次与补转同时失败、归档的跨任期迟写均已复现，见[消息恢复](../../ops/runbooks/mq/iot-mq-dlq-unconfirmed.md)和[归档核对](../../ops/command-log-recovery.md)。Outbox 的重叠已按 ADR-0082 接受为边界，死信补偿与归档旧写排空仍待解决。
 - **P4 共 9 条**。见[实施任务与验收](../p4.md#54-反例对应的交付条件)。注销、重算与 OTA 分别需要真实存储终局、最后一次实际写入后的汇总修复、通知与主动查询的联合证据。
 - **既有边界 3 条**。保留设备首报合并、脚本并发和 Interest 保留模式。验证乱序、半开及丢失 durable 后的同 ID 重发。恢复须[冻结发布并核实缺口](../../ops/runbooks/mq/iot-mq-pipeline-durable-missing.md)。
 
@@ -34,9 +34,9 @@
 
 同一旧 ID 已到期但未标记完成，此时接受同版本、不同内容的替换。若要求每个到期 ID 均获投递，同时又要求只投新 ID，两个目标不能同时成立。两条轨迹均不依赖网络故障。
 
-[ADR-0070 的裁决](command/TimerReplacement.cfg)采用成功事务锁内的主库时刻。到期前替换只投新 ID。到期后保留旧 ID 的投递依据，同事务写 outbox，已读旧页也沿用原 ID。[新入口](../../adr/0076-timer-intent-receipts.md)已实现同版补投，两种入口共用扫描锁内复核。**旧入口仍缺同版补投和意图判重。**
+[ADR-0070 的裁决](command/TimerReplacement.cfg)采用成功事务锁内的主库时刻。到期前替换只投新 ID。到期后保留旧 ID 的投递依据，同事务写 outbox，已读旧页也沿用原 ID。同版替换则由 [ADR-0083](../../adr/0083-timer-first-content.md) 取消，[默认配置](command/TimerDispatch.cfg)因此同时满足两条性质，下表两条反例保留原行为。
 
-- [同版重试](command/TimerRetry.cfg)需要可靠的判重依据。ADR-0076 采用稳定的意图标识和同事务回执，已退回，须先与「同版首个内容生效」比较。两种做法都要防止同批不同内容在提交结果未知后生成更多 ID。旧请求无法区分重试和有意改回原值，切换前须先核实调用方持久化、[受理期限](command/IntentExpiry.cfg)、兼容性与消费端复核。
+- [同版再登记的返回值](command/TimerResend.cfg)要让登记方知道这个版本还会不会触发。未到期返回原 ID，已到期拒绝。一律拒绝会使新指令先于离线指令写出，按内容判重会漏掉到期消息处理完后入队的指令。
 - [扫描进展](command/TimerScan.cfg)要求避免遇锁反复跳过同一到期行。锁等待超时不能推进水位，同页其他条目反复变化不能妨碍稳定行投递。
 
 | 详细记录 | 不同之处 | 结果 | 配置 |
@@ -74,7 +74,7 @@
 | [DeviceFile](edge/DeviceFile.cfg) | 有效期内收到的完成请求未跨到期点处理 |
 | [DeletionWindow.timely](registry/DeletionWindow.timely.cfg) | 首批在 24 小时内提交，后续批次可跨界 |
 | [UsageDay.timely](ota/UsageDay.timely.cfg) | 日末首次采样前，最后一次拒绝增量已刷新 |
-| [TimerDispatch.before-due](command/TimerDispatch.before-due.cfg) | 同版替换仅在旧 ID 到期前提交 |
+| [TimerDispatch.before-due](command/TimerDispatch.before-due.cfg) | 允许同版替换，且仅在旧 ID 到期前提交 |
 | [OutboxRelay.coordinated](messaging/OutboxRelay.coordinated.cfg) | 在旧批退出后交接 |
 | [DeadLetter.backup](messaging/DeadLetter.backup.cfg) | 通告送达，原文可取，补转可提交 |
 | [CommandHistory.drained](ingest/CommandHistory.drained.cfg) | 换主时旧主的在途写已全部结束 |

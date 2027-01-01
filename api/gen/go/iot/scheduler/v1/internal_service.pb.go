@@ -33,11 +33,12 @@ const (
 	ScheduleResult_OUTCOME_UNSPECIFIED ScheduleResult_Outcome = 0
 	// 该身份无记录，已创建定时器。
 	ScheduleResult_OUTCOME_CREATED ScheduleResult_Outcome = 1
-	// 已用本次登记替换未结束或已结束的旧版本定时器，生成新的 fire_id。
+	// 已用本次登记替换未结束或已结束的旧版本定时器，生成新的 fire_id。按意图登记时同版本改内容也返回此结果。
 	ScheduleResult_OUTCOME_REPLACED ScheduleResult_Outcome = 2
-	// 与当前未结束的同版本定时器 fire_time、payload 都相同，未改变，沿用原 fire_id。
+	// 同版本的定时器仍在等待且未到期，沿用原 fire_id，还会触发一次。到期时间和载荷以首次登记为准，可能与本次请求不同。
+	// 按意图登记时，要求 fire_time、payload 都相同。
 	ScheduleResult_OUTCOME_UNCHANGED ScheduleResult_Outcome = 3
-	// 版本低于最高版本，或同版已标记完成或取消。按意图重试时，原 fire_id 已被替换也返回此结果。
+	// 版本低于最高版本，或同版已到期、已取消，不会因本次登记而触发。按意图重试时，原 fire_id 已被替换也返回此结果。
 	ScheduleResult_OUTCOME_SUPERSEDED ScheduleResult_Outcome = 4
 	// 登记会使该（owner, tenant_id）未结束定时器超过上限（默认 1,000,000），本条不生效；同批其他条目不受影响。上限按有时限
 	// 的计数近似判定（ADR-0044），误差见 docs/design/data-plane.md 第 8.2 节。调用方隔离该租户的登记并告警（同文第 5.5、

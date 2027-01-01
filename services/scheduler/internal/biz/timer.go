@@ -98,9 +98,9 @@ const (
 	Created Outcome = "created"
 	// Replaced 表示替换现有版本。
 	Replaced Outcome = "replaced"
-	// Unchanged 表示重试时沿用原版本。
+	// Unchanged 表示同一版本还未到期，沿用首次登记。
 	Unchanged Outcome = "unchanged"
-	// Superseded 表示更高版本已存在或同一版本已结束。
+	// Superseded 表示更高版本已存在，或同一版本已到期或已结束。
 	Superseded Outcome = "superseded"
 	// QuotaExceeded 表示没有可用额度。
 	QuotaExceeded Outcome = "quota_exceeded"

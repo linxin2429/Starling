@@ -12,6 +12,7 @@ import (
 func TestDecide(t *testing.T) {
 	now := time.Unix(1717110000, 0)
 	p := &Timer{Version: 2, State: Pending, FireAt: now, Payload: []byte("a")}
+	waiting := &Timer{Version: 2, State: Pending, FireAt: now.Add(time.Microsecond), Payload: []byte("a")}
 	ended := &Timer{Version: 2, State: Fired}
 	for _, tt := range []struct {
 		row   *Timer
@@ -23,10 +24,15 @@ func TestDecide(t *testing.T) {
 		{nil, 0, 0, "", Decision{Created, 0, true, true, false}},
 		{p, 1, 0, "a", Decision{Superseded, 2, false, false, false}},
 		{ended, 1, 0, "a", Decision{Superseded, 2, false, false, false}},
-		{p, 2, 999, "a", Decision{Unchanged, 2, false, false, false}},
-		{p, 2, 1000, "a", Decision{Replaced, 2, true, false, false}},
-		{p, 2, 0, "b", Decision{Replaced, 2, true, false, false}},
+		{p, 2, 0, "a", Decision{Superseded, 2, false, false, false}},
+		{p, 2, time.Hour, "b", Decision{Superseded, 2, false, false, false}},
 		{p, 3, 0, "a", Decision{Replaced, 3, true, false, true}},
+		{waiting, 1, 0, "a", Decision{Superseded, 2, false, false, false}},
+		{waiting, 2, time.Microsecond, "a", Decision{Unchanged, 2, false, false, false}},
+		{waiting, 2, 0, "a", Decision{Unchanged, 2, false, false, false}},
+		{waiting, 2, time.Hour, "a", Decision{Unchanged, 2, false, false, false}},
+		{waiting, 2, time.Microsecond, "b", Decision{Unchanged, 2, false, false, false}},
+		{waiting, 3, 0, "a", Decision{Replaced, 3, true, false, false}},
 		{ended, 2, 0, "a", Decision{Superseded, 2, false, false, false}},
 		{ended, 3, 0, "a", Decision{Replaced, 3, true, true, false}},
 	} {
@@ -50,7 +56,6 @@ func TestDecide(t *testing.T) {
 	} {
 		require.Equal(t, tt.want, DecideCancel(tt.row, Ref{MaxVersion: tt.max}, now))
 	}
-	require.False(t, Decide(p, Spec{Version: 3}, now.Add(-time.Microsecond)).Supplement)
 	require.False(t, DecideCancel(p, Ref{}, now.Add(-time.Microsecond)).Supplement)
 }
 

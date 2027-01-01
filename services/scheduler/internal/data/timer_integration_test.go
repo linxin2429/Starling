@@ -197,6 +197,13 @@ func checkBulk(t *testing.T, d *pgFixture) {
 		require.Empty(t, marked)
 		return nil
 	}))
+	// 旧页已读出、尚未标记时，同版再登记不能改内容，也不能让标记失败。
+	changed := first
+	changed.FireAt, changed.Payload = now.Add(time.Hour), []byte("changed")
+	got, err = reg.Schedule(ctx, "svc", []biz.Spec{changed, first})
+	require.NoError(t, err)
+	ended := biz.Result{Outcome: biz.Superseded, CurrentVersion: first.Version}
+	require.Equal(t, []biz.Result{ended, ended}, got)
 	first.Version++
 	got, err = reg.Schedule(ctx, "svc", []biz.Spec{first})
 	require.NoError(t, err)

@@ -171,14 +171,14 @@ func TestBatchOrderAndSupplement(t *testing.T) {
 	got, err := r.Schedule(ctx, "one", []Spec{first, first, changed, newer, earlierKey, first})
 	require.NoError(t, err)
 	require.Equal(t, []Key{earlierKey.Key, first.Key}, b.inserts)
-	require.Equal(t, map[Outcome]int{Created: 2, Unchanged: 1, Replaced: 2, Superseded: 1}, b.metrics)
-	require.Equal(t, got[0].FireID, got[1].FireID)
-	require.NotEqual(t, got[1].FireID, got[2].FireID)
-	require.NotEqual(t, got[2].FireID, got[3].FireID)
+	require.Equal(t, map[Outcome]int{Created: 2, Replaced: 1, Superseded: 3}, b.metrics)
+	require.Equal(t, Result{Outcome: Superseded}, got[1])
+	require.Equal(t, Result{Outcome: Superseded}, got[2])
+	require.NotEqual(t, got[0].FireID, got[3].FireID)
 	require.Equal(t, Result{Outcome: Superseded, CurrentVersion: 2}, got[5])
 	require.Len(t, b.supplement, 1)
-	require.Equal(t, got[2].FireID, b.supplement[0].FireID)
-	require.Equal(t, changed.Payload, b.supplement[0].Payload)
+	require.Equal(t, got[0].FireID, b.supplement[0].FireID)
+	require.Equal(t, first.Payload, b.supplement[0].Payload)
 	require.Len(t, b.near, 2)
 	require.Equal(t, 1, b.indexErrors)
 	require.Equal(t, 1, b.countCalls)
@@ -207,6 +207,46 @@ func TestBatchOrderAndSupplement(t *testing.T) {
 	require.Len(t, b.supplement, 2)
 	require.Equal(t, row.FireID, b.supplement[1].FireID)
 	require.Len(t, b.near, 2)
+	require.Equal(t, 1, b.countCalls)
+}
+
+// 提交应答丢失后，整批重试、拆开重试或乱序重试都只能得到首次登记的 ID，不能覆盖内容或再生成 ID。
+func TestSameVersionKeepsFirst(t *testing.T) {
+	b := newBook()
+	c := clock.NewFake(time.Unix(1700000000, 0))
+	r := b.registrar(c, 3)
+	ctx := t.Context()
+	first := Spec{
+		TenantID: idgen.New(), Key: Key{"test", "n"}, Version: 7, FireAt: c.Now().Add(time.Second), Payload: []byte("a"),
+	}
+	changed := first
+	changed.FireAt, changed.Payload = c.Now().Add(time.Hour), []byte("b")
+	k := identity{account{"one", first.TenantID}, first.Key}
+	got, err := r.Schedule(ctx, "one", []Spec{first, changed, first})
+	require.NoError(t, err)
+	require.Equal(t, Created, got[0].Outcome)
+	kept := Result{Outcome: Unchanged, CurrentVersion: 7, FireID: got[0].FireID}
+	require.Equal(t, []Result{kept, kept}, got[1:])
+	row := b.rows[k]
+	for _, batch := range [][]Spec{{first, changed, first}, {changed}, {first}, {changed, first}} {
+		got, err = r.Schedule(ctx, "one", batch)
+		require.NoError(t, err)
+		for _, res := range got {
+			require.Equal(t, kept, res)
+		}
+	}
+	c.Advance(time.Second)
+	// 已到期但未标记。原消息可能已经处理完，调用方须改用其他键，不能当成还会触发。
+	got, err = r.Schedule(ctx, "one", []Spec{first, changed})
+	require.NoError(t, err)
+	ended := Result{Outcome: Superseded, CurrentVersion: 7}
+	require.Equal(t, []Result{ended, ended}, got)
+	require.Same(t, row, b.rows[k])
+	require.Equal(t, Pending, row.State)
+	require.Equal(t, first.Payload, row.Payload)
+	require.True(t, row.FireAt.Equal(first.FireAt))
+	require.Empty(t, b.supplement)
+	require.Len(t, b.near, 1)
 	require.Equal(t, 1, b.countCalls)
 }
 

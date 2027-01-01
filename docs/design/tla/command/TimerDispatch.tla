@@ -25,12 +25,14 @@ Preserve(needed) ==
     /\ outbox' = IF needed /\ Fault # "noOutbox" THEN outbox \cup {id} ELSE outbox
     /\ UNCHANGED <<owner, page, durable, matured>>
 
-\* 只计会写入的登记。同版本不同内容时创建新 ID，同内容重试或低版本被拒时状态不变。
+\* 只计会写入的登记。低版本被拒，同版再登记沿用原 ID 或被拒，状态都不变。
+\* sameVersion 是 ADR-0083 之前的行为，同版本不同内容也创建新 ID。
 Register(v) ==
     /\ id < 2
-    /\ v > version \/ (v = version /\ state = "pending")
+    /\ v > version \/ (Fault = "sameVersion" /\ v = version /\ state = "pending")
     /\ Preserve(state = "pending" /\ due /\ v > version)
-    /\ replaced' = IF v = version THEN replaced \cup {id} ELSE replaced
+    /\ replaced' = IF state = "pending" /\ (v = version \/ ~due)
+                   THEN replaced \cup {id} ELSE replaced
     /\ version' = v /\ id' = id + 1 /\ state' = "pending" /\ due' = FALSE
     /\ UNCHANGED canceled
 
@@ -87,7 +89,7 @@ Relay(i) ==
     /\ outbox' = outbox \ {i}
     /\ UNCHANGED <<state, version, id, due, owner, page, canceled, owed, replaced, matured>>
 
-\* 受限对照只改变调用方的时机。到期前仍可同版替换，取消和升版在到期前后均可发生。
+\* 受限对照只改变调用方的时机。到期前仍可登记原版本，取消和升版在到期前后均可发生。
 Steps(earlyOnly) ==
     \/ \E v \in Versions :
            \/ (~earlyOnly \/ ~due \/ v # version) /\ Register(v)
@@ -110,7 +112,7 @@ NoRevival == state = "pending" => version > canceled
 DueRetained == owed \subseteq durable \cup outbox
 AckMatches == state = "fired" => id \in durable
 
-\* data-plane §8.2 声明同版本不同内容替换只由新 ID 投递。现行逻辑也能找到反例。
+\* 同版替换或到期前升版的旧 ID 不发布。
 OnlyReplacementFires == replaced \intersect durable = {}
 
 \* scheduler §2 G1 按已返回的 fire_id 验收。可恢复的投递依据不包括可能丢失的内存页。

@@ -1,6 +1,6 @@
 # P2 上行提交、离线防抖、指令与定时器验证附录
 
-在仓库根目录执行 `make tla SPEC=command`。14 个正常配置通过，45 个指定反例均命中。保留集中清单中同版替换和下行去重的 4 条反例。另用 13 条路径核对 [ADR-0070](../../../adr/0070-matured-timer-replacement.md) 的前提和旧入口重试缺口，5 条路径核对 [ADR-0076](../../../adr/0076-timer-intent-receipts.md)（已退回修改）的回执期限。
+在仓库根目录执行 `make tla SPEC=command`。16 个正常配置通过，47 个指定反例均命中。保留集中清单中同版替换和下行去重的 4 条反例。另用 [TimerResend](TimerResend.tla) 核对 [ADR-0083](../../../adr/0083-timer-first-content.md) 的返回值，用 13 条路径核对 [ADR-0070](../../../adr/0070-matured-timer-replacement.md) 的补投与扫描，5 条路径核对 [ADR-0076](../../../adr/0076-timer-intent-receipts.md)（已否决）的回执期限。
 
 ## TLA+ 模型
 
@@ -9,9 +9,11 @@
 | [ProcessorCommit](ProcessorCommit.tla) | [processor](../../processor.md) §6.4–6.5、§6.8、§7.2，[数据面](../../data-plane.md) §12.1–12.2。一个上行信封、两个派生事件，UPLINK 与 SCRIPT_RETRY 可并发重投 | 646 | `CompleteBeforeReply` 要求写去重窗口或应答时两个事件都已持久化。`DurableBeforeAck` 要求确认原信封前事件或转存已持久化，确认重试信封前须有全部事件 |
 | [ProcessorGate](ProcessorGate.tla) | [processor](../../processor.md) §7.1–7.2，[数据面](../../data-plane.md) §16.1。EVENTS、SCRIPT_RETRY 两个熔断器，三个消费者各一项本地保留消息 | 200 | `AllReasons` 要求暂停的消费者恰好等于所有打开或半开的熔断器影响范围的并集 |
 | [OfflineDebounce](OfflineDebounce.tla) | [processor](../../processor.md) §6.7，[数据面](../../data-plane.md) §5.2、§12.1。一台设备、两代会话，到期前、容差内及容差后 | 829 | `DisconnectCommitted` 要求登记路径确认前有记录、水位或降级 OFFLINE。`UseFireTime` 禁止用过晚的重连压掉到期断开。`EpochWins` 禁止旧离线事件覆盖新上线 |
-| [TimerDispatch](TimerDispatch.tla) | [scheduler](../../scheduler.md) §2、§5.2–5.3、§6.3–6.5，[数据面](../../data-plane.md) §8.2。一个定时器身份、两个版本、至多两个不同的 fire_id、两任持有者，可保留各自校验过的一页 | 2756 | `NoRevival` 要求取消水位以内的登记不能复活。`DueRetained` 要求取消或更高版本覆盖时保留已到期事件。`AckMatches` 要求标记 fired 的 ID 已发布。同版本替换另有两条失败的性质 |
-| [TimerDispatch 到期前同版替换对照](TimerDispatch.before-due.cfg) | 仅限调用方在旧 ID 到期前提交同版本不同内容的登记。升版、取消和故障交错不受此限制 | 1724 | 同时检查上述三条和 `OnlyReplacementFires`、`MaturedRetained`。本对照中同版本替换的旧 ID 未投递，每个已到期 ID 均有持久证据 |
-| [TimerReplacement](TimerReplacement.tla) | 一个旧 ID、一次同版改内容、两任持有者。分开取锁、裁决、提交与发布，可回滚、换主和丢页 | 288 | `MaturedRetained` 检查被替换的已到期 ID 有持久依据。仅对裁决早于到期的替换，`EarlySuppressed` 要求旧 ID 不发布 |
+| [TimerDispatch](TimerDispatch.tla) | [scheduler](../../scheduler.md) §2、§5.2–5.3、§6.3–6.5，[数据面](../../data-plane.md) §8.2。一个定时器身份、两个版本、至多两个不同的 fire_id、两任持有者，可保留各自校验过的一页 | 1554 | `NoRevival` 要求取消水位以内的登记不能复活。`DueRetained` 要求取消或更高版本覆盖时保留已到期事件。`AckMatches` 要求标记 fired 的 ID 已发布。`MaturedRetained` 要求每个已到期 ID 都有持久的投递依据。`OnlyReplacementFires` 禁止到期前被替换的 ID 发布 |
+| [TimerDispatch 混跑](TimerDispatch.mixed.cfg) | 滚动升级期间，旧副本仍允许同版改内容，登记时机不受限制 | 2718 | `NoRevival`、`DueRetained` 和 `AckMatches`。`MaturedRetained` 与 `OnlyReplacementFires` 在全部副本升级后才成立 |
+| [TimerDispatch 到期前同版替换对照](TimerDispatch.before-due.cfg) | ADR-0083 之前的行为，仅限调用方在旧 ID 到期前提交同版本不同内容的登记。升版、取消和故障交错不受此限制 | 1686 | 同上五条。本对照中同版本替换的旧 ID 未投递，每个已到期 ID 均有持久证据 |
+| [TimerResend](TimerResend.tla) | [command](../../command.md) §6.2、[scheduler](../../scheduler.md) §5.3。一台设备、一代会话，队首键与指令键各一条定时器，离线时的指令 A 与新入队的指令 C | 94 | `Covered` 要求 C 复核会话之后仍在队列时一定有触发点。`NoBypass` 禁止队首定时器到期前改用指令键，否则 C 会先于 A 写出 |
+| [TimerReplacement](TimerReplacement.tla) | 一个旧 ID、一次替换（升版或按意图改内容）、两任持有者。分开取锁、裁决、提交与发布，可回滚、换主和丢页 | 288 | `MaturedRetained` 检查被替换的已到期 ID 有持久依据。仅对裁决早于到期的替换，`EarlySuppressed` 要求旧 ID 不发布 |
 | [TimerRetry](TimerRetry.tla) | 同键同版的两条已到期意图和一次重试，同批或分批 | 11 | `IntentOnce` 检查每个提交意图只分配一个 ID。`ReplacedRetained` 要求所有被替换的已到期 ID 均留在 outbox |
 | [IntentExpiry](IntentExpiry.tla) | 单个意图可反复抵达、跨界等锁、回滚和清理。按 UUIDv7 相对小时 −2 到 49 推进 | 35931 | `Fresh` 要求锁内决定在受理窗内。`AtMostOnce` 禁止已提交意图复活。`Retained` 检查首次裁决后至少保留 24 小时 |
 | [TimerScan](TimerScan.tla) | 一位扫描者、一位写者，稳定到期的 A 与可变的同页候选 B | 32 | `SafeWatermark` 要求失效候选、未发布或扫描失败时不把水位推进到页末 |
@@ -36,13 +38,13 @@
 
 - 本组仅处理 P2 的提交与状态转换。固定消息语义、目标和租户，接入接管与 SDK 文件恢复另见 [SessionEpoch](../access/SessionEpoch.tla) 和 [SDKDedup](../access/SDKDedup.tla)。没有验证脚本计算、MQTT 编解码、批内分组、P3 上行凭证和规则授权。
 - 已确认的派生事件按 mid 表示为集合，重复发布保留同一逻辑结果。没有检查窗口外物理重复行、设备以新 mid 重发、真实去重分桶和流容量。防抖允许重连后又离线、读会话失败等已知路径多记一条旧离线日志。会话读取与决定合并为一个动作，未量化时钟漂移。
-- 定时器保留期内，未结束的同版本不同内容登记分配新 ID。原 `TimerDispatch` 将同内容重复登记、拒绝、回滚归入停顿。模型忽略近端索引、配额估计、分片均衡的计数和 24 小时后的水位清理。用换主和旧页继续执行覆盖租约交错，未证明 20 秒接管与时延目标。
+- `TimerDispatch` 将同版本再次登记、拒绝、回滚归入停顿，它们都不改变持久状态。返回值是否足够由 `TimerResend` 检查，其中省略补发分页、限速和进程退出。`TimerResend` 只覆盖直接登记成功的情形，没有检查两处已知边界：改由意图表补登记队首键时不会换键，以及队首已到期但投递停顿时 C 可能先于 A 写出（[command](../../command.md) §6.1）。模型忽略近端索引、配额估计、分片均衡的计数和 24 小时后的水位清理。用换主和旧页继续执行覆盖租约交错，未证明 20 秒接管与时延目标。
 - 指令模型将重复消费表示成可反复选择同一回执和定时器，迟到反馈与发送状态独立交错。未跟踪同步调用方通知、广播、属性覆盖、队列容量与淘汰、数字 ID 复用、命令审计或设备自定义报文。重建模型的槽丢失与重新竞争最多有两轮实际重建，代标记完好时允许不限次数的周期核对，未证明所有失效槽最终就绪。
 - `CommandRetry` 把平台准入与设备收到合并为一步，设备正确按同一 ID 去重。到期动作可在占用与请求之间发生。`DownlinkWindow` 拆开这两步，记录平台与设备截止时刻的先后，省略精确秒数、协议重传和队列容量。未实测生产流量、PostgreSQL、NATS、Valkey 或设备。
 
 ## 现行设计的不符合项与边界
 
-以下四个配置均设置 `Fault = "none"`。在单工作线程下逐一运行 TLC 均以退出码 12 命中所列不变量。可以在仓库根目录执行以下命令查看原始轨迹，将 `scenario` 换成对应配置文件名去掉末尾的 `.cfg` 即可。
+下行去重的两条设置 `Fault = "none"`，现行设计仍不符合。同版本替换的两条设置 `Fault = "sameVersion"`，是 [ADR-0083](../../../adr/0083-timer-first-content.md) 之前的行为。四个配置在单工作线程下逐一运行 TLC 均以退出码 12 命中所列不变量。可以在仓库根目录执行以下命令查看原始轨迹，将 `scenario` 换成对应配置文件名去掉末尾的 `.cfg` 即可。
 
 ```bash
 (
@@ -60,16 +62,23 @@
 
 ### 定时器同版本替换的两条承诺冲突
 
-[scheduler](../../scheduler.md) §2 G1 以每个已返回的 `fire_id` 验收，只有在计划到期前被取消或取代才可不投递。原契约又要求同版本不同内容的替换只由新 ID 投递。若替换发生在原定时器已到期但尚未标记 fired 期间，两个要求无法同时满足。以下两条轨迹使用同一身份、同一版本，改变到期时间或载荷。
+**处理结果**　[ADR-0083](../../../adr/0083-timer-first-content.md) 取消同版本改内容。同一版本以首次登记为准，未到期返回原 ID，已到期拒绝，默认配置因此同时满足两条性质。可达状态中有 64 个同时满足 `replaced = {1}`、`matured = {2}`、`durable = {2}`，即到期前升版后旧 ID 没有发布、新 ID 正常投递，性质不是空转。返回值的选择由 [TimerResend](TimerResend.tla) 核对，两种更简单的规则都有反例：
+
+| 反例配置 | 规则 | 触发顺序 |
+|---|---|---|
+| [一律拒绝](TimerResend.always.violation.cfg) | 同版本再次登记总是返回 `SUPERSEDED` | 上线事件登记队首键，C 入队并复核，被拒后改用指令键，C 先于 A 写出 |
+| [按内容判重](TimerResend.content.violation.cfg) | 标记之前内容相同就返回 `UNCHANGED` | 队首消息发布并处理完，标记之前 C 入队并复核，得到 `UNCHANGED`，没有触发点 |
+
+以下说明原行为。[scheduler](../../scheduler.md) §2 G1 以每个已返回的 `fire_id` 验收，只有在计划到期前被取消或取代才可不投递。原契约又要求同版本不同内容的替换只由新 ID 投递。若替换发生在原定时器已到期但尚未标记 fired 期间，两个要求无法同时满足。以下两条轨迹使用同一身份、同一版本，改变到期时间或载荷。
 
 1. [旧 ID 的投递依据消失](TimerDispatch.matured.violation.cfg)，违反 `MaturedRetained`。先执行 `Register(1)`，已返回 ID 1。执行 `Expire` 后暂停扫描，此时 ID 1 已到期。在读取旧页之前再次 `Register(1)`，得到新 ID 2。此时 `matured = {1}`，页为空，PG 只剩 ID 2，TIMERS 和 outbox 都没有 ID 1。后续恢复扫描和 relay 已没有途径投递 ID 1。无需崩溃或网络故障就能违反 G1。
 2. [旧页在替换后仍能发布](TimerDispatch.replacement.violation.cfg)，违反 `OnlyReplacementFires`。先执行 `Register(1)`、`Expire`、`Read(1)`，副本已校验租约。再次 `Register(1)` 生成 ID 2，然后旧页执行 `Publish(1)`，此时 `replaced = {1}` 且 `durable = {1}`。旧页按 ID 标记失败，保留了新行，却无法撤回已发布的 ID 1。ID 2 到期后仍能正常投递，两条消息的去重键不同。
 
-[旧入口](../../../../services/scheduler/internal/biz/decide.go)同版替换仍不补投。[新入口](../../../../services/scheduler/internal/biz/intent.go)以回执保护[锁内裁决](../../../../services/scheduler/internal/biz/register.go)。共用的[扫描](../../../../services/scheduler/internal/data/due.go)按原候选分页、加共享锁逐项复核，提交后才[发布和条件标记](../../../../services/scheduler/internal/biz/dispatch.go)。观测到两个 ID 不能直接推断下游重复执行，仍要核实各消费方的业务状态复核。
+[ScheduleTimers](../../../../services/scheduler/internal/biz/decide.go) 不再接受同版替换。未启用的[新入口](../../../../services/scheduler/internal/biz/intent.go)以回执保护[锁内裁决](../../../../services/scheduler/internal/biz/register.go)。共用的[扫描](../../../../services/scheduler/internal/data/due.go)按原候选分页、加共享锁逐项复核，提交后才[发布和条件标记](../../../../services/scheduler/internal/biz/dispatch.go)。观测到两个 ID 不能直接推断下游重复执行，仍要核实各消费方的业务状态复核。
 
-到期前替换对照使用 `BeforeDueSpec`。只排除旧 ID 已到期时同版本改内容的输入，两条失败性质的表达式原样检查。用 TLC 的 `-dump` 复核可达状态，其中 166 个同时满足 `replaced = {1}`、`matured = {2}`、`durable = {2}`，说明同版本替换后新 ID 确实能到期并发布。另有 52 个状态中新版本 2 为 pending，`matured = {1}` 且 `outbox = {1}`，覆盖旧 ID 到期后升版补投。现行契约没有该输入限制，仍需保留两条反例，不能据此断言一般情况下 G1 通过。
+到期前替换对照使用 `BeforeDueSpec`。只排除旧 ID 已到期时同版本改内容的输入，两条失败性质的表达式原样检查。用 TLC 的 `-dump` 复核可达状态，其中 166 个同时满足 `replaced = {1}`、`matured = {2}`、`durable = {2}`，说明同版本替换后新 ID 确实能到期并发布。另有 52 个状态中新版本 2 为 pending，`matured = {1}` 且 `outbox = {1}`，覆盖旧 ID 到期后升版补投。
 
-**取舍与故障场景。** [ADR-0070](../../../adr/0070-matured-timer-replacement.md) 保留 G1 逐 ID 验收，并允许已到期、未结束的旧 ID 在同版替换后发布。原来的 `OnlyReplacementFires` 在这个区间与 G1 不相容，保留原反例。新模型以成功事务锁内取时决定早晚。旧页先读到时，允许它与同一 ID 的 outbox 消息重合。发布后丢确认等价于 `Publish` 后 `Discard`，发布未生效等价于直接 `Discard`。替换事务中途退出可 `Abort`，提交后丢响应不撤销 `Commit`。模型只投影旧 ID，不检查同批多次改内容、重试形成的新 ID、实际 SQL 锁与业务副作用。
+**取舍与故障场景。** [ADR-0070](../../../adr/0070-matured-timer-replacement.md) 保留 G1 逐 ID 验收，并允许已到期、未结束的旧 ID 在被替换后发布。同版替换时，原来的 `OnlyReplacementFires` 在这个区间与 G1 不相容，保留原反例。新模型以成功事务锁内取时决定早晚。旧页先读到时，允许它与同一 ID 的 outbox 消息重合。发布后丢确认等价于 `Publish` 后 `Discard`，发布未生效等价于直接 `Discard`。替换事务中途退出可 `Abort`，提交后丢响应不撤销 `Commit`。模型只投影旧 ID，不检查同批多次改内容、重试形成的新 ID、实际 SQL 锁与业务副作用。
 
 | 反例配置 | 故障顺序 | 实现验收 |
 |---|---|---|
@@ -78,7 +87,7 @@
 | [主库时钟回拨](TimerReplacement.clock.violation.cfg) | 读取已到期页，主库取时回拨，裁决变为到期前 | 主库切换也须核验时钟前提。无此条件时不能保证到期前替换的旧 ID 不发布 |
 | [停止转发](TimerReplacement.relay.violation.cfg) | 写入补投意图，依赖已恢复但 relay 不处理 | 恢复转发后检查原 ID 到达 TIMERS。让旧页在换主后发布，确认不能标记新 ID |
 
-**登记重试阻断。** 同一版本的 A、B 都已到期且内容不同，每个租户组原子提交，扫描暂未开始。提交 `[A, B]` 后丢回复或另一租户失败，重试原批。[当前行为](TimerRetry.current.violation.cfg)重复分配 ID。[只加补投](TimerRetry.batch.violation.cfg)时，第一批保存 A1 的 outbox 与待投 B1，第二批再补投 B1、A2 并留下 B2。[分开提交](TimerRetry.split.violation.cfg)时，A、B 先后提交，迟到的 A 重试也能覆盖 B。禁止同批重复身份不够。
+**登记重试阻断。** 以下只涉及未启用的新入口和原行为，`ScheduleTimers` 已按 ADR-0083 直接判重。同一版本的 A、B 都已到期且内容不同，每个租户组原子提交，扫描暂未开始。提交 `[A, B]` 后丢回复或另一租户失败，重试原批。[原行为](TimerRetry.current.violation.cfg)重复分配 ID。[只加补投](TimerRetry.batch.violation.cfg)时，第一批保存 A1 的 outbox 与待投 B1，第二批再补投 B1、A2 并留下 B2。[分开提交](TimerRetry.split.violation.cfg)时，A、B 先后提交，迟到的 A 重试也能覆盖 B。禁止同批重复身份不够。
 
 [正向配置](TimerRetry.cfg)要求重试沿用原意图，回执与定时器、outbox 同事务提交，并覆盖全部允许重投的时段。[过早清除回执](TimerRetry.expiry.violation.cfg)会再次分配 ID，[只记录回执不补投](TimerRetry.outbox.violation.cfg)会丢失旧 ID。旧请求缺少稳定意图标识。见[新入口实测](../../../../services/scheduler/server/intent_integration_test.go)与[回执事务](../../../../services/scheduler/internal/data/receipt_integration_test.go)。模型未模拟标识分配、实际回执存储、返回码和配额。
 

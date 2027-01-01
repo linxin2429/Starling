@@ -258,7 +258,11 @@ func (r *Registrar) decide(ctx context.Context, op operation, old *Timer, now ti
 	if op.ref != nil {
 		return DecideCancel(old, *op.ref, now), nil
 	}
-	d := decideSchedule(old, *op.spec, now, op.claim != nil)
+	decideSpec := Decide
+	if op.claim != nil {
+		decideSpec = decideIntent
+	}
+	d := decideSpec(old, *op.spec, now)
 	if !d.NeedsQuota {
 		return d, nil
 	}

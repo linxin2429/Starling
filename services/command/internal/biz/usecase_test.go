@@ -295,6 +295,21 @@ func TestResendAfterRace(t *testing.T) {
 	require.Equal(t, int32(1), f.metrics.degraded.Load())
 }
 
+// 队首定时器还会触发时不登记指令键，否则新指令会先于离线期间的指令写出。
+func TestResendKeepsHead(t *testing.T) {
+	f := newFixture(t)
+	f.pending = func(Command) Outcome {
+		f.session.Epoch++
+		return Outcome{Result: NoSession}
+	}
+	c, err := f.send(t)
+	require.NoError(t, err)
+	require.Equal(t, Queued, c.State)
+	require.Len(t, f.scheduled, 1)
+	require.Equal(t, c.DeviceID.String(), f.scheduled[0].Key)
+	require.Equal(t, f.session.Epoch, f.scheduled[0].Version)
+}
+
 func TestTenantIsolation(t *testing.T) {
 	f := newFixture(t)
 	f.session = Session{}

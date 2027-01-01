@@ -56,7 +56,7 @@ func TestRecovery(t *testing.T) {
 	t.Logf("登记 %d 个身份，强制结束 %d 次，逐一核对 %d 个应投递的 fire_id", count*rounds, rounds, len(want))
 }
 
-// 消息流断开期间，登记、重试和取消都仍由 PG 完成。恢复后按原 fire_id 补投递。
+// 消息流断开期间，登记、重试和取消都仍由 PG 完成。已到期的重试不再分配 ID，恢复后按原 fire_id 补投递。
 func checkOffline(t *testing.T, b *testutil.Node, want map[string]string) {
 	t.Helper()
 	ctx := t.Context()
@@ -70,8 +70,8 @@ func checkOffline(t *testing.T, b *testutil.Node, want map[string]string) {
 	require.Equal(t, schedulerv1.ScheduleResult_OUTCOME_CREATED, got.GetOutcome())
 	retry, err := b.API.ScheduleTimers(ctx, req)
 	require.NoError(t, err)
-	require.Equal(t, schedulerv1.ScheduleResult_OUTCOME_UNCHANGED, retry.GetResults()[0].GetOutcome())
-	require.Equal(t, got.GetFireId(), retry.GetResults()[0].GetFireId())
+	require.Equal(t, schedulerv1.ScheduleResult_OUTCOME_SUPERSEDED, retry.GetResults()[0].GetOutcome())
+	require.Empty(t, retry.GetResults()[0].GetFireId())
 	ref := &schedulerv1.TimerRef{TenantId: item.GetTenantId(), Kind: item.GetKind(), Key: item.GetKey()}
 	res, err := b.API.CancelTimers(ctx, &schedulerv1.CancelTimersRequest{Timers: []*schedulerv1.TimerRef{ref}})
 	require.NoError(t, err)

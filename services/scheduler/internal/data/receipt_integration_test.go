@@ -83,14 +83,15 @@ func TestIntentReplay(t *testing.T) {
 	require.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(err))
 	require.Contains(t, errorx.From(err).Metadata(), "field.intents[1].intent_id")
 	checkReceiptCounts(t, d, 1, 2, 1)
-	// 改回 A 是新的意图。旧版入口同版替换仍不补投。
+	// 改回 A 是新的意图。ScheduleTimers 不接受同版改内容，不影响当前这一条。
 	a.IntentID = idgen.New()
 	results, err := r.ScheduleIntents(ctx, "command", []biz.Intent{a})
 	require.NoError(t, err)
 	require.Equal(t, biz.Replaced, results[0].Outcome)
 	require.NotEqual(t, old, results[0].FireID)
-	_, err = r.Schedule(ctx, "command", []biz.Spec{b.Spec})
+	results, err = r.Schedule(ctx, "command", []biz.Spec{b.Spec})
 	require.NoError(t, err)
+	require.Equal(t, superseded, results[0])
 	results, err = r.ScheduleIntents(ctx, "command", []biz.Intent{b})
 	require.NoError(t, err)
 	require.Equal(t, superseded, results[0])

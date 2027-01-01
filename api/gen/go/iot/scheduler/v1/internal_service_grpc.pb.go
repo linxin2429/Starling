@@ -44,22 +44,22 @@ const (
 type InternalServiceClient interface {
 	// ScheduleTimers 批量登记一次性定时器：逐条按（owner, tenant_id, kind, key）upsert，结果与请求同序。
 	// 每个身份保留最高版本（定时器到期或取消后保留 24 小时），逐条按以下规则处理：
-	// 无记录时创建，结果 CREATED；version 小于最高版本，或等于最高版本且该版本已标记完成或已取消时不生效，结果 SUPERSEDED
-	//（迟到的登记不会复活定时器）；version 等于最高版本且未结束时，fire_time 与 payload 都相同返回 UNCHANGED（同一 fire_id，
-	// 重试幂等），不同则替换为 REPLACED（新 fire_id）；version 大于最高版本时替换为 REPLACED（新 fire_id）。
+	// 无记录时创建，结果 CREATED；version 小于最高版本，或等于最高版本且该版本已到期或已取消时不生效，结果 SUPERSEDED
+	//（迟到的登记不会复活定时器）；version 等于最高版本且未到期时返回 UNCHANGED 和原 fire_id，以首次登记的 fire_time、payload
+	// 为准，不比较本次内容；version 大于最高版本时替换为 REPLACED（新 fire_id）。修改内容必须升版（ADR-0083）。
+	// 是否到期以锁齐后的 PG 主库时刻裁决。已到期、尚未发布的 ID 照常投递，不因再次登记而丢失。
 	// fire_time 早于现在的定时器立即到期。配额逐条判定：会使该（owner, tenant_id）未结束定时器超过上限（默认 1,000,000）
 	// 的条目结果为 QUOTA_EXCEEDED 且不生效，同批其他条目照常处理，一个租户超限不影响同批的其他租户。上限按有时限的计数近似
 	// 判定（ADR-0044），误差见 docs/design/data-plane.md 第 8.2 节。
-	// 旧入口只在同一身份每版内容固定时支持按版本重试。同版改内容后，迟到的重试会覆盖后继并生成新 ID。
-	// 旧入口不补投同版替换前已到期的 ID，扫描已经取得的旧 ID 仍可能投递。整个调用的总 deadline 由调用方设定（processor 为 1 s）；
+	// 整个调用的总 deadline 由调用方设定（processor 为 1 s）；
 	// pkg/grpcx 只对 UNAVAILABLE 透明重试（最多 3 次尝试，含首次，都在该 deadline 内完成）；DEADLINE_EXCEEDED 不自动重试。
 	// 各调用方的预算、重试与降级见 docs/design/data-plane.md 第 8.1 节。
 	// 不设 audit（安全规范 SEC-120 的数据面内部变更例外）：调用不由用户发起，只承载离线防抖、指令超时与补发等平台内部
 	// 数据面状态，重连尖峰时约 1700 次/秒，逐次写业务审计没有审计价值；owner 只取调用方服务身份，按调用方、方法与结果计数，
 	// 对拒绝的调用与调用量突增告警。用户发起的业务变更（如下发指令）由上游服务在自己的北向方法上审计。
 	// 不带 request_id，按 API-80 登记为内部批量方法例外（ADR-0040）。每个租户组在独立事务内执行（RLS）。
-	// 任一组存储失败时整批返回 UNAVAILABLE，其他组可能已提交。只有符合上述重试前提且仍保留版本水位时，
-	// 重试已提交条目才可依赖 UNCHANGED 或 SUPERSEDED。
+	// 任一组存储失败时整批返回 UNAVAILABLE，其他组可能已提交。版本水位保留期内可以原样、拆批或乱序重试，
+	// 已提交的条目得到 UNCHANGED 或 SUPERSEDED，不生成新 ID。
 	// 错误：整批请求非法返回 INVALID_ARGUMENT（metadata field.timers[i].…，含 fire_time 晚于现在加 7 天再加 1 小时，调用方
 	// 按 field.timers[i] 定位并隔离出错的条目）；存储不可用返回 UNAVAILABLE；调用方未登记返回 PERMISSION_DENIED。
 	// 调用方白名单：processor、command、rule、alarm。
@@ -74,12 +74,11 @@ type InternalServiceClient interface {
 	// 新意图的 fire_time 截断到 UTC 微秒后，晚于裁决时刻加 7 天再加 1 小时即拒绝（field.intents[i].timer.fire_time）。
 	// 在受理窗口内以相同内容重试已提交意图，按回执处理，不再判定到期上限。
 	// 替换已到期且尚未结束的行时，包括同版改内容，在同一事务为原 fire_id 补投。不同 ID 可能均投递，消费方须复核业务状态。
-	// 逐条意图标识代替批级 request_id（API-80、API-83 的待审例外，ADR-0076）。按（tenant_id, owner, intent_id）
+	// 本方法不再计划启用，ADR-0076 已否决，由 ADR-0083 代替。逐条意图标识代替批级 request_id。按（tenant_id, owner, intent_id）
 	// 与定时器、补投一起持久化回执。同一意图重试不再写定时器或补投。原 fire_id 仍为当前待投行时返回 UNCHANGED，
 	// 否则返回 SUPERSEDED。QUOTA_EXCEEDED 不写回执，允许重新申请。
 	// 标识超出受理窗口或同标识内容不符返回 INVALID_ARGUMENT，存储失败返回 UNAVAILABLE。其他租户组可能已提交，
 	// 对仍可受理的条目重试须沿用原意图。禁止将超窗的未决操作换号重发。旧服务不支持时不得退回 ScheduleTimers。
-	// 现有调用方切换须另行评审。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ScheduleTimerIntents(ctx context.Context, in *ScheduleTimerIntentsRequest, opts ...grpc.CallOption) (*ScheduleTimerIntentsResponse, error)
@@ -230,22 +229,22 @@ func (c *internalServiceClient) ListCronOccurrences(ctx context.Context, in *Lis
 type InternalServiceServer interface {
 	// ScheduleTimers 批量登记一次性定时器：逐条按（owner, tenant_id, kind, key）upsert，结果与请求同序。
 	// 每个身份保留最高版本（定时器到期或取消后保留 24 小时），逐条按以下规则处理：
-	// 无记录时创建，结果 CREATED；version 小于最高版本，或等于最高版本且该版本已标记完成或已取消时不生效，结果 SUPERSEDED
-	//（迟到的登记不会复活定时器）；version 等于最高版本且未结束时，fire_time 与 payload 都相同返回 UNCHANGED（同一 fire_id，
-	// 重试幂等），不同则替换为 REPLACED（新 fire_id）；version 大于最高版本时替换为 REPLACED（新 fire_id）。
+	// 无记录时创建，结果 CREATED；version 小于最高版本，或等于最高版本且该版本已到期或已取消时不生效，结果 SUPERSEDED
+	//（迟到的登记不会复活定时器）；version 等于最高版本且未到期时返回 UNCHANGED 和原 fire_id，以首次登记的 fire_time、payload
+	// 为准，不比较本次内容；version 大于最高版本时替换为 REPLACED（新 fire_id）。修改内容必须升版（ADR-0083）。
+	// 是否到期以锁齐后的 PG 主库时刻裁决。已到期、尚未发布的 ID 照常投递，不因再次登记而丢失。
 	// fire_time 早于现在的定时器立即到期。配额逐条判定：会使该（owner, tenant_id）未结束定时器超过上限（默认 1,000,000）
 	// 的条目结果为 QUOTA_EXCEEDED 且不生效，同批其他条目照常处理，一个租户超限不影响同批的其他租户。上限按有时限的计数近似
 	// 判定（ADR-0044），误差见 docs/design/data-plane.md 第 8.2 节。
-	// 旧入口只在同一身份每版内容固定时支持按版本重试。同版改内容后，迟到的重试会覆盖后继并生成新 ID。
-	// 旧入口不补投同版替换前已到期的 ID，扫描已经取得的旧 ID 仍可能投递。整个调用的总 deadline 由调用方设定（processor 为 1 s）；
+	// 整个调用的总 deadline 由调用方设定（processor 为 1 s）；
 	// pkg/grpcx 只对 UNAVAILABLE 透明重试（最多 3 次尝试，含首次，都在该 deadline 内完成）；DEADLINE_EXCEEDED 不自动重试。
 	// 各调用方的预算、重试与降级见 docs/design/data-plane.md 第 8.1 节。
 	// 不设 audit（安全规范 SEC-120 的数据面内部变更例外）：调用不由用户发起，只承载离线防抖、指令超时与补发等平台内部
 	// 数据面状态，重连尖峰时约 1700 次/秒，逐次写业务审计没有审计价值；owner 只取调用方服务身份，按调用方、方法与结果计数，
 	// 对拒绝的调用与调用量突增告警。用户发起的业务变更（如下发指令）由上游服务在自己的北向方法上审计。
 	// 不带 request_id，按 API-80 登记为内部批量方法例外（ADR-0040）。每个租户组在独立事务内执行（RLS）。
-	// 任一组存储失败时整批返回 UNAVAILABLE，其他组可能已提交。只有符合上述重试前提且仍保留版本水位时，
-	// 重试已提交条目才可依赖 UNCHANGED 或 SUPERSEDED。
+	// 任一组存储失败时整批返回 UNAVAILABLE，其他组可能已提交。版本水位保留期内可以原样、拆批或乱序重试，
+	// 已提交的条目得到 UNCHANGED 或 SUPERSEDED，不生成新 ID。
 	// 错误：整批请求非法返回 INVALID_ARGUMENT（metadata field.timers[i].…，含 fire_time 晚于现在加 7 天再加 1 小时，调用方
 	// 按 field.timers[i] 定位并隔离出错的条目）；存储不可用返回 UNAVAILABLE；调用方未登记返回 PERMISSION_DENIED。
 	// 调用方白名单：processor、command、rule、alarm。
@@ -260,12 +259,11 @@ type InternalServiceServer interface {
 	// 新意图的 fire_time 截断到 UTC 微秒后，晚于裁决时刻加 7 天再加 1 小时即拒绝（field.intents[i].timer.fire_time）。
 	// 在受理窗口内以相同内容重试已提交意图，按回执处理，不再判定到期上限。
 	// 替换已到期且尚未结束的行时，包括同版改内容，在同一事务为原 fire_id 补投。不同 ID 可能均投递，消费方须复核业务状态。
-	// 逐条意图标识代替批级 request_id（API-80、API-83 的待审例外，ADR-0076）。按（tenant_id, owner, intent_id）
+	// 本方法不再计划启用，ADR-0076 已否决，由 ADR-0083 代替。逐条意图标识代替批级 request_id。按（tenant_id, owner, intent_id）
 	// 与定时器、补投一起持久化回执。同一意图重试不再写定时器或补投。原 fire_id 仍为当前待投行时返回 UNCHANGED，
 	// 否则返回 SUPERSEDED。QUOTA_EXCEEDED 不写回执，允许重新申请。
 	// 标识超出受理窗口或同标识内容不符返回 INVALID_ARGUMENT，存储失败返回 UNAVAILABLE。其他租户组可能已提交，
 	// 对仍可受理的条目重试须沿用原意图。禁止将超窗的未决操作换号重发。旧服务不支持时不得退回 ScheduleTimers。
-	// 现有调用方切换须另行评审。
 	// (-- api-linter: core::0127::http-annotation=disabled
 	//     aip.dev/not-precedent: 内部方法不经 apigw 暴露，不声明 HTTP 映射。 --)
 	ScheduleTimerIntents(context.Context, *ScheduleTimerIntentsRequest) (*ScheduleTimerIntentsResponse, error)
