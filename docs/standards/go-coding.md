@@ -262,7 +262,7 @@ import (
 
 ## 12. golangci-lint 规则说明
 
-配置文件：`.golangci.yml`（golangci-lint v2）。运行参数：`timeout: 10m`、`modules-download-mode: readonly`（依赖必须已在 go.sum 中）、`tests: true`、`build-tags: [integration, e2e]`（集成与 e2e 测试同样受检）；`max-issues-per-linter: 0`、`max-same-issues: 0` 表示报告全部问题。
+配置文件为 `.golangci.yml`（golangci-lint v2）。默认执行时限为 10 分钟，GitHub Actions 中 `make lint-go` 的全工作区分析使用 15 分钟，作业总时限仍为 30 分钟（[0381](../0381-ci-workspace-lint.md)）。`modules-download-mode: readonly` 要求依赖已在 go.sum 中，`tests: true` 和 `build-tags: [integration, e2e, spike]` 让各类测试同样受检。`max-issues-per-linter: 0`、`max-same-issues: 0` 表示报告全部问题。
 
 ### 12.1 启用的 linter
 

@@ -280,7 +280,7 @@ tidy-diff/%: force-tidy
 lint-go: $(TOOLS_BIN)/.stamp ## golangci-lint（全部模块，含 tools 模块中的自研工具）
 	@# 默认的全局文件锁会让其他 worktree 中同时执行的 lint 直接失败；缓存按内容寻址，可以并发使用
 	@flags=$$($(GO) env GOFLAGS); export GOFLAGS="$$flags -trimpath"; \
-	echo ">> golangci-lint 工作区全部模块"; golangci-lint run --allow-parallel-runners $(MODULE_PKGS); \
+	echo ">> golangci-lint 工作区全部模块"; golangci-lint run --allow-parallel-runners $(if $(filter true,$(GITHUB_ACTIONS)),--timeout=15m) $(MODULE_PKGS); \
 	echo ">> golangci-lint tools"; cd tools && GOWORK=off golangci-lint run --allow-parallel-runners ./cmd/... ./internal/...
 
 .PHONY: lint-focus lint-staged
