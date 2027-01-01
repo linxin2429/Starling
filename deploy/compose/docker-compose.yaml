@@ -241,7 +241,7 @@ services:
 
   postgres:
     networks: [default, rule-outbound]
-    image: postgres:17.11
+    image: postgres:19.0
     profiles: [infra]
     restart: unless-stopped
     logging: *logging
@@ -289,7 +289,7 @@ services:
 
   # initdb 只处理空目录。清理账号单独建，同一入口也能升级已有数据卷。
   purge-pg-init:
-    image: postgres:17.11
+    image: postgres:19.0
     profiles: [infra]
     restart: "no"
     logging: *logging
