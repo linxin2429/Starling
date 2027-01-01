@@ -108,7 +108,7 @@ func loadGateway(t *testing.T) *gatewayLoad {
 	go func() { _ = server.Serve(l) }()
 	t.Cleanup(server.Stop)
 	g := &gatewayLoad{
-		api: deadAddr(t), admin: deadAddr(t), backend: backend,
+		api: freeAddr(t), admin: freeAddr(t), backend: backend,
 		client: &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 64}, Timeout: 35 * time.Second},
 	}
 	t.Cleanup(g.client.CloseIdleConnections)
@@ -346,4 +346,14 @@ func TestGatewayInFlight(t *testing.T) {
 	if !testing.Short() {
 		assert.LessOrEqual(t, full.p99, baseline.p99*12/10, "普通路由 P99 增幅超过 20%%")
 	}
+}
+
+// freeAddr 返回一个当前空闲的本地地址，供调用方随后监听。
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0") //nolint:noctx // 取一个空闲端口后立即关闭
+	require.NoError(t, err)
+	addr := l.Addr().String()
+	require.NoError(t, l.Close())
+	return addr
 }

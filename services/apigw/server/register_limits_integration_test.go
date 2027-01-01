@@ -650,7 +650,7 @@ func TestAnonymousLimits(t *testing.T) {
 // TestLimitsValkeyDown：Valkey 不可用时限流降级到进程内并计数（匿名路由可用），带 Idempotency-Key 的请求 503 且不转发。
 func TestLimitsValkeyDown(t *testing.T) {
 	t.Parallel()
-	e := startLimits(t, deadAddr(t), nil)
+	e := startLimits(t, unreachableAddr, nil)
 	r := e.do(t, http.MethodPost, "/api/v1/auth:login", `{}`, nil)
 	require.Equal(t, http.StatusOK, r.status, r.raw)
 	auth := e.authFor(t, idgen.NewString())

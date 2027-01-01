@@ -905,6 +905,6 @@ func TestResetEpochCommand(t *testing.T) {
 	assert.Contains(t, out.String(), strconv.FormatInt(v, 10))
 
 	// Valkey 不可用时失败
-	cfg.Cache.Addrs = []string{deadAddr(t)}
+	cfg.Cache.Addrs = []string{unreachableAddr}
 	require.Error(t, resetEpoch(ctx, io.Discard, &cfg))
 }

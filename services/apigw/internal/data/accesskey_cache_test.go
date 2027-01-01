@@ -436,11 +436,7 @@ func TestRateLimitIPKey(t *testing.T) {
 // deadValkey 返回连接不可达地址、快速失败的 Valkey 客户端。
 func deadValkey(t *testing.T) redis.UniversalClient {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0") //nolint:noctx // 取一个空闲端口后立即关闭
-	require.NoError(t, err)
-	addr := l.Addr().String()
-	require.NoError(t, l.Close())
-	c := redis.NewClient(&redis.Options{Addr: addr, MaxRetries: -1, DialTimeout: 100 * time.Millisecond})
+	c := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, DialTimeout: 100 * time.Millisecond})
 	t.Cleanup(func() { _ = c.Close() })
 	return c
 }

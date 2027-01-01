@@ -90,13 +90,8 @@ func TestFaultProxyModes(t *testing.T) {
 
 func TestFaultProxyUnreachableTarget(t *testing.T) {
 	t.Parallel()
-	var lc net.ListenConfig
-	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	target := ln.Addr().String()
-	require.NoError(t, ln.Close())
-
-	p, err := NewFaultProxy(context.Background(), target)
+	// 不能取随机端口再释放，它可能立即被并行的用例占用。
+	p, err := NewFaultProxy(context.Background(), "127.0.0.1:1")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = p.Close() })
 	c := dialProxy(t, p.Addr())

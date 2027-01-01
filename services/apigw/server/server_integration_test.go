@@ -48,8 +48,11 @@ import (
 // 包级共享的依赖容器（TEST-26）：每个测试启动独立的 apigw 实例，T1 不在 Valkey 中写入状态。
 var valkey *pkgtestutil.Valkey
 
+// unreachableAddr 不会有服务监听。不能取随机端口再释放，它可能立即被并行的用例占用。
+const unreachableAddr = "127.0.0.1:1"
+
 // unreachableNATS 是不可达的 NATS 地址：T1 不连接 NATS（由 T2 的后台组件在 Run 内建立），配置校验只要求非空。
-const unreachableNATS = "nats://127.0.0.1:1"
+const unreachableNATS = "nats://" + unreachableAddr
 
 func TestMain(m *testing.M) { os.Exit(runMain(m)) }
 
@@ -863,22 +866,11 @@ func TestReadinessGate(t *testing.T) {
 	assert.Contains(t, m, "iot_authn_jwks_last_success_timestamp_seconds")
 }
 
-// deadAddr 返回一个占用后关闭的本地地址：连接必然失败。
-func deadAddr(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0") //nolint:noctx // 取一个已关闭的端口
-	require.NoError(t, err)
-	addr := l.Addr().String()
-	require.NoError(t, l.Close())
-	return addr
-}
-
 // TestValkeyDownKeepsReadiness：Valkey 不可用不阻塞启动与就绪（设计第 14 节），匿名路由不依赖 Valkey。
 func TestValkeyDownKeepsReadiness(t *testing.T) {
 	t.Parallel()
-	dead := deadAddr(t)
 	// startEnv 断言装配成功且 /readyz 为 200
-	e := startEnv(t, envOptions{mutate: func(c *conf.Config) { c.Cache.Addrs = []string{dead} }})
+	e := startEnv(t, envOptions{mutate: func(c *conf.Config) { c.Cache.Addrs = []string{unreachableAddr} }})
 	r := e.do(t, http.MethodPost, "/api/v1/auth:login", `{"username":"a","password":"b"}`, nil)
 	require.Equal(t, http.StatusOK, r.status, r.raw)
 	assert.True(t, e.ready())
@@ -887,10 +879,9 @@ func TestValkeyDownKeepsReadiness(t *testing.T) {
 // TestNATSDownKeepsReadiness：NATS 停止时 apigw 启动后能就绪并处理已认证请求（设计第 12、14、16 节）。
 func TestNATSDownKeepsReadiness(t *testing.T) {
 	t.Parallel()
-	dead := deadAddr(t)
 	// startEnv 断言装配成功且 /readyz 为 200；状态桩由测试替身替换
 	e := startEnv(t, envOptions{mutate: func(c *conf.Config) {
-		c.NATS.Servers = []string{"nats://" + dead}
+		c.NATS.Servers = []string{unreachableNATS}
 		c.NATS.ConnectTimeout = time.Second
 	}})
 	r := e.do(t, http.MethodGet, "/api/v1/users", "", map[string]string{"Authorization": "Bearer " + e.token(t)})
