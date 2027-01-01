@@ -5,7 +5,7 @@
 | 范围 | `services/connector`、`services/device`、`services/pki`，共享库 `protocol/devicesign`、`pkg/crypto`、`pkg/ratelimit`，`sdk/device-go`、`apps/simulator`。rule 与 alarm 只增加两类安全样本 |
 | 负责人 / 评审人 | 接入组 / 架构组 |
 | 状态与日期 | 设计已确定，2026-12-28，实施阶段 P4 |
-| 代码基线 | `main` 的 `62fcc7b9`。批次 1 交付见[CR-1](../0273-p4-credential-contracts.md)，服务实现与部署见后续任务 |
+| 代码基线 | `main` 的 `62fcc7b9`。批次 1 交付见[CR-1](../0273-p4-credential-contracts.md)，批次 2 的注册校验与设备库迁移见[CR-2](../0358-registration.md) |
 | 决策 | [ADR-0058](../adr/0058-device-registration-and-tenant-ca.md)、[ADR-0059](../adr/0059-certificate-renewal-and-crl-scope.md)，设备请求走事件见 [ADR-0056](../adr/0056-device-request-events.md) |
 | 上游 | [共享契约](p4-contracts.md)、[设备接入协议](../protocol/device-protocol-v1.md) §2.6、§2.7、§7.6、§9.3，[connector 设计](connector.md)、[device 设计](device.md)、[PKI 设计](pki.md) |
 | 改动记录 | [0265](../0265-p4-detailed-design.md)、[0300](../0300-tla-findings.md)（按 ADR-0059 明确宽限判定，CR-9、CR-10 待实施） |
@@ -19,7 +19,7 @@
 代码现状：
 
 - connector 遇到注册口令直接拒绝，只信任平台设备 CA。
-- product 已实现 `VerifyProductSignature`，设备侧没有注册用例。
+- device 已接通注册校验与 product 的 `VerifyProductSignature`。connector 的调用授权和密钥生成由 CR-3 接入。
 - pki 能签发、吊销、按指纹核验平台证书，没有租户 CA，也没有轮换。
 - 吊销列表包含该签发者全部已吊销的证书，不分原因，也不排除已过期的。开始轮换后，每台设备每 54 天产生一张退役证书，列表会很快超过 5 万条的上限。
 - connector 的周期复核只覆盖有平台吊销列表的证书。租户 CA 没有平台出具的吊销列表，这条路径不适用。
@@ -786,7 +786,7 @@ erDiagram
 | 列 | 类型与约束 |
 |---|---|
 | `product_id` | `uuid NOT NULL`，唯一 `(tenant_id, product_id)` |
-| `auto_device_count` | `integer NOT NULL DEFAULT 0`，`CHECK (auto_device_count >= 0)` |
+| `auto_device_count` | `bigint NOT NULL DEFAULT 0`，`CHECK (auto_device_count >= 0)` |
 
 增加计数的语句为 `INSERT … ON CONFLICT DO NOTHING` 后执行条件更新 `SET auto_device_count = auto_device_count + n WHERE auto_device_count + n <= limit`，影响 0 行即超限。现有两条软删除路径（用户删除设备、`dom.product.product.deleted` 触发的批量删除）都在同一事务按产品汇总 `create_source` 不是 `platform` 的行数并扣减，次序见第 5.5 节。表为空即表示计数为 0，不需要回填。
 
@@ -795,8 +795,8 @@ erDiagram
 | 列 | 类型与约束 |
 |---|---|
 | `window_start` | `timestamptz NOT NULL`，取整到 5 分钟，唯一 `(tenant_id, window_start)` |
-| `repeat_count` | `integer NOT NULL DEFAULT 0`，激活前重复注册次数 |
-| `new_source_count` | `integer NOT NULL DEFAULT 0`，出现新来源网络的次数 |
+| `repeat_count` | `bigint NOT NULL DEFAULT 0`，激活前重复注册次数 |
+| `new_source_count` | `bigint NOT NULL DEFAULT 0`，出现新来源网络的次数 |
 
 保留 30 天，由现有安全样本清理任务删除。
 
@@ -1265,6 +1265,8 @@ func (c *Client) Reconnect(ctx context.Context) error
 | 压测 | 第 20.2 节三个场景 |
 
 ### TLA+ 模型
+
+[RegistrationCheck](tla/registration-check/RegistrationCheck.tla) 用两个请求共享同一个 nonce，检查窗口内最多一个请求进入产品验签，且只有确认占用后才能验签。TLC 遍历 29 个状态。让结果未知的请求继续验签时，两条性质都能复现反例。模型假定 Valkey 保存占位直到到期，省略限速、时钟偏差、过期、存储丢失与产品响应。
 
 [Renewal](tla/edge/Renewal.tla) 用一张旧证书、两次申请检查首次使用前不退役、进入宽限期后不能另签。正常场景 7 个不同状态，允许单独吊销后继时 9 个。省略自然到期、首次使用回报晚于后继替换及会话缓存。其他凭据模型见[验证附录](tla/edge/README.md#设备凭据)。
 

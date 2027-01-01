@@ -22,18 +22,19 @@ type InternalService struct {
 	targets  *biz.InternalTargetsUsecase
 	identity *biz.InternalIdentityUsecase
 	// targetCodec 为设备集合解析的分页令牌（与管理列表同一签名密钥，页大小 1000 / 1000，第 6.11 节）。
-	targetCodec *pagination.Codec
-	rules       RuleDeps
+	targetCodec  *pagination.Codec
+	rules        RuleDeps
+	registration *biz.RegistrationUsecase
 }
 
 // NewInternalService 创建内部接口服务。
 func NewInternalService(count *biz.InternalCountUsecase, auth *biz.InternalAuthUsecase,
 	targets *biz.InternalTargetsUsecase, identity *biz.InternalIdentityUsecase,
-	targetCodec *pagination.Codec, rules RuleDeps,
+	targetCodec *pagination.Codec, rules RuleDeps, registration *biz.RegistrationUsecase,
 ) *InternalService {
 	return &InternalService{
 		count: count, auth: auth, targets: targets, identity: identity,
-		targetCodec: targetCodec, rules: rules,
+		targetCodec: targetCodec, rules: rules, registration: registration,
 	}
 }
 

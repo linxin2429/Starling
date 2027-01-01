@@ -59,6 +59,15 @@ var testNow = time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
 
 // tenantTables 是全部租户表及其最小插入语句（命名参数：@id 为行 ID，@tenant 为租户 ID，@name 为行 ID 派生的合法名称）。
 var tenantTables = map[string]string{
+	"device_product_usage": `INSERT INTO device_product_usage
+(id, tenant_id, product_id, created_at, updated_at, created_by, updated_by)
+VALUES (@id,@tenant,@id,now(),now(),'s','s')`,
+	"device_registration_window": `INSERT INTO device_registration_window
+(id, tenant_id, window_start, created_at, updated_at, created_by, updated_by)
+VALUES (@id,@tenant,date_trunc('hour',now()),now(),now(),'s','s')`,
+	"device_registration_source": `INSERT INTO device_registration_source
+(id, tenant_id, product_id, network, last_seen_at, created_at, updated_at, created_by, updated_by)
+VALUES (@id,@tenant,@id,'192.0.2.0/24',now(),now(),now(),'s','s')`,
 	"device_scope_clock": `INSERT INTO device_scope_clock
 (id,tenant_id,head_seq,floor_seq,changed_at,created_at,updated_at,created_by,updated_by)
 VALUES (@id,@tenant,1,0,now(),now(),now(),'s','s')`,
@@ -336,6 +345,7 @@ created_by, updated_by`+extraCols+`) VALUES (?, ?, ?, 'a1B2c3D4e5F', ?, '\x00', 
 		err  error
 	}{
 		{"name_too_short", insertDevice(idgen.New(), "abc", "", "")},
+		{"invalid_create_source", insertDevice(idgen.New(), "dev-0011", ", create_source", ", 'other'")},
 		{"name_bad_char", insertDevice(idgen.New(), "dev 0001", "", "")},
 		{"tags_not_object", insertDevice(idgen.New(), "dev-0002", ", tags", ", '[]'")},
 		{"location_without_coordinate_system", insertDevice(idgen.New(), "dev-0003", ", longitude, latitude",
@@ -439,6 +449,49 @@ ON CONFLICT (tenant_id) DO NOTHING`
 		assert.Equal(t, errorx.CodeInvalidArgument,
 			errorx.CodeOf(exec("UPDATE device_tenant_usage SET "+col+" = "+col+" - 1")), col)
 	}
+}
+
+func TestRegistrationConstraints(t *testing.T) {
+	d := testutil.NewDB(t, pg, clock.NewFake(testNow))
+	tenant := idgen.New()
+	ctx := db.WithTenant(t.Context(), tenant.String())
+	require.NoError(t, d.App.InTx(ctx, func(ctx context.Context) error {
+		for _, table := range []string{"device", "device_product_usage", "device_registration_window", "device_registration_source"} {
+			if err := insertRow(ctx, d, table, idgen.New(), tenant); err != nil {
+				return err
+			}
+		}
+		var source string
+		var registered bool
+		err := d.App.Conn(ctx).Raw("SELECT create_source, registered_at IS NOT NULL FROM device WHERE tenant_id = ?", tenant).
+			Row().Scan(&source, &registered)
+		assert.Equal(t, "platform", source)
+		assert.False(t, registered)
+		return err
+	}))
+	exec := func(stmt string, args ...any) error {
+		return d.App.InTx(ctx, func(ctx context.Context) error {
+			return db.MapError(d.App.Conn(ctx).Exec(stmt, args...).Error)
+		})
+	}
+	for _, stmt := range []string{
+		"UPDATE device_product_usage SET auto_device_count = -1 WHERE tenant_id = ?",
+		"UPDATE device_registration_window SET repeat_count = -1 WHERE tenant_id = ?",
+		"UPDATE device_registration_window SET new_source_count = -1 WHERE tenant_id = ?",
+		"UPDATE device_registration_window SET window_start = window_start + interval '1 second' WHERE tenant_id = ?",
+		"UPDATE device_registration_source SET network = '192.0.2.1/32' WHERE tenant_id = ?",
+		"UPDATE device_registration_source SET network = '2001:db8::/64' WHERE tenant_id = ?",
+	} {
+		require.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(exec(stmt, tenant)), stmt)
+	}
+	const sample = `INSERT INTO security_sample (id, tenant_id, kind, scope, subject_id, window_start, window_end,
+	value, complete, resolved, event_id, created_at, updated_at, created_by, updated_by)
+	VALUES (?, ?, 'REGISTRATION_ANOMALY', ?, ?, ?, ?, 5, true, false, ?, ?, ?, 'system:device', 'system:device')`
+	write := func(scope string) error {
+		return exec(sample, idgen.New(), tenant, scope, tenant, testNow, testNow.Add(5*time.Minute), idgen.New(), testNow, testNow)
+	}
+	require.Equal(t, errorx.CodeInvalidArgument, errorx.CodeOf(write("MQTT")))
+	require.NoError(t, write("REGISTRATION"))
 }
 
 // TestModelsMatchSchema 核对模型与迁移的表结构一致：模型字段、模型的列清单都与表的列集合相同（表新增列而模型未跟上时失败，

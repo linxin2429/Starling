@@ -33,8 +33,11 @@ func TestModelColumns(t *testing.T) {
 		columns  []string
 		excluded []string
 	}{
-		{"device", deviceModel{}, deviceColumns, []string{"secret_cipher", "key_version", "deleted_at"}},
-		{"device", deviceModel{}, deviceInsertColumns, []string{"deleted_at"}},
+		// 创建途径与注册时间由数据库默认值填充，注册用例接入前没有通用读取方。
+		{"device", deviceModel{}, deviceColumns, []string{
+			"secret_cipher", "key_version", "deleted_at", "create_source", "registered_at",
+		}},
+		{"device", deviceModel{}, deviceInsertColumns, []string{"deleted_at", "create_source", "registered_at"}},
 		{"device_connectivity", connectivityModel{}, connectivityColumns, nil},
 		{"device_product_state", productStateModel{}, productStateColumns, nil},
 		{"device_group", groupModel{}, groupColumns, []string{"deleted_at", "member_count_v2"}},

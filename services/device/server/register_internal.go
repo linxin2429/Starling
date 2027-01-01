@@ -53,10 +53,16 @@ func registerInternal(w *wireCtx) ([]app.Component, error) {
 	if err != nil {
 		return nil, err
 	}
+	limits := w.cfg.Registration
+	guard, err := data.NewRegistrationGuard(w.infra.cache, limits.PerIP, limits.PerProduct)
+	if err != nil {
+		return nil, err
+	}
+	registration := biz.NewRegistrationUsecase(w.clock, guard, data.NewRegistrationVerifier(w.infra.product))
 	devicev1.RegisterInternalServiceServer(w.grpc.GRPC(),
 		service.NewInternalService(count, auth, targets, identity, targetPager.Codec(), service.RuleDeps{
 			Clock: w.clock, Security: security,
 			Scope: biz.NewRuleScopeUsecase(w.queryTx, data.NewScopeReader(w.queryData), w.queryLimiter),
-		}))
+		}, registration))
 	return []app.Component{worker}, nil
 }

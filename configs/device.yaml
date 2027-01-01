@@ -57,6 +57,10 @@ query:
   statement_timeout: 3s
   concurrency_per_tenant: 2
 
+registration:
+  per_ip: {rate: 5, burst: 5, period: 1m}
+  per_product: {rate: 10, burst: 50, period: 1s}
+
 ratelimit:
   debug:
     rate: 2

@@ -99,6 +99,7 @@ sequenceDiagram
   | S3 | key 前缀 `{tenantId}/`；下载与上传使用预签名 URL，有效期尽量短 |
   | 缓存 | 进程内缓存的 key 必须包含租户 |
 
+  - 动态注册在验签前还不知道租户（ADR-0058）。device 的 `iot:rl:device:reg:ip:{<ip>}` 按来源限速（IPv6 合并到 /64），`iot:rl:device:reg:pk:{<pk>}` 按全平台唯一的产品标识限速，`iot:nonce:device:reg:<pk>:<dn>:<n>` 按产品、设备名与随机串去重 15 分钟。这些键省略租户段，只保存限速状态或占位符，只有 device 业务账号能访问。验签成功后的租户与产品 ID 取自 product。
   - 例外：认证前还不知道租户的路径，可以按能唯一且永久确定租户的路由键缓存：键中决定租户的部分（如 `productKey`）全平台唯一且永不复用，键中可不含租户，但缓存值必须带 `tenant_id`，命中后的处理按该租户进行。当前有三处：按 `productKey` 的产品配置缓存（ADR-0033）、按 `(productKey, deviceName)` 的设备认证上下文缓存（ADR-0035），以及 Valkey 会话注册表 `iot:sess:{<pk>.<dn>}`（P2，connector 写入，command、processor 经 `pkg/session` 只读）；`productKey` 的唯一性由 `product_key_route` 保证（ADR-0034）。`deviceName` 在设备删除后可以复用，因此会话注册表的读取方必须比对条目中的 `did` 与 `tid`，与自己持有的设备和租户一致后才使用。Valkey 中的吊销水位键 `iot:sess:{<pk>.<dn>}:wm:<tenant32>:<device32>` 仍带租户段；connector 的会话代标记 `iot:sess:gen:{<slottag>}` 与 command 的离线队列代标记 `iot:cq:gen:{<slottag>}` 都是每个 hash slot 一个的平台状态，不含租户数据，离线队列与数字 ID 计数的键都带租户段。
   - data-api 的 DLQ 重放发布权在 P2 扩展到 `iot.up.*`、`iot.up.*.sim`、`iot.scriptretry.>` 与 `timer.>`（[NATS 规范](messaging-nats.md) 第 13 节）。processor 信任上行信封中的设备身份，data-api 被攻破时可以伪造设备上行（包括脚本池转存的上行）与定时器到期，越过 NATS 的 subject 授权；这是新增的剩余风险。data-api 的设计必须给出重放的访问控制、逐次审计与 `Iot-Replay` 告警。
   - 该风险的控制措施（[data 设计](../design/data.md) 第 5.6、6.9、14 节）：死信接口只对平台租户的用户主体开放，拒绝代租户主体；重放按来源 durable 的登记过滤核对原 subject；审计先于发布；某消费者收到的重放消息多于 data-api 的发布记录时告警。

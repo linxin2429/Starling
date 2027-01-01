@@ -28,6 +28,8 @@ type deviceModel struct {
 	DisplayName        string     `gorm:"column:display_name"`
 	Enabled            bool       `gorm:"column:enabled"`
 	ActivateTime       *time.Time `gorm:"column:activate_time"`
+	CreateSource       string     `gorm:"column:create_source;default:platform"`
+	RegisteredAt       *time.Time `gorm:"column:registered_at"`
 	SecretCipher       []byte     `gorm:"column:secret_cipher"`
 	KeyVersion         *int32     `gorm:"column:key_version"`
 	CredentialRevision int64      `gorm:"column:credential_revision"`

@@ -30,11 +30,12 @@ const TaskTable = "device_task"
 
 // Go 迁移的版本号（T1 版本段）。
 const (
-	versionOutbox      = 20261207010000
-	versionTask        = 20261207010600
-	versionDEK         = 20261207010800
-	versionGrants      = 20261207019000
-	versionScopeGrants = 20261227051902
+	versionOutbox             = 20261207010000
+	versionTask               = 20261207010600
+	versionDEK                = 20261207010800
+	versionGrants             = 20261207019000
+	versionScopeGrants        = 20261227051902
+	versionRegistrationGrants = 20270101010002
 )
 
 // Roles 是迁移中引用的部署角色名（PG-03）。
@@ -54,6 +55,7 @@ type Roles struct {
 //   - 20261207019000：设备行与产品状态行只能软删除或写墓碑（撤销应用账号的 DELETE、TRUNCATE）：设备行由 P4 删除 saga
 //     在各服务回执后清理（D-N-5），产品墓碑不可撤销（第 7.3 节）。
 //   - 20261227051902：范围清理、安全样本平台扫描的列级权限与追加限制（PG-28）。
+//   - 20270101010002：注册用量、异常计数和来源网络不授予平台账号。
 func GoMigrations(r Roles) ([]*goose.Migration, error) {
 	if r.App == "" || r.Platform == "" {
 		return nil, errors.New("migrations: 需要应用账号与平台账号的角色名")
@@ -74,12 +76,16 @@ func GoMigrations(r Roles) ([]*goose.Migration, error) {
 	grants := "REVOKE DELETE, TRUNCATE ON device FROM " + r.App + ";\n" +
 		"REVOKE DELETE, TRUNCATE ON device_product_state FROM " + r.App + ";"
 	revert := "GRANT DELETE ON device, device_product_state TO " + r.App + ";"
+	const registrationTables = "device_product_usage, device_registration_window, device_registration_source"
 	return []*goose.Migration{
 		goose.NewGoMigration(versionOutbox, exec(outbox.SchemaUp), exec(outbox.SchemaDown)),
 		task,
 		dek,
 		goose.NewGoMigration(versionGrants, exec(grants), exec(revert)),
 		scopeGrants(r),
+		goose.NewGoMigration(versionRegistrationGrants,
+			exec("REVOKE ALL ON "+registrationTables+" FROM "+r.Platform),
+			exec("GRANT SELECT ON "+registrationTables+" TO "+r.Platform)),
 	}, nil
 }
 

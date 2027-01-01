@@ -20,6 +20,7 @@ import (
 	pkgconf "github.com/linxin2429/Starling/pkg/conf"
 	"github.com/linxin2429/Starling/pkg/crypto"
 	"github.com/linxin2429/Starling/pkg/productclient"
+	"github.com/linxin2429/Starling/pkg/ratelimit"
 )
 
 // validConfig 返回能通过校验的开发配置。
@@ -58,6 +59,8 @@ func TestDefaultsAndValid(t *testing.T) {
 	assert.Equal(t, "dns:///product:9000", d.Product.Target)
 	assert.Equal(t, time.Second, d.IAM.Timeout)
 	assert.Equal(t, time.Second, d.Product.Timeout)
+	assert.Equal(t, ratelimit.PerMinute(5), d.Registration.PerIP)
+	assert.Equal(t, ratelimit.Limit{Rate: 10, Burst: 50, Period: time.Second}, d.Registration.PerProduct)
 	assert.Equal(t, "device", d.NATS.User)
 	assert.Equal(t, "device_app", d.Migrate.AppRole)
 	assert.Equal(t, "device_platform", d.Migrate.PlatformRole)
@@ -322,6 +325,15 @@ func TestValidateErrors(t *testing.T) {
 			c.ProductCache.TTL, c.ProductCache.NegativeTTL = 10*time.Second, 20*time.Second
 		}, "product_cache.negative_ttl 须在 (0, 30s] 内且不超过 ttl"},
 		{"invalid_debug_limit", func(c *Config) { c.RateLimit.Debug.Burst = 0 }, "ratelimit.debug: INVALID_ARGUMENT"},
+		{"registration_ip_period", func(c *Config) { c.Registration.PerIP.Period = time.Second }, "registration.per_ip"},
+		{"registration_ip_rate", func(c *Config) { c.Registration.PerIP.Rate = 6001 }, "registration.per_ip"},
+		{"registration_ip_burst", func(c *Config) { c.Registration.PerIP.Burst = 0 }, "registration.per_ip"},
+		{"registration_pk_period", func(c *Config) { c.Registration.PerProduct.Period = time.Minute }, "registration.per_product"},
+		{"registration_pk_rate", func(c *Config) { c.Registration.PerProduct.Rate = 1001 }, "registration.per_product"},
+		{"registration_pk_burst", func(c *Config) { c.Registration.PerProduct.Burst = 49 }, "registration.per_product"},
+		{"registration_caller", func(c *Config) {
+			c.Internal.Callers["data"] = []string{PermAuthorizeRegistration}
+		}, "只允许 connector"},
 		{"invalid_batch_limit", func(c *Config) { c.RateLimit.Batch.Rate = 0 }, "ratelimit.batch: INVALID_ARGUMENT"},
 		{
 			"invalid_secret_limit", func(c *Config) { c.RateLimit.SecretDevices.Period = 0 },
@@ -360,6 +372,7 @@ func TestValidateBoundaries(t *testing.T) {
 		mutate func(c *Config)
 	}{
 		{"lower_bounds", func(c *Config) {
+			c.Registration.PerIP.Rate, c.Registration.PerProduct.Rate = 1, 1
 			q := &c.Quota
 			q.DevicesPerTenant, q.DeviceGroupsPerTenant, q.DevicesPerStaticGroup = 1, 1, 1
 			q.ActiveTasksPerTenant, q.ImportUploadsPerTenantPerDay, q.ExportTasksPerTenantPerDay = 1, 1, 1
@@ -368,6 +381,7 @@ func TestValidateBoundaries(t *testing.T) {
 			c.Broadcast.MaxVersionJump, c.RateLimit.SecretDevices.Burst = 1, 500
 		}},
 		{"upper_bounds", func(c *Config) {
+			c.Registration.PerIP.Rate, c.Registration.PerProduct.Rate = 6000, 1000
 			q := &c.Quota
 			q.DevicesPerTenant, q.DeviceGroupsPerTenant, q.DevicesPerStaticGroup = 10000000, 100000, 1000000
 			q.ActiveTasksPerTenant, q.ImportUploadsPerTenantPerDay, q.ExportTasksPerTenantPerDay = 100, 10000, 10000
@@ -396,6 +410,17 @@ func TestLoadConfig(t *testing.T) {
 	_, err := LoadConfig("", conf2Environ(map[string]string{}))
 	require.Error(t, err, "缺少必填配置")
 	assert.Equal(t, DevSecretFingerprints, SecretPolicy().DenySHA256)
+}
+
+func TestRegistrationConfig(t *testing.T) {
+	t.Parallel()
+	vars := composeEnviron(t)
+	vars[EnvPrefix+"REGISTRATION__PER_IP__RATE"] = "6"
+	vars[EnvPrefix+"REGISTRATION__PER_PRODUCT__BURST"] = "60"
+	cfg, err := LoadConfig(deviceYAMLPath, conf2Environ(vars))
+	require.NoError(t, err)
+	require.Equal(t, ratelimit.Limit{Rate: 6, Burst: 5, Period: time.Minute}, cfg.Registration.PerIP)
+	require.Equal(t, ratelimit.Limit{Rate: 10, Burst: 60, Period: time.Second}, cfg.Registration.PerProduct)
 }
 
 // 本地全栈的文件位置（相对本包目录）。

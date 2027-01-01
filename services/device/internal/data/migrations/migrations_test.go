@@ -21,7 +21,7 @@ func TestGoMigrations(t *testing.T) {
 		assert.NotNil(t, m.UpFnContext, m.Version)
 		assert.NotNil(t, m.DownFnContext, m.Version)
 	}
-	assert.Equal(t, []int64{versionOutbox, versionTask, versionDEK, versionGrants, versionScopeGrants}, versions)
+	assert.Equal(t, []int64{versionOutbox, versionTask, versionDEK, versionGrants, versionScopeGrants, versionRegistrationGrants}, versions)
 }
 
 func TestGoMigrationsInvalidRoles(t *testing.T) {
@@ -56,6 +56,7 @@ func TestVersionSegment(t *testing.T) {
 	added := []string{
 		expandCounts, scope, security,
 		"20261227051903_index_device_scope.sql", "20261227051904_index_device_group_scope.sql",
+		"20270101010000_create_registration.sql", "20270101010001_validate_registration.sql",
 	}
 	for _, f := range added {
 		require.Contains(t, files, f)
@@ -70,8 +71,8 @@ func TestVersionSegment(t *testing.T) {
 		assert.False(t, seen[f[:14]], "版本号重复：%s", f)
 		seen[f[:14]] = true
 	}
-	for _, v := range []int64{versionOutbox, versionTask, versionDEK, versionGrants, versionScopeGrants} {
-		assert.True(t, v >= 20261207010000 && v <= 20261207019999 || v == versionScopeGrants, v)
+	for _, v := range []int64{versionOutbox, versionTask, versionDEK, versionGrants, versionScopeGrants, versionRegistrationGrants} {
+		assert.True(t, v >= 20261207010000 && v <= 20261207019999 || v == versionScopeGrants || v == versionRegistrationGrants, v)
 		assert.False(t, seen[strconv.FormatInt(v, 10)], "Go 迁移与 SQL 迁移版本号重复：%d", v)
 	}
 }

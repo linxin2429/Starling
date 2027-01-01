@@ -15,10 +15,13 @@ func TestScopeTenantIsolation(t *testing.T) {
 	pkgtest.CheckTenantIsolation(t, pkgtest.TenantIsolation{
 		App: d.App, Owner: d.Migrator, Platform: d.Platform, Now: testNow,
 		Tables: map[string]pkgtest.TenantRow{
-			"device_scope_clock":     {"floor_seq": "0"},
-			"device_scope_change":    {"ordinal": "0", "kind": "'device.created'"},
-			"device_security_source": {},
-			"device_security_window": {"window_end": "$now + interval '1 minute'"},
+			"device_product_usage":       {},
+			"device_registration_window": {"window_start": "date_trunc('hour',$now)"},
+			"device_registration_source": {"network": "'2001:db8::/48'"},
+			"device_scope_clock":         {"floor_seq": "0"},
+			"device_scope_change":        {"ordinal": "0", "kind": "'device.created'"},
+			"device_security_source":     {},
+			"device_security_window":     {"window_end": "$now + interval '1 minute'"},
 			"security_sample": {
 				"kind": "'AUTH_FAILURE'", "scope": "'MQTT'", "subject_id": "$tenant",
 				"window_start": "$now - interval '1 minute'", "value": "0",

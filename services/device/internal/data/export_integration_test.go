@@ -42,7 +42,8 @@ func ModelSamples(tenant uuid.UUID, now time.Time) []ModelSample {
 			KeyVersion: i32(2), CredentialRevision: 3, Tags: `{"region": "sh"}`, OrgID: ref(id()),
 			Longitude: f64(120.5), Latitude: f64(30.25), Altitude: f64(12.5), CoordinateSystem: str("gcj02"),
 			Revision: 4, DeletedAt: &later, CreatedAt: now, UpdatedAt: later, CreatedBy: "user:u1", UpdatedBy: "app:a1",
-		}, func() any { return &deviceModel{} }, slices.Concat(deviceInsertColumns, []string{"deleted_at"})},
+			CreateSource: "registration", RegisteredAt: &now,
+		}, func() any { return &deviceModel{} }, slices.Concat(deviceInsertColumns, []string{"deleted_at", "create_source", "registered_at"})},
 		{"device_connectivity", &connectivityModel{
 			ID: id(), TenantID: tenant, DeviceID: id(), State: "sleeping", Epoch: 9, Reason: "keepalive_timeout",
 			Protocol: "mqtt", ChangeTime: now, CreatedAt: now, UpdatedAt: later, CreatedBy: "system:device",

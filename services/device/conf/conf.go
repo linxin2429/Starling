@@ -36,6 +36,7 @@ const EnvPrefix = "IOT_DEVICE_"
 
 // 内部方法的权限码（设计第 9.2、9.4 节），只能出现在 internal.callers 中。
 const (
+	PermAuthorizeRegistration    = "device:registration:authorize"
 	PermCountProductDevices      = "device:productDevice:count"
 	PermResolveDeviceAuthContext = "device:deviceAuthContext:resolve"
 	PermResolveDeviceTargets     = "device:deviceTarget:resolve"
@@ -50,6 +51,7 @@ const (
 
 // internalPermissions 是全部内部权限码。
 var internalPermissions = []string{
+	PermAuthorizeRegistration,
 	PermCountProductDevices, PermResolveDeviceAuthContext, PermResolveDeviceTargets, PermResolveDeviceIdentity,
 	PermReadRuleScope, PermReportSecurity,
 	PermWriteRuleShadow, PermGetRuleShadowWrite, PermWriteJobShadow, PermBuildConfigPush,
@@ -58,6 +60,7 @@ var internalPermissions = []string{
 // exclusiveCallers 是只能授予单个调用方的内部权限码（配置校验强制，第 9.4 节）：认证上下文含明文密钥，只给 connector；
 // 设备身份只给 pki，规则目录只给 rule，窗口上报只给 connector。
 var exclusiveCallers = map[string]string{
+	PermAuthorizeRegistration:    "connector",
 	PermResolveDeviceAuthContext: "connector",
 	PermResolveDeviceIdentity:    "pki",
 	PermReadRuleScope:            "rule",
@@ -177,6 +180,8 @@ type Config struct {
 	Task TaskConfig `koanf:"task"`
 	// RateLimit 为批量类操作、密钥操作和调试注入的按租户限流（每副本，D16）。
 	RateLimit RateLimitConfig `koanf:"ratelimit"`
+	// Registration 为验签前跨副本共用的注册限额。
+	Registration RegistrationConfig `koanf:"registration"`
 	// Broadcast 为 iam 权限变更广播订阅参数。
 	Broadcast BroadcastConfig `koanf:"broadcast"`
 }
@@ -324,6 +329,12 @@ type RateLimitConfig struct {
 	Debug ratelimit.Limit `koanf:"debug"`
 }
 
+// RegistrationConfig 对同一个来源网络按分钟、同一个产品按秒限速。
+type RegistrationConfig struct {
+	PerIP      ratelimit.Limit `koanf:"per_ip"`
+	PerProduct ratelimit.Limit `koanf:"per_product"`
+}
+
 // BroadcastConfig 是 iam 权限变更广播订阅参数。
 type BroadcastConfig struct {
 	// MaxVersionJump 为单次版本跳变上限，超出只清缓存不提升版本，默认 1000。
@@ -389,6 +400,10 @@ func DefaultConfig() Config {
 			Debug:         ratelimit.Limit{Rate: 2, Burst: 10, Period: time.Second},
 		},
 		Broadcast: BroadcastConfig{MaxVersionJump: 1000},
+		Registration: RegistrationConfig{
+			PerIP:      ratelimit.PerMinute(5),
+			PerProduct: ratelimit.Limit{Rate: 10, Burst: 50, Period: time.Second},
+		},
 	}
 	c.DB.MaxConns = 24
 	c.Cache.Username, c.Cache.MaxRetries = Name, -1
@@ -628,7 +643,18 @@ func (c Config) validateLimits() error {
 		errs = append(errs, fmt.Errorf("product_cache.negative_ttl 须在 (0, %s] 内且不超过 ttl",
 			productclient.MaxNegativeTTL))
 	}
-	errs = append(errs, c.RateLimit.validate())
+	errs = append(errs, c.RateLimit.validate(), c.Registration.validate())
+	return errors.Join(errs...)
+}
+
+func (r RegistrationConfig) validate() error {
+	var errs []error
+	if ip := r.PerIP; ip.Period != time.Minute || ip.Rate < 1 || ip.Rate > 6000 || ip.Burst < 1 {
+		errs = append(errs, errors.New("registration.per_ip 速率须为每分钟 1～6000 次，突发量须为正"))
+	}
+	if pk := r.PerProduct; pk.Period != time.Second || pk.Rate < 1 || pk.Rate > 1000 || pk.Burst < 50 {
+		errs = append(errs, errors.New("registration.per_product 速率须为每秒 1～1000 次，突发量至少 50"))
+	}
 	return errors.Join(errs...)
 }
 

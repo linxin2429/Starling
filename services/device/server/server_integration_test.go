@@ -444,6 +444,7 @@ func implemented(method string) bool {
 		devicev1.DeviceService_RevealDeviceSecret_FullMethodName,
 		devicev1.DeviceService_BatchRevealDeviceSecrets_FullMethodName,
 		devicev1.InternalService_CountProductDevices_FullMethodName,
+		devicev1.InternalService_AuthorizeDeviceRegistration_FullMethodName,
 		// T4：DeviceGroupService 全部方法
 		devicev1.DeviceGroupService_GetDeviceGroup_FullMethodName,
 		devicev1.DeviceGroupService_ListDeviceGroups_FullMethodName,
