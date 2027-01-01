@@ -55,9 +55,11 @@ func (r failingSecurityCount) CountLoginFailures(ctx context.Context, id uuid.UU
 
 func TestSecuritySampleRound(t *testing.T) {
 	ctx := t.Context()
-	end := clock.Real().Now().UTC().Truncate(time.Hour).Add(time.Hour)
-	clk := clock.NewFake(end.Add(biz.SecurityWindowDelay))
+	end := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)
+	// 分区维护只预建当月和未来月份。先在上月最后一分钟建库，再跨月封桶。
+	clk := clock.NewFake(end.Add(-time.Minute))
 	d := testutil.NewDB(t, pg, clk)
+	clk.Set(end.Add(biz.SecurityWindowDelay))
 	store := data.New(d.App, clk, idgen.V7{})
 	writer := outbox.NewWriter(outbox.WriterOptions{Service: data.ServiceName, Clock: clk})
 	rec, err := audit.NewRecorder(data.ServiceName, writer, audit.WithClock(clk))
