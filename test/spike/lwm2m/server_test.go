@@ -571,24 +571,21 @@ func TestServerDeviceOperations(t *testing.T) {
 
 // TestServerReconnectAfterInactivity 验证 UDP 连接因不活跃被关闭后，下行按注册地址重建连接。
 func TestServerReconnectAfterInactivity(t *testing.T) {
-	ts := newTestServer(t, clock.Real(), func(c *Config) { c.InactivityTimeout = 200 * time.Millisecond })
+	ts := newTestServer(t, clock.Real())
 	dev := newFakeDevice()
 	dev.dialUDP(t, ts.srv.UDPAddr())
 	require.Equal(t, codes.Created, dev.register(t, "ep=dev-idle"))
 	reg, _ := ts.srv.Registry().ByEndpoint("dev-idle")
 	ts.srv.mu.Lock()
-	first := ts.srv.sessions[reg.ID].conn
+	first, ok := ts.srv.sessions[reg.ID].conn.(*udpClient.Conn)
 	ts.srv.mu.Unlock()
+	require.True(t, ok)
 	obs, err := ts.srv.Observe(ctxT(t), "dev-idle", MustPath(3, 0, 13), FormatTLV, func(Notification) {})
 	require.NoError(t, err)
-	require.Eventually(t, func() bool {
-		select {
-		case <-first.Done():
-			return true
-		default:
-			return false
-		}
-	}, 3*waitFor, tick, "服务端连接应因不活跃被关闭（go-coap 的不活跃检查由周期任务驱动）")
+	// 只推进原连接的空闲检查，重建后的首次读写仍使用正常超时。
+	require.False(t, isClosed(first.Done()))
+	first.InactivityMonitor().CheckInactivity(ts.clk.Now().Add(ts.srv.cfg.InactivityTimeout+time.Second), first)
+	require.Eventually(t, func() bool { return isClosed(first.Done()) }, 3*waitFor, tick, "原连接应因不活跃被关闭")
 
 	c, err := ts.srv.Read(ctxT(t), "dev-idle", MustPath(3, 0, 0), FormatText)
 	require.NoError(t, err)
