@@ -20,6 +20,8 @@ import (
 var (
 	// ErrNoResponders 表示发送时没有节点订阅，确定未写出。
 	ErrNoResponders = errors.New("downlink: 无响应者")
+	// ErrNotConnected 表示发送前 NATS 连接已断开，请求没有发布，确定未写出。
+	ErrNotConnected = errors.New("downlink: NATS 未连接")
 	// ErrAckTimeout 表示等待回执超时，投递结果未知。
 	ErrAckTimeout = errors.New("downlink: 回执超时")
 	// ErrInvalidMessage 表示请求在发布前未通过校验。
@@ -38,6 +40,7 @@ type ClientOptions struct {
 
 // Client 是并发安全的下行客户端，不持有连接的关闭权。
 type Client struct {
+	nc      *nats.Conn
 	pub     *mq.Publisher
 	service string
 	clock   clock.Clock
@@ -50,6 +53,7 @@ func NewClient(conn *mq.Conn, opts ClientOptions) *Client {
 		opts.Timeout = 2 * time.Second
 	}
 	return &Client{
+		nc:      conn.NATS(),
 		pub:     mq.NewPublisher(conn, mq.PublisherOptions{Service: opts.Service}),
 		service: opts.Service,
 		clock:   conn.Clock(),
@@ -57,11 +61,15 @@ func NewClient(conn *mq.Conn, opts ClientOptions) *Client {
 	}
 }
 
-// Send 向节点投递一条设备指令并等待回执。无响应者和超时分别返回 ErrNoResponders 和 ErrAckTimeout。
+// Send 向节点投递一条设备指令并等待回执。未连接、无响应者和超时分别返回 ErrNotConnected、ErrNoResponders 和 ErrAckTimeout。
 func (c *Client) Send(ctx context.Context, node string, msg *eventv1.DownlinkMessage) (*eventv1.DeliveryAck, error) {
 	ev, err := c.event(msg, command)
 	if err != nil {
 		return nil, err
+	}
+	// NATS 客户端在断线期间缓存发布内容，调用超时后仍会在重连时发出。检查之后才断开的连接仍属于结果未知。
+	if !c.nc.IsConnected() {
+		return nil, ErrNotConnected
 	}
 	return c.request(ctx, node, ev, false)
 }

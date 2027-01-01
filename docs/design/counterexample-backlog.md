@@ -2,12 +2,12 @@
 
 基线为 2026-12-29 合入的 [0304](../0304-counterexample-followup.md)（`ee93795a`）。[原清单](tla/findings.md)记录故障怎样发生，本页跟踪还要做什么、用什么证据验收。编号链接到原始反例配置，[复现方法](tla/README.md#运行与复现)见验证索引。多条反例可能来自同一机制。
 
-**优先推进接入节点写入隔离。** 现有系统的 10 条路径中，01 已修复空批错误，仍需核查历史残留。03 已由 [0386](../0386-connector-lease.md) 修复，04、05 已由 [0385](../0385-timer-first-content.md) 修复，都要等相关服务的全部副本升级后生效。08 已按 [ADR-0082](../adr/0082-outbox-handover-overlap.md) 接受为边界。09、10 已修复，分别见 [ADR-0084](../adr/0084-client-side-delivery-limit.md) 和 [TD-25](../standards/database-tdengine.md)。02、06、07 共 3 条尚缺完整的生产保证。11～19 属于 P4，20～22 保留现有机制。
+**优先推进接入节点写入隔离。** 现有系统的 10 条路径中，01 已修复空批错误，仍需核查历史残留。03 已由 [0386](../0386-connector-lease.md) 修复，04、05 已由 [0385](../0385-timer-first-content.md) 修复，06、07 已由 [0389](../0389-offline-command-dedup.md) 修复，都要等相关服务的全部副本升级后生效。08 已按 [ADR-0082](../adr/0082-outbox-handover-overlap.md) 接受为边界。09、10 已修复，分别见 [ADR-0084](../adr/0084-client-side-delivery-limit.md) 和 [TD-25](../standards/database-tdengine.md)。只有 02 尚缺完整的生产保证。11～19 属于 P4，20～22 保留现有机制。
 
 | 建议顺序 | 涉及编号 | 当前可推进的工作 |
 |---|---|---|
 | P0 接入节点 | 02 | 统计节点回收后的残留条目，决定是否仍需写入截止 |
-| P1 指令和历史核对 | 06、07、01 | 分别确定设备执行结果和历史残留的核查依据 |
+| P1 历史核对 | 01 | 确定历史残留的核查依据 |
 | P1 消息可靠性 | 22 | 演练丢失 durable |
 | P4 专项交付 | 11～19 | 沿用已有任务和验收编号。注销清理、OTA、历史重算有明确的上线阻断条件 |
 | 持续回归 | 20、21 | 保留乱序合并与并发准入语义，复测首报、熔断和半开 |
@@ -42,12 +42,18 @@
 
 ### 设备非幂等操作
 
-[SDK 计量示例](../../sdk/device-go/business_sequence_test.go)将业务序号、累计值和结果一起持久化。默认 SDK 去重和平台重发策略未改变。外部执行器已经动作、设备尚未记下结果就掉电的情形，仍须由硬件提供去重或权威结果查询。
+已由 [0389](../0389-offline-command-dedup.md) 修复。服务调用的写出结果未知后，command 不再重发，一条指令至多写入设备连接一次，结论不依赖设备的去重记录（[ADR-0085](../adr/0085-unknown-service-call-no-resend.md)）。属性设置和属性获取重复执行的结果相同，仍会重发。自定义下行保持接口已写明的至少一次。须在全部 command 副本升级后生效。
 
-| 编号 | 尚存风险 | 待实施与验收 |
+| 编号 | 原路径 | 验收证据 |
 |---|---|---|
-| [06](tla/command/DownlinkWindow.delay.violation.cfg) | 平台在十分钟内入队，设备实际收到补发时去重记录已过期 | [command](../../services/command/internal/biz/dispatch.go)、[connector](../../services/connector/internal/biz/downlink/delivery.go) 和设备区分传输 ID 与业务身份。超时、断连、504 后先核实原操作。覆盖应答丢失和长时离线，无法判断结果时保留未决状态，不换业务身份盲目重发 |
-| [07](tla/command/DownlinkWindow.eviction.violation.cfg) | 条数或字节上限使完成记录提前淘汰，重启也可能丢失记录 | 业务效果与结果能同写时持久判重。验证缓存淘汰、掉电、空间耗尽、同步失败、乱序、跳号及同序号异参。核对恢复后的实际累计或硬件效果，同一业务操作不得重复生效 |
+| [06](tla/command/DownlinkWindow.delay.violation.cfg) | 平台在十分钟内入队，设备实际收到补发时去重记录已过期 | [ServiceOnce](tla/command/ServiceOnce.tla) 检查占用、崩溃、停顿和两次请求。[故障用例](../../services/command/server/faults_integration_test.go)在真实 NATS 上丢弃回执、断开连接，设备均只收到一次 |
+| [07](tla/command/DownlinkWindow.eviction.violation.cfg) | 条数或字节上限使完成记录提前淘汰，重启也可能丢失记录 | 同上。[单元测试](../../services/command/internal/biz/usecase_test.go)覆盖定时重试、上线补发、终结扫描和崩溃接管，写出次数均为 1 |
+
+平台的保证止于写入设备连接，以下情形由业务处理：
+
+- **调用方重新创建指令。** 新指令的 `id` 不同，设备不会当作重复。调用方先查看迟到的回证并核对设备状态，再决定是否重新调用。
+- **业务需要安全重试。** 把业务序号或操作号定义为服务的输入参数，设备把它与业务效果一起持久化，见 [SDK 计量示例](../../sdk/device-go/business_sequence_test.go)。
+- **外部执行器已经动作、设备尚未记下结果就掉电。** 须由硬件提供去重或权威的结果查询，两者都没有时只能人工核实。
 
 ### 死信和跨任期归档
 

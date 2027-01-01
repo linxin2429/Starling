@@ -5,6 +5,7 @@ package data
 import (
 	"context"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/rulecommand"
 	"github.com/linxin2429/Starling/services/command/internal/biz"
 )
 
@@ -282,6 +284,63 @@ func (f *setup) scan(t *testing.T) {
 	require.Positive(t, n)
 }
 
+// 写出结果未知的服务调用在十分钟内只等待回证，重新投递和触发点修复都跳过它，期满后才领取并终结。
+func (f *setup) awaiting(t *testing.T) {
+	end := f.now.Add(rulecommand.RetryWindow)
+	for _, tc := range []struct {
+		kind    biz.Kind
+		method  string
+		marker  time.Time
+		skipped bool
+	}{
+		{biz.Invoke, "thing.service.reboot", f.now, true},
+		{biz.Invoke, "thing.service.reboot", time.Time{}, false},
+		{biz.Set, "thing.property.set", f.now, false},
+		{biz.Custom, "", f.now, false},
+	} {
+		ctx, c, req := seed(t, f.now)
+		c.Type, c.Method, c.UnconfirmedAt = tc.kind, tc.method, tc.marker
+		assertOK(t, f.r.Create(ctx, c, req))
+		_, err := f.r.Change(ctx, c.Ref, func(m *biz.Change) error {
+			m.State, m.Dirty = biz.Created, true
+			return nil
+		})
+		assertOK(t, err)
+		scanned := func(now time.Time) bool {
+			rows, err := f.r.Scan(ctx, biz.SweepCreated, biz.Pending{}, now, now, 500)
+			assertOK(t, err)
+			return slices.ContainsFunc(rows, func(p biz.Pending) bool { return p.ID == c.ID })
+		}
+		before := end.Add(-time.Millisecond)
+		require.Equal(t, !tc.skipped, scanned(before), tc.method)
+		require.True(t, scanned(end), tc.method)
+		_, err = f.r.Change(ctx, c.Ref, func(m *biz.Change) error {
+			m.State, m.Dirty = biz.Queued, true
+			return nil
+		})
+		assertOK(t, err)
+		page, err := f.r.QueuePage(ctx, biz.Ref{}, 500)
+		assertOK(t, err)
+		i := slices.IndexFunc(page, func(row biz.Command) bool { return row.ID == c.ID })
+		require.GreaterOrEqual(t, i, 0)
+		require.Equal(t, c.Method, page[i].Method)
+		require.True(t, tc.marker.Equal(page[i].UnconfirmedAt))
+		repaired, err := f.r.RepairTrigger(ctx, c, before, end)
+		assertOK(t, err)
+		require.Equal(t, !tc.skipped, repaired, tc.method)
+		if tc.skipped {
+			repaired, err = f.r.RepairTrigger(ctx, c, end, end)
+			assertOK(t, err)
+			require.True(t, repaired)
+		}
+		_, err = f.r.Change(ctx, c.Ref, func(m *biz.Change) error {
+			m.Expire(biz.Async, c.Deadline)
+			return nil
+		})
+		assertOK(t, err)
+	}
+}
+
 func (f *setup) replies(t *testing.T) {
 	for _, code := range []int32{math.MinInt32, -1, 0, 200, math.MaxInt32} {
 		ctx, c, req := seed(t, f.now)
@@ -330,6 +389,12 @@ func (f *setup) plans(t *testing.T) {
 			{
 				"idx_command_open_device",
 				`SELECT tenant_id,device_id,id FROM command WHERE state='queued' ORDER BY tenant_id,device_id,id LIMIT 500`, true,
+			},
+			{
+				"idx_command_created_at_undispatched",
+				`SELECT tenant_id,id,mode,created_at FROM command WHERE state='created' AND mode='async' AND created_at<now()
+				AND (dispatch_until IS NULL OR dispatch_until<=now()) ` + readyForQueue +
+					strings.ReplaceAll(settled, "?", "now()") + ` ORDER BY created_at,id LIMIT 500`, true,
 			},
 			{
 				"idx_command_timer_intent_next_attempt_at",

@@ -139,7 +139,7 @@ func (u *UseCase) transmitRule(ctx context.Context, job *dispatch) Outcome {
 	if result.Result != Transient || !result.RetryOnce || job.command.Rule.State != RuleSending {
 		return result
 	}
-	// 仅 ErrNoResponders 能在本轮重查会话。必须先确认上次同代未写出，再次复核并递增写出代次。
+	// 仅确定没有发送时能在本轮重查会话。必须先确认上次同代未写出，再次复核并递增写出代次。
 	if err := u.clearAttempt(ctx, job); err != nil {
 		return Outcome{Result: RuleLost}
 	}
@@ -163,7 +163,7 @@ func (o Outcome) ruleEvidence() Outcome {
 	case Written, NotSubscribed, RateLimitedAck, NoSession, Draining, ExpiredAck, Rejected:
 		return o
 	case Transient:
-		if o.RetryOnce { // data 仅在确定无响应节点时返回这对标志。
+		if o.RetryOnce { // data 仅在无响应节点或 NATS 未连接时返回这对标志，两者都确定没有写出。
 			return o
 		}
 		return Outcome{Result: Unknown}

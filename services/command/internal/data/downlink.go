@@ -42,7 +42,7 @@ func (d *Downlink) Send(ctx context.Context, s biz.Session, c biz.Command, until
 	ack, err := d.client.Send(ctx, s.Node, msg)
 	if err != nil {
 		switch {
-		case errors.Is(err, downlink.ErrNoResponders):
+		case errors.Is(err, downlink.ErrNoResponders), errors.Is(err, downlink.ErrNotConnected):
 			return biz.Outcome{Result: biz.Transient, RetryOnce: true}
 		case errors.Is(err, downlink.ErrInvalidMessage):
 			return biz.Outcome{Result: biz.Rejected, Detail: "request_invalid"}

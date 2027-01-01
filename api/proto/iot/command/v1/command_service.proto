@@ -52,18 +52,22 @@ option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
 // 对象级授权：目标设备由 device 按调用方的数据范围核实，不可见统一返回 COMMAND_DEVICE_NOT_FOUND。
 // 调用方式：属性设置与自定义下行为异步；属性获取为同步；服务调用按物模型定义的调用方式。
 //   - 异步：指令持久化后立即尝试下发，返回当时的记录（多为 STATE_SENT 或 STATE_QUEUED；平台内部短暂故障时为 STATE_CREATED，
-//     由后台继续下发）；设备离线时排队，上线后按创建顺序补发，到达有效期仍未完成则过期。最终结果用 GetCommand 查询，或经实时
-//     推送接收。
+//     由后台继续下发；服务调用写出结果未知时也为 STATE_CREATED，见下文的「重复下发」）；设备离线时排队，上线后按创建顺序补发，
+//     到达有效期仍未完成则过期。最终结果用 GetCommand 查询，或经实时推送接收。
 //   - 同步：等待设备应答后返回；设备离线直接失败，不排队。
 // 指令创建之后才失败的请求返回错误，metadata 带 command，记录保留。本服务返回 UNAVAILABLE、RATE_LIMITED、COMMAND_QUEUE_FULL
 // 时保证本次请求没有下发到设备，以后也不会下发；返回 TIMEOUT 时结果未知，先按 metadata 的 command 查询记录，再决定是否重试。
 // 连接中断与网关超时也表现为 UNAVAILABLE、TIMEOUT，但不是本服务返回的：ErrorInfo.domain 为 apigw.iot（gRPC 调用方得不到
 // ErrorInfo），没有 command，结果未知。因此重试时 REST 请求沿用同一 Idempotency-Key（结果未知时得到 CONFLICT，不会再次下发），gRPC
 // 请求沿用同一 request_id；首次请求没有带的，先用 ListCommands 按设备与创建时间查询。
-// 重复下发：没有得到明确结果的指令以同一报文 id 重发，设备按 id 去重（设备协议 §4.9）。自定义下行没有报文 id，见
-// SendDeviceMessage。
+// 重复下发：没有写出到设备的指令会自动重试。写出结果未知时按操作处理：
+//   - 服务调用（含透传产品）不再下发，等待设备的送达回执或应答。一直没有时，同步调用按 timeout 结束；异步调用以有效期与首次
+//     可能写出后 10 分钟先到者为准，前者为 STATE_EXPIRED，后者为 STATE_FAILED，原因 COMMAND_DELIVERY_UNKNOWN。此时
+//     delivery_unconfirmed 为 true，设备可能已经执行，也可能没有收到。再次调用会创建新的指令，须先核实设备的实际状态；需要
+//     安全重试的服务，把业务操作号定义为输入参数，由设备判重。
+//   - 属性设置与属性获取以同一报文 id 重发，设备按 id 去重（设备协议 §4.9）；自定义下行没有报文 id，见 SendDeviceMessage。
 // 数据格式为透传的产品使用同一组方法：参数照常按物模型校验，报文经产品的解析脚本编码后下发（type 为 TYPE_RAW）；脚本须把
-// 报文 id 编入帧，设备才能去重。
+// 报文 id 编入帧，设备才能识别重发的属性操作，平台才能匹配应答。
 // request_id：同一租户、同一方法在 24 小时内重复提交相同内容时返回首次的结果，不重复下发：首次成功返回该指令的当前记录，首次
 // 返回错误则返回同一错误；内容不同返回 INVALID_ARGUMENT；首次请求仍在处理返回 CONFLICT；首次请求以「保证没有下发」的错误结束时
 // 不保留 request_id。重试应沿用同一 request_id：重复请求在限流与参数校验之前识别，不消耗额度，也不受物模型更新影响。
@@ -104,7 +108,7 @@ service CommandService {
 
   // CancelCommand 取消排队中的指令，之后不再补发。已取消的指令幂等返回当前记录。
   // 其他状态返回 COMMAND_NOT_CANCELABLE；恰好正在下发时返回 CONFLICT，稍后重新读取状态。
-  // 投递结果未知的指令也可以取消，但设备可能已经执行（Command.delivery_unconfirmed 为 true）。
+  // 排队中的指令投递结果未知时也可以取消，但设备可能已经执行（Command.delivery_unconfirmed 为 true）。
   rpc CancelCommand(CancelCommandRequest) returns (Command) {
     option (google.api.http) = {
       post: "/api/v1/{name=commands/*}:cancel"
@@ -176,6 +180,7 @@ service CommandService {
   // timeout 只能用于同步服务，ttl 只能用于异步服务，用错返回 INVALID_ARGUMENT。
   // 错误：服务不存在或参数不合法 COMMAND_PARAMETER_INVALID；其余同 SetDeviceProperties（异步）与
   // FetchDeviceProperties（同步）。同步调用超时后设备可能仍会执行，之后到达的应答只写入记录。
+  // 平台对一次调用至多写出一次：写出结果未知后不再下发（见服务说明的「重复下发」）。
   // (-- api-linter: core::0136::response-message-name=disabled
   //     api-linter: core::0136::http-uri-suffix=disabled
   //     aip.dev/not-precedent: 下发指令返回创建的 Command 资源；URI 动词省略路径中已有的 device。 --)
@@ -258,9 +263,9 @@ message Command {
   enum State {
     // 未指定，不会出现在返回的资源中。
     STATE_UNSPECIFIED = 0;
-    // 已创建，尚未得到投递结果。
+    // 已创建，尚未得到投递结果。delivery_unconfirmed 为 true 的服务调用只等待回证，不再下发。
     STATE_CREATED = 1;
-    // 在离线队列中，等待设备上线或退避重试。
+    // 在离线队列中，等待设备上线或退避重试。补发后结果未知的服务调用仍为本状态，delivery_unconfirmed 为 true，不再补发。
     STATE_QUEUED = 2;
     // 已写出到设备连接。
     STATE_SENT = 3;
@@ -272,7 +277,7 @@ message Command {
     STATE_FAILED = 6;
     // 同步调用在超时时限内没有收到应答（终态）。
     STATE_TIMEOUT = 7;
-    // 异步指令到达有效期仍未完成（终态）。
+    // 异步指令到达有效期仍未完成（终态）。delivery_unconfirmed 为 true 时设备可能已经执行。
     STATE_EXPIRED = 8;
     // 排队期间被取消（终态）。
     STATE_CANCELED = 9;
@@ -312,7 +317,8 @@ message Command {
   // 设备应答的 data，未应答时为空；任何应答码都会记录，内容不按物模型校验，表示规则同 params。
   google.protobuf.Value output = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
   // 设备应答码（200 为成功），未应答时为 0。设备以 0 应答时同样为 0，此时 state 为 STATE_FAILED 且 error_reason 为空；设备以负数
-  // 应答时记为 400，原值写在 reply_message 开头。
+  // 应答时记为 400，原值写在 reply_message 开头。指令以任何终态结束之后到达的首次应答也会记录，state、error_reason 与
+  // finish_time 不变。
   int32 reply_code = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
   // 设备应答说明，不超过 256 字节，不含 U+0000。
   string reply_message = 14 [(google.api.field_behavior) = OUTPUT_ONLY];

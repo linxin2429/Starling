@@ -203,3 +203,29 @@ func TestRebuildDoesNotRestoreEvictedCommand(t *testing.T) {
 	require.Equal(t, []string{"member", "trigger"}, j.repairs)
 	require.Equal(t, []bool{false, true}, j.marked)
 }
+
+// 补发写出后没有记下结果、设备随后离线时，没有定时器也没有新会话。周期核对在期满后登记终结，不要求设备在线。
+func TestRepairUnresolvedService(t *testing.T) {
+	m, f, j := maintenance(t)
+	f.session = Session{}
+	c := sample(f.clk.Now(), Async, Queued)
+	c.Type, c.Method, c.UnconfirmedAt, c.Attempts = Invoke, serviceMethod+"reboot", f.clk.Now(), 1
+	j.rows = []Command{c}
+	rebuild := func() {
+		_, _, err := m.Rebuild(t.Context())
+		require.NoError(t, err)
+		m.lastRebuild = time.Time{}
+	}
+	f.clk.Advance(dedup - time.Microsecond)
+	rebuild()
+	require.Equal(t, []string{"member"}, j.repairs)
+	f.clk.Advance(time.Microsecond)
+	rebuild()
+	require.Equal(t, []string{"member", "trigger"}, j.repairs)
+	f.store.row = c
+	timer := Intent{TenantID: c.TenantID, Kind: TimerRetry, Key: c.ID.String(), Version: c.Attempts}
+	_, err := f.Fire(t.Context(), timer)
+	require.NoError(t, err)
+	require.Equal(t, Failed, f.store.row.State)
+	require.Equal(t, ErrUnknown.Reason(), f.store.row.ErrorReason)
+}

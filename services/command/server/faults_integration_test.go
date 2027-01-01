@@ -19,6 +19,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/session"
 	"github.com/linxin2429/Starling/services/command/internal/biz"
 )
@@ -55,6 +56,107 @@ func (e *stack) noResponders(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, commandv1.Command_STATE_SUCCEEDED, result.GetState())
 	require.Equal(t, int32(2), calls.Load())
+}
+
+// 服务调用的回执丢失后设备可能已经执行。之后的新会话跳过它，照常补发后面的指令，设备应答仍推进它的状态。
+func (e *stack) serviceAckLost(t *testing.T) {
+	ctx := e.user(t)
+	lost, err := e.commands.InvokeDeviceService(ctx, &commandv1.InvokeDeviceServiceRequest{
+		Device: e.set().GetDevice(), ServiceId: "reboot", RequestId: idgen.NewString(),
+	})
+	require.NoError(t, err)
+	require.Equal(t, commandv1.Command_STATE_QUEUED, lost.GetState())
+	mid := strings.TrimPrefix(lost.GetName(), "commands/")
+	received := make(chan *eventv1.DownlinkMessage, 8)
+	e.serve(t, node, func(_ context.Context, msg *eventv1.DownlinkMessage, _ bool) *eventv1.DeliveryAck {
+		received <- msg
+		if msg.GetMid() == mid {
+			return nil // 空回执不会发出，等同于写出后回执丢失。
+		}
+		return written()
+	})
+	e.connect(t, 57)
+	e.onlineAndResend(t, 57, false)
+	require.Len(t, received, 1)
+	retry := e.scheduler.find(t, biz.TimerRetry, mid)
+	require.NoError(t, e.vk.Del(ctx, session.Key(testProductKey, "lamp")).Err())
+	next := "commands/" + e.queueMessage(t)
+	e.connect(t, 59)
+	e.onlineAndResend(t, 59, false)
+	e.wait(t, next, commandv1.Command_STATE_SUCCEEDED)
+	require.Len(t, received, 2)
+	first := <-received
+	require.Equal(t, mid, first.GetMid())
+	require.Equal(t, next, "commands/"+(<-received).GetMid())
+	waiting := e.wait(t, lost.GetName(), commandv1.Command_STATE_QUEUED)
+	require.True(t, waiting.GetDeliveryUnconfirmed())
+	require.Equal(t, int32(1), waiting.GetAttempts())
+	require.Greater(t, retry.GetFireTime().AsTime().Sub(clock.Real().Now()), 9*time.Minute)
+	require.NoError(t, e.answer(ctx, first, 200))
+	done := e.wait(t, lost.GetName(), commandv1.Command_STATE_SUCCEEDED)
+	require.False(t, done.GetDeliveryUnconfirmed())
+	require.Empty(t, received)
+}
+
+// 升级前的副本登记的短间隔定时器远早于期满到达。消息须立即确认，由新登记的定时器终结，不能占用全部租户共用的在途名额。
+func (e *stack) serviceEarlyRetry(t *testing.T) {
+	ctx := e.user(t)
+	c, err := e.commands.InvokeDeviceService(ctx, &commandv1.InvokeDeviceServiceRequest{
+		Device: e.set().GetDevice(), ServiceId: "reboot", RequestId: idgen.NewString(),
+	})
+	require.NoError(t, err)
+	received := make(chan *eventv1.DownlinkMessage, 4)
+	e.serve(t, node, func(_ context.Context, msg *eventv1.DownlinkMessage, _ bool) *eventv1.DeliveryAck {
+		received <- msg
+		return nil
+	})
+	e.connect(t, 66)
+	e.onlineAndResend(t, 66, false)
+	old := e.scheduler.find(t, biz.TimerRetry, strings.TrimPrefix(c.GetName(), "commands/"))
+	timers, err := e.broker.JetStream().Consumer(ctx, mq.StreamTimers, "command-timer")
+	require.NoError(t, err)
+	before, err := timers.Info(ctx)
+	require.NoError(t, err)
+	e.fired(t, old)
+	require.Eventually(t, func() bool {
+		info, err := timers.Info(ctx)
+		return err == nil && info.AckFloor.Consumer > before.Delivered.Consumer
+	}, 8*time.Second, 20*time.Millisecond, "消息仍在途")
+	next := e.scheduler.findVersion(t, biz.TimerRetry, old.GetKey(), old.GetVersion()+1)
+	require.Equal(t, old.GetFireTime().AsTime(), next.GetFireTime().AsTime())
+	require.Equal(t, int32(next.GetVersion()), e.wait(t, c.GetName(), commandv1.Command_STATE_QUEUED).GetAttempts())
+	require.Len(t, received, 1)
+	require.NoError(t, e.answer(ctx, <-received, 200))
+	e.wait(t, c.GetName(), commandv1.Command_STATE_SUCCEEDED)
+}
+
+// command 与 NATS 断开时没有发出请求，服务调用可以重试。恢复后不会带出断线期间的请求，设备只执行一次。
+func (e *stack) serviceDisconnected(t *testing.T) {
+	ctx := e.user(t)
+	e.connect(t, 64)
+	var calls atomic.Int32
+	e.serve(t, node, func(ctx context.Context, msg *eventv1.DownlinkMessage, _ bool) *eventv1.DeliveryAck {
+		calls.Add(1)
+		if err := e.answer(ctx, msg, 200); err != nil {
+			t.Errorf("发布设备应答失败 %v", err)
+		}
+		return written()
+	})
+	e.network.Cut()
+	defer e.network.Restore()
+	require.Eventually(t, func() bool { return !ready(ctx, e.handle) }, 5*time.Second, 20*time.Millisecond)
+	c, err := e.commands.InvokeDeviceService(ctx, &commandv1.InvokeDeviceServiceRequest{
+		Device: e.set().GetDevice(), ServiceId: "reboot", RequestId: idgen.NewString(),
+	})
+	require.NoError(t, err)
+	spec := e.scheduler.find(t, biz.TimerRetry, strings.TrimPrefix(c.GetName(), "commands/"))
+	e.network.Restore()
+	require.Eventually(t, func() bool { return ready(ctx, e.handle) }, 20*time.Second, 50*time.Millisecond)
+	e.fired(t, spec)
+	e.wait(t, c.GetName(), commandv1.Command_STATE_SUCCEEDED)
+	require.Equal(t, int32(1), calls.Load())
+	require.Equal(t, commandv1.Command_STATE_QUEUED, c.GetState())
+	require.False(t, c.GetDeliveryUnconfirmed())
 }
 
 // 在独立的测试分库中分别模拟业务 SQL 失败和 COMMIT 期间连接中断。

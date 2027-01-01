@@ -153,9 +153,9 @@ type Command_State int32
 const (
 	// 未指定，不会出现在返回的资源中。
 	Command_STATE_UNSPECIFIED Command_State = 0
-	// 已创建，尚未得到投递结果。
+	// 已创建，尚未得到投递结果。delivery_unconfirmed 为 true 的服务调用只等待回证，不再下发。
 	Command_STATE_CREATED Command_State = 1
-	// 在离线队列中，等待设备上线或退避重试。
+	// 在离线队列中，等待设备上线或退避重试。补发后结果未知的服务调用仍为本状态，delivery_unconfirmed 为 true，不再补发。
 	Command_STATE_QUEUED Command_State = 2
 	// 已写出到设备连接。
 	Command_STATE_SENT Command_State = 3
@@ -167,7 +167,7 @@ const (
 	Command_STATE_FAILED Command_State = 6
 	// 同步调用在超时时限内没有收到应答（终态）。
 	Command_STATE_TIMEOUT Command_State = 7
-	// 异步指令到达有效期仍未完成（终态）。
+	// 异步指令到达有效期仍未完成（终态）。delivery_unconfirmed 为 true 时设备可能已经执行。
 	Command_STATE_EXPIRED Command_State = 8
 	// 排队期间被取消（终态）。
 	Command_STATE_CANCELED Command_State = 9
@@ -259,7 +259,8 @@ type Command struct {
 	// 设备应答的 data，未应答时为空；任何应答码都会记录，内容不按物模型校验，表示规则同 params。
 	Output *structpb.Value `protobuf:"bytes,12,opt,name=output,proto3" json:"output,omitempty"`
 	// 设备应答码（200 为成功），未应答时为 0。设备以 0 应答时同样为 0，此时 state 为 STATE_FAILED 且 error_reason 为空；设备以负数
-	// 应答时记为 400，原值写在 reply_message 开头。
+	// 应答时记为 400，原值写在 reply_message 开头。指令以任何终态结束之后到达的首次应答也会记录，state、error_reason 与
+	// finish_time 不变。
 	ReplyCode int32 `protobuf:"varint,13,opt,name=reply_code,json=replyCode,proto3" json:"reply_code,omitempty"`
 	// 设备应答说明，不超过 256 字节，不含 U+0000。
 	ReplyMessage string `protobuf:"bytes,14,opt,name=reply_message,json=replyMessage,proto3" json:"reply_message,omitempty"`

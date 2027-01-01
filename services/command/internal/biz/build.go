@@ -20,7 +20,10 @@ import (
 	"github.com/linxin2429/Starling/protocol/tsl"
 )
 
-const setMethod = "thing.property.set"
+const (
+	setMethod     = "thing.property.set"
+	serviceMethod = "thing.service." // 后接服务标识符。
+)
 
 // Input 表示四个下发接口的输入。时间零值表示未指定。
 type Input struct {
@@ -144,7 +147,7 @@ func (p *plan) normalize(in Input, v *tsl.Validator) error {
 		}
 		p.params, err = json.Marshal(in.PropertyIDs)
 	case Invoke:
-		p.topic, p.method = topic.KindService, "thing.service."+in.ServiceID
+		p.topic, p.method = topic.KindService, serviceMethod+in.ServiceID
 		if len(p.method) > alink.MaxMethodBytes {
 			return errorx.InvalidField("service_id", "服务方法名过长")
 		}

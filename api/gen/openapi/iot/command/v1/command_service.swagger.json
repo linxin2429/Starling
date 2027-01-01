@@ -7,7 +7,7 @@
   "tags": [
     {
       "name": "CommandService",
-      "description": "CommandService 向单台设备下发指令并管理指令记录（设计文档第 5、6 节）。\n对象级授权：目标设备由 device 按调用方的数据范围核实，不可见统一返回 COMMAND_DEVICE_NOT_FOUND。\n调用方式：属性设置与自定义下行为异步；属性获取为同步；服务调用按物模型定义的调用方式。\n  - 异步：指令持久化后立即尝试下发，返回当时的记录（多为 STATE_SENT 或 STATE_QUEUED；平台内部短暂故障时为 STATE_CREATED，\n    由后台继续下发）；设备离线时排队，上线后按创建顺序补发，到达有效期仍未完成则过期。最终结果用 GetCommand 查询，或经实时\n    推送接收。\n  - 同步：等待设备应答后返回；设备离线直接失败，不排队。\n指令创建之后才失败的请求返回错误，metadata 带 command，记录保留。本服务返回 UNAVAILABLE、RATE_LIMITED、COMMAND_QUEUE_FULL\n时保证本次请求没有下发到设备，以后也不会下发；返回 TIMEOUT 时结果未知，先按 metadata 的 command 查询记录，再决定是否重试。\n连接中断与网关超时也表现为 UNAVAILABLE、TIMEOUT，但不是本服务返回的：ErrorInfo.domain 为 apigw.iot（gRPC 调用方得不到\nErrorInfo），没有 command，结果未知。因此重试时 REST 请求沿用同一 Idempotency-Key（结果未知时得到 CONFLICT，不会再次下发），gRPC\n请求沿用同一 request_id；首次请求没有带的，先用 ListCommands 按设备与创建时间查询。\n重复下发：没有得到明确结果的指令以同一报文 id 重发，设备按 id 去重（设备协议 §4.9）。自定义下行没有报文 id，见\nSendDeviceMessage。\n数据格式为透传的产品使用同一组方法：参数照常按物模型校验，报文经产品的解析脚本编码后下发（type 为 TYPE_RAW）；脚本须把\n报文 id 编入帧，设备才能去重。\nrequest_id：同一租户、同一方法在 24 小时内重复提交相同内容时返回首次的结果，不重复下发：首次成功返回该指令的当前记录，首次\n返回错误则返回同一错误；内容不同返回 INVALID_ARGUMENT；首次请求仍在处理返回 CONFLICT；首次请求以「保证没有下发」的错误结束时\n不保留 request_id。重试应沿用同一 request_id：重复请求在限流与参数校验之前识别，不消耗额度，也不受物模型更新影响。\n只作用于 gRPC 与请求体中的 request_id 字段，REST 客户端使用 apigw 的 Idempotency-Key。"
+      "description": "CommandService 向单台设备下发指令并管理指令记录（设计文档第 5、6 节）。\n对象级授权：目标设备由 device 按调用方的数据范围核实，不可见统一返回 COMMAND_DEVICE_NOT_FOUND。\n调用方式：属性设置与自定义下行为异步；属性获取为同步；服务调用按物模型定义的调用方式。\n  - 异步：指令持久化后立即尝试下发，返回当时的记录（多为 STATE_SENT 或 STATE_QUEUED；平台内部短暂故障时为 STATE_CREATED，\n    由后台继续下发；服务调用写出结果未知时也为 STATE_CREATED，见下文的「重复下发」）；设备离线时排队，上线后按创建顺序补发，\n    到达有效期仍未完成则过期。最终结果用 GetCommand 查询，或经实时推送接收。\n  - 同步：等待设备应答后返回；设备离线直接失败，不排队。\n指令创建之后才失败的请求返回错误，metadata 带 command，记录保留。本服务返回 UNAVAILABLE、RATE_LIMITED、COMMAND_QUEUE_FULL\n时保证本次请求没有下发到设备，以后也不会下发；返回 TIMEOUT 时结果未知，先按 metadata 的 command 查询记录，再决定是否重试。\n连接中断与网关超时也表现为 UNAVAILABLE、TIMEOUT，但不是本服务返回的：ErrorInfo.domain 为 apigw.iot（gRPC 调用方得不到\nErrorInfo），没有 command，结果未知。因此重试时 REST 请求沿用同一 Idempotency-Key（结果未知时得到 CONFLICT，不会再次下发），gRPC\n请求沿用同一 request_id；首次请求没有带的，先用 ListCommands 按设备与创建时间查询。\n重复下发：没有写出到设备的指令会自动重试。写出结果未知时按操作处理：\n  - 服务调用（含透传产品）不再下发，等待设备的送达回执或应答。一直没有时，同步调用按 timeout 结束；异步调用以有效期与首次\n    可能写出后 10 分钟先到者为准，前者为 STATE_EXPIRED，后者为 STATE_FAILED，原因 COMMAND_DELIVERY_UNKNOWN。此时\n    delivery_unconfirmed 为 true，设备可能已经执行，也可能没有收到。再次调用会创建新的指令，须先核实设备的实际状态；需要\n    安全重试的服务，把业务操作号定义为输入参数，由设备判重。\n  - 属性设置与属性获取以同一报文 id 重发，设备按 id 去重（设备协议 §4.9）；自定义下行没有报文 id，见 SendDeviceMessage。\n数据格式为透传的产品使用同一组方法：参数照常按物模型校验，报文经产品的解析脚本编码后下发（type 为 TYPE_RAW）；脚本须把\n报文 id 编入帧，设备才能识别重发的属性操作，平台才能匹配应答。\nrequest_id：同一租户、同一方法在 24 小时内重复提交相同内容时返回首次的结果，不重复下发：首次成功返回该指令的当前记录，首次\n返回错误则返回同一错误；内容不同返回 INVALID_ARGUMENT；首次请求仍在处理返回 CONFLICT；首次请求以「保证没有下发」的错误结束时\n不保留 request_id。重试应沿用同一 request_id：重复请求在限流与参数校验之前识别，不消耗额度，也不受物模型更新影响。\n只作用于 gRPC 与请求体中的 request_id 字段，REST 客户端使用 apigw 的 Idempotency-Key。"
     }
   ],
   "consumes": [
@@ -85,7 +85,7 @@
     },
     "/api/v1/commands/{command}:cancel": {
       "post": {
-        "summary": "CancelCommand 取消排队中的指令，之后不再补发。已取消的指令幂等返回当前记录。\n其他状态返回 COMMAND_NOT_CANCELABLE；恰好正在下发时返回 CONFLICT，稍后重新读取状态。\n投递结果未知的指令也可以取消，但设备可能已经执行（Command.delivery_unconfirmed 为 true）。",
+        "summary": "CancelCommand 取消排队中的指令，之后不再补发。已取消的指令幂等返回当前记录。\n其他状态返回 COMMAND_NOT_CANCELABLE；恰好正在下发时返回 CONFLICT，稍后重新读取状态。\n排队中的指令投递结果未知时也可以取消，但设备可能已经执行（Command.delivery_unconfirmed 为 true）。",
         "operationId": "CommandService_CancelCommand",
         "responses": {
           "200": {
@@ -151,7 +151,7 @@
     },
     "/api/v1/devices/{device}:invokeService": {
       "post": {
-        "summary": "InvokeDeviceService 调用设备服务（设备协议 §5.5）。同步或异步由物模型中该服务的调用方式决定：\n同步服务等待设备应答，输出在 Command.output 中；异步服务立即返回，设备离线时排队。应答码为 200 即成功，输出原样返回，平台不按\n物模型校验。\ntimeout 只能用于同步服务，ttl 只能用于异步服务，用错返回 INVALID_ARGUMENT。\n错误：服务不存在或参数不合法 COMMAND_PARAMETER_INVALID；其余同 SetDeviceProperties（异步）与\nFetchDeviceProperties（同步）。同步调用超时后设备可能仍会执行，之后到达的应答只写入记录。",
+        "summary": "InvokeDeviceService 调用设备服务（设备协议 §5.5）。同步或异步由物模型中该服务的调用方式决定：\n同步服务等待设备应答，输出在 Command.output 中；异步服务立即返回，设备离线时排队。应答码为 200 即成功，输出原样返回，平台不按\n物模型校验。\ntimeout 只能用于同步服务，ttl 只能用于异步服务，用错返回 INVALID_ARGUMENT。\n错误：服务不存在或参数不合法 COMMAND_PARAMETER_INVALID；其余同 SetDeviceProperties（异步）与\nFetchDeviceProperties（同步）。同步调用超时后设备可能仍会执行，之后到达的应答只写入记录。\n平台对一次调用至多写出一次：写出结果未知后不再下发（见服务说明的「重复下发」）。",
         "operationId": "CommandService_InvokeDeviceService",
         "responses": {
           "200": {
@@ -322,7 +322,7 @@
         "replyCode": {
           "type": "integer",
           "format": "int32",
-          "title": "设备应答码（200 为成功），未应答时为 0。设备以 0 应答时同样为 0，此时 state 为 STATE_FAILED 且 error_reason 为空；设备以负数\n应答时记为 400，原值写在 reply_message 开头。",
+          "title": "设备应答码（200 为成功），未应答时为 0。设备以 0 应答时同样为 0，此时 state 为 STATE_FAILED 且 error_reason 为空；设备以负数\n应答时记为 400，原值写在 reply_message 开头。指令以任何终态结束之后到达的首次应答也会记录，state、error_reason 与\nfinish_time 不变。",
           "readOnly": true
         },
         "replyMessage": {
@@ -416,7 +416,7 @@
         "STATE_CANCELED"
       ],
       "default": "STATE_UNSPECIFIED",
-      "description": "- STATE_UNSPECIFIED: 未指定，不会出现在返回的资源中。\n - STATE_CREATED: 已创建，尚未得到投递结果。\n - STATE_QUEUED: 在离线队列中，等待设备上线或退避重试。\n - STATE_SENT: 已写出到设备连接。\n - STATE_DELIVERED: 设备已确认收到。\n - STATE_SUCCEEDED: 成功（终态）。\n - STATE_FAILED: 失败（终态），原因见 error_reason；设备应答失败时 error_reason 为空，见 reply_code。\n - STATE_TIMEOUT: 同步调用在超时时限内没有收到应答（终态）。\n - STATE_EXPIRED: 异步指令到达有效期仍未完成（终态）。\n - STATE_CANCELED: 排队期间被取消（终态）。",
+      "description": "- STATE_UNSPECIFIED: 未指定，不会出现在返回的资源中。\n - STATE_CREATED: 已创建，尚未得到投递结果。delivery_unconfirmed 为 true 的服务调用只等待回证，不再下发。\n - STATE_QUEUED: 在离线队列中，等待设备上线或退避重试。补发后结果未知的服务调用仍为本状态，delivery_unconfirmed 为 true，不再补发。\n - STATE_SENT: 已写出到设备连接。\n - STATE_DELIVERED: 设备已确认收到。\n - STATE_SUCCEEDED: 成功（终态）。\n - STATE_FAILED: 失败（终态），原因见 error_reason；设备应答失败时 error_reason 为空，见 reply_code。\n - STATE_TIMEOUT: 同步调用在超时时限内没有收到应答（终态）。\n - STATE_EXPIRED: 异步指令到达有效期仍未完成（终态）。delivery_unconfirmed 为 true 时设备可能已经执行。\n - STATE_CANCELED: 排队期间被取消（终态）。",
       "title": "State 是指令状态，取值与 iot.event.v1.CommandState 一一对应。"
     },
     "iot.command.v1.Command.Type": {

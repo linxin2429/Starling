@@ -8,7 +8,7 @@
 | 状态 | 草稿（待评审） |
 | 日期 | 2026-12-22 |
 | 实施阶段 | P2「command 基础」；第 3 节逐项标注 P2 实现与后移阶段 |
-| 关联 ADR | [ADR-0040 定时器登记与 TIMERS 流](../adr/0040-scheduler-timers-grpc-and-timers-stream.md)、[ADR-0041 以状态条件更新代替 inbox](../adr/0041-state-conditional-update-idempotency.md)、[ADR-0033 产品配置分发](../adr/0033-product-config-distribution-and-cache-invalidation.md)、[ADR-0020 下行回执](../adr/0020-mochi-jetstream-puback-verification.md)、[ADR-0023 GCRA 限流](../adr/0023-ratelimit-self-implemented-gcra.md)、[ADR-0042 脚本执行子进程](../adr/0042-script-execution-subprocess.md)、[ADR-0044 定时器配额近似判定](../adr/0044-scheduler-timer-quota-approximation.md)；依据 ADR-0006、0008、0010、0012、0014、0017、0027、0028、0029、0032、0035（索引见 [ADR 索引](../adr/README.md)） |
+| 关联 ADR | [ADR-0040 定时器登记与 TIMERS 流](../adr/0040-scheduler-timers-grpc-and-timers-stream.md)、[ADR-0041 以状态条件更新代替 inbox](../adr/0041-state-conditional-update-idempotency.md)、[ADR-0033 产品配置分发](../adr/0033-product-config-distribution-and-cache-invalidation.md)、[ADR-0020 下行回执](../adr/0020-mochi-jetstream-puback-verification.md)、[ADR-0023 GCRA 限流](../adr/0023-ratelimit-self-implemented-gcra.md)、[ADR-0042 脚本执行子进程](../adr/0042-script-execution-subprocess.md)、[ADR-0044 定时器配额近似判定](../adr/0044-scheduler-timer-quota-approximation.md)、[ADR-0085 服务调用结果未知后不重发](../adr/0085-unknown-service-call-no-resend.md)；依据 ADR-0006、0008、0010、0012、0014、0017、0027、0028、0029、0032、0035（索引见 [ADR 索引](../adr/README.md)） |
 | 关联改动记录 | [0104 P2 command（基础）设计与契约](../0104-command-design.md) |
 | 上游设计 | [P2 数据面共享契约](data-plane.md)（以下简称「共享契约」）§5.5～§5.10、§6、§7、§8、§9、§11、§12、§17.1；[总体设计](../architecture/platform-design.md) §2、§5.5、§5.6、§6「command」；[设备协议](../protocol/device-protocol-v1.md) §4.3、§4.9、§5.2、§5.3、§5.5、§10、§11.5 |
 
@@ -31,7 +31,7 @@
 | 编号 | 目标 | 验收标准 |
 |---|---|---|
 | G1 | 指令不丢失：接口返回成功的异步指令一定进入终态 | 在创建、下发、入队、补发的每一步 `kill -9` command，恢复后全部指令进入终态，没有指令停留超过「截止时间 + 90 秒」 |
-| G2 | 不重复执行：带报文 `id` 的指令，重试与补发不使设备重复执行；自定义下行没有 `id`，为至少一次 | 注入回执超时、进程崩溃、消息重投与 DLQ 重放，simulator 对每个报文 `id` 的执行计数不超过 1（透传产品须能从帧中取得 `id`）；首次下发超过 10 分钟仍无结果的指令不再下发；command 返回 `UNAVAILABLE`、`RATE_LIMITED`、`COMMAND_QUEUE_FULL` 的请求，设备没有收到过报文（连接中断时调用方在本地得到的 `UNAVAILABLE` 不在此列，第 9.5 节） |
+| G2 | 不重复执行：服务调用（含透传产品）至多写入设备连接一次；属性设置与属性获取可以重发，设备按报文 `id` 判重，记录已丢失时重复执行的结果相同；自定义下行没有 `id`，为至少一次 | 注入回执超时、进程崩溃、消息重投与 DLQ 重放，simulator 对每条服务调用只收到一次，不依赖设备的去重记录；在设备保有记录的条件下，对每个报文 `id` 的执行计数不超过 1（透传产品须能从帧中取得 `id`）；首次下发超过 10 分钟仍无结果的指令不再下发；command 返回 `UNAVAILABLE`、`RATE_LIMITED`、`COMMAND_QUEUE_FULL` 的请求，设备没有收到过报文（连接中断时调用方在本地得到的 `UNAVAILABLE` 不在此列，第 9.5 节） |
 | G3 | 离线补发完整且有序 | 设备离线期间创建 100 条指令，上线后按创建顺序以每秒不超过 5 条全部写出；`FLUSHALL` 之后、以及只丢失部分队列条目之后，结果相同 |
 | G4 | 同步调用低时延 | 100 次/秒、设备立即应答时，从收到请求到返回的 P99 < 300 ms；超时误差 < 200 ms |
 | G5 | 结果一致 | 同步调用返回的结果总与记录的终态一致；指令终态、`cmd_log` 中 `revision` 最大的一行与最后一条 `cmd` 事件三者一致 |
@@ -39,7 +39,7 @@
 | G7 | 越权被拒 | 第 9.4 节的越权矩阵逐项通过；被拒的请求不产生任何 `iot.down.*` 消息 |
 | G8 | 支撑基线 | 本机稳态 100 条/秒下行、10 万设备 60 秒内重连（1700 次上线/秒）时，`command-status` 积压在 60 秒内清空 |
 
-**G2 的实现差距。** 逐个 `id` 核对的门槛不变。现有平台限制下发请求的准入时间，无法给出从准入到设备实际查重的时延上界。设备若已淘汰记录，窗口内也能重复执行。两种情形都不满足 G2，不能用一次指令终态或一条 `cmd` 事件代替执行次数。见[下行反例](tla/command/README.md#下行去重承诺依赖设备保留记录与实际到达时间)。
+**G2 的边界。** G2 约束同一条指令。调用方在结果未知后再次调用，得到的是新指令和新的 `id`，平台不判断两者是否为同一次业务操作。需要安全重试的服务把业务操作号定义为输入参数，由设备持久判重（[设备 SDK](device-sdk.md)第 6.4 节）。G2 以已提交的 PostgreSQL 事务不丢失为前提。执行次数在设备侧核对，不能用指令终态或 `cmd` 事件代替。
 
 ## 3. 范围与非目标
 
@@ -117,7 +117,7 @@ flowchart LR
 | 编号 | 决策 | 理由 |
 |---|---|---|
 | D1 | 指令行是唯一裁决者：任何状态变化都是「按当前状态条件更新一行」，与 `cmd` 事件、定时器意图同一事务；Valkey 队列只保存指令 mid | 六个并发来源不需要相互协调，胜出者由行锁决定（ADR-0041 第一类）。报文只在 PG 保存一份，队列丢失可重建，也不会让大报文占满与会话注册表共用的 Valkey |
-| D2 | 每次下发依次查会话、占用、写出：占用在 PG 中写入下发租约，查到会话时另写「首次下发时间」；写出后再记录结果并释放租约 | 进程在写出与记录之间崩溃时，记录仍表明「可能已下发」，去重窗口的判断不会漏掉这次下发；没有会话的指令不带这一标记，设备离线再久，上线后也照常补发；租约防止重试与补发并发下发同一条指令 |
+| D2 | 每次下发依次查会话、占用、写出：占用在 PG 中写入下发租约，查到会话时另写「首次下发时间」；写出后再记录结果并释放租约 | 进程在写出与记录之间崩溃时，记录仍表明「可能已下发」，服务调用据此停止重发，其他指令据此计算 10 分钟期限；没有会话的指令不带这一标记，设备离线再久，上线后也照常补发；租约防止重试与补发并发下发同一条指令 |
 | D3 | 同一设备的属性设置在写出前复核，并按属性标识符是否相交判断是否被取代 | 另一种做法是队列非空时新指令一律排队，会让一条长期没有订阅者的指令挡住后面全部指令。只有存在相同属性时补发旧值才有害，标识符不相交的设置照常补发 |
 | D4 | 补发每轮最多 5 条，余下的登记 1 秒后的续批定时器，处理函数内不等待 | 每设备 5 条/秒的限速由定时器间隔实现，不占用 `command-timer` 的处理名额；一轮的耗时有上界，满足 10 秒的处理超时 |
 | D5 | 队列按指令创建时间排序，而不是按写入队列的先后 | 下发失败后放回队列的指令保持原位置；从 PG 重建得到相同顺序 |
@@ -153,8 +153,8 @@ flowchart LR
 
 - JSON 请求由 `protocol/alink` 生成：`id`、`version = 1.0`、`ts`（创建时间）、`method`、`params`。QoS 固定为 1；自定义下行可选 0 或 1，默认 1。
 - 报文 `id` 默认等于指令 mid。产品开启数字 ID 兼容时另行分配（第 8.3 节）。
-- 设备按 `id` 去重（协议 §4.9）是重发与补发的前提：
-  - 透传产品须由脚本把 `id` 编入帧，设备才能识别重复；帧中没有 `id` 时，结果未知后的重发可能使设备重复执行。
+- 属性操作结果未知时以同一 `id` 重发，由设备去重（协议 §4.9）。服务调用不重发，不依赖设备去重（第 5.5 节）：
+  - 透传产品须由脚本把 `id` 编入帧，设备才能识别重发的属性操作，平台才能匹配应答。
   - 自定义下行的内容由业务决定，没有 `id`，投递语义为至少一次：回执丢失后仍按同一规则重发，设备可能收到多次。需要去重的业务在报文中自带标识，接口注释写明这一点。
 - 透传下行承载属性设置、获取与服务调用，按 `down_raw_reply` 解码出的应答终结，写出或已送达都不算成功。设备不应答时，异步指令到有效期置 EXPIRED，同步调用置 TIMEOUT。
 - 透传产品的 JSON 请求原样保存在记录中，每次下发时才编码，因此补发使用当时已发布的脚本版本；报文 `id` 不变，设备去重不受影响。
@@ -185,7 +185,8 @@ flowchart TD
   A --> B{"条件是否满足"}
   B -->|状态已变化| Z["结束，不做任何事"]
   B -->|正由他人下发| Y["不下发，定时器消息稍后重投"]
-  B -->|"结果未知且距首次下发超过 10 分钟"| U["FAILED：COMMAND_DELIVERY_UNKNOWN"]
+  B -->|"结果未知且距首次下发满 10 分钟"| U["FAILED：COMMAND_DELIVERY_UNKNOWN"]
+  B -->|"服务调用结果未知，未满 10 分钟"| W["不下发，等待回证或期满"]
   B -->|"满足，没有会话"| R["记录结果，释放租约"]
   B -->|"满足，有会话"| D{"透传产品"}
   D -->|是| E["EncodeRaw"]
@@ -194,8 +195,8 @@ flowchart TD
   D -->|否| P
   P -->|是| S["FAILED：COMMAND_SUPERSEDED"]
   P -->|否| F["pkg/downlink.Send，2 秒"]
-  F -->|回执| R
-  F -->|"超时或无响应者，只重发一次"| G["重新查会话，沿用同一 mid"]
+  F -->|"回执，或服务调用超时"| R
+  F -->|"确定没有发送，或其他指令超时，只再发一次"| G["重新查会话，沿用同一 mid"]
   G -->|有会话| P
   G -->|无会话| R
 ```
@@ -205,7 +206,20 @@ flowchart TD
 - `unconfirmed_at` 表示「从这个时刻起可能有一次下发已到达设备」。没有会话时不写，因此离线指令无论在创建、入队的哪一步遇到崩溃或 PG 故障，都不会被当作结果未知。整次下发确定未写出时，如果这一列由本次占用写入则清空，否则保留更早的值；得到 WRITTEN、应答或送达时清空。接口字段 `delivery_unconfirmed` 即这一列不为空。
 - 进程在这一列写入之后、结果记录之前崩溃时，无法得知是否已写出，租约到期后由后续来源接手，按「结果未知」处理。
 - 下行消息的 `expire_time` 取「指令截止时间、现在 + 30 秒、`unconfirmed_at` + 10 分钟」中最早的一个。command 在发送前检查，connector 在开始处理时检查。此后等待连接锁、入队、写出、传输、设备分派都可能跨过截止时间。[connector §6.11](connector.md) 的 `WRITTEN` 只表示进入连接写队列。
-- 普通 P2 指令依赖设备在每次处理同一方法与 `id` 时仍保有首次记录。不可重复的操作应由接收方按稳定业务键持久判重，业务效果与记账之间的崩溃也须能恢复。仅配置十分钟缓存，或只把补发截止时间提前一个固定余量，无法覆盖无界延迟。P3 规则指令另按第 9.7 节复核，结果未知时不自动重发。
+
+**结果未知后能否再次下发**按 `method` 判断，与产品的数据格式无关（[ADR-0085](../adr/0085-unknown-service-call-no-resend.md)）。判断依据是 `unconfirmed_at` 已有值，它先于写出提交，进程在写出后崩溃也同样有效。
+
+| 操作 | 结果未知后 | 理由 |
+|---|---|---|
+| 服务调用 | 不再下发。送达回执与应答照常推进。仍没有回证时，有效期先到置 EXPIRED，距 `unconfirmed_at` 先满 10 分钟置 FAILED（`COMMAND_DELIVERY_UNKNOWN`） | 可能有不可重复的副作用。设备的去重记录可能已过期、被淘汰或随重启丢失，报文到达时间也没有上界 |
+| 属性设置、属性获取 | 以同一 `id` 重发，至多 10 分钟 | 重复执行的结果相同，较早的设置由下文「被取代的判断」拦截 |
+| 自定义下行 | 同上 | 接口约定为至少一次，也没有业务应答可供核实 |
+
+- 请求路径上结果未知的服务调用保持 CREATED，不入队，也不能取消。补发时结果未知的仍为 QUEUED，`retry` 定时器只用于期满终结（第 5.6 节）。上线补发与重新投递跳过这两种指令，不阻塞同一设备后面的指令。
+- 两种指令在 `delivery_unconfirmed` 仍为 true 时终结，说明设备可能已经执行。之后到达的首次应答照常补记（第 6.4 节），供调用方核实。
+- P3 规则指令另按第 9.7 节复核，各种方法在结果未知时都不自动重发。
+
+**发送前检查连接**：NATS 客户端在断线期间缓存请求，调用返回超时后仍会在重连时发出。`pkg/downlink` 在未连接时不发送，按确定未写出处理。检查通过之后才断线的请求无法撤回，仍为结果未知。
 
 **释放租约**：
 
@@ -213,11 +227,11 @@ flowchart TD
 - WRITTEN 总要记录；其他结果只在 `dispatch_until` 仍为本次占用写入的值时记录，已被他人接手的以接手者的结果为准。
 - `retry`、`resend` 消息遇到有效租约时不 ack，用 `mq.Retry` 按租约剩余时间重投；`resend` 先处理完本轮其余指令。记录结果时 PG 出错的消息重投后遇到自己留下的租约，处理方式相同。
 
-**合并两次请求的结果**：一次下发最多发出两次请求，依次按以下规则得到一个结果。
+**合并两次请求的结果**：无响应者、NATS 未连接，或属性操作与自定义下行的第一次请求超时，才发第二次请求。依次按以下规则得到一个结果。
 
 1. 有一次得到 WRITTEN，结果为 WRITTEN。
 2. 有一次超时，结果未知，不论另一次得到什么回执：超时的请求可能已写到设备，只是回执丢失。
-3. 两次都确定未写出，取最后一次的结果。无响应者表示没有节点收到请求，也是确定未写出。
+3. 两次都确定未写出，取最后一次的结果。无响应者表示没有节点收到请求，未连接时没有发送，都是确定未写出。
 
 **被取代的判断**（用于 `method = thing.property.set`，含透传产品）：每次写出前查询同一设备是否存在 mid 更大、`property_ids` 与本指令相交，且 `sent_at`、`unconfirmed_at`、`delivered_at`、`replied_at` 任一不为空的属性设置。存在则置 FAILED，不再写出。只有 JSON 产品首次下发的第一次写出不查询，它紧接在创建事务之后。
 
@@ -233,12 +247,12 @@ flowchart TD
 | WRITTEN | `written` | SENT，继续等待应答 | SENT；无需应答且 QoS 0、`qos0_or_downgraded` 或 `written_without_receipt` 时再转为 SUCCEEDED | 同左，并出队 |
 | NOT_SUBSCRIBED | `not_subscribed` | FAILED，`DEVICE_NOT_SUBSCRIBED` | 入队，登记 `retry` | 留在队列，登记 `retry` |
 | RATE_LIMITED | `rate_limited` | FAILED，`RATE_LIMITED` | 同上 | 同上 |
-| ERROR：`send_quota_exhausted`、`publish_failed`；会话还在，但无响应者 | `transient_error` | FAILED，`UNAVAILABLE` | 同上 | 同上 |
+| ERROR：`send_quota_exhausted`、`publish_failed`；会话还在，但无响应者或 NATS 未连接 | `transient_error` | FAILED，`UNAVAILABLE` | 同上 | 同上 |
 | 无会话、NO_SESSION | `no_session` | FAILED，`DEVICE_OFFLINE` | 入队，复核会话 | 留在队列，停止本轮，复核会话 |
 | ERROR：`node_draining` | `node_draining` | FAILED，`UNAVAILABLE` | 同上 | 同上 |
-| EXPIRED | `expired` | FAILED，`COMMAND_DELIVERY_REJECTED` | EXPIRED；因去重窗口截止而过期时为 FAILED，`COMMAND_DELIVERY_UNKNOWN` | 同左，并出队 |
+| EXPIRED | `expired` | FAILED，`COMMAND_DELIVERY_REJECTED` | EXPIRED；因 10 分钟期限而过期时为 FAILED，`COMMAND_DELIVERY_UNKNOWN` | 同左，并出队 |
 | ERROR：`topic_not_allowed`、`request_invalid` | `rejected` | FAILED，`COMMAND_DELIVERY_REJECTED` | 同左 | 同左，并出队 |
-| 结果未知 | `unknown` | 保持 CREATED，由等待方在应答或截止时间到达时终结 | 入队，登记 `retry` | 留在队列，登记 `retry` |
+| 结果未知 | `unknown` | 保持 CREATED，由等待方在应答或截止时间到达时终结 | 服务调用：保持 CREATED，期满时由终结扫描置 FAILED。其他：入队，登记 `retry` | 留在队列，登记 `retry`。服务调用的到期时间为期满时刻，到期置 FAILED |
 | 属性设置已被取代 | `superseded` | — | FAILED，`COMMAND_SUPERSEDED` | 同左，并出队 |
 | 脚本错误（6800～6802、租户熔断） | `script_error` | FAILED，`COMMAND_SCRIPT_FAILED` | 同左 | 同左，并出队 |
 | 脚本请求被永久拒绝：`ErrScriptCorrupted`（源码摘要或版本不符）、`INVALID_ARGUMENT` | `script_rejected` | FAILED，`COMMAND_SCRIPT_FAILED`（`code` 为 6801） | 同左 | 同左，并出队 |
@@ -249,13 +263,13 @@ flowchart TD
 - 重新查会话后会话还在、请求仍无响应者时，接入节点与 NATS 的连接可能正在重建：会话与 epoch 不变，不会有新的 ONLINE，只能由 `retry` 触发。节点已经宕机时，会话条目回收之后的重试得到「无会话」，转为等待 ONLINE。
 - 脚本相关的四种结果按 `pkg/scriptclient` 返回的错误类型区分，不按 gRPC 状态码：`INTERNAL` 只有带 metadata `cause=source_mismatch` 时才是 `ErrScriptCorrupted`，其余（服务端 panic、流被重置）都是平台侧故障。「没有发出」指脚本没有执行：每个副本对每个租户最多保持 2 个在途调用，等待 1 秒仍没有名额；script-runner 返回 `SCRIPT_TENANT_BUSY`；或剩余时间容不下一次执行（共享契约 §8.3）。指令因此保留并重新投递，不以 `COMMAND_SCRIPT_FAILED` 结束。
 - `attempts` 在发出下行、调用 `EncodeRaw` 或登记 `retry` 时加 1（一次下发只加一次）。登记 `retry` 必须加 1：它是定时器版本，沿用旧版本会得到 `SUPERSEDED` 而不再触发。
-- 仍为 CREATED 的指令在无会话、读会话失败、池熔断打开、脚本调用没有发出时不加，因此依赖长时间不可用不会耗尽重新投递的次数上限；次数上限只用于 CREATED，QUEUED 的指令重试到有效期或去重窗口为止。
+- 仍为 CREATED 的指令在无会话、读会话失败、池熔断打开、脚本调用没有发出时不加，因此依赖长时间不可用不会耗尽重新投递的次数上限；次数上限只用于 CREATED，QUEUED 的指令重试到有效期或 10 分钟期限为止。
 - 入队时 Valkey 不可用，与读会话失败的处理相同：指令保持 CREATED，由终结扫描重新投递。
 - 写出与记录结果使用与请求解耦的 ctx（上限 10 秒）：客户端断开后，已写出的下行仍会被记录。
 
 **请求路径的返回**：apigw 收到 `UNAVAILABLE`、`RESOURCE_EXHAUSTED`、`ABORTED` 类错误会释放幂等占位（API-82），调用方重试就会创建另一条指令。因此只在设备确定没有收到、以后也不会收到本指令时才返回这些错误。
 
-- 创建事务提交后，异步指令只在 FAILED 已经写入时返回对应错误，其余返回当时的记录。此后 PG、Valkey 或 NATS 出错时返回 `STATE_CREATED` 的记录，由终结扫描继续推进。
+- 创建事务提交后，异步指令只在 FAILED 已经写入时返回对应错误，其余返回当时的记录。此后 PG、Valkey 出错，或服务调用结果未知时，返回 `STATE_CREATED` 的记录，由终结扫描继续推进。
 - 同步指令不会被终结扫描重新投递，确定未写出时即使 FAILED 没有写入成功也照常返回错误。
 - 创建事务在提交阶段出错时，无法确认是否已提交（以 COMMIT 已发出、收到结果前连接中断或超时来区分），返回 `TIMEOUT`，metadata 带 `command` 供查询。不用 `INTERNAL`，它的 metadata 不会返回给调用方。
 
@@ -267,10 +281,10 @@ flowchart TD
 |---|---|---|
 | `rrpc` | 创建事务写意图；提交后请求副本直接登记一次，失败则不下发 | 未终结的同步指令置 TIMEOUT |
 | `expire` | 创建事务写意图；终态事务写取消意图 | 未终结的异步指令置 EXPIRED，出队 |
-| `retry` | 与 `attempts`、`retry_step` 同一事务写意图；请求路径提交后直接登记一次 | 状态仍为 QUEUED 且 `attempts` 等于定时器版本时下发本指令 |
+| `retry` | 与 `attempts`、`retry_step` 同一事务写意图；请求路径提交后直接登记一次 | 状态仍为 QUEUED 且 `attempts` 等于定时器版本时下发本指令。结果未知的服务调用不下发，期满时终结 |
 | `resend` | `command-status`、复核会话与续批直接登记，失败写意图 | 第 6.2 节 |
 
-- `retry` 的间隔按本次会话内的步数取 5、10、20、40 秒，之后每次 60 秒（协议 §11.5）。`retry_step` 在每次上线补发时归零，`attempts` 只增不减，用作定时器版本。一个租户等待重试的指令过多时，间隔因限速而变长（第 6.5 节）。
+- `retry` 的间隔按本次会话内的步数取 5、10、20、40 秒，之后每次 60 秒（协议 §11.5）。结果未知的服务调用除外，到期时间固定为 `unconfirmed_at` + 10 分钟。它的 `retry` 提前到达时，剩余不超过 10 秒的视为主机时钟偏差，按剩余时间 NAK。更早的由旧版本按重试间隔登记，在同一事务把 `attempts` 加 1、重新登记到期满时刻，然后确认消息。10 秒与下发租约相同，远大于 scheduler 停止竞争分片的 1 秒偏差，因此 scheduler 的时钟偏差不会引起重新登记。command 主机的时钟慢 10 秒以上时，会约每秒重新登记一次，直到剩余不超过 10 秒，次数有界，终结时刻不受影响。`retry_step` 在每次上线补发时归零，`attempts` 只增不减，用作定时器版本。一个租户等待重试的指令过多时，间隔因限速而变长（第 6.5 节）。
 - `resend` 的键有两种形式：`<设备 ID>` 表示从队首开始；`<设备 ID>.<指令 mid>` 表示从该指令开始。版本都是会话 epoch。第二种形式用于续批，以及同一会话的首个 `resend` 已经到期之后又有指令入队的情况。
 
 ## 6. 关键流程
@@ -301,13 +315,15 @@ sequenceDiagram
   end
   alt WRITTEN
     M->>P: 一个事务：SENT、cmd 事件
+  else 服务调用结果未知
+    M->>P: 一个事务：保持 CREATED，释放租约，保留首次下发时间
   else 需要排队
     M->>V: 入队 Lua（检查长度上限）
     M->>P: 一个事务：QUEUED、cmd 事件、retry 意图（需要重试时）
     M->>S: 直接登记 retry（需要重试时，失败不影响返回）
     M->>V: 复核会话，设备可能在线时登记 resend
   end
-  M-->>G: Command（SENT 或 QUEUED）
+  M-->>G: Command（SENT、QUEUED 或 CREATED）
 ```
 
 - 提交点是第一个事务：提交之前失败，不会有任何下行；提交之后，即使本副本崩溃，终结扫描也会接手。
@@ -344,7 +360,7 @@ sequenceDiagram
   M->>V: 补齐缺失的队列成员，移除不再处于 CREATED、QUEUED 的成员
   M->>V: 查会话，epoch 仍为 e 才继续
   loop 最多 5 条，开始超过 2 秒后不再取下一条
-    M->>P: 占用（写入首次下发时间，含去重窗口检查）；属性设置另查是否已被取代
+    M->>P: 占用（写入首次下发时间，含 10 分钟期限检查，跳过结果未知的服务调用）；属性设置另查是否已被取代
     M->>C: iot.down.node
     C-->>M: 回执
     M->>P: 记录结果
@@ -431,7 +447,7 @@ sequenceDiagram
 
 | 迟到的消息 | 记录状态 | 处理 |
 |---|---|---|
-| 应答 | TIMEOUT，且 `replied_at` 为空 | 只写 `reply_code`、`reply_message`、`output_json`、`replied_at`，状态不变，发 `cmd` 事件 |
+| 应答 | 任一终态，且 `replied_at` 为空 | 只写 `reply_code`、`reply_message`、`output_json`、`replied_at`，状态、原因与完成时间不变，发 `cmd` 事件。从未写出的规则指令不接受应答 |
 | 送达 | 终态或 DELIVERED，且 `delivered_at` 为空 | 只写 `delivered_at`，发 `cmd` 事件 |
 | WRITTEN 回执晚于应答、送达或同步超时 | 已离开 CREATED、QUEUED，且 `sent_at` 为空 | 只写 `sent_at`，发 `cmd` 事件 |
 
@@ -444,7 +460,7 @@ sequenceDiagram
 | 循环 | 周期 | 内容 |
 |---|---|---|
 | 到期终结 | 30 秒 | 找出 `deadline_at` 早于「现在 − 30 秒」的未终结指令，同步置 TIMEOUT，异步置 EXPIRED 并出队 |
-| 重新投递 | 30 秒 | 找出创建超过 5 秒、仍为 CREATED、没有有效下发租约的异步指令，执行第 5.5 节的下发；`attempts` 达到 10 时置 FAILED（`COMMAND_ATTEMPTS_EXHAUSTED`）。每秒不超过 200 条，依赖恢复时不冲击下游 |
+| 重新投递 | 30 秒 | 找出创建超过 5 秒、仍为 CREATED、没有有效下发租约的异步指令，执行第 5.5 节的下发；`attempts` 达到 10 时置 FAILED（`COMMAND_ATTEMPTS_EXHAUSTED`）。结果未知的服务调用未满 10 分钟时不查出，期满时置 FAILED（`COMMAND_DELIVERY_UNKNOWN`）。每秒不超过 200 条，依赖恢复时不冲击下游 |
 | 定时器登记 | 200 毫秒，空闲时退避到 2 秒 | `retry` 以外的意图，见下文「定时器登记者」 |
 | `retry` 登记 | 1 秒 | 每个租户最早的至多 200 条 `retry` 意图，见下文「`retry` 限速」 |
 | 广播收尾 | 1 分钟 | 创建超过 1 分钟仍没有审计的广播，补写「结果未知」的审计，不重发 |
@@ -512,7 +528,8 @@ sequenceDiagram
 - **核对**：按（租户, 设备, mid）分页读取 PG 中的 QUEUED 指令，每秒不超过 2000 台设备。对每台设备：
   1. 补齐队列成员与过期时间。
   2. 为缺少触发点的指令补登记 `retry`。设备当前会话已上线超过 3 分钟，而指令超过 3 分钟没有更新、没有有效租约、也没有待登记的 `retry` 意图时，说明它的定时器已经丢失：条件更新 `attempts` 加 1，同一事务写 `retry` 意图，到期时间在同一设备内按创建顺序间隔 200 毫秒。重试间隔最长 60 秒，每次尝试都会更新指令行，正常重试与补发中的指令不会命中。
-- **周期核对**：标记完好时每 10 分钟执行一轮。它覆盖标记无法发现的情况：主从切换丢失最近约 1 秒的写入；入队之后、复核会话之前进程崩溃；依赖故障使 ONLINE 事件或定时器消息进入 DLQ。
+  3. 结果未知且满 10 分钟的指令（规则指令除外，见第 9.7 节）只差终结，不要求设备在线，满足其余条件即补登记。结果未知的服务调用期满之前不补登记。补发写出后没有记下结果（进程退出或 PG 中断）、设备随后离线时，既没有 `retry` 也没有新会话，由这一步终结，比期满最多晚一个核对周期。终结扫描不查 QUEUED：没有索引能直接找出期满的排队指令，每 30 秒都要读完全部未终结的行，核对本来就会逐行读取。
+- **周期核对**：标记完好时每 10 分钟执行一轮。它覆盖标记无法发现的情况：主从切换丢失最近约 1 秒的写入；入队之后、复核会话之前进程崩溃；依赖故障使 ONLINE 事件或定时器消息进入 DLQ；补发写出后没有记下结果。
 
 ### 6.8 查询与取消
 
@@ -559,7 +576,9 @@ sequenceDiagram
 
 ### TLA+ 模型
 
-[CommandRetry](tla/command/CommandRetry.tla) 用一条异步指令和两次占用检查租约、版本、未知结果与窗口内去重，共 328 个状态。[DownlinkWindow](tla/command/DownlinkWindow.tla) 分开平台准入与实际查重。一次执行后丢失回执和应答，再补发一次，16 个状态中检查准入时限和命中记录时的执行次数。禁止跨窗口和容量淘汰的对照为 7 个状态。未覆盖真实链路延迟、数字 ID 复用与设备业务持久化。
+[CommandRetry](tla/command/CommandRetry.tla) 用一条异步指令和两次占用检查租约、版本、未知结果与窗口内去重，共 328 个状态。[DownlinkWindow](tla/command/DownlinkWindow.tla) 分开平台准入与实际查重。一次执行后丢失回执和应答，再补发一次，16 个状态中检查准入时限和命中记录时的执行次数。禁止跨窗口和容量淘汰的对照为 7 个状态。这两个模型描述可以重发的指令。
+
+[ServiceOnce](tla/command/ServiceOnce.tla) 检查服务调用：两个副本反复占用，穷举回执超时、报文晚到、无响应者、崩溃、停顿与新旧版本混跑，每条指令至多写出一次，结果未知的都会终结。[OperationDedup](tla/command/OperationDedup.tla) 比较停止重发、报文截止时间、设备持久判重与业务标识各自消除哪些反例。未覆盖真实链路延迟、数字 ID 复用与设备业务持久化。
 
 ## 7. 状态机
 
@@ -841,7 +860,7 @@ command 没有平台级表。TDengine 与对象存储不涉及：指令流水经
 |---|---|
 | 队列已满，最旧的被淘汰 | `COMMAND_QUEUE_EVICTED` |
 | 队列已满，拒绝新指令 | `COMMAND_QUEUE_FULL` |
-| 结果未知且超过设备去重窗口 | `COMMAND_DELIVERY_UNKNOWN` |
+| 结果未知，距首次下发满 10 分钟仍没有回证，且未到有效期 | `COMMAND_DELIVERY_UNKNOWN` |
 | 属性设置被更晚的设置取代 | `COMMAND_SUPERSEDED` |
 
 - command 返回 `UNAVAILABLE`、`RATE_LIMITED`、`COMMAND_QUEUE_FULL` 时保证本次请求没有下发（判断规则见第 5.5 节），与 API-82「确定未执行」一致，apigw 不保存这类结果。此时留下的 FAILED 记录只用于排查，不会再产生下行；同一事务删除 `request_id` 记录，因此用同一个 `Idempotency-Key` 或 `request_id` 重试会创建新指令。重复请求读不到幂等记录时（例如 PG 不可用）也返回 `UNAVAILABLE`，首次请求可能已经下发，因此重试须沿用同一 `request_id`。
@@ -851,6 +870,7 @@ command 没有平台级表。TDengine 与对象存储不涉及：指令流水经
   - REST 沿用同一个 `Idempotency-Key` 重试，得到 409（`outcome_unknown`），不会再次下发。
   - 服务间调用沿用同一 `request_id` 重试。
   - 首次请求没有带幂等键的，先用 `ListCommands` 按设备与创建时间查询。
+- `COMMAND_DELIVERY_UNKNOWN` 只出现在记录中。有效期短于 10 分钟时先置 EXPIRED，没有 `error_reason`，以 `delivery_unconfirmed` 为 true 表示结果未知。两种情况下平台都不会再下发这条指令，调用方先查看记录是否已补记应答或送达，再核实设备状态，确认未执行或可以重复执行后才创建新指令。
 - `DEVICE_OFFLINE` 等确定性失败由 apigw 记录并回放，重试需要换新的幂等键。
 
 ### 9.6 幂等
@@ -930,10 +950,10 @@ stateDiagram-v2
 | `command-reply` | 第 6.4 节 | 按状态条件更新：`command_mid`（或 `numeric_id`）加指令状态 | PG 不可用 |
 | `command-delivery` | 第 6.4 节 | 按状态条件更新：`command_mid` 加指令状态 | PG 不可用 |
 | `command-status` | 只处理 `simulated = false` 的 ONLINE，第 6.2 节 | 下游幂等：定时器与意图按（设备, epoch） | Valkey 不可用；意图写入失败 |
-| `command-timer` | 第 5.6 节 | 按状态条件更新：指令状态，加 `attempts`（`retry`）或会话 epoch（`resend`） | PG 或 Valkey 不可用；指令正由他人下发（按租约剩余时间重投） |
+| `command-timer` | 第 5.6 节 | 按状态条件更新：指令状态，加 `attempts`（`retry`）或会话 epoch（`resend`） | PG 或 Valkey 不可用；指令正由他人下发，按租约剩余时间重投；同一设备的规则补发尚未结束，1 秒后重投；期满终结的 `retry` 因时钟偏差提前不超过 10 秒，按剩余时间重投。指定的延迟都不超过 10 秒 |
 
 - 消息无法解码、`ce-tenant` 与消息体不一致、`TimerFired.owner` 不是 `command`，返回永久错误进 DLQ；不认识的定时器种类按 MQ-51 计数后 ack。
-- 在途核算（MQ-53）：每副本每分区 64 + 8 = 72 条，4 副本 288 条，小于 `command-reply`、`command-delivery`、`command-timer` 的 500 与 `command-status` 的 1000。
+- 在途核算（MQ-53）：每副本每分区 64 + 8 = 72 条，4 副本 288 条，小于 `command-reply`、`command-delivery`、`command-timer` 的 500 与 `command-status` 的 1000。`command-timer` 为 NAK 留出的 212 条由全部租户共用。租约冲突与设备补发未结束都只影响个别指令。期满终结的提前量等于时钟偏差，scheduler 副本的偏差超过 1 秒就停止竞争分片，按单个租户每秒登记 200 条 `retry` 计算，约占 200 条。提前更久的定时器改登记后立即确认，不占余量。
 - core 订阅：`dom.product.product.changed`、`dom.iam.permission.changed`、`dom.iam.token.revoked`、`dom.iam.tenant.disabled`（每副本），`iot.rpc.reply.{mid}`（每次同步调用，待处理上限 1 条）。
 
 ### 10.3 审计
@@ -987,7 +1007,7 @@ stateDiagram-v2
 | `service_token` | `commanddev1`（开发） | 调用 device、product、scheduler、script、iam |
 | `pagination.key` | — | 机密，至少 32 字节 |
 
-以下为代码常量，不设配置：下发请求超时 2 s、下发租约 10 s、设备去重窗口 10 min、重试间隔 5 / 10 / 20 / 40 / 60 s、报文上限 261120 字节。生产环境按 `conf.CheckSecrets` 拒绝开发密钥。
+以下为代码常量，不设配置：下发请求超时 2 s、下发租约 10 s、结果未知的期限 10 min（与设备去重窗口相同）、重试间隔 5 / 10 / 20 / 40 / 60 s、报文上限 261120 字节。生产环境按 `conf.CheckSecrets` 拒绝开发密钥。
 
 ## 12. 容量评估
 
@@ -1038,8 +1058,8 @@ stateDiagram-v2
 | PostgreSQL 不可用 | 不能创建指令，状态不推进 | 创建事务确定没有提交时返回 `UNAVAILABLE`，没有下发；提交结果未知时返回 `TIMEOUT`；提交之后出错，异步返回 `STATE_CREATED` 的记录，同步在写出之后返回 TIMEOUT 并计 `iot_command_rrpc_timeout_write_failures_total`（第 5.5 节）。消费者 MaxDeliver 为 8，按 MQ-49 默认退避最短约 63.5 秒、名义约 127 秒，覆盖约 17 秒的停顿与常规主从切换；超出后进 DLQ，恢复后重放；丢失的重试由周期核对补登记 |
 | Valkey 不可用 | 查不到会话，不能入队 | 同步返回 `UNAVAILABLE`；异步保持 CREATED，恢复后由终结扫描重新投递，不消耗 `attempts`；数字 ID 产品无法分配 ID，直接返回 `UNAVAILABLE` 且不创建指令；广播返回 `UNAVAILABLE`；查询、取消与应答处理不受影响，期间没有出队的成员在补发或队列已满时清理 |
 | Valkey 数据丢失 | 队列与数字 ID 计数器丢失 | 队列见第 6.7 节；计数器从当前秒数继续（第 8.3 节），应答不依赖 Valkey |
-| NATS 不可用 | 不能下发，事件积压在 outbox | 同步在订阅阶段发现，不下发并返回 `UNAVAILABLE`，下发之后才中断时返回 TIMEOUT；异步按结果未知处理：入队并登记 `retry`。超过 10 分钟后不再补发，置 `COMMAND_DELIVERY_UNKNOWN` |
-| 单个 connector 节点宕机 | 该节点的请求超时或无响应者 | 重新查会话后重试一次；仍无响应者时入队并登记 `retry`，设备在其他节点上线后补发；有一次超时的按结果未知处理 |
+| NATS 不可用 | 不能下发，事件积压在 outbox | 同步在订阅阶段发现，不下发并返回 `UNAVAILABLE`，下发之后才中断时返回 TIMEOUT；异步在未连接时不发送，入队并登记 `retry`，恢复后写出。请求发出之后才中断的按结果未知处理（第 5.5 节），满 10 分钟仍没有回证时置 `COMMAND_DELIVERY_UNKNOWN` |
+| 单个 connector 节点宕机 | 该节点的请求超时或无响应者 | 无响应者时重新查会话再发一次，仍无响应者时入队并登记 `retry`，设备在其他节点上线后补发。有一次超时的按结果未知处理：服务调用等待回证，其他指令继续重发 |
 | connector 节点与 NATS 的连接短时断开 | 该节点的请求无响应者，设备与会话不受影响 | 同步返回 `UNAVAILABLE`；异步入队并登记 `retry`，连接恢复后的下一次重试写出 |
 | scheduler 不可用 | 不能登记定时器 | 同步返回 `UNAVAILABLE`，不下发；异步照常，意图留在表中，恢复后补登记；到期由终结扫描兜底 |
 | script-runner 不可用或内部出错，或租户的在途名额已满 | 透传产品不能下发 | 同步返回 `UNAVAILABLE`；异步 CREATED 由终结扫描、QUEUED 由 `retry` 重新投递 |
@@ -1058,7 +1078,7 @@ stateDiagram-v2
 | `product.*` | 1 s、2 s | 同上 |
 | `scheduler.*` | 总计 1 s | 同上，在 1 s 内；配熔断 |
 | `script.EncodeRaw` | 2 s，含等待本租户名额的至多 1 s。等满时剩余 1 s，script-runner 仍有约 550 ms 用于排队与回源，与满批调用相同（[script 设计](script.md) §5.4） | 不重试 |
-| `iot.down.{node}` | 2 s | 重新查会话后以同一 mid 重试一次 |
+| `iot.down.{node}` | 2 s | 重新查会话后以同一 mid 重试一次；服务调用只在确定没有发送时重试 |
 | Valkey | 读写超时 200 ms，单次最长约 400 ms | 不重试 |
 
 **就绪与退出**
@@ -1078,7 +1098,7 @@ stateDiagram-v2
 | I 信息泄露 | 指令参数含口令等敏感内容 | 参数与输出不写日志、不进审计；读取需要独立权限码与设备可见性；超过保留期删除 | 物模型没有敏感标记，参数在 PG、`cmd_log` 中为明文；需要保密的内容由业务加密后经自定义 Topic 下发 |
 | I 信息泄露 | 借错误区分他租户的设备或产品是否存在 | 统一返回 `*_NOT_FOUND` | — |
 | D 拒绝服务 | 对大量离线设备灌满队列 | 单设备上限 100；apigw 按租户与主体限流；队列总长度告警；P4 增加按套餐限制的租户排队指令数（[配额与计量](p4-quota.md)第 6.4 节） | 极端情况约占 450 MB Valkey。P4 起，租户在达到自己的限额之前仍会占用共享的 PG 与 Valkey |
-| D 拒绝服务 | 大量在线设备不订阅下行 Topic，排队的指令反复重试，占满 `command-timer` | 每个租户每秒至多登记 200 条 `retry`（第 6.5 节），其他租户与其他种类的定时器不受影响 | 超限租户自己的重试变慢，结果未知的指令可能来不及在 10 分钟内重发而失败；8 个以上租户同时超限时仍会占满，由 `IotCommandRetryBacklog` 发现 |
+| D 拒绝服务 | 大量在线设备不订阅下行 Topic，排队的指令反复重试，占满 `command-timer` | 每个租户每秒至多登记 200 条 `retry`（第 6.5 节），其他租户与其他种类的定时器不受影响 | 超限租户自己的重试变慢，结果未知的属性设置与自定义下行可能来不及在 10 分钟内重发而失败；8 个以上租户同时超限时仍会占满，由 `IotCommandRetryBacklog` 发现 |
 | D 拒绝服务 | 用少见状态等低选择性的列表查询占满数据库连接 | 时间窗、独立查询池、3 秒语句超时、每副本每租户 2 个并发（第 6.8 节） | 4 个以上租户同时发起时，其他租户的列表排队 |
 | D 拒绝服务 | 用不应答的设备占满同步等待 | 每副本每租户 200 个名额 | 同租户的正常调用会受影响 |
 | D 拒绝服务 | 租户脚本耗尽执行时间或内存，或反复使 script-runner 退出 | 脚本失控只结束 script-runner 的一个执行子进程，并计入该脚本版本的熔断（ADR-0042）；每副本每租户 2 个在途编码调用；服务进程退出由 `pkg/scriptclient` 的调用方侧熔断与人工入口限制，重新投递最多 10 次 | 共享契约 §8.3 的上界 |
@@ -1198,14 +1218,14 @@ services/command/
 
 | 层 | 内容 | 门禁 |
 |---|---|---|
-| biz 单测 | 状态机：9 个状态 × 全部触发的转移表，非法转移不产生事件；结果表逐行（同步、首次、补发三列），其中 `EncodeRaw` 返回的 `INTERNAL` 分带与不带 `cause=source_mismatch` 两例，返回 `SCRIPT_TENANT_BUSY` 时按没有发出处理；两次请求的合并（第一次超时 × 第二次的每种回执，含第一次超时且队列已满）；`unconfirmed_at` 与租约的写入（有会话、没有会话、读会话失败）、保留与清空；去重窗口 9 分 59 秒与 10 分 1 秒；取代判断（相交、不相交、部分相交、透传产品；较晚的设置结果未知、回执丢失但已应答、未写出；第二次写出前被取代）；重试间隔与上线归零；补发、重试与重新投递得到 WRITTEN 时不记录下发时延；`CommandRecord` 内容规则与应答归一；同步超时与应答的先后；device 返回 `TIMEOUT`、product 本地超时、前置步骤耗尽剩余时间，都返回 `UNAVAILABLE`，没有新增指令，也没有发布 `iot.down.*`；第 9.6 节表格逐行；重复请求在限流、名额与校验之前返回（广播成功后 1 秒内以同一 `request_id` 重试返回原记录且不消耗额度；同步名额已满、物模型已更新时仍返回首次的结果）；重置干预只执行一次；`clock.NewFake` | biz ≥ 70% |
+| biz 单测 | 状态机：9 个状态 × 全部触发的转移表，非法转移不产生事件；结果表逐行（同步、首次、补发三列），其中 `EncodeRaw` 返回的 `INTERNAL` 分带与不带 `cause=source_mismatch` 两例，返回 `SCRIPT_TENANT_BUSY` 时按没有发出处理；两次请求的合并（第一次超时 × 第二次的每种回执，含第一次超时且队列已满）；`unconfirmed_at` 与租约的写入（有会话、没有会话、读会话失败）、保留与清空；服务调用（含透传产品）在回执超时、记录前崩溃、补发超时之后，经重新投递、上线补发和早到的定时器都不再写出，期满终结；旧版本登记的短间隔 `retry` 改登记到期满时刻，提前 10 秒以内的只推迟；有效期先到时置 EXPIRED；各种终态下首次应答只补记；设备离线时周期核对在期满后登记终结；10 分钟期限的 9 分 59 秒与 10 分；取代判断（相交、不相交、部分相交、透传产品；较晚的设置结果未知、回执丢失但已应答、未写出；第二次写出前被取代）；重试间隔与上线归零；补发、重试与重新投递得到 WRITTEN 时不记录下发时延；`CommandRecord` 内容规则与应答归一；同步超时与应答的先后；device 返回 `TIMEOUT`、product 本地超时、前置步骤耗尽剩余时间，都返回 `UNAVAILABLE`，没有新增指令，也没有发布 `iot.down.*`；第 9.6 节表格逐行；重复请求在限流、名额与校验之前返回（广播成功后 1 秒内以同一 `request_id` 重试返回原记录且不消耗额度；同步名额已满、物模型已更新时仍返回首次的结果）；重置干预只执行一次；`clock.NewFake` | biz ≥ 70% |
 | service 单测 | 每个 RPC 的鉴权结果；属性与参数数量（0、200、201 与 51 个）；`timeout` 与 `ttl` 用错；过滤字段白名单；没有 `device` 时的缺省时间窗、超过 7 天的跨度与翻页时窗口不变；100 条参数与输出都是约 16000 字节整数数组的指令，以及同样内容的广播，每页响应小于 4 MiB 且能翻完；错误 reason 与 proto 一致；消费者的永久错误分类 | 变更行 ≥ 80% |
 | 契约测试 | 共享契约 §7.4 列出的每种 `CommandRecord`，以及应答码为负数、0、int32 边界和 `msg` 含 U+0000 的应答，都通过 `protovalidate` 并能写入 PG；第 10.1 节列出的不能转换的内容（自定义报文、广播与应答各一组）写入后，Get、List 与同步调用都能返回；`rt.cmd` 与 EVENTS 的头和消息体逐字节相同；`GetCommand` 的 `revision` 等于最后一条 `cmd` 事件的 `revision`，TIMEOUT 后补记应答时同样如此 | 同上 |
 | fuzz | 应答的 mid 解析；`params_json`、`output_json`、`content_json` 与应答的归一（任意字节输入，输出不超过 16000 字节，能转换为 `google.protobuf.Value`，且 protobuf 编码后可以解码）；列表 filter | `make test` |
 | data 集成 | 迁移、COMMENT、RLS 隔离与未设置租户时报错；平台账号只能执行登记的操作；条件更新并发只有一个胜出；队列 Lua 的上限、续期与顺序；数字 ID 的分配、键丢失后的续用与换回 mid；分区裁剪与部分索引的执行计划 | `make test-integration` |
 | 装配集成 | testcontainers 起 PG、NATS、Valkey，connector 与 scheduler 用替身：见下表 | 同上 |
 | e2e | `test/e2e/command_test.go`，设备由测试进程内的 `sdk/device-go` 实现：经 apigw 完成属性设置、获取、同步与异步服务、透传、自定义报文、广播、离线补发、取消、超时、数字 ID 兼容 | `make e2e` |
-| 压测 | 100 条/秒稳态 30 分钟与 1000 条/秒 5 分钟；10 万设备重连；记录 G4、G8 与 PG 写入 | P2 验收 |
+| 压测 | 100 条/秒稳态 30 分钟与 1000 条/秒 5 分钟；10 万设备重连；记录 G4、G8 与 PG 写入。冒烟和各故障场景由模拟器核对，非透传设备的同一条服务调用至多收到一次，重复收到即失败 | P2 验收 |
 
 **装配集成的关键用例**
 
@@ -1217,6 +1237,9 @@ services/command/
 | connector 写出后不回执即退出；connector 延迟写出首次请求并以 `RATE_LIMITED` 回复第二次 | 指令按结果未知处理，设备 10 分钟后才上线时不再下发；同步调用不返回 `UNAVAILABLE` 或 `RATE_LIMITED` |
 | 写出后、记录结果前断开 PG；创建事务提交时断开 PG | 异步返回 `STATE_CREATED` 的记录或 `TIMEOUT`；带同一 `Idempotency-Key` 重试不产生第二条指令 |
 | 首次得到 `NOT_SUBSCRIBED`；重试占用后 Valkey 超时一次；记录结果时 PG 失败一次 | 5 秒后的重试与消息重投都能重新下发，指令在当前会话内写出；入队后立即可以取消 |
+| 补发服务调用后丢弃回执，设备换新会话上线，队列中另有后面的指令 | 服务调用只写出一次，后面的指令照常写出，设备应答使服务调用成功 |
+| 结果未知的服务调用，`retry` 提前约 10 分钟到达 | 消息立即确认，不停留在途；以新版本重新登记，到期时刻不变 |
+| 断开 command 与 NATS 的连接，调用服务后恢复 | 断开期间的请求不会在重连后发出，`delivery_unconfirmed` 为 false，`retry` 到期后写出一次 |
 | 节点的 `iot.down` 订阅中断 5 秒后恢复，会话不变 | 异步指令在下一次 `retry` 时写出；同步调用返回 `UNAVAILABLE`，设备没有收到报文 |
 | 新会话的 ONLINE 先于旧节点的 `NO_SESSION`、`node_draining` 回执被处理；目标节点的会话待定而回 `NO_SESSION`，该会话的 ONLINE 先于入队被处理 | 指令在当前会话内补发，每个会话的登记次数有上限 |
 | 同一会话的首个 `resend` 到期之后再入队 | 经续批键补发 |

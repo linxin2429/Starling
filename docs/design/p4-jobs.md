@@ -152,7 +152,7 @@ flowchart TB
 | `max_in_flight` | 5000；OTA 必填；验证任务 20 | 1～20000 | `releasing + in_progress` 的上限。用 MQTT 分片下载的升级任务建议不超过 100，更大时分片请求会频繁得到 429（[OTA](ota.md) §12.2） |
 | `max_in_flight_per_gateway` | 16 | 1～200 | 见第 5.11 节 |
 | `execution_timeout` | 1 小时 | 1 分钟～7 天 | 单次尝试的时限 |
-| `max_retries` | 0 | 0～5 | 首次之外的次数 |
+| `max_retries` | 0 | 0～5 | 首次之外的次数。大于 0 表示允许重新执行：每次重试使用新的报文 `id`，结果未知之后也会重试。不可重复的服务保持 0，或由设备按输入参数中的操作号判重（[设备 SDK](device-sdk.md)第 6.4 节） |
 | `failure_threshold_percent` | 20 | 1～100 | 达到即暂停 |
 | `min_finished` | 10 | 1～10000 | 触发所需的最少样本，阶段收尾判定不要求 |
 | `stages` | 空 | ≤ 10 个，仅一次性任务 | 每项为累计台数或累计百分比（1～100，向上取整，至少 1 台），`advance` 为 `AUTO` 或 `MANUAL`，`observe_duration` 0～24 小时。最后一项之后自动放开全部设备 |
@@ -397,10 +397,10 @@ sequenceDiagram
 | 崩溃时刻 | 库中状态 | 恢复 |
 |---|---|---|
 | 占用事务提交之前 | 无变化 | 下一轮重新选取。提交结果未知时同样按库中状态判断，不在内存中假定 |
-| 占用已提交，指令类尚未发送 | `releasing`，指令 `created` 且带 10 秒下发租约 | 既有 `SweepCreated` 在租约过期后以同一指令 ID 重新下发，最多 10 次 |
+| 占用已提交，指令类尚未发送 | `releasing`，指令 `created` 且带 10 秒下发租约 | 既有 `SweepCreated` 在租约过期后以同一指令 ID 重新下发，最多 10 次。服务调用已写入 `unconfirmed_at` 时无法判断是否已写出，不再下发，等待回证（[command](command.md)第 5.5 节） |
 | 占用已提交，其他类型尚未发送 | `releasing`，租约 60 秒 | 循环取非指令类 `releasing` 且 `next_at ≤ now` 的行，把租约延长 60 秒后以同一 `attempt`、`message_id` 重做第二步，不再扣速率与名额。OTA 先检查截止，已到期则不重做，按超时结算 |
 | `PrepareUpgrades` 成功、尚未发送 | 同上，ota 已登记占用 | 重做时返回 `READY` 与新地址。设备已用 `firmware/get` 取得升级并给出结果时返回 `DEFERRED(RESULT_PENDING)`，保留两种名额等待回报或超时 |
-| 已写给设备、尚未记录 | 同上 | 以同一 `id` 重发，设备在 10 分钟内去重（协议 §4.9）。设备上报或送达先到时行已前进，不再重发 |
+| 已写给设备、尚未记录 | 同上 | 服务调用不再下发，设备应答或送达使它前进，满 10 分钟仍没有回证为 `COMMAND_DELIVERY_UNKNOWN`。其他类型以同一 `id` 重发，设备在 10 分钟内去重（协议 §4.9）。设备上报或送达先到时行已前进，不再重发 |
 | `WriteJobShadow` 成功、尚未记录 | 同上 | 同一 `execution_id` 重做，返回首次结果 |
 | 结算已提交、消息尚未确认 | 结束或重试 | 重投时锁行复核：结果相同直接确认，不重复计数、不重复归档 |
 | 结算已提交、应答设备之前 | 同上 | 重投时重新应答。超过 30 秒不再应答，设备以同一 `id` 重发得到结果 |
@@ -434,7 +434,7 @@ sequenceDiagram
 | `expired`，有写出或结果未知的记录 | `timed_out` |
 | `expired`，从未写出 | 退回可放行 |
 
-既有指令代码为此改三处：`mayQueue` 对 Job 指令返回 false，因此它们不进入离线队列与 `queued` 状态；`Outcome.failure` 对 Job 指令的「确定未写出」结果返回具体原因，使指令立即结束而不是等待重试，但此前有过结果未知的下发时仍保持 `created`；`finish` 不为 Job 指令登记或取消 `expire` 定时器，到期由循环负责，`SweepDeadline` 仍作为最终检查。结果未知的 Job 指令保持 `created`，由 `SweepCreated` 在 10 分钟去重窗口内以同一 ID 重发，超过窗口为 `COMMAND_DELIVERY_UNKNOWN`，先达到 10 次为 `COMMAND_ATTEMPTS_EXHAUSTED`。
+既有指令代码为此改三处：`mayQueue` 对 Job 指令返回 false，因此它们不进入离线队列与 `queued` 状态；`Outcome.failure` 对 Job 指令的「确定未写出」结果返回具体原因，使指令立即结束而不是等待重试，但此前有过结果未知的下发时仍保持 `created`；`finish` 不为 Job 指令登记或取消 `expire` 定时器，到期由循环负责，`SweepDeadline` 仍作为最终检查。结果未知的 Job 指令保持 `created`，与单设备指令按同一规则处理（[command](command.md)第 5.5 节）：服务调用不再下发，只等待回证；属性设置与自定义下行由 `SweepCreated` 在 10 分钟内以同一 ID 重发，先达到 10 次为 `COMMAND_ATTEMPTS_EXHAUSTED`。满 10 分钟仍没有回证都为 `COMMAND_DELIVERY_UNKNOWN`。
 
 **设备上报 `thing/job/update`**
 
@@ -482,7 +482,7 @@ sequenceDiagram
 
 ### 5.8 重试、失败率与阶段
 
-**重试**：`failed` 与 `timed_out` 可以重试，`rejected` 表示设备拒绝，不重试。退避为 60 秒起翻倍、上限 1 小时，写入 `next_at`。到期时离线则转 `waiting`。重试占用速率与在途，不占阶段名额。
+**重试**：`failed` 与 `timed_out` 可以重试，`rejected` 表示设备拒绝，不重试。每次重试都是新的尝试与新的报文 `id`，`COMMAND_DELIVERY_UNKNOWN` 同样重试，设备可能再执行一次，因此只有创建者设置了 `max_retries` 时才发生。退避为 60 秒起翻倍、上限 1 小时，写入 `next_at`。到期时离线则转 `waiting`。重试占用速率与在途，不占阶段名额。
 
 **失败率**按契约 §6.3 计算。`job.evaluation_round` 从 1 开始，进入新阶段或恢复时加一。尝试结束时：
 
@@ -942,7 +942,7 @@ command 作为调用方新增 `ota.GetUpgradePackage`、`ota.PrepareUpgrades`、
 |---|---|---|
 | PostgreSQL 不可用 | 不能创建、放行、结算 | 循环本轮失败，下一轮重试，不在内存累积。MaxDeliver 为 5 的消费者 NAK 退避，约 15 秒后进 DLQ：`command-job` 可重放，设备 10 秒未得应答也会重发；`command-delivery` 须重放，否则 `config_push` 的在途执行会按超时计入失败率；上线事件由对账修复。`command-dom-device` 继续退避约 30 分钟。ota 的待回报标记保留 |
 | Valkey 不可用 | 查不到会话 | 展开与放行暂停，任务状态不变。不能把查询失败当作离线 |
-| NATS 不可用 | 不能发送，事件不到达 | 发送得到无响应者或超时。无响应者退回可放行，OTA 已取得 `READY` 的执行仍算在途。超时按结果未知处理。outbox 积压后补发 |
+| NATS 不可用 | 不能发送，事件不到达 | 发送得到未连接、无响应者或超时。未连接与无响应者退回可放行，OTA 已取得 `READY` 的执行仍算在途。超时按结果未知处理。outbox 积压后补发 |
 | connector 节点宕机 | 该节点设备的通知结果未知 | 执行为 `in_progress`，设备重连产生上线事件后重新通知；一直不回来则超时，计入失败率 |
 | device 不可用 | 不能展开、复核目标、取配置报文 | 退避重试，不改变状态。运行中任务的在途执行不受影响 |
 | ota 不可用 | 不能取升级通知，结果延迟 | 仅退回确定未建立占用的行。其余保留名额，任务退避到 60 秒。结果由 ota 恢复后回报，期间到期的执行记为 `timed_out` |
@@ -958,7 +958,7 @@ command 作为调用方新增 `ota.GetUpgradePackage`、`ota.PrepareUpgrades`、
 | `BatchCheckGrants` | 1 s | 不重试，下一轮再试 | 只读 |
 | `PrepareUpgrades`、`WriteJobShadow` | 3 s | 单次 1 次，OTA 见第 5.4 节，影子失败整批退回 | `(execution_id, attempt)`、`execution_id` |
 | `BuildConfigPush`、`GetUpgradePackage` | 3 s | 2 次 | 只读 |
-| 下行发送 | 2 s | 结果未知时立即重发一次 | 同一 mid |
+| 下行发送 | 2 s | 结果未知时立即重发一次，服务调用不重发 | 同一 mid |
 
 **恢复到较早时间点**：`iot_command` 按时间点恢复后，已下发的执行会回到未下发状态，直接放行会重复下发。`job.revision` 也会变小，ota 按它做条件更新，会忽略之后的结束事件而不释放占用。恢复流程为：
 
@@ -1053,7 +1053,7 @@ command 作为调用方新增 `ota.GetUpgradePackage`、`ota.PrepareUpgrades`、
 | 查会话与插入之间设备上线 | 提交后的补查把它转为可放行 |
 | 两个循环同时推进同一任务（绕过选主） | 占用总数不超过速率公式与 `max_in_flight`，`revision` 冲突的批次没有任何副作用 |
 | `PauseJob` 与占用并发 1000 次 | 返回之后 `released_count` 不变 |
-| 第 5.5 节每个崩溃点，六种操作类型 | 每次尝试一个结果，一条归档；设备侧同一 `id` 执行一次 |
+| 第 5.5 节每个崩溃点，六种操作类型 | 每次尝试一个结果，一条归档；设备侧同一 `id` 执行一次，服务调用的同一 `id` 只收到一次 |
 | 应答、送达、设备上报先于第二步提交到达 | 执行前进，第二步的更新影响 0 行 |
 | `job/update` 重投两次、乱序（先 `SUCCEEDED` 后 `IN_PROGRESS`）、带旧 `attempt` | 应答与第 5.6 节一致，计数不变 |
 | `ReportJobExecutions` 对第 5.6 节返回值表逐行执行，每项再重复一次；等待重试时重复上报上一次失败 | 返回值与表一致，当前尝试未结束时没有 `CONFLICT`，计数与归档不增加 |

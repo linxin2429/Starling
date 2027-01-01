@@ -604,6 +604,8 @@ sequenceDiagram
 | 10 | mochi 因发送配额不足暂存了报文（正常不会出现，第 8 步已预检）：立即撤回，不会在之后写出 | `ERROR` / `send_quota_exhausted` |
 | 11 | 已放入连接写队列 | `WRITTEN`；实际 QoS 为 0 时 `detail = qos0_or_downgraded` |
 
+command 据此决定能否重新下发（[command 设计](command.md)第 5.5 节），因此第 1～10 步的回执都在放入写队列之前得出，表示确定未写出。放入写队列之后只回 `WRITTEN`，不因随后断线或写失败改回其他结果。处理器异常退出时不回执，由 command 按结果未知处理。
+
 - 一个连接的多个订阅同时匹配时只写一份报文：实际 QoS 为 min(消息 QoS, 匹配订阅中的最大 QoS)；MQTT 5 连接带上每个匹配订阅的 Subscription Identifier（订阅时没有设置的除外）。单播与系统应答匹配该连接的订阅表，广播使用主题树的结果。
 - 在途数的预检、放入写队列与标识符登记在同一把连接锁内完成。取得锁后发现连接已关闭、已取代或正在断开时，不写出也不登记，按第 3、4 步回执。因此凡是写出的 QoS1 指令都跟踪 PUBACK，connector 不产生 `written_without_receipt`。
 - 节点下行预算 192 MiB。每次投递计 2 KiB 固定开销、主题、属性和正文，广播仅在第一次获准时复制一次正文，分发者与各接收者共享只读副本。写完仍未收到 PUBACK 或收到 PUBACK 但写入尚未返回时均保留相应额度。关闭时中断写、清空排队与在途记录，最后一个使用者归还额度。编码缓冲和内核套接字另计。
@@ -934,7 +936,7 @@ sequenceDiagram
 | `connector-dom-device` | 第 6.4 节 | 水位取大；踢线比较 `did` 与 `rev`（ADR-0035 约定 4） |
 | `connector-dom-pki` | 第 6.5 节 | 吊销不可逆，失效缓存、重拉 CRL、按 `device_id` 与指纹踢线都可重复（ADR-0039 约定 5） |
 | `connector-dom-tenant` | 第 6.6 节 | 按 `aggregate_version` 取大，超过跳变上限的只触发全量对账；合并后仍为停用则踢线，晚于启用重投的旧停用事件不踢线 |
-| core `iot.down.{自身}` | 第 6.11 节 | 不去重：重复下行由设备按报文 `id` 去重（协议 §4.9） |
+| core `iot.down.{自身}` | 第 6.11 节 | 不去重，每个请求只写一次。是否重发由 command 决定：服务调用结果未知后不重发，属性操作的重复下行由设备按报文 `id` 去重（协议 §4.9） |
 | core `iot.node.{自身}.ctl` | 第 6.3 节 | 按 epoch、revision、指纹比较，无副作用 |
 | core `dom.device.device.changed`、`dom.product.product.changed`、`dom.iam.permission.changed` | 缓存失效 | 只失效缓存，丢失由 TTL 兜底 |
 

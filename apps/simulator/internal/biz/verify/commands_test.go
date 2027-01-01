@@ -35,6 +35,9 @@ func TestCommandDecision(t *testing.T) {
 		{"canceled", false, 0, 0, 0, true},
 		{"canceled", false, 0, 0, 1, false},
 		{"expired", false, 0, 0, 1, true},
+		{"expired", false, 200, 200, 1, true},
+		{"expired", false, 200, 200, 0, false},
+		{"canceled", false, 200, 200, 1, true},
 		{"timeout", false, 0, 0, 0, true},
 		{"sent", false, 0, 0, 1, false},
 	} {
@@ -42,6 +45,13 @@ func TestCommandDecision(t *testing.T) {
 		checkCommand(r, Command{State: tc.state, Unconfirmed: tc.unconfirmed, ReplyCode: tc.reply}, ledger.Downlink{Code: tc.code, Executed: tc.exec})
 		require.Equal(t, tc.pass, r.Mismatch == 0, "%+v", tc)
 	}
+}
+
+// 因投递结果未知而失败后，迟到的送达回执会清除未确认标记。设备可能已经执行，不能按未执行判断。
+func TestUnknownDeliveryReceipt(t *testing.T) {
+	r := &Result{}
+	checkCommand(r, Command{State: "failed", ErrorReason: "COMMAND_DELIVERY_UNKNOWN"}, ledger.Downlink{Code: 200, Executed: 1})
+	require.Zero(t, r.Mismatch)
 }
 
 func TestDownlinkArchive(t *testing.T) {
@@ -62,6 +72,11 @@ func TestDownlinkArchive(t *testing.T) {
 	require.Equal(t, first.ID, f.check(t, o, 3).Issues[0].Mid, "缺少最新修订时不能以旧修订代替")
 	f.archive = []Command{first, second}
 	f.check(t, o, 0)
+	f.down[0].Method = "thing.property.set"
+	f.check(t, o, 0)
+	f.down[0].Method = "thing.service.reboot"
+	require.Equal(t, "服务调用重复下发", f.check(t, o, 3).Issues[0].Diagnosis)
+	f.down[0].Method = ""
 	f.down[0].Executed = 2
 	require.Equal(t, first.ID, f.check(t, o, 3).Issues[0].Mid)
 	f.down[0].Executed = 1

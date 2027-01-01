@@ -232,6 +232,36 @@ func TestRuleRefreshAndReview(t *testing.T) {
 	}
 }
 
+// 两次都确定未写出时动作回到可写出状态，不留投递未知标记。恢复后以新的写出代次只写出一次。
+func TestRuleUnsentTwice(t *testing.T) {
+	r := newRuleFixture(t, Set)
+	r.pending = func(Command) Outcome {
+		if len(r.sent) <= 2 {
+			return Outcome{Result: Transient, RetryOnce: true}
+		}
+		return Outcome{Result: Written}
+	}
+	c := r.issue(t)
+	require.Len(t, r.sent, 2)
+	require.Equal(t, Queued, c.State)
+	require.Equal(t, RuleReady, c.Rule.State)
+	require.Equal(t, int64(2), c.Rule.Generation)
+	require.False(t, c.DeliveryUnconfirmed())
+	ctx := ruleContext(t)
+	require.Len(t, r.store.intents, 1)
+	_, err := r.Fire(ctx, r.store.intents[0])
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, r.ReviewRule(ctx, c.Ref))
+	}
+	c = r.issue(t)
+	require.Equal(t, Sent, c.State)
+	require.Equal(t, RuleWritten, c.Rule.State)
+	require.Equal(t, int64(3), c.Rule.Generation)
+	require.Equal(t, 3, r.permits)
+	require.Len(t, r.sent, 3)
+}
+
 func TestRuleInvalidIntent(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

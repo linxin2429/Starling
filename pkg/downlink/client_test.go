@@ -3,6 +3,7 @@ package downlink
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -160,6 +161,29 @@ func TestClientRequestErrors(t *testing.T) {
 	require.ErrorIs(t, client.Reply(t.Context(), testNode, msg), ErrInvalidMessage)
 	require.Empty(t, client.Broadcast(t.Context(), nil, msg))
 	require.ErrorIs(t, client.Broadcast(t.Context(), []string{testNode}, msg)[0].Err, ErrInvalidMessage)
+}
+
+// NATS 客户端在断线期间缓存发布内容，重连后仍会发出。未连接时拒绝发送，恢复后节点不会再收到该请求。
+func TestClientNotConnected(t *testing.T) {
+	url := mqtest.RunServer(t)
+	seen := make(chan string, 2)
+	subscribe(t, connect(t, url), func(_ context.Context, req *mq.Message) { seen <- req.ID() })
+	proxy := mqtest.NewProxy(t, strings.TrimPrefix(url, "nats://"))
+	conn := connect(t, "nats://"+proxy.Addr())
+	client := NewClient(conn, ClientOptions{Service: "command", Timeout: 100 * time.Millisecond})
+	proxy.Cut()
+	require.Eventually(t, func() bool { return !conn.NATS().IsConnected() }, 5*time.Second, time.Millisecond)
+	_, rejected := client.Send(t.Context(), testNode, message(command))
+	proxy.Restore()
+	require.Eventually(t, conn.NATS().IsConnected, 15*time.Second, time.Millisecond)
+	// 同一连接按序发出缓存与新请求，节点首先收到的必须是恢复后的请求。
+	next := message(command)
+	_, err := client.Send(t.Context(), testNode, next)
+	require.ErrorIs(t, err, ErrAckTimeout)
+	require.Equal(t, next.Mid, receive(t, seen))
+	require.Empty(t, seen)
+	require.ErrorIs(t, rejected, ErrNotConnected)
+	require.NotErrorIs(t, rejected, ErrAckTimeout)
 }
 
 func TestClientRejectsUnrelatedAcks(t *testing.T) {

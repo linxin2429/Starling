@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/linxin2429/Starling/apps/simulator/internal/biz/ledger"
 )
@@ -148,7 +149,7 @@ func checkCommand(r *Result, c Command, d ledger.Downlink) {
 		if !slices.Contains([]int{400, 429, 460, 501, 10001}, c.ReplyCode) {
 			want = 1
 		}
-	case c.Unconfirmed || c.State == "timeout" || c.State == "expired":
+	case c.Unconfirmed || c.ErrorReason == "COMMAND_DELIVERY_UNKNOWN" || c.State == "timeout" || c.State == "expired":
 		return
 	}
 	if d.Executed != want {
@@ -165,6 +166,13 @@ func (e *Engine) checkReceived(ctx context.Context, r *Result, records map[strin
 	for id, d := range records {
 		if d.Received > 1 {
 			r.Repeated++
+			// 服务调用的写出结果未知后不再重发，设备至多收到一次。透传帧不含方法，无法区分。
+			if strings.HasPrefix(d.Method, "thing.service.") {
+				r.wrong(Issue{
+					Kind: "downlink", Device: d.DeviceID, Mid: id,
+					Expected: 1, Actual: int64(d.Received), Diagnosis: "服务调用重复下发",
+				})
+			}
 		}
 		if d.Executed > 1 {
 			r.wrong(Issue{

@@ -80,8 +80,9 @@ const (
 	CommandErrorReason_COMMAND_ERROR_REASON_COMMAND_QUEUE_FULL CommandErrorReason = 30
 	// 设备的离线队列已满，本指令作为最旧的一条被淘汰（覆盖策略为丢弃最旧）。只出现在指令记录中。metadata：无。
 	CommandErrorReason_COMMAND_ERROR_REASON_COMMAND_QUEUE_EVICTED CommandErrorReason = 31
-	// 投递结果未知，且距首次下发已超过设备的下行去重窗口（设备协议 §4.9，10 分钟），不再补发，设备可能已执行。
-	// 只出现在指令记录中。metadata：无。
+	// 投递结果未知，且首次可能写出后 10 分钟内没有收到送达回执或应答。设备可能已执行，也可能没有收到；服务调用在此期间不会重复
+	// 下发，其他指令已停止重发。有效期先到的指令为 STATE_EXPIRED，不使用本原因。再次下发前须核实设备状态。只出现在指令记录中。
+	// metadata：无。
 	CommandErrorReason_COMMAND_ERROR_REASON_COMMAND_DELIVERY_UNKNOWN CommandErrorReason = 32
 	// 属性设置在写出前已被同一设备更晚创建、且含相同属性的设置取代，不再写出。多出现在指令记录中；首次下发等待期间被取代时，
 	// SetDeviceProperties 也返回本原因。metadata：command。

@@ -148,9 +148,8 @@ func TestDeliveryUnknown(t *testing.T) {
 	}
 }
 
-func TestUnknownServiceRetryCrossesCutoff(t *testing.T) {
+func TestUnknownRetryCrossesCutoff(t *testing.T) {
 	f := newFixture(t)
-	f.input.Kind, f.input.ServiceID, f.input.Params = Invoke, "reboot", []byte("{}")
 	start := f.clk.Now()
 	f.pending = func(Command) Outcome {
 		if len(f.sent) == 3 {
@@ -186,6 +185,186 @@ func TestUnknownServiceRetryCrossesCutoff(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, f.sent, 3)
 	require.Equal(t, ErrUnknown.Reason(), f.store.row.ErrorReason)
+}
+
+// 服务调用可能有不可重复的副作用。写出结果未知后，任何重试入口都不能再次写出，到截止时以投递未知终结。
+func TestUnknownServiceSentOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*fixture)
+		state State
+	}{
+		{"ack timeout", func(*fixture) {}, Created},
+		{"raw product", func(f *fixture) {
+			f.product.Raw, f.product.ScriptVersion, f.encoded = true, 1, []byte{0x5a}
+		}, Created},
+		{"crash before record", func(f *fixture) { f.store.changeErr = ErrUnavailable }, Created},
+		{"queued offline", func(f *fixture) { f.session = Session{} }, Queued},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.input.Kind, f.input.ServiceID, f.input.Params = Invoke, "reboot", []byte("{}")
+			online := f.session
+			f.pending = func(Command) Outcome { return Outcome{Result: Unknown, RetryOnce: true} }
+			tc.setup(f)
+			c, err := f.send(t)
+			require.NoError(t, err)
+			f.store.changeErr, f.session = nil, online
+			if tc.state == Queued {
+				require.Empty(t, f.sent)
+				f.comeOnline(t, c)
+			}
+			require.Len(t, f.sent, 1)
+			require.Equal(t, tc.state, f.store.row.State)
+			start := f.store.row.UnconfirmedAt
+			require.Equal(t, f.clk.Now(), start)
+			for _, wait := range []time.Duration{lease, time.Minute, 8 * time.Minute, 49 * time.Second} {
+				f.clk.Advance(wait)
+				require.NoError(t, f.Redispatch(t.Context(), c.Ref))
+				f.comeOnline(t, c)
+				require.Len(t, f.sent, 1, "首次下发 %s 后再次写出", f.clk.Since(start))
+				require.Equal(t, tc.state, f.store.row.State)
+				require.Equal(t, start, f.store.row.UnconfirmedAt)
+			}
+			if tc.state == Created {
+				require.Empty(t, f.queue.entries)
+				f.clk.Advance(time.Second)
+				require.NoError(t, f.Redispatch(t.Context(), c.Ref))
+			} else {
+				require.Len(t, f.store.intents, 1)
+				timer := f.store.intents[0]
+				require.Equal(t, TimerRetry, timer.Kind)
+				require.Equal(t, start.Add(dedup), timer.FireAt)
+				// 两台主机的时钟有偏差时定时器可能早到，须保留到期满再终结。
+				var early *Deferred
+				_, err = f.Fire(t.Context(), timer)
+				require.ErrorAs(t, err, &early)
+				require.Equal(t, time.Second, early.Delay)
+				f.clk.Advance(time.Second)
+				_, err = f.Fire(t.Context(), timer)
+				require.NoError(t, err)
+			}
+			require.Len(t, f.sent, 1)
+			require.Equal(t, Failed, f.store.row.State)
+			require.Equal(t, ErrUnknown.Reason(), f.store.row.ErrorReason)
+			require.True(t, f.store.row.DeliveryUnconfirmed())
+			require.Empty(t, f.queue.entries)
+		})
+	}
+}
+
+// comeOnline 模拟设备以新会话上线，并执行该会话的有序补发。
+func (f *fixture) comeOnline(t *testing.T, c Command) {
+	t.Helper()
+	f.session.Epoch++
+	f.scheduled = nil
+	require.NoError(t, f.Online(t.Context(), c.device(), f.session.Epoch, f.clk.Now()))
+	require.Len(t, f.scheduled, 1)
+	_, err := f.Fire(t.Context(), f.scheduled[0])
+	require.NoError(t, err)
+}
+
+// 等待期间的送达回执和应答照常推进状态，不受停止重发影响。
+func TestUnknownServiceConfirmed(t *testing.T) {
+	f := newFixture(t)
+	f.input.Kind, f.input.ServiceID, f.input.Params = Invoke, "reboot", []byte("{}")
+	f.pending = func(Command) Outcome { return Outcome{Result: Unknown, RetryOnce: true} }
+	c, err := f.send(t)
+	require.NoError(t, err)
+	require.Len(t, f.sent, 1)
+	require.Equal(t, Created, c.State)
+	require.True(t, c.DeliveryUnconfirmed())
+	in := Feedback{Device: c.device(), MessageID: c.ID.String(), At: f.clk.Now()}
+	require.NoError(t, f.Receive(t.Context(), in, nil))
+	require.Equal(t, Delivered, f.store.row.State)
+	require.False(t, f.store.row.DeliveryUnconfirmed())
+	in.Reply = &Reply{Code: 200, At: f.clk.Now()}
+	require.NoError(t, f.Receive(t.Context(), in, nil))
+	require.Equal(t, Succeeded, f.store.row.State)
+	require.Len(t, f.sent, 1)
+}
+
+// 升级前登记的短间隔定时器在期满前很久就会到期。须改为登记期满时刻并确认消息，否则会一直占用消费者的在途名额。
+// 只有时钟偏差造成的少量提前才推迟，且不增加登记。
+func TestEarlyServiceRetry(t *testing.T) {
+	f := newFixture(t)
+	f.input.Kind, f.input.ServiceID, f.input.Params = Invoke, "reboot", []byte("{}")
+	f.pending = func(Command) Outcome { return Outcome{Result: Unknown, RetryOnce: true} }
+	online := f.session
+	f.session = Session{}
+	c, err := f.send(t)
+	require.NoError(t, err)
+	f.session = online
+	f.comeOnline(t, c)
+	due := f.store.row.UnconfirmedAt.Add(dedup)
+	old := f.store.intents[0]
+	f.clk.Advance(5 * time.Second)
+	for range 2 {
+		_, err = f.Fire(t.Context(), old)
+		require.NoError(t, err)
+	}
+	require.Len(t, f.store.intents, 2)
+	next := f.store.intents[1]
+	require.Equal(t, TimerRetry, next.Kind)
+	require.Equal(t, old.Version+1, next.Version)
+	require.Equal(t, next.Version, f.store.row.Attempts)
+	require.Equal(t, due, next.FireAt)
+	f.clk.Advance(due.Sub(f.clk.Now()) - lease)
+	var early *Deferred
+	_, err = f.Fire(t.Context(), next)
+	require.ErrorAs(t, err, &early)
+	require.Equal(t, lease, early.Delay)
+	require.Len(t, f.store.intents, 2)
+	f.clk.Advance(lease)
+	_, err = f.Fire(t.Context(), next)
+	require.NoError(t, err)
+	require.Equal(t, ErrUnknown.Reason(), f.store.row.ErrorReason)
+	require.Len(t, f.sent, 1)
+}
+
+// 有效期短于十分钟时先到有效期。之后到达的首次应答仍补记，供调用方核实。
+func TestServiceExpiresBeforeCutoff(t *testing.T) {
+	f := newFixture(t)
+	f.input.Kind, f.input.ServiceID, f.input.Params = Invoke, "reboot", []byte("{}")
+	f.input.TTL = 5 * time.Minute
+	f.pending = func(Command) Outcome { return Outcome{Result: Unknown, RetryOnce: true} }
+	c, err := f.send(t)
+	require.NoError(t, err)
+	f.clk.Advance(f.input.TTL)
+	require.NoError(t, f.Expire(t.Context(), c.Ref, Async))
+	expired := f.store.row
+	require.Equal(t, Expired, expired.State)
+	require.Empty(t, expired.ErrorReason)
+	require.True(t, expired.DeliveryUnconfirmed())
+	f.clk.Advance(time.Minute)
+	in := Feedback{Device: c.device(), MessageID: c.ID.String(), At: f.clk.Now(), Reply: &Reply{Code: 200, At: f.clk.Now()}}
+	require.NoError(t, f.Receive(t.Context(), in, nil))
+	require.Equal(t, int32(200), f.store.row.ReplyCode)
+	require.Equal(t, Expired, f.store.row.State)
+	require.False(t, f.store.row.DeliveryUnconfirmed())
+	require.Equal(t, expired.FinishedAt, f.store.row.FinishedAt)
+	require.Equal(t, expired.TerminalRevision, f.store.row.TerminalRevision)
+}
+
+// 确定未写出的尝试会清除标记，服务调用照常重试。
+func TestUnwrittenServiceRetried(t *testing.T) {
+	f := newFixture(t)
+	f.input.Kind, f.input.ServiceID, f.input.Params = Invoke, "reboot", []byte("{}")
+	f.pending = func(Command) Outcome { return Outcome{Result: Transient, RetryOnce: true} }
+	c, err := f.send(t)
+	require.NoError(t, err)
+	require.Equal(t, Queued, c.State)
+	require.False(t, c.DeliveryUnconfirmed())
+	require.Len(t, f.sent, 2)
+	require.Len(t, f.scheduled, 1)
+	require.Equal(t, f.clk.Now().Add(5*time.Second), f.scheduled[0].FireAt)
+	f.pending = nil
+	f.clk.Advance(5 * time.Second)
+	_, err = f.Fire(t.Context(), f.scheduled[0])
+	require.NoError(t, err)
+	require.Equal(t, Sent, f.store.row.State)
+	require.Len(t, f.sent, 3)
+	require.Empty(t, f.queue.entries)
 }
 
 func TestRecovery(t *testing.T) {

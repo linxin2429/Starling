@@ -10,7 +10,7 @@
 
 下一步见[反例治理待实施清单](../counterexample-backlog.md)，按优先级列出剩余工作和验收证据。[0304](../../0304-counterexample-followup.md) 记录已交付的修复与隔离环境实测。原轨迹与受限对照继续保留。
 
-- **实现缺口 10 条**。产品删除空批已复核。定时器两条已由 [0385](../../0385-timer-first-content.md) 修复，同一版本以首次登记为准。接入两条中，旧实例续租已由 [0386](../../0386-connector-lease.md) 阻止，墓碑须经从库确认，签发满 12 小时且键缺失时拒绝续约。在途登记晚到仍会留下无索引的条目，processor 核对节点租约后不再因此漏发离线，是否采用写入截止待定。设备执行两条有[业务去重示例](../../../sdk/device-go/business_sequence_test.go)，依赖业务效果与结果一同持久化。Outbox 的旧主发布与新主重叠，已按 ADR-0082 接受为边界。死信按 [ADR-0084](../../adr/0084-client-side-delivery-limit.md) 保留原消息直到写入成功。归档改为每个修订一行，迟到的旧写不再影响新修订。
+- **实现缺口 10 条**。产品删除空批已复核。定时器两条已由 [0385](../../0385-timer-first-content.md) 修复，同一版本以首次登记为准。接入两条中，旧实例续租已由 [0386](../../0386-connector-lease.md) 阻止，墓碑须经从库确认，签发满 12 小时且键缺失时拒绝续约。在途登记晚到仍会留下无索引的条目，processor 核对节点租约后不再因此漏发离线，是否采用写入截止待定。设备执行两条已由 [0389](../../0389-offline-command-dedup.md) 修复，服务调用的写出结果未知后不再重发。Outbox 的旧主发布与新主重叠，已按 ADR-0082 接受为边界。死信按 [ADR-0084](../../adr/0084-client-side-delivery-limit.md) 保留原消息直到写入成功。归档改为每个修订一行，迟到的旧写不再影响新修订。
 - **P4 共 9 条**。见[实施任务与验收](../p4.md#54-反例对应的交付条件)。注销、重算与 OTA 分别需要真实存储终局、最后一次实际写入后的汇总修复、通知与主动查询的联合证据。
 - **既有边界 3 条**。保留设备首报合并、脚本并发和 Interest 保留模式。验证乱序、半开及丢失 durable 后的同 ID 重发。恢复须[冻结发布并核实缺口](../../ops/runbooks/mq/iot-mq-pipeline-durable-missing.md)。
 
@@ -21,8 +21,8 @@
 | [注销证明](purge/README.md#清除证明使用的零计数可能少计) | 删除提交后、计数保存前退出，重做报告零删除 | ADR-0067 要求整轮实际零删除。[修订模型](purge/TenantProof.cfg)先记可能删除，再核零并收齐明确回执。计数下限为零不够。证明位、逐批许可与轮次判定已实现，对象存储和 TDengine 的旧请求终局证据仍缺 | [FullZeroPass](purge/TenantProof.current.violation.cfg) |
 | [清理后重建](purge/README.md#写入副本刷新滞后时设备子表可能重建) | 副本 25 小时未刷新墓碑，复查后收到旧事件，重建子表 | [修订模型](purge/PurgeFence.cfg)等待所有可写实例装入相应代并结清旧写。失联或超时不能代替排空，异常退出后自动取得存储证据仍待验证 | [NoRecreation](purge/PurgeFence.current.violation.cfg) |
 | [节点回收与在途登记](access/README.md#在途登记晚于回收生效) | 本地通过，远端登记晚于清理，索引已无法查找该会话 | [目标分片复核](access/NodeWriteLease.cfg)按实际执行时刻拒绝过期写。[同设备未决操作](access/SessionIndex.cfg)也要隔离，防止旧登记或移除晚到，方案已退回，尚未实现。现有保护是 processor [核对会话所在节点的租约](access/ReconnectVerdict.cfg)，残留条目不再压掉离线事件 | [NoReturnAfterReap](access/NodeLease.inflight.violation.cfg) |
-| [设备重复执行](command/README.md#下行去重承诺依赖设备保留记录与实际到达时间) | 首次执行丢应答，补发在十分钟内入队，到达时记录已过期 | 平台只检查准入截止，写出和设备收件可能更晚。非幂等操作须由业务持久识别已执行的请求，不能仅凭平台重试时限保证一次执行 | [OneExecution](command/DownlinkWindow.delay.violation.cfg) |
-| [去重容量](command/README.md#下行去重承诺依赖设备保留记录与实际到达时间) | 条数或字节超限淘汰了完成记录，窗口内同 ID 又到达 | [SDK](../device-sdk.md) 只在记录仍可查时去重。验收覆盖容量淘汰、重启与持久恢复，不能按窗口长度单独推断 | [OneExecution](command/DownlinkWindow.eviction.violation.cfg) |
+| [设备重复执行](command/README.md#下行去重承诺依赖设备保留记录与实际到达时间) | 首次执行丢应答，补发在十分钟内入队，到达时记录已过期 | 已由 [0389](../../0389-offline-command-dedup.md) 修复。服务调用的写出结果未知后[不再重发](command/ServiceOnce.cfg)，不依赖设备记录。属性操作仍会重发，重复执行的结果相同。自定义下行仍为至少一次 | [OneExecution](command/DownlinkWindow.delay.violation.cfg) |
+| [去重容量](command/README.md#下行去重承诺依赖设备保留记录与实际到达时间) | 条数或字节超限淘汰了完成记录，窗口内同 ID 又到达 | 同上。调用方重新创建的指令、执行后记账前掉电不在平台保证之内，由业务按[操作号持久判重](../../../sdk/device-go/business_sequence_test.go)或查询实际状态 | [OneExecution](command/DownlinkWindow.eviction.violation.cfg) |
 | [OTA 灰度范围](ota/README.md#灰度阶段内可取得升级的设备数) | 首次通知未写出，名额退给 B，A 仍能主动查询 | [修订模型](ota/UpgradeStage.charged.cfg)按通知与主动查询能够覆盖的设备并集限额。准备结果未知也保留名额，准备后掉线的设备仍占名额。待 command 与 ota 联合实施 | [StageExposure](ota/UpgradeStage.current.violation.cfg) |
 | [证书宽限](edge/README.md#e2-宽限期内后继另行吊销时轮换判定不一致) | 后继另行吊销，旧判定表允许宽限中的旧证书另签 | 按 ADR-0059 锁内检查旧证书的宽限状态。[后继吊销](edge/Renewal.manual.cfg)不恢复轮换资格。CR-9、CR-10 待实施 | [GraceIsFinal](edge/Renewal.revoked.violation.cfg) |
 | [历史重算](edge/README.md#e1-重算的计划范围可能遗漏实际写入) | 两次渲染间换版，写后退出，计划未覆盖实际小时 | [写前核对结果摘要](edge/ReplayPage.changing.cfg)，不一致停止写入。现有修复完成后迟到的写入不会触发再次计算。DP-8 在能证明最终汇总晚于最后落盘前不得开放重算 | [AllHoursRepaired](edge/ReplayPage.deploy.violation.cfg) |

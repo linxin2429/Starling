@@ -363,7 +363,7 @@ func (c Command) selection() (Kind, rulecommand.Selection) {
 		return Set, sel
 	default:
 		sel.Kind = "invoke"
-		if service, ok := strings.CutPrefix(c.Method, "thing.service."); ok {
+		if service, ok := strings.CutPrefix(c.Method, serviceMethod); ok {
 			sel.Identifiers = []string{service}
 		}
 		return Invoke, sel

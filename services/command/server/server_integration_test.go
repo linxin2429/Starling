@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -41,7 +42,9 @@ type stack struct {
 	vk         *redis.Client
 	migrator   db.Config
 	broker     *mq.Conn
+	network    *mqtest.Proxy
 	pub        *mq.Publisher
+	handle     *Handle
 	stopServer context.CancelFunc
 	grpcAddr   string
 	commands   commandv1.CommandServiceClient
@@ -60,6 +63,7 @@ func TestStack(t *testing.T) {
 	t.Run("authorization", env.authorization)
 	t.Run("scripts", env.scripts)
 	t.Run("ackLost", env.ackLost)
+	t.Run("serviceAckLost", env.serviceAckLost)
 	t.Run("noResponders", env.noResponders)
 	t.Run("resultRollback", env.resultRollback)
 	t.Run("commitFailure", env.commitFailure)
@@ -67,6 +71,8 @@ func TestStack(t *testing.T) {
 	t.Run("valkeyPaused", env.valkeyPaused)
 	t.Run("scriptLimit", env.scriptLimit)
 	t.Run("orderedResend", env.orderedResend)
+	t.Run("serviceDisconnected", env.serviceDisconnected)
+	t.Run("serviceEarlyRetry", env.serviceEarlyRetry)
 }
 
 func startStack(t *testing.T) *stack {
@@ -97,10 +103,13 @@ func startStackWithRollout(t *testing.T, external bool, capacity int) *stack {
 	require.NoError(t, mq.EnsureStreams(start, e.broker.JetStream(), requiredStreams(cfg.Partitions())...))
 	_, err = leader.EnsureBucket(start, e.broker.JetStream(), cfg.Leader)
 	require.NoError(t, err)
+	// 被测服务经代理连接 NATS，测试侧保持直连，以便只断开服务一侧。
+	e.network = mqtest.NewProxy(t, strings.TrimPrefix(cfg.NATS.Servers[0], "nats://"))
+	cfg.NATS.Servers = []string{"nats://" + e.network.Addr()}
 	h, err := New(start, cfg, app.WithoutDefaultLogger())
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(start)
-	e.stopServer, e.grpcAddr = cancel, h.GRPCAddr()
+	e.handle, e.stopServer, e.grpcAddr = h, cancel, h.GRPCAddr()
 	done := make(chan error, 1)
 	var group sync.WaitGroup
 	group.Go(func() { done <- h.Run(ctx) })

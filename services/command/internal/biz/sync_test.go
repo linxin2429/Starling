@@ -165,31 +165,44 @@ func TestSyncBudget(t *testing.T) {
 	require.ErrorIs(t, err, ErrRate)
 }
 
+// 读取属性可以在同一次调用内再发一次，服务调用结果未知后只等待应答。
 func TestDispatchFailureAfterTimeout(t *testing.T) {
-	f := newFixture(t)
-	f.input.Kind = Fetch
-	f.pending = func(Command) Outcome {
-		if len(f.sent) == 1 {
-			return Outcome{Result: Unknown, RetryOnce: true}
-		}
-		return Outcome{Result: RateLimitedAck}
+	for _, tc := range []struct {
+		kind    Kind
+		service string
+		sent    int
+	}{{Fetch, "", 2}, {Invoke, "start", 1}} {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			f := newFixture(t)
+			f.input.Kind, f.input.ServiceID = tc.kind, tc.service
+			if tc.kind == Invoke {
+				f.input.Params = []byte("{}")
+			}
+			f.pending = func(Command) Outcome {
+				if len(f.sent) == 1 {
+					return Outcome{Result: Unknown, RetryOnce: true}
+				}
+				return Outcome{Result: RateLimitedAck}
+			}
+			ctx, cancel := context.WithCancel(f.asUser(t))
+			defer cancel()
+			done := make(chan dispatched, 1)
+			var group sync.WaitGroup
+			group.Go(func() { c, err := f.UseCase.Send(ctx, f.input); done <- dispatched{command: c, err: err} })
+			require.Eventually(t, func() bool { return f.clk.Waiters() > 0 }, 5*time.Second, time.Millisecond)
+			f.Wait()
+			f.clk.Advance(time.Second)
+			var res dispatched
+			select {
+			case res = <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("超时没有唤醒等待方")
+			}
+			group.Wait()
+			require.ErrorIs(t, res.err, ErrTimeout)
+			require.Equal(t, Timeout, res.command.State)
+			require.True(t, res.command.DeliveryUnconfirmed())
+			require.Len(t, f.sent, tc.sent)
+		})
 	}
-	ctx, cancel := context.WithCancel(f.asUser(t))
-	defer cancel()
-	done := make(chan dispatched, 1)
-	var group sync.WaitGroup
-	group.Go(func() { c, err := f.UseCase.Send(ctx, f.input); done <- dispatched{command: c, err: err} })
-	require.Eventually(t, func() bool { return f.clk.Waiters() > 0 }, 5*time.Second, time.Millisecond)
-	f.Wait()
-	f.clk.Advance(time.Second)
-	var res dispatched
-	select {
-	case res = <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("超时没有唤醒等待方")
-	}
-	group.Wait()
-	require.ErrorIs(t, res.err, ErrTimeout)
-	require.Equal(t, Timeout, res.command.State)
-	require.Len(t, f.sent, 2)
 }

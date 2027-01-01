@@ -69,6 +69,7 @@ func TestRepository(t *testing.T) {
 	t.Run("groupConflict", f.groupConflict)
 	t.Run("replies", f.replies)
 	t.Run("scan", f.scan)
+	t.Run("awaiting", f.awaiting)
 	t.Run("management", f.management)
 	t.Run("intents", f.intents)
 	t.Run("queue", f.queue)

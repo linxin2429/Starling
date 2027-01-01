@@ -113,7 +113,8 @@ message UplinkEnvelope {
 
 // DownlinkMessage 是发往接入节点的下行消息（协议 §14.3，data-plane.md §7.3）。
 // subject 为 core 的 iot.down.{node}（mq.DownSubject），ce-type 为 iot.connector.downlink.requested.v1，ce-id 为 mid，ce-time
-// 为下行创建时间；core 消息没有 Nats-Msg-Id 去重，设备按报文 id 在 10 分钟内去重（协议 §4.9）。
+// 为下行创建时间；core 消息没有 Nats-Msg-Id 去重，command 重发时 mid 不变。属性操作由设备按报文 id 在 10 分钟内去重（协议
+// §4.9），服务调用在结果未知后不重发。
 // 指令类由 command、NOTIFY 由 command 或 device 以请求-应答发送并取得 DeliveryAck。只有 command 的 QoS1 单播在收到设备
 // PUBACK 后产生 UPLINK_KIND_DELIVERED。SYSTEM_REPLY 由 processor、device、command、ota 或 pki 只发布、不设
 // reply subject，接入节点不回执。广播（CUSTOM，device_id 为空，Topic 为 /broadcast/{pk}/…）由 command 以同一 mid 逐节点

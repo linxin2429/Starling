@@ -33,7 +33,7 @@ const (
 	RuleEpochRegression Result = "epoch_regression"
 )
 
-// Outcome 含回执细节或脚本执行错误。只有超时与无响应者可在本轮再发一次。
+// Outcome 含回执细节或脚本执行错误。确定未发送时本轮可再发一次，回执超时只对可重复的指令适用。
 type Outcome struct {
 	Result               Result
 	Detail               string
@@ -109,13 +109,33 @@ func (m *Change) retryAt(now time.Time) time.Time {
 	return now.Add(d * time.Second)
 }
 
+// 不能再次下发的指令只登记终结的时刻。
 func (m *Change) retry(now time.Time) Intent {
-	intent := Intent{
-		TenantID: m.TenantID, Kind: TimerRetry, Key: m.ID.String(),
-		Version: m.Attempts, FireAt: m.retryAt(now),
+	intent := Intent{TenantID: m.TenantID, Kind: TimerRetry, Key: m.ID.String(), Version: m.Attempts}
+	if m.awaiting() {
+		intent.FireAt = m.settleAt()
+	} else {
+		intent.FireAt = m.retryAt(now)
 	}
 	m.Intents = append(m.Intents, intent)
 	return intent
+}
+
+// waitSettlement 处理 settleAt 之前到达的触发。上线补发与重新投递跳过这条指令，不阻塞同一设备后面的指令。
+// 提前不超过 lease 的 retry 视为主机时钟偏差，推迟时间不超过等待他人下发的上限。更早的由旧版本按重试间隔登记，
+// 改为登记 settleAt 并确认消息。逐条推迟近十分钟会占满消费者的在途上限，使其他设备的定时器得不到处理。
+func (m *Change) waitSettlement(trigger string, now time.Time) error {
+	if trigger != RetryTrigger {
+		return nil
+	}
+	if wait := m.settleAt().Sub(now); wait <= lease {
+		return &Deferred{Delay: wait}
+	}
+	m.Dirty = true
+	m.Attempts++
+	m.UpdatedAt = now
+	m.retry(now)
+	return nil
 }
 
 // 先校验租约，再修改状态。WRITTEN 在终态后仍须补记。

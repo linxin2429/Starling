@@ -91,7 +91,7 @@
 | `COMMAND_DELIVERY_REJECTED` | `FAILED_PRECONDITION` | 400 | 接入节点以永久性原因拒绝投递：Topic 不在设备允许范围、下行无法解析，或已超过下行的过期时间。metadata：command、detail（DeliveryAck.detail 的取值或 expired）。 |
 | `COMMAND_QUEUE_FULL` | `RESOURCE_EXHAUSTED` | 429 | 设备的离线队列已满，且产品的覆盖策略为拒绝新指令。metadata：command、limit。 |
 | `COMMAND_QUEUE_EVICTED` | `FAILED_PRECONDITION` | 400 | 设备的离线队列已满，本指令作为最旧的一条被淘汰（覆盖策略为丢弃最旧）。只出现在指令记录中。metadata：无。 |
-| `COMMAND_DELIVERY_UNKNOWN` | `FAILED_PRECONDITION` | 400 | 投递结果未知，且距首次下发已超过设备的下行去重窗口（设备协议 §4.9，10 分钟），不再补发，设备可能已执行。只出现在指令记录中。metadata：无。 |
+| `COMMAND_DELIVERY_UNKNOWN` | `FAILED_PRECONDITION` | 400 | 投递结果未知，且首次可能写出后 10 分钟内没有收到送达回执或应答。设备可能已执行，也可能没有收到；服务调用在此期间不会重复下发，其他指令已停止重发。有效期先到的指令为 STATE\_EXPIRED，不使用本原因。再次下发前须核实设备状态。只出现在指令记录中。metadata：无。 |
 | `COMMAND_SUPERSEDED` | `FAILED_PRECONDITION` | 400 | 属性设置在写出前已被同一设备更晚创建、且含相同属性的设置取代，不再写出。多出现在指令记录中；首次下发等待期间被取代时，SetDeviceProperties 也返回本原因。metadata：command。 |
 | `COMMAND_ATTEMPTS_EXHAUSTED` | `FAILED_PRECONDITION` | 400 | 请求路径未能完成首次下发，后台重新投递达到次数上限。只出现在指令记录中。metadata：无。 |
 | `COMMAND_RULE_AUTHORIZATION_REVOKED` | `FAILED_PRECONDITION` | 400 | 已确定未写出，规则授权、成员身份、设备资格或原目标风险清单已失效。 |

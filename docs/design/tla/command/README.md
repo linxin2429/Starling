@@ -1,6 +1,6 @@
 # P2 上行提交、离线防抖、指令与定时器验证附录
 
-在仓库根目录执行 `make tla SPEC=command`。16 个正常配置通过，47 个指定反例均命中。保留集中清单中同版替换和下行去重的 4 条反例。另用 [TimerResend](TimerResend.tla) 核对 [ADR-0083](../../../adr/0083-timer-first-content.md) 的返回值，用 13 条路径核对 [ADR-0070](../../../adr/0070-matured-timer-replacement.md) 的补投与扫描，5 条路径核对 [ADR-0076](../../../adr/0076-timer-intent-receipts.md)（已否决）的回执期限。
+在仓库根目录执行 `make tla SPEC=command`。21 个正常配置通过，64 个指定反例均命中。保留集中清单中同版替换和下行去重的 4 条反例。另用 [TimerResend](TimerResend.tla) 核对 [ADR-0083](../../../adr/0083-timer-first-content.md) 的返回值，用 13 条路径核对 [ADR-0070](../../../adr/0070-matured-timer-replacement.md) 的补投与扫描，5 条路径核对 [ADR-0076](../../../adr/0076-timer-intent-receipts.md)（已否决）的回执期限。[ServiceOnce](ServiceOnce.tla) 与 [OperationDedup](OperationDedup.tla) 核对 [ADR-0085](../../../adr/0085-unknown-service-call-no-resend.md)（提议）。
 
 ## TLA+ 模型
 
@@ -22,6 +22,9 @@
 | [CommandRetry](CommandRetry.tla) | [command](../../command.md) §5.5–5.6、§6.2，[数据面](../../data-plane.md) §5.5、§12.2。一条有 ID 的异步指令，两次占用，每次最多两个下行请求 | 328 | `CurrentAttempt` 校验 retry 版本和非 WRITTEN 结果的租约。`UncertainRetained` 要求可能执行过且仍排队时保留未知标记。`OnceAtDevice` 依赖设备保留记录、重复请求在同一窗口内到达、入队后不跨界 |
 | [DownlinkWindow](DownlinkWindow.tla) | [command](../../command.md) §5.5、[connector](../../connector.md) §6.11、[设备 SDK](../../device-sdk.md) §6.4。一次已执行但回执及应答丢失的下行，一次 MQTT 3.1.1 补发 | 16 | `TimelyAdmission` 限制平台开始准入的时刻。`PresentSuppresses` 要求设备已经有记录时抑制重做 |
 | [DownlinkWindow 保留记录场景](DownlinkWindow.retained.cfg) | 在上一模型中禁止容量淘汰与入队后跨窗口 | 7 | `OneExecution` 要求处理函数只执行一次。放开任一前提均有反例 |
+| [ServiceOnce](ServiceOnce.tla) | [ADR-0085](../../../adr/0085-unknown-service-call-no-resend.md)（提议），[command](../../command.md) §5.5–5.6、§6.1–6.2、§6.5。一条异步服务调用，两个可反复占用它的副本，含停顿、崩溃、回执丢失和旧版副本 | 210 | `WrittenOnce` 要求至多写入设备连接一次。`UncertainRetained` 要求可能写出过时保留未知标记。`OnlyUncertainFails` 禁止把确定未写出的指令判为结果未知。`Settles` 要求结果未知的指令最终得出结论 |
+| [OperationDedup](OperationDedup.tla) | ADR-0085 的方案比较。一次不可重复的操作，首次结果未知，平台可能补发一次，调用方可能重新创建指令。设备可能丢失记录、容量不足、时钟不准或未升级 | 8 | `AtMostOnce` 限制设备执行次数。`NeverRefused` 要求不因去重容量拒绝从未执行过的操作 |
+| OperationDedup 条件场景 | [只靠设备判重](OperationDedup.device.cfg)、[业务标识与持久判重齐备](OperationDedup.keyed.cfg)、[只靠截止时刻](OperationDedup.expire.cfg)，仅在配置首行所列条件下成立 | 44、132、20 | `AtMostOnce` |
 
 ### 活性与故障边界
 
@@ -32,6 +35,7 @@
 - `ReleaseHeld` 要求某消费者不再暂停后最终释放本地保留项。只对恢复后的保留项处理施加弱公平，不假定探测必然成功。探测退避只表示为一次到期，连续三次成功后关闭。
 - `TimerReplacement` 的 `SupplementDelivered` 要求依赖持续可用后，裁决时已到期且被替换的旧 ID 最终发布。只有能持续执行的 relay 动作受弱公平约束。允许依赖反复中断。
 - `TimerScan` 的 `ScanProgress` 检查稳定到期的 A 最终发布。前提是锁反复释放，依赖与预算最终持续满足，排队、读取和发布在持续可执行时受弱公平约束。正向配置用排队后无插队表示已排到队首的读者，未证明 PG 实际无饥饿。没有要求同页 B 停止变化。未覆盖多页游标、已投后的标记和换主。
+- `ServiceOnce` 的 `Settles` 只假定时间会前进、终结动作持续可用，不假定占用者恢复或设备应答。`WF_vars(Settle)` 在实现中有两处依据。CREATED 的指令由[终结扫描](../../../../services/command/internal/biz/finalize.go)的 `SweepCreated` 领取。QUEUED 的指令由 `retry` 定时器终结，没有登记过或已丢失时，由[周期核对](../../../../services/command/internal/biz/rebuild.go)的 `repairTrigger` 在期满后补登记，不要求设备在线。两处最后都经 `acquire` 置为 FAILED。
 - 其余模型检查安全性。登记、取消、复核与终态更新以单个 PG 事务为原子动作，事务失败为停顿，提交后丢回复可由重投覆盖。发布超时分别允许已经持久化和未持久化。页或处理上下文丢失保留 PG、流内记录和去重窗口，另有丢失窗口的动作。没有假定 NATS、数据库或服务最终恢复。
 
 ### 未覆盖部分
@@ -41,10 +45,11 @@
 - `TimerDispatch` 将同版本再次登记、拒绝、回滚归入停顿，它们都不改变持久状态。返回值是否足够由 `TimerResend` 检查，其中省略补发分页、限速和进程退出。`TimerResend` 只覆盖直接登记成功的情形，没有检查两处已知边界：改由意图表补登记队首键时不会换键，以及队首已到期但投递停顿时 C 可能先于 A 写出（[command](../../command.md) §6.1）。模型忽略近端索引、配额估计、分片均衡的计数和 24 小时后的水位清理。用换主和旧页继续执行覆盖租约交错，未证明 20 秒接管与时延目标。
 - 指令模型将重复消费表示成可反复选择同一回执和定时器，迟到反馈与发送状态独立交错。未跟踪同步调用方通知、广播、属性覆盖、队列容量与淘汰、数字 ID 复用、命令审计或设备自定义报文。重建模型的槽丢失与重新竞争最多有两轮实际重建，代标记完好时允许不限次数的周期核对，未证明所有失效槽最终就绪。
 - `CommandRetry` 把平台准入与设备收到合并为一步，设备正确按同一 ID 去重。到期动作可在占用与请求之间发生。`DownlinkWindow` 拆开这两步，记录平台与设备截止时刻的先后，省略精确秒数、协议重传和队列容量。未实测生产流量、PostgreSQL、NATS、Valkey 或设备。
+- `ServiceOnce` 以写入设备连接为一次，依赖接入节点的回执能区分确定未写出，以及已提交的 PostgreSQL 事务不丢失。省略队列容量、取消、有效期和脚本编码。`OperationDedup` 直接采用 `ServiceOnce` 的结论，省略应答内容、同一标识携带不同参数，以及执行与落盘之间掉电，后者见 [SDKDedup](../access/SDKDedup.tla) 和 [BusinessSequence](../access/BusinessSequence.tla)。
 
 ## 现行设计的不符合项与边界
 
-下行去重的两条设置 `Fault = "none"`，现行设计仍不符合。同版本替换的两条设置 `Fault = "sameVersion"`，是 [ADR-0083](../../../adr/0083-timer-first-content.md) 之前的行为。四个配置在单工作线程下逐一运行 TLC 均以退出码 12 命中所列不变量。可以在仓库根目录执行以下命令查看原始轨迹，将 `scenario` 换成对应配置文件名去掉末尾的 `.cfg` 即可。
+下行去重的两条设置 `Fault = "none"`，描述补发时的边界，服务调用已不再补发。同版本替换的两条设置 `Fault = "sameVersion"`，是 [ADR-0083](../../../adr/0083-timer-first-content.md) 之前的行为。四个配置在单工作线程下逐一运行 TLC 均以退出码 12 命中所列不变量。可以在仓库根目录执行以下命令查看原始轨迹，将 `scenario` 换成对应配置文件名去掉末尾的 `.cfg` 即可。
 
 ```bash
 (
@@ -95,14 +100,34 @@
 
 ### 下行去重承诺依赖设备保留记录与实际到达时间
 
-[ADR-0041](../../../adr/0041-state-conditional-update-idempotency.md) 的第一类消费者依赖设备十分钟去重，[command](../../command.md) §5.5 将下行截止限制到首次不确定尝试加十分钟。[设备 SDK](../../device-sdk.md) §2 G3 描述窗口内只执行一次，§6.4 明确了容量淘汰及内存模式重启会丢失记录。以下反例从一条有效期超过十分钟的异步服务调用开始，第一次已在设备执行，平台未收到 WRITTEN、DELIVERY 或业务应答，仍可补发。它们说明端到端的无条件保证不成立。
+**处理结果**　服务调用的写出结果未知后不再重发，以下两条轨迹对它不再出现，见[下一节](#服务调用结果未知后不再重发)。属性设置和属性获取仍会补发，重复执行的结果相同。自定义下行按接口说明为至少一次。
+
+以下说明补发依赖设备去重时的边界。[ADR-0041](../../../adr/0041-state-conditional-update-idempotency.md) 的第一类消费者依赖设备十分钟去重，[command](../../command.md) §5.5 将补发的截止限制到首次不确定尝试加十分钟。[设备 SDK](../../device-sdk.md) §6.4 写明容量淘汰及内存模式重启会丢失记录。反例从一条有效期超过十分钟的异步指令开始，第一次已在设备执行，平台未收到 WRITTEN、DELIVERY 或业务应答，随后补发。端到端的无条件保证不成立。
 
 1. [跨窗口到达](DownlinkWindow.delay.violation.cfg)，违反 `OneExecution`。例取首次不确定尝试在 0 秒，设备在 0.1 秒处理。补发于 599.9 秒通过 `Admit` 进入写队列，平台检查尚未到 600 秒。两次 `Tick` 分别跨过 600 秒和设备记录到期的 600.1 秒。若写队列或传输延迟至 600.2 秒才 `Receive`，设备查不到首次记录，执行计数从 1 升到 2。这条轨迹没有容量淘汰，平台也没有在截止后新发请求。它超出设备的十分钟承诺，体现了平台准入与设备处理之间的边界。
 2. [去重容量淘汰](DownlinkWindow.eviction.violation.cfg)，也违反 `OneExecution`。补发通过 `Admit` 后仍在同一窗口，`CapacityPressure` 代表其他已完成记录使条数或字节数超限，最早的该条记录被淘汰。执行 `Receive` 时没有缓存，计数升到 2。可用一条记录的缓存先完成 A，再完成 B，窗口内重送 A 检查回调次数。默认上限为 4096 条或 4 MiB，达到该条件同样适用。这里存在 SDK 目标和已说明例外间的范围差异。
 
 源码证据包括 [command.send](../../../../services/command/internal/biz/dispatch.go) 设定截止，[connector.Deliver](../../../../services/connector/internal/biz/downlink/delivery.go) 在准入前检查，[peer.Deliver](../../../../services/connector/internal/service/mqtt/engine/downlink.go) 入队即可返回 WRITTEN，[WriteLoop](../../../../third_party/mochi-mqtt/clients.go) 异步写出，[Cache.Begin 和 Complete](../../../../sdk/device-go/dedup/store.go) 在设备侧检查期限和容量。MQTT 3.1.1 不携带 MQTT 5 的过期属性。对非幂等设备操作可能造成重复执行。以上属于模型复现和代码路径核对，未测量实际连接延迟或触发比例。
 
-**验收与实际保证。** 平台在发送与处理入口判定截止，设备侧从首次记录起算，在每次查重时判断记录是否仍有效。保留 [command G2](../../command.md#2-目标) 与 [SDK G3](../../device-sdk.md#2-目标) 的验收目标。按上述两个顺序分别控制传输时延与缓存条数，再用总字节超限重做第二例，均须核对真实回调次数。[SDK 单测](../../../../sdk/device-go/dedup/store_test.go) 的 `TestMemoryStates` 已覆盖淘汰和过期后重新取得执行权，`TestJournalRestart` 核对文件恢复。文件模式不能抵消容量或到期。对于不可重复的设备操作，只有接收方按业务键持久去重、覆盖全部可能重投时间且能从执行与记账之间的崩溃恢复，才能依赖业务效果至多一次。[P3 规则控制](../../p3-integration.md) 另外要求危险目标的去重证据，结果未知停止自动重发，不能把这些条件默认套到 P2 普通指令。
+**验收与实际保证。** 平台在发送与处理入口判定截止，设备侧从首次记录起算，在每次查重时判断记录是否仍有效。各类指令的保证见 [command G2](../../command.md#2-目标) 与 [SDK G3](../../device-sdk.md#2-目标)。[SDK 单测](../../../../sdk/device-go/dedup/store_test.go) 的 `TestMemoryStates` 已覆盖淘汰和过期后重新取得执行权，`TestJournalRestart` 核对文件恢复。文件模式不能抵消容量或到期。调用方重新创建不可重复的操作时，只有设备按业务键持久去重、覆盖全部可能重投时间且能从执行与记账之间的崩溃恢复，才能依赖业务效果至多一次。[P3 规则控制](../../p3-integration.md)的动作不分方法，结果未知后都停止重发，危险目标还要提供去重证据。
+
+### 服务调用结果未知后不再重发
+
+[ADR-0085](../../../adr/0085-unknown-service-call-no-resend.md) 提议服务调用只在确定未写出时重试。`ServiceOnce` 按 command 的占用与标记核对：占用事务先写 `unconfirmed_at`，再发出请求，只有确定未写出才清除。标记存在时任何触发来源都不能再次占用，因此一条指令至多写出一次，与设备的去重记录无关。
+
+`OperationDedup` 比较各项能力单独和组合使用的结果。首次报文仍在途，平台补发与调用方重新创建都可能发生。
+
+| 反例配置 | 触发顺序 | 说明 |
+|---|---|---|
+| [时钟落后](OperationDedup.expire-clock.violation.cfg)、[淘汰](OperationDedup.expire-evict.violation.cfg)、[重启](OperationDedup.expire-restart.violation.cfg) | 首次执行后补发，设备的时钟落后，或在截止前丢失记录 | 只靠截止时刻不够 |
+| [未持久化](OperationDedup.device-volatile.violation.cfg)、[保留期不足](OperationDedup.device-window.violation.cfg)、[容量淘汰](OperationDedup.device-evict.violation.cfg) | 首次执行后记录丢失，补发到达 | 设备侧三项能力缺一不可 |
+| [设备未升级](OperationDedup.device-legacy.violation.cfg) | 旧设备忽略新字段，重启后收到补发 | 混跑时设备侧能力不起作用 |
+| [容量满时拒绝](OperationDedup.device-refuse.violation.cfg) | 其他操作占满容量，目标操作首次到达即得到 429 | 不淘汰记录的代价是拒绝新操作 |
+| [重新创建](OperationDedup.reissue.violation.cfg)、[只按 id 判重](OperationDedup.reissue-id.violation.cfg)、[业务标识未持久化](OperationDedup.reissue-volatile.violation.cfg) | 调用方在结果未知时创建第二条指令 | 平台停止重发管不到，须由设备按业务操作号持久判重 |
+
+`ServiceOnce` 的[混跑配置](ServiceOnce.mixed.violation.cfg)说明旧版 command 仍会补发，全部副本升级后才有保证。默认配置的可达状态中，结果未知并终结的有 76 个，其中 46 个从未写出、30 个写出过一次，调用方无法区分这两种情形。
+
+属性设置、属性获取和自定义下行不在上述范围内，仍按 [DownlinkWindow](DownlinkWindow.tla) 与 [CommandRetry](CommandRetry.tla) 描述的方式补发。
 
 ## 去掉保护的回归场景
 
@@ -119,3 +144,4 @@
 | CommandQueue | `mark` 旧轮检查后丢槽仍写 ready。`online` 标记丢失时仍信空队列。`periodic` 标记完好但局部丢失后不再核对 | 按重建 ID 条件写入，未就绪也登记补发，正常槽仍有修复路径 |
 | CommandRetry | `version` 已推进版本却接受旧 retry。`lease` 新副本占用后旧结果清租约。`unknown` 首次实际写出但超时，第二次未写出就清标记。`late` 越过窗口再次下行 | 版本与租约都匹配，保留首次未知证据，截止后不再写出 |
 | DownlinkWindow | `admission` 平台截止之后放行。`cache` 设备命中已完成记录仍重做 | 截止后拒绝准入，记录存在时复用既有结果 |
+| ServiceOnce | `second` 超时后立即再发。`claim` 结果未知后再次占用。`mixed` 旧副本补发。`forget` 把超时当作未写出。`clear` 确定未写出后不清标记。`stuck` 停止补发后没有安排终结 | 只有确定未写出才重试，标记在写出前提交，截止后一定终结 |

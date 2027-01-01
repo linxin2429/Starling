@@ -129,7 +129,7 @@ func (u *UseCase) transmit(ctx context.Context, job *dispatch) Outcome {
 }
 
 func (u *UseCase) second(ctx context.Context, job *dispatch, c Command, first Outcome) Outcome {
-	if c.Creator == RuleCreator {
+	if c.Creator == RuleCreator || (first.Result == Unknown && !c.mayRepeat()) {
 		return first
 	}
 	session, err := u.Sessions.Lookup(ctx, c)
@@ -272,7 +272,7 @@ func (u *UseCase) recoverDispatch(ctx context.Context, ref Ref, trigger string, 
 
 func (u *UseCase) decide(ctx context.Context, job *dispatch, out Outcome) (bool, *errorx.Error) {
 	c := job.command
-	if c.Creator == RuleCreator && out.Result == Unknown {
+	if out.Result == Unknown && (c.Creator == RuleCreator || !c.mayRepeat()) {
 		return false, nil
 	}
 	problem := out.failure(&c)
@@ -305,8 +305,10 @@ func (u *UseCase) acquire(m *Change, job *dispatch) (bool, error) {
 		m.Expire(Async, now)
 	case m.DispatchUntil.After(now):
 		return false, &Deferred{Delay: m.DispatchUntil.Sub(now)}
-	case !m.UnconfirmedAt.IsZero() && !now.Before(m.UnconfirmedAt.Add(dedup)):
+	case m.unsettled(now):
 		m.finish(Failed, ErrUnknown.Reason(), now)
+	case m.awaiting():
+		return false, m.waitSettlement(job.trigger, now)
 	case m.State == Created && m.Attempts >= u.opts.MaxAttempts:
 		m.finish(Failed, ErrAttempts.Reason(), now)
 	default:

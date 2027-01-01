@@ -156,18 +156,11 @@ func (m *Maintenance) repairTrigger(ctx context.Context, c *Command, progress *d
 	if !c.UpdatedAt.Before(cutoff) || c.DispatchUntil.After(now) || !now.Before(c.Deadline) {
 		return nil
 	}
-	if !progress.checked {
-		s, lookupErr := u.Sessions.Lookup(ctx, *c)
-		if lookupErr != nil {
-			return lookupErr
+	// 已到 settleAt 的只差终结，不要求设备在线。补发写出后没有记下结果时，指令没有登记过定时器。
+	if !c.unsettled(now) {
+		if online, err := m.onlineBefore(ctx, c, progress, cutoff); err != nil || !online || c.awaiting() {
+			return err
 		}
-		progress.checked = true
-		if s.Node != "" {
-			progress.connectedAt = s.Connected
-		}
-	}
-	if progress.connectedAt.IsZero() || !progress.connectedAt.Before(cutoff) {
-		return nil
 	}
 	repaired, err := m.Platform.RepairTrigger(ctx, *c, now, now.Add(progress.delay))
 	if err != nil {
@@ -178,4 +171,20 @@ func (m *Maintenance) repairTrigger(ctx context.Context, c *Command, progress *d
 		m.Observer.Repaired("trigger")
 	}
 	return nil
+}
+
+// onlineBefore 报告设备的当前会话是否早于 cutoff 上线。同一设备只查询一次会话。
+func (m *Maintenance) onlineBefore(ctx context.Context, c *Command, progress *deviceProgress, cutoff time.Time,
+) (bool, error) {
+	if !progress.checked {
+		s, err := m.UseCase.Sessions.Lookup(ctx, *c)
+		if err != nil {
+			return false, err
+		}
+		progress.checked = true
+		if s.Node != "" {
+			progress.connectedAt = s.Connected
+		}
+	}
+	return !progress.connectedAt.IsZero() && progress.connectedAt.Before(cutoff), nil
 }

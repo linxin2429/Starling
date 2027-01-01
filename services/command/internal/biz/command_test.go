@@ -27,7 +27,7 @@ func sample(now time.Time, mode Mode, state State) Command {
 
 func TestTransitions(t *testing.T) {
 	now := testClock().Now()
-	// 按设计逐项列举合法转移。已终结记录仍可补记送达、写出和同步超时后的应答。
+	// 按设计逐项列举合法转移。已终结记录仍可补记送达、写出和首次应答。
 	for _, tc := range []struct {
 		from, written, receipt, success, fail, timeout, expired, canceled, evicted State
 	}{
@@ -36,10 +36,10 @@ func TestTransitions(t *testing.T) {
 		{Sent, Sent, Delivered, Succeeded, Failed, Timeout, Expired, "", ""},
 		{Delivered, Delivered, Delivered, Succeeded, Failed, Timeout, Expired, "", ""},
 		{Succeeded, Succeeded, Succeeded, "", "", "", "", "", ""},
-		{Failed, Failed, Failed, "", "", "", "", "", ""},
+		{Failed, Failed, Failed, Failed, Failed, "", "", "", ""},
 		{Timeout, Timeout, Timeout, Timeout, Timeout, "", "", "", ""},
-		{Expired, Expired, Expired, "", "", "", "", "", ""},
-		{Canceled, Canceled, Canceled, "", "", "", "", "", ""},
+		{Expired, Expired, Expired, Expired, Expired, "", "", "", ""},
+		{Canceled, Canceled, Canceled, Canceled, Canceled, "", "", "", ""},
 	} {
 		for _, op := range []struct {
 			name string
@@ -60,6 +60,9 @@ func TestTransitions(t *testing.T) {
 				m := Change{Command: sample(now.Add(-time.Hour), op.mode, tc.from)}
 				if tc.from.Final() {
 					m.Payload = nil
+				}
+				if tc.from == Succeeded {
+					m.RepliedAt = now.Add(-time.Hour) // 只有首次应答能使业务指令成功。
 				}
 				op.fire(&m)
 				op.fire(&m)
@@ -212,6 +215,61 @@ func TestOutcomes(t *testing.T) {
 					require.Empty(t, retry.Kind)
 				}
 			})
+		}
+	}
+}
+
+// 先提交的终态不变。设备可能已经执行，首次应答不论指令因何终结都补记，供调用方核实。
+func TestLateAnswer(t *testing.T) {
+	now := testClock().Now()
+	for _, tc := range []struct {
+		name string
+		mode Mode
+		end  func(*Change)
+	}{
+		{"timeout", Sync, func(m *Change) { m.Expire(Sync, m.Deadline) }},
+		{"expired", Async, func(m *Change) { m.Expire(Async, m.Deadline) }},
+		{"canceled", Async, func(m *Change) { require.NoError(t, m.Cancel(now)) }},
+		{"unknown", Async, func(m *Change) { m.finish(Failed, ErrUnknown.Reason(), now) }},
+		{"evicted", Async, func(m *Change) { m.Evict(now) }},
+		{"superseded", Async, func(m *Change) { m.finish(Failed, ErrSuperseded.Reason(), now) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := Change{Command: sample(now, tc.mode, Queued)}
+			m.UnconfirmedAt = now
+			tc.end(&m)
+			ended := m.Command
+			for _, code := range []int32{200, 500} {
+				m.Answer(Reply{At: now, Code: code}, now.Add(2*time.Hour))
+			}
+			require.Equal(t, int32(200), m.ReplyCode)
+			require.False(t, m.DeliveryUnconfirmed())
+			require.Equal(t, ended.State, m.State)
+			require.Equal(t, ended.ErrorReason, m.ErrorReason)
+			require.Equal(t, ended.FinishedAt, m.FinishedAt)
+			require.Equal(t, ended.TerminalRevision, m.TerminalRevision)
+			require.Equal(t, ended.Revision+1, m.Revision)
+			require.Len(t, m.Events, 2)
+		})
+	}
+}
+
+// 设备能上报任意指令 ID。规则动作从未写出时，这样的应答不能作为执行证据。
+func TestUnwrittenRuleAnswer(t *testing.T) {
+	now := testClock().Now()
+	for _, end := range []func(*Change){
+		func(*Change) {},
+		func(m *Change) { m.Expire(Async, m.Deadline) },
+	} {
+		m := Change{Command: sample(now, Async, Queued)}
+		m.Rule = &RuleAction{State: RuleReady}
+		end(&m)
+		want := m.Command
+		m.Dirty = false
+		for _, reply := range []*Reply{{At: now, Code: 200}, nil} {
+			queued, signal := m.feedback(Feedback{At: now, Reply: reply}, now)
+			require.False(t, queued || signal || m.Dirty)
+			require.Equal(t, want, m.Command)
 		}
 	}
 }

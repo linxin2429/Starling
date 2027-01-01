@@ -4,6 +4,7 @@ package biz
 
 import (
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -113,6 +114,20 @@ func (c *Command) ExpireTime() time.Time {
 }
 
 func (c *Command) dispatchable() bool { return c.State == Created || c.State == Queued }
+
+// mayRepeat 报告写出结果未知后能否再次下发。服务调用（含透传产品）可能有不可重复的副作用。
+func (c *Command) mayRepeat() bool { return !strings.HasPrefix(c.Method, serviceMethod) }
+
+// awaiting 报告指令可能已经写出且不能再次下发，只等待回证或期满终结（ADR-0085）。
+func (c *Command) awaiting() bool { return !c.UnconfirmedAt.IsZero() && !c.mayRepeat() }
+
+// settleAt 是写出结果未知的指令仍无回证时的终结时刻。
+func (c *Command) settleAt() time.Time { return c.UnconfirmedAt.Add(dedup) }
+
+// unsettled 报告指令已到 settleAt，只差终结。
+func (c *Command) unsettled(now time.Time) bool {
+	return !c.UnconfirmedAt.IsZero() && !now.Before(c.settleAt())
+}
 
 // Change 在仓储持有的行锁内执行。可能跨过多个状态，Events 保留每个版本的不可变快照。
 // 仅更新租约或计数时不发事件。仓储在相同事务中写入意图与审计，提交后才推送事件。
@@ -226,10 +241,9 @@ type Reply struct {
 	At      time.Time
 }
 
-// Answer 以先提交的终态为准。TIMEOUT 后首次应答只补记，不改变同步调用的结果。
+// Answer 以先提交的终态为准。终结后到达的首次应答只补记内容，不改变终态、原因和完成时间。
 func (m *Change) Answer(r Reply, now time.Time) {
-	if m.Type == Custom || !m.RepliedAt.IsZero() ||
-		(m.State.Final() && m.State != Timeout && (m.Rule == nil || m.Rule.State == RuleReady)) {
+	if m.Type == Custom || !m.RepliedAt.IsZero() {
 		return
 	}
 	m.confirmRule()
