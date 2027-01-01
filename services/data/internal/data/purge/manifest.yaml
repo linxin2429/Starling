@@ -1,0 +1,78 @@
+service: data
+tables:
+  - {name: goose_db_version, tenant: {action: none, reason: 迁移版本}}
+  - {name: mq_inbox, key: [consumer, mid], tenant: {action: none, reason: 消费去重不含租户}}
+  - {name: mq_outbox, tenant: {action: expires, retention: 168h, reason: 已发布事件}}
+  - {name: telemetry_reader, tenant: &reader {action: none, reason: 平台遥测读者}}
+  - {name: telemetry_member, tenant: *reader}
+  - {name: telemetry_open, tenant: {action: none, reason: 跨租户帧，未决帧由清除证明核对}}
+  - {name: data_archive_guard, tenant: &platform {action: none, reason: 仅平台租户}}
+  - {name: data_dlq_replay_fence, tenant: *platform}
+  - {name: data_orphan_check, tenant: *platform}
+  - {name: ingest_bitmap, tenant: &ingest {action: none, reason: 平台写入进度}}
+  - {name: ingest_checkpoint, tenant: *ingest}
+  - {name: ingest_health, tenant: *ingest}
+  - {name: ingest_plan_gc, tenant: *ingest}
+  - {name: ingest_progress, tenant: *ingest}
+  - {name: ingest_recovery_audit, tenant: *ingest}
+  - {name: ingest_retired_epoch, tenant: *ingest}
+  - {name: coverage_gap, tenant: delete, device: delete, device_column: device_id, product: delete, product_column: product_id}
+  - {name: data_coverage, tenant: delete, product: delete, product_column: product_id}
+  - {name: data_export_spec, tenant: delete, device: &task {action: expires, retention: 168h, reason: 随导出任务}}
+  - {name: data_model_boundary, tenant: delete, product: delete, product_column: product_id}
+  - {name: data_prefix_checkpoint, tenant: delete}
+  - {name: data_replay_witness, tenant: delete}
+  - {name: data_request, tenant: delete}
+  - {name: data_retired_prefix, tenant: delete, device: {action: retained, reason: 旧来源核销且租户保留期届满后清除}}
+  - {name: data_task, tenant: delete, device: *task}
+  - {name: data_tenant_usage, tenant: delete}
+  - name: rollup_batch
+    tenant: delete
+    device: &digest {action: expires, retention: 24h, reason: 结算后保留摘要}
+    product: &rollup {action: custom, reason: 先清理批次与名册再删除策略}
+    product_column: product_id
+  - {name: rollup_occurrence, tenant: delete}
+  - {name: rollup_policy, tenant: delete, product: *rollup, product_column: product_id}
+  - name: rollup_roster_page
+    tenant: delete
+    device: {action: expires, retention: 24h, reason: 名册含设备 ID，候选和已发布窗口均不再引用后起算}
+    product: *rollup
+    product_column: policy_id
+  - {name: rollup_schedule, tenant: delete}
+  - {name: rollup_window, tenant: delete, product: *rollup, product_column: product_id}
+  - {name: rule_aggregate_batch, tenant: delete, device: *digest}
+  - {name: rule_aggregate_read, tenant: delete}
+  - {name: schema_request, tenant: delete, tenant_column: product_tenant_id, product: delete, product_column: product_id}
+  - {name: status_prefix, tenant: delete, device: delete, device_column: device_id, product: delete, product_column: product_id}
+  - {name: super_table, tenant: delete, tenant_column: product_tenant_id, product: delete, product_column: product_id}
+  - {name: tenant_storage, tenant: delete, tenant_column: id}
+objects:
+  - {bucket: iot-exports, module: data}
+valkey:
+  - {pattern: "iot:dp:<t32>:{<d32>}", tenant: delete, device: delete}
+  - {pattern: "iot:dp-proof:<t32>:{<d32>}", tenant: delete, device: delete}
+tdengine:
+  - name: prop_{pid}
+    prefix: p_
+    databases: &tiers [iot_d30, iot_d90, iot_d365, iot_d1095]
+    device: delete
+    product: delete
+    tenant: delete
+  - {name: "rprop_{pid}", prefix: rp_, databases: *tiers, device: delete, product: delete, tenant: delete}
+  - {name: prop_ext, prefix: px_, databases: *tiers, device: delete, product: &per_device {action: custom, reason: 随设备清理}, tenant: delete}
+  - {name: event, prefix: ev_, databases: *tiers, device: delete, product: *per_device, tenant: delete}
+  - {name: status_log, prefix: st_, databases: *tiers, device: delete, product: *per_device, tenant: delete}
+  - {name: cmd_log, prefix: cmd_, databases: *tiers, device: delete, product: *per_device, tenant: delete}
+  - {name: device_log, prefix: dlog_, databases: *tiers, device: delete, product: *per_device, tenant: delete}
+  - {name: job_log, prefix: job_, databases: *tiers, device: delete, product: *per_device, tenant: delete}
+  - {name: ota_log, prefix: ota_, databases: *tiers, device: delete, product: *per_device, tenant: delete}
+  - {name: msg_log, prefix: msg_, databases: [iot_trace], device: delete, product: *per_device, tenant: delete}
+  - {name: conn_log, prefix: conn_, databases: [iot_trace], device: delete, product: *per_device, tenant: delete}
+  - {name: rollup_1h, prefix: rh_, databases: [iot_rollup], device: delete, product: *per_device, tenant: delete}
+  - {name: rollup_1d, prefix: rd_, databases: [iot_rollup], device: delete, product: *per_device, tenant: delete}
+  - name: rule_exec
+    prefix: rx_
+    databases: [iot_ops]
+    device: &exec {action: expires, retention: 9600h, reason: 规则执行摘要}
+    product: *exec
+    tenant: delete

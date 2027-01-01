@@ -1,0 +1,11 @@
+service: ota
+tables:
+  - {name: goose_db_version, tenant: {action: none, reason: 迁移版本}}
+  - {name: mq_outbox, tenant: {action: expires, retention: 168h, reason: 已发布事件}}
+  - {name: ota_package, tenant: delete, product: {action: custom, reason: 软删除并退还名额，删除对象后清除行}, product_column: product_id}
+  - {name: ota_job, tenant: delete, product: {action: custom, reason: 随升级包清除}}
+  - {name: ota_device_module, tenant: delete, device: delete, device_column: device_id, product: delete, product_column: product_id}
+  - {name: ota_task, tenant: delete}
+  - {name: ota_tenant_usage, tenant: delete}
+objects:
+  - {bucket: iot-firmware, module: ota}

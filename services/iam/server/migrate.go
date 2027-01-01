@@ -11,6 +11,7 @@ import (
 	"github.com/linxin2429/Starling/services/iam/conf"
 	"github.com/linxin2429/Starling/services/iam/internal/data"
 	"github.com/linxin2429/Starling/services/iam/internal/data/migrations"
+	"github.com/linxin2429/Starling/services/iam/internal/data/purge"
 )
 
 // Migrate 执行数据库迁移（cli.Spec.Migrate）：goose（SQL 迁移 + 角色名参数化的 Go 迁移），up 类子命令成功后
@@ -43,6 +44,9 @@ func runMigrate(ctx context.Context, cfg *conf.Migration, args []string, out io.
 	defer func() { _ = m.Close() }() // 关闭失败不影响迁移结果
 	if err := m.Run(ctx, args); err != nil {
 		return fmt.Errorf("iam: 迁移: %w", err)
+	}
+	if err := purge.SyncGrants(ctx, args, cfg.Migrate.Config, cfg.Migrate.AppRole); err != nil {
+		return err
 	}
 	if len(args) == 0 || !slices.Contains([]string{db.MigrateUp, db.MigrateUpTo, db.MigrateRedo}, args[0]) {
 		return nil

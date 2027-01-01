@@ -78,7 +78,7 @@ func (p *recoveryPair) primaryDB(t *testing.T) *testutil.DB {
 	d := &pkgtest.Database{Name: "recovery", Password: p.password}
 	d.MigratorDSN = recoveryDSN(p.primary, d.MigratorRole())
 	writer := d.Name + "_writer"
-	for _, role := range []string{d.MigratorRole(), d.AppRole(), d.PlatformRole(), writer} {
+	for _, role := range []string{d.MigratorRole(), d.AppRole(), d.PlatformRole(), d.PurgeRole(), writer} {
 		_, err := admin.Exec(ctx, "CREATE ROLE "+pgx.Identifier{role}.Sanitize()+
 			" LOGIN NOBYPASSRLS PASSWORD '"+p.password+"'")
 		require.NoError(t, err)

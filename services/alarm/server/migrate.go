@@ -15,6 +15,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/services/alarm/conf"
 	"github.com/linxin2429/Starling/services/alarm/internal/data/migrations"
+	"github.com/linxin2429/Starling/services/alarm/internal/data/purge"
 )
 
 // Migrate 执行 goose 迁移或单独维护告警处置流水的月分区。
@@ -50,6 +51,9 @@ func RunMigrate(ctx context.Context, cfg *conf.Migration, args []string, out io.
 			}
 			if err := errors.Join(m.Run(ctx, args), m.Close()); err != nil {
 				return fmt.Errorf("alarm: 迁移: %w", err)
+			}
+			if err := purge.SyncGrants(ctx, args, cfg.Migrate.Config, cfg.Migrate.AppRole); err != nil {
+				return err
 			}
 			enabled, err := needsMaintenance(ctx, pool, args)
 			if err != nil || !enabled {

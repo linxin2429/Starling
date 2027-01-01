@@ -17,6 +17,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/pkg/dekstore"
 	"github.com/linxin2429/Starling/pkg/mq/outbox"
+	"github.com/linxin2429/Starling/pkg/purge"
 )
 
 // FS 是经 goose 版本管理的通知表结构。
@@ -58,12 +59,20 @@ func GoMigrations(r Roles) ([]*goose.Migration, error) {
 			"GRANT SELECT (tenant_id, id, shard, due_at, turn) ON "+table+" TO "+r.Platform)
 		down = append(down, "DROP POLICY IF EXISTS "+policy, "REVOKE ALL ON "+table+" FROM "+r.Platform)
 	}
+	role, err := purge.Role(r.App)
+	if err != nil {
+		return nil, err
+	}
 	return []*goose.Migration{
 		goose.NewGoMigration(20261227000000, execute(outbox.SchemaUp), execute(outbox.SchemaDown)), dek,
 		goose.NewGoMigration(20261227000900, execute(strings.Join(up, ";\n")), execute(strings.
 			Join(down, ";\n"))),
 		goose.NewGoMigration(20261227000931, execute("REVOKE ALL ON notify_intake_repair FROM "+r.Platform+
 			"; REVOKE UPDATE, DELETE, TRUNCATE ON notify_intake_repair FROM "+r.App), nil),
+		goose.NewGoMigration(20270101060000,
+			execute("CREATE POLICY rls_notify_intake_repair_purge ON notify_intake_repair FOR DELETE TO "+role+
+				" USING (tenant_id = current_setting('app.tenant_id')::uuid)"),
+			execute("DROP POLICY rls_notify_intake_repair_purge ON notify_intake_repair")),
 	}, nil
 }
 

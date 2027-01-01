@@ -1,0 +1,47 @@
+service: notify
+tables:
+  - {name: goose_db_version, tenant: {action: none, reason: 迁移版本}}
+  - {name: mq_inbox, key: [consumer, mid], tenant: {action: none, reason: 消费去重不含租户}}
+  - {name: mq_outbox, tenant: {action: expires, retention: 168h, reason: 已发布事件}}
+  - {name: announcement, tenant: delete}
+  - {name: announcement_read, tenant: delete}
+  - {name: announcement_target, tenant: delete}
+  - {name: channel_secret, tenant: delete}
+  - {name: channel_test, tenant: delete}
+  - {name: inbox_identity, tenant: delete}
+  - {name: inbox_message, key: [id, created_at], tenant: delete}
+  - {name: notification, key: [id, created_at], tenant: delete}
+  - {name: notification_delivery, key: [id, created_at], tenant: delete}
+  - {name: notification_identity, tenant: delete}
+  - {name: notification_intake, tenant: delete}
+  - {name: notify_attempt, key: [id, created_at], tenant: delete}
+  - {name: notify_attempt_key, tenant: delete}
+  - {name: notify_batch, tenant: delete}
+  - {name: notify_binding, tenant: delete}
+  - {name: notify_budget, tenant: delete}
+  - {name: notify_check, tenant: delete}
+  - {name: notify_circuit, tenant: delete}
+  - {name: notify_control, tenant: delete}
+  - {name: notify_denial, tenant: delete}
+  - {name: notify_denial_source, tenant: delete}
+  - {name: notify_dispatch, tenant: delete, device: &history {action: expires, retention: 2904h, reason: 随流水分区到期}}
+  - {name: notify_dispatch_due, tenant: delete}
+  - {name: notify_dispatch_work, tenant: delete}
+  - {name: notify_due, tenant: delete}
+  - {name: notify_grant, tenant: delete}
+  - {name: notify_inbox_budget, tenant: delete}
+  - {name: notify_intake_repair, tenant: delete}
+  - {name: notify_issue, tenant: delete, device: *history}
+  - {name: notify_preference, tenant: delete}
+  - {name: notify_privacy, tenant: {action: none, reason: 仅平台租户}}
+  - {name: notify_receipt, key: [id, created_at], tenant: delete}
+  - {name: notify_receipt_key, tenant: delete}
+  - {name: notify_request, tenant: delete}
+  - {name: notify_resource, tenant: delete}
+  - {name: notify_revision, tenant: delete}
+  - {name: notify_selector, tenant: delete}
+  - {name: notify_slot, tenant: delete}
+  - {name: notify_target_key, tenant: delete}
+  - {name: notify_verification, tenant: delete}
+  - {name: notify_work, tenant: delete, device: {action: expires, retention: 24h, reason: 已结算工作}}
+  - {name: tenant_data_key, tenant: delete}

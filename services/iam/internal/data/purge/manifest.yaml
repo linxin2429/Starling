@@ -1,0 +1,36 @@
+service: iam
+tables:
+  - {name: goose_db_version, tenant: {action: none, reason: 迁移版本}}
+  - {name: mq_inbox, key: [consumer, mid], tenant: {action: none, reason: 消费去重不含租户}}
+  - {name: mq_outbox, tenant: {action: expires, retention: 168h, reason: 已发布事件}}
+  - {name: tenant, tenant_column: id, tenant: anonymize}
+  - {name: tenant_setting, tenant: delete}
+  - {name: tenant_data_key, tenant: delete}
+  - {name: app, tenant: delete}
+  - {name: app_access_key, tenant: delete}
+  - {name: department, tenant: delete}
+  - {name: iam_user, tenant: delete}
+  - {name: role, tenant: delete}
+  - {name: role_binding, tenant: delete}
+  - {name: role_department, tenant: delete}
+  - {name: role_permission, tenant: delete}
+  - {name: security_sample, tenant: delete}
+  - {name: session, tenant: delete}
+  - {name: user_mfa, tenant: delete}
+  - {name: user_identity, tenant: delete}
+  - {name: identity_provider, tenant: delete}
+  - {name: resource_grant, tenant: delete}
+  - {name: iam_task, tenant: delete}
+  - {name: user_import_row, tenant: delete}
+  - {name: audit_log, key: [id, created_at], tenant: {action: retained, retention: 8760h, reason: 在线审计}}
+  - {name: login_log, key: [id, created_at], tenant: {action: retained, retention: 4320h, reason: 登录记录}}
+  - {name: log_seal, key: [id, window_start], tenant: {action: retained, retention: 8760h, reason: 封口摘要}}
+  - {name: log_archive, tenant: {action: retained, retention: 8760h, reason: 归档对象索引}}
+  - {name: platform_stat, tenant: {action: none, reason: 平台汇总}}
+  - {name: seal_manifest, tenant: {action: none, reason: 平台封口清单}}
+objects:
+  - {bucket: iot-exports, module: iam}
+  - {bucket: iot-archive, module: iam, tenant: {action: retained, retention: 8760h, reason: 归档完成后保留一年}}
+valkey:
+  - {pattern: "iot:iam:*", tenant: {action: expires, retention: 24h, reason: 短期认证状态}}
+  - {pattern: "iot:rl:iam:*", tenant: {action: expires, retention: 24h, reason: 请求限速}}

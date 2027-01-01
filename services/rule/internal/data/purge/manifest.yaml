@@ -1,0 +1,90 @@
+service: rule
+tables:
+  - {name: goose_db_version, tenant: {action: none, reason: 迁移版本}}
+  - {name: mq_inbox, key: [consumer, mid], tenant: {action: none, reason: 消费去重不含租户}}
+  - {name: mq_outbox, tenant: {action: expires, retention: 168h, reason: 已发布事件}}
+  - {name: telemetry_reader, tenant: &reader {action: none, reason: 平台遥测读者}}
+  - {name: telemetry_member, tenant: *reader}
+  - {name: rule_action, tenant: delete}
+  - {name: rule_action_scope, tenant: delete, device: &decision {action: expires, retention: 720h, reason: 已结算决定存根}}
+  - {name: rule_aggregate_batch, tenant: delete}
+  - {name: rule_aggregate_read, tenant: delete}
+  - {name: rule_aggregate_result, tenant: delete, device: *decision}
+  - {name: rule_alarm_change, tenant: delete}
+  - {name: rule_alarm_progress, tenant: delete}
+  - {name: rule_alarm_signal, tenant: delete}
+  - {name: rule_archive_gap, tenant: delete}
+  - {name: rule_archive_pending, tenant: delete}
+  - {name: rule_binding, tenant: delete}
+  - {name: rule_binding_revision, tenant: delete}
+  - {name: rule_branch, tenant: delete}
+  - {name: rule_catalog, tenant: delete}
+  - {name: rule_command_fact, tenant: delete, device: *decision}
+  - {name: rule_command_terminal, tenant: delete}
+  - {name: rule_cron, tenant: delete}
+  - {name: rule_cron_hint, tenant: delete}
+  - {name: rule_cron_spec, tenant: delete}
+  - {name: rule_definition, tenant: delete}
+  - {name: rule_delivery, tenant: delete}
+  - {name: rule_delivery_attempt, key: [id, created_at], tenant: delete}
+  - {name: rule_delivery_closure, key: [id, closed_at], tenant: delete}
+  - {name: rule_diagnostic, tenant: delete, device: {action: custom, reason: 终止诊断}}
+  - {name: rule_diagnostic_event, key: [id, created_at], tenant: delete}
+  - {name: rule_execution, tenant: delete, device: *decision}
+  - {name: rule_execution_log, key: [id, created_at], tenant: delete}
+  - {name: rule_feedback, tenant: delete}
+  - {name: rule_grant, tenant: delete}
+  - {name: rule_group_cursor, tenant: delete}
+  - {name: rule_group_member, tenant: delete}
+  - {name: rule_guard, tenant: delete, device: delete, device_column: object_id}
+  - {name: rule_input, tenant: delete, device: *decision}
+  - {name: rule_inspection, tenant: delete}
+  - {name: rule_notification, tenant: delete}
+  - {name: rule_occurrence, tenant: delete}
+  - {name: rule_override, tenant: delete, device: *decision}
+  - {name: rule_path, tenant: delete, device: *decision}
+  - {name: rule_quota, tenant: delete}
+  - {name: rule_reference, tenant: delete}
+  - {name: rule_release, tenant: delete}
+  - {name: rule_release_item, tenant: delete}
+  - {name: rule_replay, tenant: delete}
+  - {name: rule_replica, tenant: delete}
+  - {name: rule_request, tenant: delete}
+  - {name: rule_scope, tenant: delete, device: *decision}
+  - {name: rule_script, tenant: delete}
+  - {name: rule_signal_cursor, tenant: delete, device: delete, device_column: object_id}
+  - {name: rule_signal_fence, tenant: delete, device: *decision}
+  - {name: rule_signal_head, tenant: delete}
+  - {name: rule_sink, tenant: delete}
+  - {name: rule_sink_budget, tenant: delete}
+  - {name: rule_sink_credential, tenant: delete}
+  - {name: rule_sink_dispatch, tenant: delete}
+  - {name: rule_sink_request, tenant: delete}
+  - {name: rule_sink_route, tenant: delete}
+  - {name: rule_sink_runtime, tenant: delete}
+  - {name: rule_sink_test, tenant: delete}
+  - {name: rule_sink_version, tenant: delete}
+  - {name: rule_source_progress, tenant: delete}
+  - {name: rule_stage, tenant: delete, device: delete, device_column: object_id}
+  - {name: rule_state, tenant: delete, device: {action: custom, reason: 先经状态头定位再按 head_id 删除}, device_column: head_id}
+  - {name: rule_state_head, tenant: delete, device: delete, device_column: object_id}
+  - {name: rule_sub_budget, tenant: delete}
+  - {name: rule_sub_dispatch, tenant: delete}
+  - {name: rule_sub_entry, tenant: delete}
+  - {name: rule_sub_gap, key: [id, created_at], tenant: delete}
+  - {name: rule_sub_head, tenant: delete}
+  - {name: rule_sub_lease, tenant: delete}
+  - {name: rule_sub_request, tenant: delete}
+  - {name: rule_sub_slot, tenant: delete}
+  - {name: rule_sub_ticket, tenant: delete}
+  - {name: rule_subscription, tenant: delete}
+  - {name: rule_subscription_group, tenant: delete}
+  - {name: rule_task, tenant: delete}
+  - {name: rule_timer_intent, tenant: delete, device: {action: custom, reason: 停止定时器登记}}
+  - {name: rule_version, tenant: delete}
+  - {name: rule_wait, tenant: delete, device: {action: custom, reason: 终止等待}}
+  - {name: rule_webhook_input, tenant: delete}
+  - {name: tenant_data_key, tenant: delete}
+valkey:
+  - {pattern: "iot:rs:*", tenant: &cache {action: expires, retention: 24h, reason: 状态缓存}, device: *cache}
+  - {pattern: "iot:rl:rule:*", tenant: {action: expires, retention: 24h, reason: 请求限速}}

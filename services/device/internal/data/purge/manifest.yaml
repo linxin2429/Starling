@@ -1,0 +1,27 @@
+service: device
+tables:
+  - {name: goose_db_version, tenant: {action: none, reason: 迁移版本}}
+  - {name: mq_inbox, key: [consumer, mid], tenant: {action: none, reason: 消费去重不含租户}}
+  - {name: mq_outbox, tenant: {action: expires, retention: 168h, reason: 已发布事件}}
+  - {name: device, tenant: delete, device: {action: custom, reason: 完成后保留 30 天再删除}, device_column: id}
+  - {name: device_connectivity, tenant: delete, device: delete, device_column: device_id}
+  - {name: device_group, tenant: delete}
+  - {name: device_group_member, tenant: delete, device: delete, device_column: device_id}
+  - {name: device_import_row, tenant: delete, device: {action: expires, retention: 168h, reason: 随导入任务}}
+  - {name: device_product_state, tenant: delete, product: {action: retained, reason: 产品墓碑保留至租户注销}}
+  - {name: device_scope_change, tenant: delete, device: {action: expires, retention: 168h, reason: 规则追赶}}
+  - {name: device_scope_clock, tenant: delete}
+  - {name: device_security_source, tenant: delete}
+  - {name: device_security_window, tenant: delete}
+  - {name: device_task, tenant: delete}
+  - {name: device_tenant_usage, tenant: delete}
+  - {name: security_sample, tenant: delete}
+  - {name: tenant_data_key, tenant: delete}
+  - {name: device_product_usage, tenant: delete, product: delete, product_column: product_id}
+  - {name: device_registration_window, tenant: delete}
+  - {name: device_registration_source, tenant: delete, product: delete, product_column: product_id}
+objects:
+  - {bucket: iot-exports, module: device}
+valkey:
+  - {pattern: "iot:rl:device:*", tenant: {action: expires, retention: 24h, reason: 请求限速}}
+  - {pattern: "iot:nonce:device:*", tenant: {action: expires, retention: 24h, reason: 注册重放保护}}

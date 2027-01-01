@@ -1,0 +1,40 @@
+service: alarm
+tables:
+  - {name: goose_db_version, tenant: {action: none, reason: 迁移版本}}
+  - {name: mq_inbox, key: [consumer, mid], tenant: {action: none, reason: 消费去重不含租户}}
+  - {name: mq_outbox, tenant: {action: expires, retention: 168h, reason: 已发布事件}}
+  - {name: alarm_bucket, tenant: delete}
+  - {name: alarm_candidate, tenant: delete}
+  - {name: alarm_change_counter, tenant: delete}
+  - {name: alarm_cursor, tenant: delete}
+  - {name: alarm_definition_part, tenant: delete}
+  - {name: alarm_export_row, tenant: delete}
+  - {name: alarm_export_spec, tenant: delete}
+  - {name: alarm_inhibition, tenant: delete, device: &config {action: retained, reason: 用户配置保留到修改}}
+  - {name: alarm_inspection, tenant: delete}
+  - {name: alarm_instance, tenant: delete, device: &close {action: custom, reason: 关闭告警并清除复核标记}}
+  - {name: alarm_instance_change, tenant: delete}
+  - {name: alarm_key, tenant: delete, device: *close}
+  - {name: alarm_notification, tenant: delete}
+  - {name: alarm_occurrence, tenant: delete}
+  - {name: alarm_on_call_group, tenant: delete}
+  - {name: alarm_override, tenant: delete, device: *config}
+  - {name: alarm_policy, tenant: delete}
+  - {name: alarm_policy_revision, tenant: delete}
+  - {name: alarm_record, key: [id, created_at], tenant: delete, device: {action: expires, retention: 4320h, reason: 告警流水}}
+  - {name: alarm_replay, tenant: delete}
+  - {name: alarm_request, tenant: delete}
+  - {name: alarm_schedule, tenant: delete}
+  - {name: alarm_signal, tenant: delete}
+  - {name: alarm_signal_fence, tenant: delete}
+  - {name: alarm_silence, tenant: delete}
+  - {name: alarm_silence_target, tenant: delete, device: *config}
+  - {name: alarm_task, tenant: delete}
+  - {name: alarm_template, tenant: delete}
+  - {name: alarm_template_revision, tenant: delete}
+  - {name: alarm_timer, tenant: delete, device: *close}
+  - {name: alarm_usage, tenant: delete}
+  - {name: alarm_work, tenant: delete}
+  - {name: tenant_data_key, tenant: delete}
+objects:
+  - {bucket: iot-exports, module: alarm}

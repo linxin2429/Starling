@@ -9,6 +9,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/services/device/conf"
 	"github.com/linxin2429/Starling/services/device/internal/data/migrations"
+	"github.com/linxin2429/Starling/services/device/internal/data/purge"
 )
 
 // Migrate 执行数据库迁移（cli.Spec.Migrate）：goose（SQL 迁移 + 角色名参数化的 Go 迁移）。
@@ -40,6 +41,9 @@ func runMigrate(ctx context.Context, cfg *conf.Migration, args []string, out io.
 	defer func() { _ = m.Close() }() // 关闭失败不影响迁移结果
 	if err := m.Run(ctx, args); err != nil {
 		return fmt.Errorf("device: 迁移: %w", err)
+	}
+	if err := purge.SyncGrants(ctx, args, cfg.Migrate.Config, cfg.Migrate.AppRole); err != nil {
+		return err
 	}
 	return nil
 }

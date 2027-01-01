@@ -12,6 +12,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/db"
 	"github.com/linxin2429/Starling/services/rule/conf"
 	"github.com/linxin2429/Starling/services/rule/internal/data/migrations"
+	"github.com/linxin2429/Starling/services/rule/internal/data/purge"
 )
 
 // Migrate 仅加载独立作业所需的 PG 直连配置。
@@ -76,6 +77,9 @@ func apply(ctx context.Context, cfg *conf.Migration, r migrations.Roles, args []
 	defer func() { result = errors.Join(result, m.Close()) }()
 	if err := m.Run(ctx, args); err != nil {
 		return fmt.Errorf("rule: 迁移: %w", err)
+	}
+	if err := purge.SyncGrants(ctx, args, cfg.Migrate.Config, cfg.Migrate.AppRole); err != nil {
+		return err
 	}
 	return nil
 }

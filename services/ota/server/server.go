@@ -14,6 +14,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/services/ota/conf"
 	"github.com/linxin2429/Starling/services/ota/internal/data/migrations"
+	"github.com/linxin2429/Starling/services/ota/internal/data/purge"
 	"github.com/linxin2429/Starling/services/ota/internal/service"
 )
 
@@ -34,7 +35,10 @@ func Migrate(ctx context.Context, path string, args []string) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, m.Close()) }()
-	return m.Run(ctx, args)
+	if err := m.Run(ctx, args); err != nil {
+		return err
+	}
+	return purge.SyncGrants(ctx, args, cfg.Migrate.Config, cfg.Migrate.AppRole)
 }
 
 // Serve 校验配置与基础设施后启动服务。
