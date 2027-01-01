@@ -131,6 +131,11 @@ message TelemetryOutcome {
   string field = 9 [(buf.validate.field).string.max_len = 256];
   // 被丢弃的属性，用于还原应答和追踪。
   repeated string dropped = 10;
+  // 设备 ID，已核对落在本分区。无法解析信封时为空，规则读者按整个分区登记缺口。
+  string device_id = 11 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
 }
 
 // TelemetryRetry 是读者处理失败后转存到 TELEMETRY_RETRY 的一条消息，内容是原帧中失败记录的子集（遥测日志设计 §4.3）。

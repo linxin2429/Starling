@@ -13,7 +13,13 @@ import (
 type Remote interface {
 	Issue(ctx context.Context, a Action) (Result, error)
 	Lookup(ctx context.Context, a Action) (Result, error)
-	RecheckOffline(ctx context.Context, a Action) (bool, error)
+	RecheckOffline(ctx context.Context, s OfflineSpan) (bool, error)
+}
+
+// OfflineSpan 标识一次离线。同一会话代内 OFFLINE 是最终状态，会话代相同就是同一次。
+type OfflineSpan struct {
+	TenantID, ProductID, DeviceID string
+	Epoch                         int64
 }
 
 // Deliver 处理已经持有租约的工作项。丢失应答和失租恢复都先按原业务键核实。
@@ -173,7 +179,10 @@ func (e *Engine) issue(ctx context.Context, a Action, x ExecutionView) (Result, 
 		return Result{}, err
 	}
 	if a.Evidence.Kind == "OFFLINE_DURATION" && a.Intent.Signal == "RAISE" {
-		ok, err := e.Remote.RecheckOffline(ctx, a)
+		ok, err := e.Remote.RecheckOffline(ctx, OfflineSpan{
+			TenantID: a.Dispatch.TenantID, ProductID: a.Dispatch.ProductID, DeviceID: a.Dispatch.DeviceID,
+			Epoch: a.Evidence.Epoch,
+		})
 		if err != nil {
 			return Result{}, err
 		}

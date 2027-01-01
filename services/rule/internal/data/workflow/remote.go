@@ -235,16 +235,16 @@ func notificationReply(a wf.Action, d *notifyv1.DeliveryChanged, err error) (wf.
 	return wire.Notification(d)
 }
 
-// RecheckOffline 只认同租户、产品、设备、会话代与变更时刻完全匹配的离线状态。
-func (r *Remote) RecheckOffline(ctx context.Context, a wf.Action) (bool, error) {
-	d := a.Dispatch
-	ctx, cancel := context.WithTimeout(ctx, min(2*time.Second, d.Deadline.Sub(r.Clock.Now())))
+// RecheckOffline 返回设备是否仍处于这次离线。会话代更大说明已经重新连接；同一会话代内 OFFLINE 是最终状态，不比较断开时刻，
+// 它在事件、device 和规则状态中的精度各不相同。device 还没有处理到这次离线时无法判断，返回错误，由调用方重试。
+func (r *Remote) RecheckOffline(ctx context.Context, s wf.OfflineSpan) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	reply, err := r.Device.BatchGetRuleScope(ctx, &devicev1.BatchGetRuleScopeRequest{
-		TenantId: d.TenantID, DeviceIds: []string{d.DeviceID}, IncludeConnectivity: true,
+		TenantId: s.TenantID, DeviceIds: []string{s.DeviceID}, IncludeConnectivity: true,
 	})
 	if err != nil {
 		return false, err
@@ -253,12 +253,18 @@ func (r *Remote) RecheckOffline(ctx context.Context, a wf.Action) (bool, error) 
 		return false, corrupt()
 	}
 	v := reply.GetDevices()[0]
-	if !v.GetFound() || v.GetDisabled() || v.GetDeviceId() != d.DeviceID || v.GetProductId() != d.ProductID {
+	if !v.GetFound() || v.GetDisabled() || v.GetDeviceId() != s.DeviceID || v.GetProductId() != s.ProductID {
 		return false, nil
 	}
 	c := v.GetConnectivity()
-	return c.GetState() == devicev1.DeviceConnectivity_STATE_OFFLINE && c.GetEpoch() == a.Evidence.Epoch &&
-		c.GetChangeTime().IsValid() && c.GetChangeTime().AsTime().Equal(a.Evidence.First), nil
+	switch {
+	case c.GetEpoch() > s.Epoch:
+		return false, nil
+	case c.GetEpoch() == s.Epoch && c.GetState() == devicev1.DeviceConnectivity_STATE_OFFLINE:
+		return true, nil
+	default:
+		return false, unavailable("device 还没有处理到这次离线")
+	}
 }
 
 func (r *Remote) transform(ctx context.Context, a wf.Action) (wf.Result, error) {

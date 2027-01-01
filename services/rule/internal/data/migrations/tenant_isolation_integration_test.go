@@ -105,6 +105,7 @@ func ruleTenantRows(action string) map[string]testutil.TenantRow {
 		"rule_input":            {},
 		"rule_state_head":       {},
 		"rule_state":            {},
+		"rule_device_gap":       {},
 		"rule_guard":            {},
 		"rule_path":             {},
 		"rule_execution":        {},

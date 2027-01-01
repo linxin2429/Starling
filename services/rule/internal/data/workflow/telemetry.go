@@ -19,9 +19,10 @@ import (
 	"github.com/linxin2429/Starling/pkg/mq/telemetry"
 	"github.com/linxin2429/Starling/pkg/mq/telemetry/journal"
 	wf "github.com/linxin2429/Starling/services/rule/internal/biz/workflow"
+	"github.com/linxin2429/Starling/services/rule/internal/observe"
 )
 
-// TelemetryLog 是规则服务读取遥测日志位置的入口。缺口仍记入 rule_source_progress，与 EVENTS 共用冻结规则。
+// TelemetryLog 是规则服务读取遥测日志位置的入口。位置与缺口仍记入 rule_source_progress，与 EVENTS 用同一套规则。
 type TelemetryLog struct {
 	Log     *telemetry.Log
 	State   *telemetry.State
@@ -120,12 +121,12 @@ type windowRow struct {
 
 // include 把遥测日志的核对结果并入 check。
 func (s *Sources) include(check *wf.SourceCheck, row *windowRow, q wf.SourceWindow) error {
+	check.GapEnd = later(check.GapEnd, row.Progress.boundary())
 	if row.Progress.retired() {
 		if row.Settled != nil {
 			return unavailable("本副本的来源代已归档，不能核对窗口")
 		}
 		// 旧日志不再有新的上报，归档时登记的缺口已覆盖此前的全部数据。
-		check.Lost = check.Lost || row.Progress.lostSince(q.ValidFrom)
 		return nil
 	}
 	if s.Telemetry == nil {
@@ -139,7 +140,6 @@ func (s *Sources) include(check *wf.SourceCheck, row *windowRow, q wf.SourceWind
 	if err := s.current(&row.Progress); err != nil {
 		return err
 	}
-	check.Lost = check.Lost || row.Progress.lostSince(q.ValidFrom)
 	if q.Wake != nil {
 		check.Pending = check.Pending || check.Log.Frame == nil || *row.Settled < *check.Log.Frame
 	}
@@ -176,6 +176,7 @@ func (s *Sources) lockLog(tx *gorm.DB) (known []int, rows map[string]*sourceRow,
 	}
 	rows = make(map[string]*sourceRow, len(list))
 	for _, r := range list {
+		r.Progress.PartitionGapEnd = r.Progress.resolve()
 		rows[r.StreamName] = &r.Progress
 	}
 	return known, rows, nil
@@ -196,7 +197,7 @@ func (s *Sources) vacant(tx *gorm.DB) error {
 }
 
 // RetireLog 在当前来源代尚未登记时归档旧来源代的进度，返回是否已没有需要归档的内容。
-// 归档后窗口不再等待旧日志，跨越归档缺口的窗口保持冻结。
+// 归档后窗口不再等待旧日志，跨越归档缺口的窗口重新计时。
 func (s *Sources) RetireLog(ctx context.Context) (bool, error) {
 	// 从未启用过遥测日志的环境没有相关的流和授权，先查数据库，不向 NATS 发出请求。
 	if pending, err := s.retirable(ctx); err != nil || !pending {
@@ -210,8 +211,10 @@ func (s *Sources) RetireLog(ctx context.Context) (bool, error) {
 	if len(sw.Partitions) > 0 && sw.Epoch != s.Epoch.String() {
 		return false, unavailable("遥测日志的开关仍按其他来源代打开，须核对 telemetry.source_epoch")
 	}
+	var retired map[string]*sourceRow
 	err = s.transaction(ctx, func(tx *gorm.DB) error {
 		known, rows, err := s.lockLog(tx)
+		retired = rows
 		if err != nil || len(known) > 0 {
 			return err
 		}
@@ -231,6 +234,9 @@ func (s *Sources) RetireLog(ctx context.Context) (bool, error) {
 		}
 		return nil
 	})
+	if err == nil {
+		s.report(ctx, deviceSource, slices.Collect(maps.Values(retired))...)
+	}
 	return err == nil, err
 }
 
@@ -265,11 +271,13 @@ func (s *Sources) RegisterLog(ctx context.Context) (bool, error) {
 			return false, err
 		}
 	}
+	var replaced map[string]*sourceRow
 	err = s.transaction(ctx, func(tx *gorm.DB) error {
 		known, rows, err := s.lockLog(tx)
 		if err != nil {
 			return err
 		}
+		replaced = rows
 		if len(known) < s.Partitions {
 			if err := s.vacant(tx); err != nil {
 				return err
@@ -285,6 +293,7 @@ func (s *Sources) RegisterLog(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	s.report(ctx, deviceSource, slices.Collect(maps.Values(replaced))...)
 	t.registered.Store(true)
 	return true, nil
 }
@@ -361,7 +370,7 @@ func (s *Sources) InspectLog(ctx context.Context, p int) error {
 	now := s.Store.now()
 	return s.updateLog(ctx, p, func(row *sourceRow) error {
 		if !row.StreamSince.Equal(b.Created.UTC().Truncate(time.Microsecond)) || b.Last < done {
-			row.replace(now, sourceReplaced)
+			row.replace(now, observe.GapStreamReplaced)
 			return nil
 		}
 		if now.Before(row.CheckedAt) {
@@ -369,19 +378,21 @@ func (s *Sources) InspectLog(ctx context.Context, p int) error {
 		}
 		row.follow(b, done, now)
 		if !row.StalledSince.IsZero() && now.Sub(row.StalledSince) >= time.Minute {
-			s.Store.Metrics.Blocked(ctx, "SOURCE_STALLED")
-		}
-		if !row.GapEnd.IsZero() {
-			s.Store.Metrics.Blocked(ctx, "SOURCE_GAP")
+			s.Store.Metrics.Blocked(ctx, observe.SourceStalled)
 		}
 		return nil
 	})
 }
 
-// LoseFrames 登记一段没有得出结论的帧。调用方须先登记成功，再推进读者位置。
-func (s *Sources) LoseFrames(ctx context.Context, p int, from, to uint64, reason string) error {
+// LoseFrames 登记一段没有得出结论的帧。owners 为空表示认不出设备，影响整个分区。调用方须先登记成功，再推进读者位置。
+func (s *Sources) LoseFrames(
+	ctx context.Context, p int, from, to uint64, reason observe.GapReason, owners []wf.SourceOwner,
+) error {
+	if err := s.loseDevices(ctx, owners, reason); err != nil {
+		return err
+	}
 	return s.updateLog(ctx, p, func(row *sourceRow) error {
-		row.lose(from, to, s.Store.now(), reason)
+		row.lose(from, to, s.Store.now(), reason, len(owners) > 0)
 		return nil
 	})
 }

@@ -19,7 +19,7 @@ P2 与 P3 的上行只覆盖属性、事件、批量、指令应答、透传和�
 
 1. **冻结计划只认一台设备。** [`plan_output.go`](../../services/processor/internal/data/plan_output.go) 恢复输出时要求事件的产品、设备、网关与信封完全一致，迟到阈值和物模型版本也只有一份。网关报文拆出的子设备事件在重投时会被判为损坏，进入死信。
 2. **基线中的 data-writer 把不认识的类型当成缺口。** [`ingest_decode.go`](../../services/data/internal/service/ingest_decode.go) 只认八种 ce-type。未知类型登记覆盖缺口，[`ingest_progress.go`](../../services/data/internal/service/ingest_progress.go) 的 `gapScope` 又要求 subject 恰好六段，而 `req.<name>` 有七段。解析失败会冻结整个分区的来源证明，影响全部租户的周期规则。
-3. **rule-eval 拒绝重复的属性标识符。** 一条 PROPERTY 内同一标识符出现两次即按永久错误进入死信，并把该 EVENTS 分区的来源进度登记为丢失。分区内此前已生效的窗口规则全部冻结，不区分租户。历史补传正是同一属性的多个采样时间。`batch/post` 已在 [`normalize.go`](../../services/processor/internal/biz/normalize.go) 中合并时间相同的点（[0270](../0270-merge-duplicate-batch-points.md)），拆分类报文须遵守同一规则。
+3. **rule-eval 拒绝重复的属性标识符。** 一条 PROPERTY 内同一标识符出现两次即按永久错误进入死信，并登记来源缺口，这台设备的窗口要从缺口之后重新计时（[规则设计](rule.md) §10.5）。历史补传正是同一属性的多个采样时间。`batch/post` 已在 [`normalize.go`](../../services/processor/internal/biz/normalize.go) 中合并时间相同的点（[0270](../0270-merge-duplicate-batch-points.md)），拆分类报文须遵守同一规则。
 4. **一个采样点过期会丢掉整条上报，还会停住来源证明。** data-writer 发现任一点早于写入界限时整条不写，登记缺口且不确认序号，该分区的连续前缀停在此处，全部租户的周期规则随之停止。[协议 4.6 节](../protocol/device-protocol-v1.md)规定只丢弃该数据点。实时上报几乎不会触发，历史补传会经常触发。
 
 ### 1.2 目标

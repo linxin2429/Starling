@@ -234,7 +234,7 @@ func TestBatchInterleavedTimes(t *testing.T) {
 	}, second.Points)
 }
 
-// 规则运行时把同一事件内重复的标识符判为永久错误，并冻结该分区的窗口规则，因此同一时刻只能输出一个点。
+// 规则运行时把同一事件内重复的标识符判为永久错误，这条上报不参与判断，因此同一时刻只能输出一个点。
 func TestBatchMergesSameTime(t *testing.T) {
 	t.Parallel()
 	p := sampleProduct(t)

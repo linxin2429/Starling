@@ -80,6 +80,53 @@ groups:
           description: "近 5 分钟观测到约 {{ $value | humanize }} 次告警变更历史断档。检查连续水位与保留下界，禁止跳号。"
           runbook_url: "docs/ops/runbooks/rule/iot-rule-alarm-history-gap.md"
 
+      # 启动时的巡检可能在首次抓取前就登记缺口，处理方式与上一条相同。更换来源代由人工执行，不在此告警。
+      - alert: IotRuleSourceGap
+        expr: |
+          sum by (scope,reason) (
+            (iot_rule_source_gaps_total{scope="partition",reason!="SOURCE_RETIRED"} > 0
+              and on (job, instance) (
+                time() - process_start_time_seconds >= 0 and time() - process_start_time_seconds < 600
+              ))
+            or increase(iot_rule_source_gaps_total{scope="partition",reason!="SOURCE_RETIRED"}[10m])
+          ) > 0
+        labels:
+          severity: critical
+          service: rule
+        annotations:
+          summary: "规则服务漏掉上报，整个分区的窗口重新计时"
+          description: "近 10 分钟登记约 {{ $value | humanize }} 个认不出设备的缺口，原因为 {{ $labels.reason }}。先制止继续丢失。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-source-gap.md"
+
+      - alert: IotRuleSourceGap
+        expr: |
+          sum by (scope,reason) (
+            (iot_rule_source_gaps_total{scope!="partition"} > 0
+              and on (job, instance) (
+                time() - process_start_time_seconds >= 0 and time() - process_start_time_seconds < 600
+              ))
+            or increase(iot_rule_source_gaps_total{scope!="partition"}[10m])
+          ) > 0
+        labels:
+          severity: warning
+          service: rule
+        annotations:
+          summary: "规则服务漏掉个别设备的上报或内部消息"
+          description: "近 10 分钟登记约 {{ $value | humanize }} 个缺口，范围为 {{ $labels.scope }}，原因为 {{ $labels.reason }}。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-source-gap.md"
+
+      - alert: IotRuleSourceSealed
+        expr: |
+          max by (stream,durable) (iot_rule_source_sealed) > 0
+        for: 1m
+        labels:
+          severity: critical
+          service: rule
+        annotations:
+          summary: "规则来源已封存并停止处理"
+          description: "{{ $labels.durable }} 在 {{ $labels.stream }} 上的进度与现有流不符，已停止领取和登记，不会自动恢复。"
+          runbook_url: "docs/ops/runbooks/rule/iot-rule-source-sealed.md"
+
       - alert: IotRuleDecisionSlow
         expr: |
           histogram_quantile(0.99, sum by (le,source) (rate(iot_rule_decision_seconds_bucket[5m]))) > 0.5

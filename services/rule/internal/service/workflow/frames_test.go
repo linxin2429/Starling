@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -27,6 +28,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/mq/telemetry"
 	"github.com/linxin2429/Starling/pkg/ruleengine"
 	wf "github.com/linxin2429/Starling/services/rule/internal/biz/workflow"
+	"github.com/linxin2429/Starling/services/rule/internal/observe"
 )
 
 // frameEngine 记录求值次序，并按 mid 或设备返回指定的结果。
@@ -62,9 +64,11 @@ func (e *frameEngine) order() []string {
 	return out
 }
 
+// gapRecord 的 device 为空表示按整个分区登记。
 type gapRecord struct {
 	from, to uint64
-	reason   string
+	reason   observe.GapReason
+	device   string
 }
 
 type frameJournal struct {
@@ -73,13 +77,19 @@ type frameJournal struct {
 	fail error
 }
 
-func (j *frameJournal) LoseFrames(_ context.Context, _ int, from, to uint64, reason string) error {
+func (j *frameJournal) LoseFrames(
+	_ context.Context, _ int, from, to uint64, reason observe.GapReason, owners []wf.SourceOwner,
+) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.fail != nil {
 		return j.fail
 	}
-	j.gaps = append(j.gaps, gapRecord{from, to, reason})
+	devices := make([]string, len(owners))
+	for i := range owners {
+		devices[i] = owners[i].DeviceID
+	}
+	j.gaps = append(j.gaps, gapRecord{from, to, reason, strings.Join(devices, ",")})
 	return nil
 }
 
@@ -345,7 +355,7 @@ func TestFramesSettleOutage(t *testing.T) {
 	r.journal.fail = nil
 	require.Zero(t, r.settle(t))
 	require.Equal(t, deadRecord{1, 0, 0, frameAttempts, mq.DLQReasonMaxDeliver}, r.dead.sent[len(r.dead.sent)-1])
-	require.Equal(t, []gapRecord{{1, 1, gapDead}}, r.journal.gaps)
+	require.Equal(t, []gapRecord{{1, 1, observe.GapDeadLetter, a.String()}}, r.journal.gaps)
 	require.Len(t, r.engine.order(), calls+frameAttempts-2+3+1, "次数只计单条失败")
 	require.Equal(t, mids[1], r.engine.order()[len(r.engine.order())-1])
 }
@@ -404,7 +414,7 @@ func TestFramesFailingDevice(t *testing.T) {
 			want = frameAttempts
 		}
 		require.Equal(t, deadRecord{uint64(i + 1), 0, 0, want, mq.DLQReasonMaxDeliver}, v)
-		require.Equal(t, gapRecord{v.frame, v.frame, gapDead}, r.journal.gaps[i])
+		require.Equal(t, gapRecord{v.frame, v.frame, observe.GapDeadLetter, bad.String()}, r.journal.gaps[i])
 	}
 
 	// 有一条成功后恢复正常的重试次数。
@@ -654,7 +664,9 @@ func TestFramesPoison(t *testing.T) {
 	}}
 	r.handle(t, broken)
 	require.Equal(t, []deadRecord{{7, 0, 0, 1, mq.DLQReasonPermanent}, {8, 0, 0, 1, mq.DLQReasonPermanent}}, r.dead.sent)
-	require.Equal(t, []gapRecord{{7, 7, gapDead}, {8, 8, gapDead}}, r.journal.gaps)
+	require.Equal(t, []gapRecord{
+		{7, 7, observe.GapDeadLetter, a.String()}, {8, 8, observe.GapDeadLetter, ""},
+	}, r.journal.gaps, "认不出设备的坏数据按整个分区登记")
 
 	r = newFrameRig()
 	fr, mids = r.frame(t, 1, a)
@@ -701,10 +713,46 @@ func TestFramesIsolation(t *testing.T) {
 		_, err := r.Handle(ctx, 0, frames)
 		require.Error(t, err)
 	}
-	require.Equal(t, []gapRecord{{1, 1, gapIsolated}, {2, 2, gapCorrupt}, {3, 3, gapIsolated}}, r.journal.gaps)
+	require.Equal(t, []gapRecord{
+		{1, 1, observe.GapIsolated, ""}, {2, 2, observe.GapFrameCorrupt, ""}, {3, 3, observe.GapIsolated, ""},
+	}, r.journal.gaps)
 	require.NoError(t, r.Lost(ctx, 0, 6, 9))
-	require.Equal(t, gapRecord{6, 9, gapLost}, r.journal.gaps[3])
+	require.Equal(t, gapRecord{6, 9, observe.GapFrameLost, ""}, r.journal.gaps[3])
 	require.Len(t, r.journal.gaps, 4)
+}
+
+// 处理器隔离的结论带有设备时只登记这些设备，有一条认不出就按整个分区登记。
+func TestFramesIsolatedOwners(t *testing.T) {
+	r := newFrameRig()
+	r.Ingress.Partitions = 8
+	tenant, a, b := idgen.New().String(), idgen.New(), idgen.New()
+	for mq.Partition(b, 8) != mq.Partition(a, 8) {
+		b = idgen.New()
+	}
+	other := idgen.New()
+	for mq.Partition(other, 8) == mq.Partition(a, 8) {
+		other = idgen.New()
+	}
+	item := func(c eventv1.TelemetryOutcome_Conclusion, tenant, device string) *eventv1.TelemetryOutcome {
+		return &eventv1.TelemetryOutcome{Conclusion: c, TenantId: tenant, DeviceId: device}
+	}
+	isolated := eventv1.TelemetryOutcome_CONCLUSION_ISOLATED
+	known, rejected := item(isolated, tenant, a.String()), eventv1.TelemetryOutcome_CONCLUSION_REJECTED
+	for i, tc := range []struct {
+		outcomes []*eventv1.TelemetryOutcome
+		want     string
+	}{
+		{[]*eventv1.TelemetryOutcome{known, item(rejected, tenant, other.String())}, a.String()},
+		{[]*eventv1.TelemetryOutcome{known, item(isolated, tenant, b.String())}, a.String() + "," + b.String()},
+		{[]*eventv1.TelemetryOutcome{known, item(isolated, "", "")}, ""},
+		{[]*eventv1.TelemetryOutcome{known, item(isolated, tenant, other.String())}, ""},
+		{[]*eventv1.TelemetryOutcome{item(isolated, "", a.String())}, ""},
+	} {
+		fr := telemetry.Frame{Sequence: uint64(i + 1), TelemetryFrame: &eventv1.TelemetryFrame{Outcomes: tc.outcomes}}
+		_, err := r.Handle(t.Context(), mq.Partition(a, 8), []telemetry.Frame{fr})
+		require.NoError(t, err)
+		require.Equal(t, gapRecord{fr.Sequence, fr.Sequence, observe.GapIsolated, tc.want}, r.journal.gaps[i])
+	}
 }
 
 // 死信重放直接求值。原记录早有结论，重放的结果不影响同设备正在排队的记录，也不再登记缺口。

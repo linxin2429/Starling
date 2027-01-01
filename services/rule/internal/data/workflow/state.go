@@ -37,6 +37,9 @@ type stateRow struct {
 	ID, WaitID, StateEpoch string
 	StateRevision          int64
 	StateDigest            []byte
+	ResumedAt              time.Time
+	// GapEnd 是这台设备的缺口界限，没有状态时也会读到。
+	GapEnd time.Time
 }
 
 // LoadState 先查 PG 状态头，再按同一修订与摘要读取完整缓存。缓存缺失、越代均按 PG 证据回源。
@@ -45,14 +48,17 @@ func (s *Store) LoadState(
 ) (wf.Checkpoint, error) {
 	var h stateRow
 	err := s.transaction(ctx, k.TenantID, func(_ context.Context, tx *gorm.DB) error {
+		// 设备尚未建立状态时也要读到缺口界限，因此两者都外连接到一行常量。
 		return tx.Raw(`SELECT s.id,s.wait_id,s.state_epoch,s.state_revision,s.state_digest,h.valid_from,h.semantic,
- (s.active OR s.possibly_active) AS possible
-            FROM rule_state_head h JOIN rule_state s ON s.tenant_id=h.tenant_id AND h.state_id=s.id
-            WHERE h.tenant_id=? AND h.binding_id=? AND h.object_type=? AND h.object_id=? AND h.node_id=?
-             `, k.TenantID, k.BindingID, k.ObjectType, k.ObjectID, k.NodeID).Scan(&h).Error
+ (s.active OR s.possibly_active) AS possible,s.resumed_at,g.gap_end
+            FROM (VALUES (1)) AS v(n)
+            LEFT JOIN (rule_state_head h JOIN rule_state s ON s.tenant_id=h.tenant_id AND h.state_id=s.id)
+              ON h.tenant_id=? AND h.binding_id=? AND h.object_type=? AND h.object_id=? AND h.node_id=?
+            LEFT JOIN rule_device_gap g ON g.tenant_id=? AND g.device_id=?`,
+			k.TenantID, k.BindingID, k.ObjectType, k.ObjectID, k.NodeID, k.TenantID, k.ObjectID).Scan(&h).Error
 	})
 	if err != nil || h.ID == "" {
-		return wf.Checkpoint{}, err
+		return wf.Checkpoint{GapEnd: h.GapEnd}, err
 	}
 	if (k.Epoch != "" && h.StateEpoch != k.Epoch) || !h.ValidFrom.Equal(from) || !bytes.Equal(h.Semantic, digest[:]) {
 		return s.previousState(ctx, k, h)
@@ -65,7 +71,8 @@ func (s *Store) LoadState(
 	if snap.Key != k || !snap.ValidFrom.Equal(from) || snap.Revision != h.StateRevision || snap.Semantic != digest {
 		return wf.Checkpoint{}, corrupt()
 	}
-	return wf.Checkpoint{ID: h.ID, WaitID: h.WaitID, Found: true, Snapshot: snap}, nil
+	snap.ResumedAt = h.ResumedAt
+	return wf.Checkpoint{ID: h.ID, WaitID: h.WaitID, Found: true, Snapshot: snap, GapEnd: h.GapEnd}, nil
 }
 
 func (s *Store) snapshot(ctx context.Context, k ruleengine.StateKey, h stateRow) (ruleengine.Snapshot, error) {
@@ -140,10 +147,10 @@ func (s *Store) applyState(tx *gorm.DB, d *wf.Decision, m *prepared, at time.Tim
 		return corrupt()
 	}
 	return one(tx.Exec(`UPDATE rule_state SET state_revision=?,watermark=?,active=?,possibly_active=?,started_at=?,
-        state_digest=?,snapshot=?,key_version=?,updated_at=?
+        resumed_at=?,state_digest=?,snapshot=?,key_version=?,updated_at=?
         WHERE tenant_id=? AND id=? AND state_epoch=? AND state_revision=? AND state_digest=?`,
 		next.Revision, nullTime(next.Watermark), next.Active, next.PossiblyActive, nullTime(next.Start),
-		m.state.digest[:], m.state.cipher, m.state.key(), at,
+		nullTime(next.ResumedAt), m.state.digest[:], m.state.cipher, m.state.key(), at,
 		k.TenantID, before.ID, k.Epoch, before.Snapshot.Revision, m.oldDigest[:]))
 }
 
@@ -169,12 +176,11 @@ func (s *Store) createState(tx *gorm.DB, d *wf.Decision, m *prepared, at time.Ti
 		return err
 	}
 	return one(tx.Exec(`INSERT INTO rule_state (id,tenant_id,head_id,state_epoch,state_revision,wait_id,semantic,
-        valid_from,watermark,active,possibly_active,started_at,state_digest,snapshot,key_version,created_at,
-        updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        valid_from,watermark,active,possibly_active,started_at,resumed_at,state_digest,snapshot,key_version,
+        created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		d.Before.ID, k.TenantID, head.ID, k.Epoch, next.Revision, d.Before.WaitID, next.Semantic[:], next.ValidFrom,
-		nullTime(
-			next.Watermark), next.Active, next.PossiblyActive, nullTime(next.Start), m.state.digest[:],
-		m.state.cipher, m.state.key(), at, at),
+		nullTime(next.Watermark), next.Active, next.PossiblyActive, nullTime(next.Start), nullTime(next.ResumedAt),
+		m.state.digest[:], m.state.cipher, m.state.key(), at, at),
 	)
 }
 
@@ -193,7 +199,7 @@ func (s *Store) previousState(ctx context.Context, k ruleengine.StateKey, h stat
 		}
 	}
 	return wf.Checkpoint{
-		PreviousID: h.ID, PreviousRevision: h.StateRevision,
+		PreviousID: h.ID, PreviousRevision: h.StateRevision, GapEnd: h.GapEnd,
 		Snapshot: ruleengine.Snapshot{PossiblyActive: h.Possible},
 	}, nil
 }

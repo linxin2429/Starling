@@ -3,11 +3,13 @@ package workflow
 import (
 	"context"
 	"crypto/sha256"
+	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -90,6 +92,68 @@ func TestSecurityConsumerFilters(t *testing.T) {
 		return
 	}
 	t.Fatal("未登记 rule-security")
+}
+
+// 丢失的上报只有身份全部核对一致才归到设备，否则按整个分区登记。正文有误但身份可信时仍能归到设备。
+func TestLostOwner(t *testing.T) {
+	s := &Ingress{Partitions: 8}
+	event := propertyEvent()
+	msg := event.Payload.(*eventv1.DeviceEvent)
+	device := uuid.MustParse(msg.GetDeviceId())
+	p := mq.Partition(device, 8)
+	stream := mq.EventsStreamNames(8)[p]
+	want := wf.SourceOwner{TenantID: msg.GetTenantId(), DeviceID: msg.GetDeviceId()}
+	require.Equal(t, want, s.owner(&delivery(t, "processor", event, false).Message, stream))
+	msg.GetProperty().Points = nil
+	require.Equal(t, want, s.owner(&delivery(t, "processor", event, false).Message, stream), "正文不合法不影响身份")
+
+	unknown := func(name string, d *mq.Delivery, stream string) {
+		t.Helper()
+		require.Zero(t, s.owner(&d.Message, stream), name)
+	}
+	unknown("来源不是处理器", delivery(t, "device", event, false), stream)
+	unknown("来自其他分区", delivery(t, "processor", event, false), mq.EventsStreamNames(8)[(p+1)%8])
+	broken := delivery(t, "processor", event, false)
+	broken.Data = []byte{0xff}
+	unknown("无法解码", broken, stream)
+	other := delivery(t, "processor", event, false)
+	other.Header[mq.HeaderTenant] = []string{uid()}
+	unknown("租户与消息头不一致", other, stream)
+	typed := delivery(t, "processor", event, false)
+	typed.Header[mq.HeaderType] = []string{"iot.device.unknown.v1"}
+	unknown("不认识的类型", typed, stream)
+
+	// 消费者登记位置时带上丢失上报的设备，处理成功的不带。
+	good, bad := propertyEvent(), propertyEvent()
+	lost := bad.Payload.(*eventv1.DeviceEvent)
+	journal := &sourceLog{}
+	s.Intake = &Intake{Clock: clock.NewFake(now()), Journal: journal, Logger: slog.New(slog.DiscardHandler)}
+	s.Engine = &frameEngine{device: map[uuid.UUID]func() error{
+		uuid.MustParse(lost.GetDeviceId()): func() error { return re.ErrInvalid },
+	}}
+	spec := s.Specs()[0]
+	s.Intake.Bind(spec, &fakePull{})
+	s.Intake.gates[spec.Durable].refresh(now(), false)
+	out := spec.BatchHandler(t.Context(), []*mq.Delivery{
+		delivery(t, "processor", good, false), delivery(t, "processor", bad, false), delivery(t, "device", good, false),
+	})
+	require.NoError(t, out[0])
+	require.True(t, mq.IsPermanent(out[1]))
+	require.Equal(t, []wf.SourceReceipt{
+		{}, {Lost: true, Owner: wf.SourceOwner{TenantID: lost.GetTenantId(), DeviceID: lost.GetDeviceId()}}, {Lost: true},
+	}, journal.receipts)
+
+	// 死信重放再次失败不是新的丢失，不论认不认得出设备，都只推进位置。
+	journal.receipts = nil
+	again := []*mq.Delivery{delivery(t, "processor", bad, false), delivery(t, "device", good, false)}
+	for _, d := range again {
+		d.Header.Set(mq.HeaderReplay, "1")
+		d.Header.Set(mq.HeaderMsgID, d.ID()+"-r1")
+	}
+	out = spec.BatchHandler(t.Context(), again)
+	require.True(t, mq.IsPermanent(out[0]))
+	require.True(t, mq.IsPermanent(out[1]))
+	require.Equal(t, []wf.SourceReceipt{{}, {}}, journal.receipts)
 }
 
 func TestDeviceBatch(t *testing.T) {

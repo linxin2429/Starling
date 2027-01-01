@@ -65,6 +65,8 @@ type Checkpoint struct {
 	ID, WaitID       string
 	Snapshot         ruleengine.Snapshot
 	Found            bool
+	// GapEnd 是这台设备的缺口界限，与状态在同一条查询中读取。没有丢失过上报时为零值。
+	GapEnd time.Time
 }
 
 // Decision 的全部状态与输出在同一输入事务中提交，未命中时 Execution 为空。

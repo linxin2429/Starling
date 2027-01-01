@@ -9,6 +9,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/ruleengine"
+	"github.com/linxin2429/Starling/services/rule/internal/observe"
 )
 
 // ScheduleSpec 是固定计划与成员，重新查询时不得变更。
@@ -116,7 +117,7 @@ func (e *Engine) TickCron(ctx context.Context, tenantID string) (bool, error) {
 	}
 	if page.Missing || page.Through < c.Sequence {
 		page.Missing = true
-		e.Metrics.Blocked(ctx, "CRON_HISTORY_GAP")
+		e.Metrics.Blocked(ctx, observe.CronHistoryGap)
 	} else if err := validatePage(c, page); err != nil {
 		return true, err
 	}

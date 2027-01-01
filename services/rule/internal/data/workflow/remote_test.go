@@ -168,29 +168,45 @@ func (s *deviceStub) BatchGetRuleScope(
 		protovalidate.Validate(r)
 }
 
+// 与设备的合并规则一致：会话代大者为新，同代内按 ONLINE、SLEEPING、OFFLINE 的次序取后者。
 func TestOfflineEvidence(t *testing.T) {
-	ctx := t.Context()
-	a := fixtureAction(re.ManagedSignal)
-	a.Evidence.Epoch = 7
-	a.Evidence.First = baseTime()
-	c := &deviceStub{device: &devicev1.RuleScopeDevice{
-		DeviceId:  a.Dispatch.DeviceID,
-		ProductId: a.Dispatch.ProductID, Found: true,
-		Connectivity: &devicev1.DeviceConnectivity{
-			State: devicev1.DeviceConnectivity_STATE_OFFLINE,
-			Epoch: 7, ChangeTime: timestamppb.New(baseTime()),
-		},
-	}}
-	remote := &Remote{Clock: clock.NewFake(baseTime()), Device: c}
-	yes, err := remote.RecheckOffline(ctx, a)
-	require.NoError(t, err)
-	require.True(t, yes)
-	c.device.Connectivity.Epoch = 8
-	yes, err = remote.RecheckOffline(ctx, a)
-	require.NoError(t, err)
-	require.False(t, yes)
-	c.device.Disabled = true
-	yes, err = remote.RecheckOffline(ctx, a)
-	require.NoError(t, err)
-	require.False(t, yes)
+	const (
+		online   = devicev1.DeviceConnectivity_STATE_ONLINE
+		sleeping = devicev1.DeviceConnectivity_STATE_SLEEPING
+		offline  = devicev1.DeviceConnectivity_STATE_OFFLINE
+	)
+	for _, tt := range []struct {
+		name           string
+		state          devicev1.DeviceConnectivity_State
+		epoch          int64
+		disabled       bool
+		still, unknown bool
+	}{
+		{name: "same", state: offline, epoch: 7, still: true},
+		{name: "reconnected", state: online, epoch: 8},
+		{name: "offline again", state: offline, epoch: 8},
+		{name: "disabled", state: offline, epoch: 7, disabled: true},
+		{name: "online behind", state: online, epoch: 7, unknown: true},
+		{name: "sleeping behind", state: sleeping, epoch: 7, unknown: true},
+		{name: "previous session", state: offline, epoch: 6, unknown: true},
+		{name: "never connected", unknown: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := fixtureAction(re.ManagedSignal).Dispatch
+			v := &devicev1.RuleScopeDevice{
+				DeviceId: d.DeviceID, ProductId: d.ProductID, Found: true, Disabled: tt.disabled,
+			}
+			if tt.state != 0 {
+				v.Connectivity = &devicev1.DeviceConnectivity{
+					State: tt.state, Epoch: tt.epoch, ChangeTime: timestamppb.New(baseTime()),
+				}
+			}
+			remote := &Remote{Clock: clock.NewFake(baseTime()), Device: &deviceStub{device: v}}
+			still, err := remote.RecheckOffline(t.Context(), wf.OfflineSpan{
+				TenantID: d.TenantID, ProductID: d.ProductID, DeviceID: d.DeviceID, Epoch: 7,
+			})
+			require.Equal(t, tt.unknown, err != nil)
+			require.Equal(t, tt.still, still)
+		})
+	}
 }

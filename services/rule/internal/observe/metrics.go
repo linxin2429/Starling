@@ -22,6 +22,7 @@ type Metrics struct {
 	archiveBytes, archiveReserved, archiveGaps         metrics.Gauge
 	sink                                               sinkMetrics
 	sub                                                subscriptionMetrics
+	source                                             sourceMetrics
 }
 
 // New 创建每个进程的规则指标。直方图的标签组合与桶数一起受 OBS-12 限制。
@@ -51,8 +52,8 @@ func New(reg prometheus.Registerer) *Metrics {
 		scopeLag: s.Gauge("scope_lag_seconds", "本副本最老未核对的活动范围时长。"),
 		scopeGaps: s.Counter("scope_gaps", "设备范围变化不连续次数。",
 			metrics.Enum("reason", "truncated sequence regression version invalid")),
-		blocked: s.Counter("catalog_blocked", "目录或历史证据不足导致处理暂停的次数。",
-			metrics.Enum("reason", "scope digest version epoch stale model ALARM_HISTORY_GAP TIMER_PROOF_EXPIRED")),
+		blocked: s.Counter("catalog_blocked", "目录、历史或来源证据不足导致处理暂停的次数。",
+			metrics.Enum("reason", strings.Join(reasonNames[:], " "))),
 		decision: s.Histogram("decision_seconds", "接收到首个确定结果的耗时，含 0.5 秒桶。", nil, source, result),
 		first: s.Histogram("first_dispatch_seconds", "就绪到首次派发的耗时，含 2 秒桶。",
 			[]float64{.001, .01, .1, .25, .5, 1, 1.5, 2, 2.5, 5, 10, 30}, action, result),
@@ -77,6 +78,7 @@ func New(reg prometheus.Registerer) *Metrics {
 		partitions: s.Gauge("future_partitions", "所有月分区表共有的连续未来完整月数。"),
 		sink:       newSinkMetrics(s),
 		sub:        newSubscriptionMetrics(s),
+		source:     newSourceMetrics(reg, s),
 	}
 }
 
@@ -136,10 +138,10 @@ func (m *Metrics) ScopeGap(ctx context.Context, reason string) {
 	}
 }
 
-// Blocked 统计目录或历史证据不足导致的暂停。
-func (m *Metrics) Blocked(ctx context.Context, reason string) {
+// Blocked 统计目录、历史或来源证据不足导致的暂停。
+func (m *Metrics) Blocked(ctx context.Context, reason Reason) {
 	if m != nil {
-		m.blocked.Inc(ctx, reason)
+		m.blocked.Inc(ctx, reason.String())
 	}
 }
 

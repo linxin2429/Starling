@@ -5,9 +5,8 @@ import (
 	"time"
 
 	"github.com/linxin2429/Starling/pkg/ruleengine"
+	"github.com/linxin2429/Starling/services/rule/internal/observe"
 )
-
-const alarmGap = "ALARM_HISTORY_GAP"
 
 // AlarmCheck 是本轮对账的已处理前缀。Started 为假时尚未固定首次启用的起始界限。
 type AlarmCheck struct {
@@ -86,7 +85,7 @@ func (e *Engine) TickAlarmCheck(ctx context.Context, tenantID string) (bool, err
 	if page.Earliest > check.After+1 || page.Last < check.After {
 		blocked, err := e.Store.BlockAlarm(ctx, tenantID, page)
 		if err == nil && blocked {
-			e.Metrics.Blocked(ctx, alarmGap)
+			e.Metrics.Blocked(ctx, observe.AlarmHistoryGap)
 		}
 		return true, err
 	}

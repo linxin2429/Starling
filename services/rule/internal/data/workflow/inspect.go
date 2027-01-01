@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+
+	"github.com/linxin2429/Starling/services/rule/internal/observe"
 )
 
 // Inspect 启动和每小时补检最近一个已到期的 UTC 计划日，登记缺口和孤儿，不执行级联删除。
@@ -42,7 +44,7 @@ func (s *Store) Inspect(ctx context.Context, tenant string, at time.Time) error 
 		return s.auditSystem(ctx, tx, tenant, key.ID, "inspection", "checked")
 	})
 	if err == nil && count > 0 {
-		s.Metrics.Blocked(ctx, "ORPHAN_REFERENCE")
+		s.Metrics.Blocked(ctx, observe.OrphanReference)
 	}
 	return err
 }

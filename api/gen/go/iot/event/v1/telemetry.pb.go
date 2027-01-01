@@ -455,7 +455,9 @@ type TelemetryOutcome struct {
 	// 出错的属性或事件，用于还原应答。
 	Field string `protobuf:"bytes,9,opt,name=field,proto3" json:"field,omitempty"`
 	// 被丢弃的属性，用于还原应答和追踪。
-	Dropped       []string `protobuf:"bytes,10,rep,name=dropped,proto3" json:"dropped,omitempty"`
+	Dropped []string `protobuf:"bytes,10,rep,name=dropped,proto3" json:"dropped,omitempty"`
+	// 设备 ID，已核对落在本分区。无法解析信封时为空，规则读者按整个分区登记缺口。
+	DeviceId      string `protobuf:"bytes,11,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -558,6 +560,13 @@ func (x *TelemetryOutcome) GetDropped() []string {
 		return x.Dropped
 	}
 	return nil
+}
+
+func (x *TelemetryOutcome) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
 }
 
 // TelemetryRetry 是读者处理失败后转存到 TELEMETRY_RETRY 的一条消息，内容是原帧中失败记录的子集（遥测日志设计 §4.3）。
@@ -737,7 +746,7 @@ const file_iot_event_v1_telemetry_proto_rawDesc = "" +
 	"\vtraceparent\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x18@R\vtraceparent\x12#\n" +
 	"\bsequence\x18\x03 \x01(\x03B\a\xbaH\x04\"\x02 \x00R\bsequence\x12 \n" +
 	"\x05index\x18\x04 \x01(\x05B\n" +
-	"\xbaH\a\x1a\x05\x10\x80\x02(\x00R\x05index\"\xd9\x04\n" +
+	"\xbaH\a\x1a\x05\x10\x80\x02(\x00R\x05index\"\x83\x05\n" +
 	"\x10TelemetryOutcome\x12#\n" +
 	"\bsequence\x18\x01 \x01(\x03B\a\xbaH\x04\"\x02 \x00R\bsequence\x12 \n" +
 	"\x05index\x18\x02 \x01(\x05B\n" +
@@ -754,7 +763,8 @@ const file_iot_event_v1_telemetry_proto_rawDesc = "" +
 	"\x06reason\x18\b \x01(\tB\b\xbaH\x05r\x03\x18\x80\x01R\x06reason\x12\x1e\n" +
 	"\x05field\x18\t \x01(\tB\b\xbaH\x05r\x03\x18\x80\x02R\x05field\x12\x18\n" +
 	"\adropped\x18\n" +
-	" \x03(\tR\adropped\"\xc1\x01\n" +
+	" \x03(\tR\adropped\x12(\n" +
+	"\tdevice_id\x18\v \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\bdeviceId\"\xc1\x01\n" +
 	"\n" +
 	"Conclusion\x12\x1a\n" +
 	"\x16CONCLUSION_UNSPECIFIED\x10\x00\x12\x18\n" +

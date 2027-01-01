@@ -587,6 +587,19 @@ func TestTelemetryIsolation(t *testing.T) {
 	w.stop()
 	require.ElementsMatch(t, []string{"product_corrupted", "envelope_invalid", frameCorrupted, "after"}, b.outcomes(t))
 
+	// 隔离结论带上设备，规则服务据此只影响这台设备。信封无法核实时留空。
+	var sent eventv1.UplinkEnvelope
+	require.NoError(t, proto.Unmarshal(good.GetEnvelope(), &sent))
+	owners := map[string]string{}
+	for _, f := range b.frames(t) {
+		for _, o := range f.GetOutcomes() {
+			owners[o.GetReason()] = o.GetTenantId() + "/" + o.GetDeviceId()
+		}
+	}
+	require.Equal(t, map[string]string{
+		"product_corrupted": sent.GetTenantId() + "/" + sent.GetDeviceId(), "envelope_invalid": "/", frameCorrupted: "/",
+	}, owners)
+
 	dlq, err := b.conn.JetStream().Stream(t.Context(), mq.StreamDLQ)
 	require.NoError(t, err)
 	info, err := dlq.Info(t.Context())

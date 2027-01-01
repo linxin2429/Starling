@@ -827,13 +827,49 @@
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "histogram_quantile(0.99, sum by (le,pool,instance) (rate(iot_db_tx_duration_seconds_bucket{service=~\"rule-eval|rule-sink-.+\",instance=~\"$instance\"}[5m])))", "legendFormat": "{{pool}} · {{instance}}", "exemplar": true, "range": true}
       ]
     },
-    {"type": "row", "title": "运行时", "id": 74, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 273}, "panels": []},
+    {
+      "type": "timeseries",
+      "title": "10 分钟新增来源缺口",
+      "id": 81,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 273},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (scope,reason) (increase(iot_rule_source_gaps_total{instance=~\"$instance\"}[10m])) > 0", "legendFormat": "{{scope}} · {{reason}}", "exemplar": false, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "10 分钟因缺口重新计时的窗口",
+      "id": 82,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 273},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "sum by (operator) (increase(iot_rule_source_resumes_total{instance=~\"$instance\"}[10m])) > 0", "legendFormat": "{{operator}}", "exemplar": false, "range": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "已封存的来源",
+      "id": 83,
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 273},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0, "noValue": "没有封存"}, "overrides": []},
+      "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "refId": "A", "expr": "max by (stream,durable) (iot_rule_source_sealed{instance=~\"$instance\"})", "legendFormat": "{{stream}} · {{durable}}", "exemplar": false, "range": true}
+      ]
+    },
+    {"type": "row", "title": "运行时", "id": 74, "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 281}, "panels": []},
     {
       "type": "timeseries",
       "title": "CPU 核数",
       "id": 75,
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 274},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 282},
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
       "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
       "targets": [
@@ -845,7 +881,7 @@
       "title": "常驻内存",
       "id": 76,
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 274},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 282},
       "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}, "overrides": []},
       "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
       "targets": [
@@ -857,7 +893,7 @@
       "title": "Go 协程",
       "id": 77,
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 282},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 290},
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
       "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
       "targets": [
@@ -869,7 +905,7 @@
       "title": "Go 堆内存",
       "id": 78,
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 282},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 290},
       "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}, "overrides": []},
       "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
       "targets": [

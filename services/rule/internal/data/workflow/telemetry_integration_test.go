@@ -31,6 +31,7 @@ import (
 	re "github.com/linxin2429/Starling/pkg/ruleengine"
 	"github.com/linxin2429/Starling/pkg/testutil/mqtest"
 	wf "github.com/linxin2429/Starling/services/rule/internal/biz/workflow"
+	"github.com/linxin2429/Starling/services/rule/internal/observe"
 	ws "github.com/linxin2429/Starling/services/rule/internal/service/workflow"
 )
 
@@ -262,8 +263,9 @@ func TestLogCutSurvivesReplica(t *testing.T) {
 	require.True(t, r.settle(t), "原截点之前已经处理完")
 }
 
-// 截点之前还有保留的记录时位置停在它之前，不能结算。用尽重试后登记缺口并冻结，不会一直等待（模型 Settle 的 pending 与 deadline）。
-func TestLogHeldBlocksThenFreezes(t *testing.T) {
+// 截点之前还有保留的记录时位置停在它之前，不能结算。用尽重试后登记缺口，窗口从缺口之后重新计时，
+// 不会一直等待（模型 Settle 的 pending 与 deadline）。
+func TestLogHeldBlocksThenRestarts(t *testing.T) {
 	t.Parallel()
 	r := newLogRig(t)
 	r.register(t)
@@ -278,45 +280,113 @@ func TestLogHeldBlocksThenFreezes(t *testing.T) {
 	require.Equal(t, "SOURCE_BACKLOG", r.reason(t))
 	require.False(t, r.settle(t))
 
-	require.NoError(t, r.sources.LoseFrames(t.Context(), 0, frame, frame, "DEAD_LETTER"))
+	require.NoError(t, r.sources.LoseFrames(t.Context(), 0, frame, frame, observe.GapDeadLetter, nil))
 	r.read(t, frame, nil)
-	require.False(t, r.settle(t), "缺口之前开始的状态段不能按缺报告警")
-	require.Equal(t, "SOURCE_GAP", r.reason(t))
+	require.False(t, r.settle(t), "跨越缺口的窗口不能按缺报告警")
+	require.True(t, r.checkpoint(t).Snapshot.ResumedAt.Equal(r.logRow(t).PartitionGapEnd.Add(time.Microsecond)))
 	row := r.logRow(t)
 	require.Equal(t, frame, row.GapFirst)
 	require.Equal(t, "DEAD_LETTER", row.GapReason)
+	r.tick(t, wf.Register)
+	r.clk.Advance(10*time.Second + clockMargin)
+	r.expire(t)
+	require.True(t, r.settle(t), "设备一直沉默，从缺口之后计满一个宽度仍要告警")
 }
 
-// 普通观测同时受两个来源的缺口约束，状态窗口只看 EVENTS。
-func TestLogGapFreezesObservations(t *testing.T) {
+// 滚动升级时上一版本的副本读取遥测日志，本版本在 EVENTS 登记了别的设备的缺口。上一版本看到缺口就停止判断整个分区的窗口，
+// 直接确认上报，只推进读者位置（模型 WindowGap 的 LoseOther）。它写进度行早于缺口，之后本版本又写过。
+func TestLogLegacyReader(t *testing.T) {
+	t.Parallel()
+	r := newLogRig(t)
+	ctx := t.Context()
+	r.register(t)
+	r.missing(t)
+	r.report(t, 6)
+	r.tick(t, wf.Register)
+	r.clk.Advance(time.Second)
+	legacy := r.db.now()
+	require.NoError(t, r.sources.transaction(ctx, func(tx *gorm.DB) error {
+		return one(tx.Exec(`UPDATE rule_source_progress SET checked_at=?,updated_at=?
+ WHERE tenant_id=? AND stream_name=? AND durable=?`, legacy, legacy, audit.PlatformTenantID, eventsName, deviceSource))
+	}))
+	r.clk.Advance(time.Second)
+	require.NoError(t, r.sources.InspectSource(ctx, eventsName, deviceSource))
+	require.NoError(t, r.sources.RecordSource(ctx, eventsName, deviceSource, []wf.SourceReceipt{{
+		Sequence: 1, Lost: true, Owner: wf.SourceOwner{TenantID: r.tenant, DeviceID: uid()},
+	}}))
+	r.clk.Advance(time.Second)
+	r.read(t, r.normalize(t, r.arrive(t), true, nil), nil)
+	r.clk.Advance(7 * time.Second)
+	r.expire(t)
+	require.False(t, r.settle(t), "这台设备的上报已被上一版本确认")
+	require.True(t, r.checkpoint(t).Snapshot.ResumedAt.Equal(legacy.Add(legacyWindow+time.Microsecond)))
+}
+
+// 认得出设备的帧按设备登记，同一租户在一个事务中写完，其他设备与整个分区不受影响。处理器整帧隔离时重复的设备只登记一次。
+func TestLogLostDevices(t *testing.T) {
+	t.Parallel()
+	r := newLogRig(t)
+	r.register(t)
+	r.missing(t)
+	r.report(t, 6)
+	r.tick(t, wf.Register)
+	r.clk.Advance(time.Second)
+	owners := make([]wf.SourceOwner, 0, 6)
+	for range 2 {
+		owners = append(owners, wf.SourceOwner{TenantID: r.tenant, DeviceID: uid()})
+	}
+	stranger := wf.SourceOwner{TenantID: uid(), DeviceID: uid()}
+	owners = append(owners, stranger, owners[0], owners[1], stranger)
+	frame := r.normalize(t, r.arrive(t), true, nil)
+	require.NoError(t, r.sources.LoseFrames(t.Context(), 0, frame, frame, observe.GapIsolated, owners))
+	r.read(t, frame, nil)
+	row := r.logRow(t)
+	require.True(t, row.PartitionGapEnd.IsZero())
+	require.Equal(t, "ISOLATED", row.GapReason)
+	for tenant, want := range map[string]int{r.tenant: 2, stranger.TenantID: 1} {
+		var got struct{ Devices, Writes int }
+		require.NoError(t, r.db.transaction(t.Context(), tenant, func(_ context.Context, tx *gorm.DB) error {
+			return tx.Raw(`SELECT count(*) AS devices,count(DISTINCT xmin::text) AS writes
+ FROM rule_device_gap WHERE tenant_id=? AND gap_end=?`, tenant, r.db.now().Add(clockMargin)).Scan(&got).Error
+		}))
+		require.Equal(t, want, got.Devices)
+		require.Equal(t, 1, got.Writes)
+	}
+	r.clk.Advance(9 * time.Second)
+	r.expire(t)
+	require.True(t, r.settle(t), "没有丢数据的设备按原截止告警")
+	require.True(t, r.checkpoint(t).Snapshot.ResumedAt.IsZero())
+}
+
+// 界限取两个来源中较晚的，状态窗口只看 EVENTS。
+func TestLogGapBoundary(t *testing.T) {
 	t.Parallel()
 	r := newLogRig(t)
 	r.register(t)
 	ctx := t.Context()
 	r.compile(t, monitor())
 	r.report(t, 12)
-	require.NoError(t, r.sources.LoseFrames(ctx, 0, 2, 3, "FRAME_LOST"))
+	require.NoError(t, r.sources.LoseFrames(ctx, 0, 2, 3, observe.GapFrameLost, nil))
+	end := r.db.now().Add(clockMargin)
 	q := wf.SourceWindow{
-		DeviceID: r.cat.b.DeviceID, Source: re.Property, ValidFrom: r.cat.b.ValidFrom,
+		DeviceID: r.cat.b.DeviceID, Source: re.Property,
 		Input: wf.SourcePosition{Stream: logName, First: 4, Sequence: 4},
 	}
-	verify := func() wf.SourceCheck {
+	verify := func() time.Time {
 		t.Helper()
 		check, err := r.sources.VerifyWindow(ctx, q)
 		require.NoError(t, err)
-		return check
+		return check.GapEnd
 	}
-	require.True(t, verify().Lost)
+	require.True(t, verify().Equal(end))
 	q.Input = wf.SourcePosition{Stream: eventsName, First: 1, Sequence: 1}
-	require.True(t, verify().Lost, "EVENTS 中的属性观测也不能越过遥测日志的缺口")
+	require.True(t, verify().Equal(end), "EVENTS 中的属性观测也不能越过遥测日志的缺口")
 	q.Source = re.Status
-	require.False(t, verify().Lost, "状态只来自 EVENTS")
+	require.True(t, verify().IsZero(), "状态只来自 EVENTS")
 	q.Input.Stream = logName
 	_, err := r.sources.VerifyWindow(ctx, q)
 	require.Error(t, err)
-	q.Source, q.ValidFrom = re.Property, r.db.now().Add(time.Second)
-	require.False(t, verify().Lost, "缺口之后开始的状态段不受影响")
-	q.Input.Stream = "TELEMETRY_1"
+	q.Source, q.Input.Stream = re.Property, "TELEMETRY_1"
 	_, err = r.sources.VerifyWindow(ctx, q)
 	require.Error(t, err)
 }
@@ -378,7 +448,7 @@ func TestLogRebuiltIsSealed(t *testing.T) {
 	r.report(t, 6)
 	r.clk.Advance(3 * time.Minute)
 	q := wf.SourceWindow{
-		DeviceID: r.cat.b.DeviceID, Source: re.Property, ValidFrom: r.db.now(),
+		DeviceID: r.cat.b.DeviceID, Source: re.Property,
 		Input: wf.SourcePosition{Stream: logName, First: 2, Sequence: 2},
 	}
 	require.NoError(t, r.sources.InspectSource(ctx, eventsName, deviceSource))
@@ -400,7 +470,7 @@ func TestLogRebuiltIsSealed(t *testing.T) {
 	require.Equal(t, sourceReplaced, r.logRow(t).GapReason)
 	_, err = r.sources.VerifyWindow(ctx, q)
 	require.Error(t, err)
-	require.Error(t, r.sources.LoseFrames(ctx, 0, 1, 1, "FRAME_LOST"))
+	require.Error(t, r.sources.LoseFrames(ctx, 0, 1, 1, observe.GapFrameLost, nil))
 	_, err = r.sources.RegisterLog(ctx)
 	require.ErrorIs(t, err, telemetry.ErrLost, "同一来源代不能借重新登记解除封存")
 	done, err := r.sources.RetireLog(ctx)
@@ -455,17 +525,17 @@ func (r *logRig) follow(t *testing.T, s *Sources) {
 	require.NoError(t, s.InspectSource(t.Context(), eventsName, deviceSource))
 }
 
-func (r *logRig) lost(t *testing.T, s *Sources, since time.Time) bool {
+func (r *logRig) boundary(t *testing.T, s *Sources) time.Time {
 	t.Helper()
 	check, err := s.VerifyWindow(t.Context(), wf.SourceWindow{
-		DeviceID: r.cat.b.DeviceID, Source: re.Property, ValidFrom: since,
+		DeviceID: r.cat.b.DeviceID, Source: re.Property,
 		Input: wf.SourcePosition{Stream: eventsName, First: 1, Sequence: 1},
 	})
 	require.NoError(t, err)
-	return check.Lost
+	return check.GapEnd
 }
 
-// 换代后不再启用遥测日志：换代前开始的窗口按缺口处理，之后开始的只看 EVENTS，正常结算。
+// 换代后不再启用遥测日志：换代前开始的窗口重新计时，之后只看 EVENTS，正常结算。
 func TestLogRetired(t *testing.T) {
 	t.Parallel()
 	r := newLogRig(t)
@@ -486,7 +556,7 @@ func TestLogRetired(t *testing.T) {
 	// 旧来源代的副本仍持有分区，它登记的缺口还有用。
 	_, err := next.RetireLog(ctx)
 	require.ErrorContains(t, err, "等待它们退出")
-	require.NoError(t, old.LoseFrames(ctx, 0, 1, 1, "FRAME_LOST"))
+	require.NoError(t, old.LoseFrames(ctx, 0, 1, 1, observe.GapFrameLost, nil))
 	lostStart := r.logRow(t).GapStart
 	require.NoError(t, old.Telemetry.Journal.Release(ctx, r.claim))
 	r.clk.Advance(9 * time.Second)
@@ -503,7 +573,7 @@ func TestLogRetired(t *testing.T) {
 	require.NoError(t, group.Wait())
 	row := r.logRow(t)
 	require.Equal(t, sourceRetired, row.GapReason)
-	require.True(t, row.GapEnd.Equal(r.db.now()))
+	require.True(t, row.GapEnd.Equal(r.db.now().Add(clockMargin)))
 	require.True(t, row.GapStart.Equal(lostStart), "沿用已登记的起点")
 	require.True(t, row.CheckedAt.Equal(checked), "保留旧来源代最后一次核对的时刻")
 	ended := row.GapEnd
@@ -515,14 +585,13 @@ func TestLogRetired(t *testing.T) {
 	require.True(t, done)
 	require.True(t, r.logRow(t).GapEnd.Equal(ended))
 	require.NoError(t, next.InspectSource(ctx, eventsName, deviceSource))
-	require.True(t, r.lost(t, next, ended))
-	require.False(t, r.lost(t, next, ended.Add(time.Microsecond)), "归档后不要求近期巡检")
+	require.True(t, r.boundary(t, next).Equal(ended), "归档后不要求近期巡检")
 
 	// 迟迟没有退出的旧副本不能再更新进度，也不能据此结算。
-	require.Error(t, old.LoseFrames(ctx, 0, 2, 2, "FRAME_LOST"))
+	require.Error(t, old.LoseFrames(ctx, 0, 2, 2, observe.GapFrameLost, nil))
 	require.Error(t, old.InspectLog(ctx, 0))
 	_, err = old.VerifyWindow(ctx, wf.SourceWindow{
-		DeviceID: r.cat.b.DeviceID, Source: re.Property, ValidFrom: r.db.now(),
+		DeviceID: r.cat.b.DeviceID, Source: re.Property,
 		Input: wf.SourcePosition{Stream: logName, First: 2, Sequence: 2},
 	})
 	require.ErrorContains(t, err, "已归档")
@@ -532,16 +601,9 @@ func TestLogRetired(t *testing.T) {
 	r.engine.Coverage = next
 	r.expire(t)
 	require.False(t, r.settle(t), "换代前开始的窗口不能按缺报告警")
-	require.Equal(t, "SOURCE_GAP", r.reason(t))
-
-	// 换代后开始的状态段只看 EVENTS，按缺报正常结算。
-	r.follow(t, next)
-	in := r.point(6)
-	in.Position = wf.SourcePosition{Stream: eventsName, First: 1, Sequence: 1}
-	_, err = r.engine.Process(ctx, in)
-	require.NoError(t, err)
+	require.True(t, r.checkpoint(t).Snapshot.ResumedAt.Equal(ended.Add(time.Microsecond)))
+	// 重新计时后只等 EVENTS 的截点，旧日志的位置不再影响它，按缺报正常结算。
 	r.tick(t, wf.Register)
-	r.clk.Advance(10 * time.Second)
 	r.expire(t)
 	require.True(t, r.settle(t))
 }
@@ -583,16 +645,16 @@ func TestLogRenewed(t *testing.T) {
 
 	// 没有退出的旧副本用旧位置核对新流，会把它误判为重建。
 	require.Error(t, old.InspectLog(ctx, 0))
-	require.Error(t, old.LoseFrames(ctx, 0, 1, 1, "FRAME_LOST"))
+	require.Error(t, old.LoseFrames(ctx, 0, 1, 1, observe.GapFrameLost, nil))
 	require.Equal(t, sourceRenewed, r.logRow(t).GapReason)
 	_, err = old.VerifyWindow(ctx, wf.SourceWindow{
-		DeviceID: r.cat.b.DeviceID, Source: re.Property, ValidFrom: r.db.now(),
+		DeviceID: r.cat.b.DeviceID, Source: re.Property,
 		Input: wf.SourcePosition{Stream: logName, First: 3, Sequence: 3},
 	})
 	require.ErrorContains(t, err, "其他来源代")
 
 	r.follow(t, next)
-	require.True(t, r.lost(t, next, ended))
+	require.True(t, r.boundary(t, next).Equal(ended))
 	r.report(t, 6)
 	r.tick(t, wf.Register)
 	r.clk.Advance(10 * time.Second)
@@ -602,6 +664,27 @@ func TestLogRenewed(t *testing.T) {
 	require.Equal(t, "SOURCE_BACKLOG", r.reason(t))
 	r.read(t, r.normalize(t, raw, true, nil), nil)
 	require.True(t, r.settle(t))
+}
+
+// 上一版本归档的进度没有整个分区的界限，换成新流时按它的写入时刻补上，否则跨越归档的窗口会误报。
+func TestLogRenewedFromLegacy(t *testing.T) {
+	t.Parallel()
+	r := newLogRig(t)
+	ctx := t.Context()
+	r.register(t)
+	r.clk.Advance(time.Second)
+	legacy := r.db.now()
+	require.NoError(t, r.sources.transaction(ctx, func(tx *gorm.DB) error {
+		return one(tx.Exec(`UPDATE rule_source_progress SET gap_end=?,gap_reason=?,updated_at=?
+ WHERE tenant_id=? AND stream_name=? AND durable=?`,
+			legacy, sourceRetired, legacy, audit.PlatformTenantID, logName, deviceSource))
+	}))
+	r.rebuild(t)
+	r.clk.Advance(time.Hour)
+	next := r.enabled(t, idgen.New())
+	register(t, next)
+	r.follow(t, next)
+	require.True(t, r.boundary(t, next).Equal(legacy.Add(legacyWindow)))
 }
 
 // 没有先归档就登记时，从旧登记最近一次核对到此刻补记缺口。两个副本同时登记只换一次流：
@@ -647,7 +730,7 @@ func TestLogRenewedConcurrently(t *testing.T) {
 			return err
 		}
 		queued(1, registration(first))
-		queued(2, func() error { return first.LoseFrames(ctx, 0, 7, 7, "FRAME_LOST") })
+		queued(2, func() error { return first.LoseFrames(ctx, 0, 7, 7, observe.GapFrameLost, nil) })
 		queued(3, registration(second))
 		return nil
 	}))
@@ -656,7 +739,7 @@ func TestLogRenewedConcurrently(t *testing.T) {
 	require.EqualValues(t, 7, row.GapFirst, "登记之后的缺口必须保留")
 	require.EqualValues(t, 7, row.GapLast)
 	require.True(t, row.GapStart.Equal(checked))
-	require.True(t, row.GapEnd.Equal(r.db.now()))
+	require.True(t, row.GapEnd.Equal(r.db.now().Add(clockMargin)))
 }
 
 // 开关仍按旧来源代打开时，上报还在写入旧日志。只改了规则服务的来源代属于配置错误，归档会使窗口漏掉它们。

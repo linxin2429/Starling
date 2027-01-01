@@ -133,7 +133,7 @@ tests:
           - exp_labels: {service: telemetry, severity: critical, reader: data-writer-latest}
             exp_annotations:
               summary: "标准化日志缺少尚未处理的帧"
-              description: "data-writer-latest 近 10 分钟确认丢失约 3 帧，相交窗口已冻结，核对谁删除了日志"
+              description: "data-writer-latest 近 10 分钟确认丢失约 3 帧，相交窗口缺少数据，核对谁删除了日志"
               runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-frame-lost.md"
       - eval_time: 16m
         alertname: IotTelemetryFrameLost

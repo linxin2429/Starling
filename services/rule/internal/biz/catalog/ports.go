@@ -6,6 +6,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/ruleengine"
 	"github.com/linxin2429/Starling/services/rule/internal/biz/workflow"
+	"github.com/linxin2429/Starling/services/rule/internal/observe"
 )
 
 // Store 通过上下文传递同一个租户事务。所有写方法只在明确的事务边界内执行。
@@ -127,7 +128,7 @@ type Metrics interface {
 	Candidates(ctx context.Context, source string, n int)
 	ScopeLag(age time.Duration)
 	ScopeGap(ctx context.Context, reason string)
-	Blocked(ctx context.Context, reason string)
+	Blocked(ctx context.Context, reason observe.Reason)
 }
 
 // Seed 代表首报等待或定时的幂等登记意图。

@@ -3,6 +3,8 @@ package workflow
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,6 +17,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/ruleengine"
 	wf "github.com/linxin2429/Starling/services/rule/internal/biz/workflow"
+	"github.com/linxin2429/Starling/services/rule/internal/observe"
 )
 
 // Sources 以 PG 处置前缀和代理保留边界核对每个物理来源，不借用租户的业务事务。
@@ -32,7 +35,8 @@ var _ wf.Coverage = (*Sources)(nil)
 
 const (
 	progressColumns = `stream_since,consumer_since,checked_at,first_seq,tail_seq,ack_floor,pending,
- unacked,redelivered,stalled_since,completed,sparse,gap_first,gap_last,gap_start,gap_end,gap_reason`
+ unacked,redelivered,stalled_since,completed,sparse,gap_first,gap_last,gap_start,gap_end,gap_reason,
+ partition_gap_end,scoped_at,updated_at`
 	progressQuery = "SELECT " + progressColumns +
 		" FROM rule_source_progress WHERE tenant_id=? AND stream_name=? AND durable=?"
 )
@@ -41,7 +45,8 @@ const (
 func (s *Sources) update(
 	ctx context.Context, stream, durable string, initial *sourceRow, mutate func(*gorm.DB, *sourceRow) error,
 ) error {
-	var sealed bool
+	var row sourceRow
+	var sealed bool // 读到的登记已经封存，本次没有写入
 	err := s.transaction(ctx, func(tx *gorm.DB) error {
 		at := s.Store.now()
 		if initial != nil {
@@ -49,24 +54,32 @@ func (s *Sources) update(
 				return err
 			}
 		}
-		var row sourceRow
+		row, sealed = sourceRow{}, false
 		found := tx.Raw(progressQuery+" FOR UPDATE", audit.PlatformTenantID, stream, durable).Scan(&row)
 		if err := one(found); err != nil {
 			return err
 		}
-		if row.sealed() {
+		if sealed = row.sealed(); sealed {
 			return errSealed()
 		}
+		row.PartitionGapEnd = row.resolve()
 		if err := mutate(tx, &row); err != nil {
 			return err
 		}
-		sealed = row.sealed()
 		return s.save(tx, stream, durable, &row, at)
 	})
-	if err == nil && sealed {
+	if err != nil {
+		if sealed {
+			s.Store.Metrics.SourceSealed(stream, durable, true)
+		}
+		return err
+	}
+	s.report(ctx, durable, &row)
+	s.Store.Metrics.SourceSealed(stream, durable, row.sealed())
+	if row.sealed() {
 		return errSealed()
 	}
-	return err
+	return nil
 }
 
 func errSealed() error {
@@ -81,15 +94,29 @@ func (s *Sources) transaction(ctx context.Context, fn func(tx *gorm.DB) error, o
 	}, opts...)
 }
 
+// report 在提交后统计影响整个来源的新缺口。
+func (s *Sources) report(ctx context.Context, durable string, rows ...*sourceRow) {
+	scope := observe.GapPartition
+	if durable != deviceSource {
+		scope = observe.GapStream
+	}
+	for _, row := range rows {
+		for _, reason := range row.wide {
+			s.Store.Metrics.SourceGap(ctx, scope, reason, 1)
+		}
+	}
+}
+
 func (*Sources) save(tx *gorm.DB, stream, durable string, row *sourceRow, at time.Time) error {
 	return one(tx.Exec(`UPDATE rule_source_progress SET stream_since=?,
              consumer_since=?,checked_at=?,first_seq=?,tail_seq=?,ack_floor=?,pending=?,unacked=?,redelivered=?,
              stalled_since=?,completed=?,sparse=?::jsonb,gap_first=?,gap_last=?,gap_start=?,gap_end=?,gap_reason=?,
-             updated_at=?,updated_by='system:rule' WHERE tenant_id=? AND stream_name=? AND durable=?`,
+             partition_gap_end=?,scoped_at=?,updated_at=?,updated_by='system:rule'
+             WHERE tenant_id=? AND stream_name=? AND durable=?`,
 		row.StreamSince, nullTime(row.ConsumerSince), row.CheckedAt, row.FirstSeq, row.TailSeq, row.AckFloor,
 		row.Pending, row.Unacked, row.Redelivered, nullTime(row.StalledSince), row.Completed, string(row.Sparse),
 		row.GapFirst, row.GapLast, nullTime(row.GapStart), nullTime(row.GapEnd), row.GapReason,
-		at, audit.PlatformTenantID, stream, durable))
+		nullTime(row.PartitionGapEnd), at, at, audit.PlatformTenantID, stream, durable))
 }
 
 // admit 首次登记一条来源，已登记时没有副作用。
@@ -97,10 +124,10 @@ func (s *Sources) admit(tx *gorm.DB, stream, durable string, initial *sourceRow,
 	return tx.Exec(`INSERT INTO rule_source_progress
              (id,tenant_id,stream_name,durable,stream_since,checked_at,first_seq,tail_seq,ack_floor,pending,
               unacked,redelivered,completed,sparse,gap_first,gap_last,gap_reason,
-              created_at,updated_at,created_by,updated_by)
-             VALUES (?,?,?,?,?,?,0,0,0,0,0,0,0,'[]',0,0,'',?,?,'system:rule','system:rule')
+              scoped_at,created_at,updated_at,created_by,updated_by)
+             VALUES (?,?,?,?,?,?,0,0,0,0,0,0,0,'[]',0,0,'',?,?,?,'system:rule','system:rule')
              ON CONFLICT (tenant_id,stream_name,durable) DO NOTHING`,
-		s.Store.id(), audit.PlatformTenantID, stream, durable, initial.StreamSince, initial.CheckedAt, at, at).Error
+		s.Store.id(), audit.PlatformTenantID, stream, durable, initial.StreamSince, initial.CheckedAt, at, at, at).Error
 }
 
 func (s *Sources) sample(ctx context.Context, stream, durable string) (sourceRow, error) {
@@ -143,17 +170,20 @@ func (s *Sources) InspectSource(ctx context.Context, stream, durable string) err
 			return err
 		}
 		if !row.StalledSince.IsZero() && row.CheckedAt.Sub(row.StalledSince) >= time.Minute {
-			s.Store.Metrics.Blocked(ctx, "SOURCE_STALLED")
-		}
-		if !row.GapEnd.IsZero() {
-			s.Store.Metrics.Blocked(ctx, "SOURCE_GAP")
+			s.Store.Metrics.Blocked(ctx, observe.SourceStalled)
 		}
 		return nil
 	})
 }
 
-// RecordSource 将处置位置和缺口在同一事务中登记。即使在业务提交与登记之间中断也只能重投原消息。
+// RecordSource 登记处置位置和缺口。认得出设备的缺口先按设备提交，再推进位置，中途退出时原消息重投，再登记一次。
+// 反过来写时，窗口可能看到位置已经越过这条上报，却看不到缺口，把丢失当成没有上报。
 func (s *Sources) RecordSource(ctx context.Context, stream, durable string, records []wf.SourceReceipt) error {
+	if durable == deviceSource {
+		if err := s.loseLocated(ctx, stream, records); err != nil {
+			return err
+		}
+	}
 	return s.update(ctx, stream, durable, nil, func(_ *gorm.DB, row *sourceRow) error {
 		now := s.Store.now()
 		if durable == deviceSource {
@@ -161,18 +191,80 @@ func (s *Sources) RecordSource(ctx context.Context, stream, durable string, reco
 		}
 		for _, r := range records {
 			if r.Lost {
-				row.lose(r.Sequence, r.Sequence, now, "DEAD_LETTER")
+				row.lose(r.Sequence, r.Sequence, now, observe.GapDeadLetter, false)
 			}
 		}
 		return nil
 	})
 }
 
+// loseLocated 登记认得出设备的丢失。位置已有处置记录时登记过，不再推后界限：死信写不进去时，消息会反复处理并再次失败。
+func (s *Sources) loseLocated(ctx context.Context, stream string, records []wf.SourceReceipt) error {
+	lost := slices.DeleteFunc(slices.Clone(records), func(r wf.SourceReceipt) bool {
+		return !r.Lost || r.Owner.DeviceID == ""
+	})
+	if len(lost) == 0 {
+		return nil
+	}
+	var row sourceRow
+	err := s.transaction(ctx, func(tx *gorm.DB) error {
+		return one(tx.Raw(progressQuery, audit.PlatformTenantID, stream, deviceSource).Scan(&row))
+	}, db.ReadOnly())
+	if err != nil {
+		return err
+	}
+	ahead, err := row.ahead()
+	if err != nil {
+		return err
+	}
+	owners := make([]wf.SourceOwner, 0, len(lost))
+	for _, r := range lost {
+		if !row.disposed(ahead, r.Sequence) {
+			owners = append(owners, r.Owner)
+		}
+	}
+	return s.loseDevices(ctx, owners, observe.GapDeadLetter)
+}
+
+// loseDevices 登记设备的缺口界限，只取较大值。同一租户合并为一条语句，按设备排序加锁。
+func (s *Sources) loseDevices(ctx context.Context, owners []wf.SourceOwner, reason observe.GapReason) error {
+	tenants := make(map[string][]string)
+	for _, o := range owners {
+		if !slices.Contains(tenants[o.TenantID], o.DeviceID) {
+			tenants[o.TenantID] = append(tenants[o.TenantID], o.DeviceID)
+		}
+	}
+	at := s.Store.now()
+	for _, tenant := range slices.Sorted(maps.Keys(tenants)) {
+		devices := tenants[tenant]
+		slices.Sort(devices)
+		ids := make([]string, len(devices))
+		for i := range ids {
+			ids[i] = s.Store.id()
+		}
+		err := s.Store.transaction(ctx, tenant, func(_ context.Context, tx *gorm.DB) error {
+			return tx.Exec(`INSERT INTO rule_device_gap
+                 (id,tenant_id,device_id,gap_end,reason,created_at,updated_at,created_by,updated_by)
+                 SELECT c.id,?,c.device_id,?,?,?,?,'system:rule','system:rule'
+                 FROM unnest(?::uuid[],?::uuid[]) AS c(id,device_id) ORDER BY c.device_id
+                 ON CONFLICT (tenant_id,device_id) DO UPDATE SET gap_end=excluded.gap_end,reason=excluded.reason,
+                 updated_at=excluded.updated_at,updated_by=excluded.updated_by
+                 WHERE rule_device_gap.gap_end<excluded.gap_end`,
+				tenant, at.Add(clockMargin), reason.String(), at, at, db.Array(ids), db.Array(devices)).Error
+		})
+		if err != nil {
+			return err
+		}
+		s.Store.Metrics.SourceGap(ctx, observe.GapDevice, reason, len(devices))
+	}
+	return nil
+}
+
 // VerifyWindow 从首次结算核对固定流尾。普通观测只依赖当前批前的已提交位置，不要求实时流排空。
-// 属性与事件窗口同时核对 EVENTS 和遥测日志：任一来源有缺口就冻结，到期结算须等两个来源都达到各自的截点。
+// 属性与事件窗口同时核对 EVENTS 和遥测日志，界限取两者中较晚的，到期结算须等两个来源都达到各自的截点。
 func (s *Sources) VerifyWindow(ctx context.Context, q wf.SourceWindow) (wf.SourceCheck, error) {
 	id, err := idgen.Parse(q.DeviceID)
-	if err != nil || q.ValidFrom.IsZero() {
+	if err != nil {
 		return wf.SourceCheck{}, corrupt()
 	}
 	p := mq.Partition(id, s.Partitions)
@@ -201,7 +293,7 @@ func (s *Sources) VerifyWindow(ctx context.Context, q wf.SourceWindow) (wf.Sourc
 	if err := s.current(&row.Progress); err != nil {
 		return wf.SourceCheck{}, err
 	}
-	check := row.Progress.check(q.ValidFrom, target)
+	check := row.Progress.check(target)
 	check.Log = fixed
 	if log, registered := rows[frames]; registered {
 		if err := s.include(&check, log, q); err != nil {
@@ -211,12 +303,13 @@ func (s *Sources) VerifyWindow(ctx context.Context, q wf.SourceWindow) (wf.Sourc
 	return check, nil
 }
 
-// snapshot 在一条语句中读取两个来源的缺口与完成位置。位置和缺口分两次读时，读者可能恰好在中间登记缺口并推进位置。
+// snapshot 在一条语句中读取两个来源的界限与完成位置。分两次读时，读者可能恰好在中间登记缺口并推进位置。
 // 读者位置只在登记的流与当前进度相同时有效，旧来源代的副本不能拿旧位置去证明新流已经处理完。
 func (s *Sources) snapshot(ctx context.Context, p int, streams ...string) (map[string]*windowRow, error) {
 	var rows []*windowRow
 	err := s.transaction(ctx, func(tx *gorm.DB) error {
-		return tx.Raw(`SELECT p.stream_name,p.checked_at,p.completed,p.gap_end,p.gap_reason,
+		return tx.Raw(`SELECT p.stream_name,p.checked_at,p.completed,p.gap_end,p.gap_reason,p.partition_gap_end,
+ p.scoped_at,p.updated_at,
  (SELECT r.done_seq FROM telemetry_reader r WHERE r.source_epoch=? AND r.reader=p.durable AND r.log_partition=?
   AND r.stream_since=p.stream_since) AS settled
  FROM rule_source_progress p WHERE p.tenant_id=? AND p.stream_name IN ? AND p.durable=?`,
@@ -276,16 +369,12 @@ func (s *Sources) cut(ctx context.Context, stream, frames string, q wf.SourceWin
 }
 
 // RetryWindow 归还同一结算意图并保留原 fire_id、到期时间和来源截点，不新增调度器代次。
-func (s *Sources) RetryWindow(ctx context.Context, w wf.Wake, check wf.SourceCheck) error {
+func (s *Sources) RetryWindow(ctx context.Context, w wf.Wake, check wf.SourceCheck, delay time.Duration) error {
 	at := s.Store.now()
-	reason, next := "SOURCE_BACKLOG", at.Add(time.Second)
-	if check.Lost {
-		reason, next = "SOURCE_GAP", at.Add(time.Minute)
-	}
 	return s.Store.transaction(ctx, w.TenantID, func(_ context.Context, tx *gorm.DB) error {
-		if err := one(tx.Exec(`UPDATE rule_wait SET reason=?,updated_at=?
+		if err := one(tx.Exec(`UPDATE rule_wait SET reason='SOURCE_BACKLOG',updated_at=?
           WHERE tenant_id=? AND id=? AND generation=? AND status='SETTLE' AND fire_id=?`,
-			reason, at, w.TenantID, w.ID, w.Generation, w.FireID)); err != nil {
+			at, w.TenantID, w.ID, w.Generation, w.FireID)); err != nil {
 			return err
 		}
 		return one(tx.Exec(`UPDATE rule_timer_intent SET next_attempt_at=?,lease_until=NULL,
@@ -293,7 +382,7 @@ func (s *Sources) RetryWindow(ctx context.Context, w wf.Wake, check wf.SourceChe
           source_raw_cut=COALESCE(source_raw_cut,?::bigint),source_log_cut=COALESCE(source_log_cut,?::bigint),
           updated_at=? WHERE tenant_id=? AND id=? AND wait_id=? AND operation='SETTLE'
           AND generation=? AND lease=? AND lease_until>?`,
-			next, check.Target, check.Log.Raw, check.Log.Frame, at,
+			at.Add(delay), check.Target, check.Log.Raw, check.Log.Frame, at,
 			w.TenantID, w.IntentID, w.ID, w.Generation, w.Lease, at))
 	})
 }

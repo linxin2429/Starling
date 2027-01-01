@@ -12,6 +12,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/services/rule/conf"
 	wf "github.com/linxin2429/Starling/services/rule/internal/biz/workflow"
+	"github.com/linxin2429/Starling/services/rule/internal/observe"
 )
 
 // Queue 以租户为界发现已到期的意图和对账工作。跨租户只列允许访问的租户编号。
@@ -145,7 +146,7 @@ func (w *Workers) failed(ctx context.Context, key string, err error) {
 	if ctx.Err() != nil {
 		return
 	}
-	w.Engine.Metrics.Blocked(ctx, "WORKER_RETRY")
+	w.Engine.Metrics.Blocked(ctx, observe.WorkerRetry)
 	w.Logger.WarnContext(ctx, "规则作业将按原检查点重试", "queue", key, "reason", errorx.ReasonOf(err))
 }
 

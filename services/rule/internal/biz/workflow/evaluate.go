@@ -131,15 +131,9 @@ func (e *Engine) decide(
 	if b.Retired {
 		return Decision{Binding: b}, true, nil
 	}
-	before, err := e.checkpoint(ctx, in, b)
-	if err != nil {
+	before, ok, err := e.loadWindow(ctx, in, b, &st)
+	if err != nil || !ok {
 		return Decision{}, false, err
-	}
-	if !applicable(in, before) {
-		return Decision{}, false, nil
-	}
-	if ready, checkErr := e.ready(ctx, in, st, before); checkErr != nil || !ready {
-		return Decision{}, false, checkErr
 	}
 	frame := freeze(b, all, at)
 	after, err := b.Plan.Step(ctx, frame, before.Snapshot, st)
@@ -190,32 +184,36 @@ func matches(in Input, b Binding) bool {
 		(in.VersionID == "" || b.VersionID == in.VersionID) && (in.Revision == 0 || in.Revision == b.BindingRevision)
 }
 
-func (e *Engine) checkpoint(ctx context.Context, in Input, b Binding) (Checkpoint, error) {
-	for _, n := range b.Definition.Nodes {
-		if n.Window == nil {
-			continue
+// windowNode 返回保存窗口状态的节点，没有时返回空。一个定义至多有一个。
+func windowNode(d *ruleengine.Definition) *ruleengine.Node {
+	for i := range d.Nodes {
+		if d.Nodes[i].Window != nil {
+			return &d.Nodes[i]
 		}
-		ev := in.Envelope
-		key := ruleengine.StateKey{
-			TenantID: b.TenantID, BindingID: b.BindingID, ObjectType: in.ObjectType,
-			ObjectID: cmp.Or(ev.ObjectID, ev.DeviceID, b.DeviceID, b.BindingID), NodeID: n.ID, Epoch: b.StateEpoch,
-		}
-		semantic := b.Plan.StateDigest(b.Parameters)
-		rec, err := e.Store.LoadState(ctx, key, b.ValidFrom, semantic)
-		if err != nil || rec.Found {
-			return rec, err
-		}
-		if key.Epoch == "" {
-			key.Epoch = e.IDs.New().String()
-		}
-		return Checkpoint{
-			PreviousID: rec.PreviousID, PreviousRevision: rec.PreviousRevision,
-			ID: e.IDs.New().String(), WaitID: e.IDs.New().String(),
-			Snapshot: ruleengine.Snapshot{
-				Key: key, ValidFrom: b.ValidFrom, Semantic: semantic,
-				PossiblyActive: b.PolicyID != "" && rec.Snapshot.PossiblyActive,
-			},
-		}, nil
 	}
-	return Checkpoint{}, nil
+	return nil
+}
+
+func (e *Engine) checkpoint(ctx context.Context, in Input, b Binding, node string) (Checkpoint, error) {
+	ev := in.Envelope
+	key := ruleengine.StateKey{
+		TenantID: b.TenantID, BindingID: b.BindingID, ObjectType: in.ObjectType,
+		ObjectID: cmp.Or(ev.ObjectID, ev.DeviceID, b.DeviceID, b.BindingID), NodeID: node, Epoch: b.StateEpoch,
+	}
+	semantic := b.Plan.StateDigest(b.Parameters)
+	rec, err := e.Store.LoadState(ctx, key, b.ValidFrom, semantic)
+	if err != nil || rec.Found {
+		return rec, err
+	}
+	if key.Epoch == "" {
+		key.Epoch = e.IDs.New().String()
+	}
+	return Checkpoint{
+		PreviousID: rec.PreviousID, PreviousRevision: rec.PreviousRevision, GapEnd: rec.GapEnd,
+		ID: e.IDs.New().String(), WaitID: e.IDs.New().String(),
+		Snapshot: ruleengine.Snapshot{
+			Key: key, ValidFrom: b.ValidFrom, Semantic: semantic,
+			PossiblyActive: b.PolicyID != "" && rec.Snapshot.PossiblyActive,
+		},
+	}, nil
 }

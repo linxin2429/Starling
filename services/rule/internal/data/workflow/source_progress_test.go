@@ -7,7 +7,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/linxin2429/Starling/pkg/idgen"
 	wf "github.com/linxin2429/Starling/services/rule/internal/biz/workflow"
+	"github.com/linxin2429/Starling/services/rule/internal/observe"
 )
 
 func TestProofProgressKeepsOutOfOrderGaps(t *testing.T) {
@@ -32,11 +34,10 @@ func TestProofProgressKeepsOutOfOrderGaps(t *testing.T) {
 	require.NoError(t, p.advance([]wf.SourceReceipt{{Sequence: 11, Lost: true}, {Sequence: 12}}, at))
 	require.EqualValues(t, 12, p.Completed)
 	require.EqualValues(t, 11, p.GapFirst)
-	require.True(t, p.check(at, 12).Lost)
-	require.True(t, p.check(at.Add(time.Second), 13).Pending)
-	require.False(t, p.check(at.Add(time.Second), 12).Lost)
+	require.Equal(t, wf.SourceCheck{Target: 12, GapEnd: at.Add(clockMargin)}, p.check(12))
+	require.True(t, p.check(13).Pending)
 	require.NoError(t, p.advance([]wf.SourceReceipt{{Sequence: 11, Lost: true}}, at.Add(time.Hour)))
-	require.Equal(t, at, p.GapEnd)
+	require.Equal(t, at.Add(clockMargin), p.GapEnd)
 	for _, seq := range []uint64{0, math.MaxUint64} {
 		require.Error(t, p.advance([]wf.SourceReceipt{{Sequence: seq}}, at))
 	}
@@ -63,7 +64,7 @@ func TestProofInspectionIsNotAnAckFloor(t *testing.T) {
 	require.Equal(t, "MISSING_PROOF", p.GapReason)
 	require.EqualValues(t, 1, p.GapFirst)
 	require.EqualValues(t, 4, p.GapLast)
-	require.True(t, p.check(start, 1).Lost)
+	require.Equal(t, s.CheckedAt.Add(clockMargin), p.check(1).GapEnd)
 	old := s
 	s.CheckedAt = s.CheckedAt.Add(time.Second)
 	s.FirstSeq = 10
@@ -118,4 +119,70 @@ func TestProofBrokerLossWithoutFalseGaps(t *testing.T) {
 	require.NoError(t, p.inspect(now, deviceSource))
 	require.True(t, p.sealed())
 	require.Equal(t, lossUnknown, p.GapReason)
+}
+
+// 认得出设备的缺口只留下记录。同一批中只要有一条认不出，界限就影响整个分区。
+func TestProofLocatedGap(t *testing.T) {
+	at := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	p := sourceRow{StreamSince: at.Add(-time.Hour), Sparse: []byte("[]")}
+	owner := wf.SourceOwner{TenantID: idgen.NewString(), DeviceID: idgen.NewString()}
+	require.NoError(t, p.advance([]wf.SourceReceipt{{Sequence: 1}, {Sequence: 2, Lost: true, Owner: owner}}, at))
+	require.EqualValues(t, 2, p.Completed)
+	require.Equal(t, at.Add(clockMargin), p.GapEnd, "上一版本据此停止判断")
+	require.Equal(t, observe.GapDeadLetter.String(), p.GapReason)
+	require.True(t, p.check(2).GapEnd.IsZero())
+	require.Empty(t, p.wide)
+	at = at.Add(time.Minute)
+	require.NoError(t, p.advance([]wf.SourceReceipt{{Sequence: 3, Lost: true, Owner: owner}, {Sequence: 4, Lost: true}}, at))
+	require.Equal(t, at.Add(clockMargin), p.check(4).GapEnd)
+	require.Equal(t, []observe.GapReason{observe.GapDeadLetter}, p.wide)
+}
+
+// 上一版本发现缺口后直接确认上报，不留记录。它写入之后的两个巡检周期内都算缺口，没有缺口时只记下，第一个缺口出现才生效。
+func TestProofLegacyWrite(t *testing.T) {
+	at := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	legacy := at.Add(legacyWindow)
+	p := sourceRow{UpdatedAt: at}
+	require.True(t, p.boundary().IsZero(), "没有缺口时上一版本照常判断")
+	p.GapEnd = at.Add(-time.Hour)
+	require.Equal(t, legacy, p.boundary())
+	p.PartitionGapEnd = at.Add(time.Hour)
+	require.Equal(t, p.PartitionGapEnd, p.boundary())
+	p.PartitionGapEnd, p.ScopedAt = time.Time{}, at
+	require.True(t, p.boundary().IsZero())
+
+	for _, tt := range []struct {
+		name string
+		gap  time.Time
+		want time.Time
+	}{
+		{"alive", at.Add(time.Minute), legacy},
+		{"last moment", legacy, legacy},
+		{"exited", legacy.Add(time.Microsecond), time.Time{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := sourceRow{PartitionGapEnd: legacy, UpdatedAt: at, ScopedAt: at}
+			require.True(t, p.boundary().IsZero())
+			p.lose(1, 1, tt.gap, observe.GapDeadLetter, true)
+			require.Equal(t, tt.want, p.boundary())
+			p.lose(2, 2, legacy.Add(time.Hour), observe.GapDeadLetter, true)
+			require.Equal(t, tt.want, p.boundary(), "已经生效的界限不受后来的设备缺口影响")
+		})
+	}
+}
+
+// 换代的界限必须晚于原有界限。已经从原界限之后计时的窗口，才会作废按旧流固定的截点。
+func TestProofRetiredBoundary(t *testing.T) {
+	at := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, before := range []time.Time{{}, at, at.Add(clockMargin), at.Add(time.Minute)} {
+		p := sourceRow{CheckedAt: at, PartitionGapEnd: before, GapEnd: before, UpdatedAt: at, ScopedAt: at}
+		p.retire(at)
+		require.True(t, p.boundary().After(before), before)
+		require.False(t, p.boundary().Before(at.Add(clockMargin)))
+		require.Equal(t, p.PartitionGapEnd, p.GapEnd)
+		end := p.PartitionGapEnd
+		p.renew(at, at)
+		require.Equal(t, end, p.check(0).GapEnd)
+		require.Equal(t, []observe.GapReason{observe.GapSourceRetired}, p.wide)
+	}
 }

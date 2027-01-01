@@ -5,6 +5,7 @@ import (
 	"context"
 	"maps"
 	"math"
+	"slices"
 	"time"
 )
 
@@ -144,6 +145,7 @@ func (x *evaluation) advance(ctx context.Context, f Frame, before Snapshot, in S
 
 func (x *evaluation) apply(ctx context.Context, f Frame, in Stimulus) error {
 	s := &x.decision.Next
+	crossed := !in.GapEnd.IsZero() && !later(s.ValidFrom, s.ResumedAt).After(in.GapEnd)
 	x.decision.Nodes++
 	switch in.Kind {
 	case Deactivate:
@@ -156,12 +158,20 @@ func (x *evaluation) apply(ctx context.Context, f Frame, in Stimulus) error {
 			x.initialize()
 		}
 	case Observe:
+		if crossed {
+			x.restart(in.GapEnd)
+		}
 		if err := x.observe(ctx, f, in.Envelope); err != nil {
 			return err
 		}
 	case Wake:
 		if !s.next().Add(lateness(x.p.window)).Equal(in.FireTime) {
 			return ErrInvalid
+		}
+		if crossed {
+			// 原截止依据的证据不完整，本次不结算，由新代次的等待继续。
+			x.restart(in.GapEnd)
+			return nil
 		}
 		if err := x.settle(ctx); err != nil {
 			return err
@@ -191,8 +201,12 @@ func (s *Snapshot) validWake(in Stimulus) bool {
 		!in.Now.Before(s.FireTime)
 }
 
+// initialize 为还没有状态的对象建立计时起点。跨越缺口时已经建立状态并重新计时，不再按首报宽限覆盖。
 func (x *evaluation) initialize() {
 	s := &x.decision.Next
+	if x.decision.Changed {
+		return
+	}
 	w := x.p.window
 	if w.Kind == Missing && !s.Active {
 		s.Start = s.ValidFrom
@@ -203,8 +217,59 @@ func (x *evaluation) initialize() {
 	x.decision.Changed = true
 }
 
+// restart 在来源缺口之后重新计时。丢弃界限之前的计时、命中、基线和排队中不晚于界限的观测，已触发的状态只由新证据改变。
+// 离线窗口的起点是断开时刻，宿主只在核实离线已经结束时传入界限，此时只取消等待。
+func (x *evaluation) restart(gap time.Time) {
+	s, w := &x.decision.Next, x.p.window
+	if s.Revision == 0 {
+		x.initialize()
+	}
+	due, evidence := s.Deadline, s.Evidence
+	s.resetPending()
+	s.Hits, s.HitHops, s.Previous, s.UncertainUntil = nil, nil, Value{}, time.Time{}
+	s.Queue = slices.DeleteFunc(s.Queue, func(o Observation) bool { return !o.Time.After(gap) })
+	x.decision.Changed = true
+	x.note(ReasonSourceGap)
+	if w.Kind == Offline {
+		return
+	}
+	s.ResumedAt = gap.Add(time.Microsecond)
+	from := later(ceilMilli(s.ResumedAt), s.Watermark)
+	switch {
+	case w.Kind == Missing && !s.Active:
+		// 设备可能一直沉默，不能等下一条上报才开始计时。界限之后的整个宽度都没有丢失，到期时不会误报。
+		s.Start, s.Deadline = from, later(due, from.Add(w.Width))
+		s.FirstCause, s.Evidence = x.cause, evidence
+		s.EndPeriod = x.p.calendars[""].end(s.Start, s.Deadline)
+	case w.Kind == CountIn && s.Active:
+		// 满一个宽度之前，丢失的命中可能仍在窗口内，不能判断已经恢复。
+		s.Start, s.UncertainUntil, s.Evidence = from, from.Add(w.Width), evidence
+	default:
+	}
+}
+
 func ceilMilli(t time.Time) time.Time {
 	return t.Add(time.Millisecond - time.Nanosecond).Truncate(time.Millisecond).UTC()
+}
+
+// admit 返回观测计时所用的时刻，不参与时返回假。采样与接收都不能早于绑定的生效时刻。跨越缺口之后，界限之后收到的上报都没有
+// 丢失，按接收时刻计时的缺报只看接收时刻。其余算子按采样时刻计时，采样不晚于界限的那一段可能还有丢失的上报，不能参与。
+func (x *evaluation) admit(e Envelope, t time.Time) (time.Time, bool) {
+	s := &x.decision.Next
+	missing := x.p.window.Kind == Missing
+	if t.Before(s.ValidFrom) || e.ReceiveTime.Before(later(s.ValidFrom, s.ResumedAt)) ||
+		!missing && t.Before(s.ResumedAt) {
+		x.note("BEFORE_STATE_EPOCH")
+		return t, false
+	}
+	if !missing {
+		return t, true
+	}
+	if !x.p.renews(e) {
+		x.note("INVALID_PRIMARY")
+		return t, false
+	}
+	return e.ReceiveTime, true
 }
 
 func (x *evaluation) observe(ctx context.Context, f Frame, e Envelope) error {
@@ -217,16 +282,9 @@ func (x *evaluation) observe(ctx context.Context, f Frame, e Envelope) error {
 		x.offline(e)
 		return nil
 	}
-	if t.Before(s.ValidFrom) || e.ReceiveTime.Before(s.ValidFrom) {
-		x.note("BEFORE_STATE_EPOCH")
+	t, ok := x.admit(e, t)
+	if !ok {
 		return nil
-	}
-	if x.p.window.Kind == Missing {
-		if !x.p.renews(e) {
-			x.note("INVALID_PRIMARY")
-			return nil
-		}
-		t = e.ReceiveTime
 	}
 	if s.Revision == 0 {
 		x.initialize()

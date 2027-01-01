@@ -7,6 +7,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/linxin2429/Starling/pkg/ruleengine"
 )
 
 func TestSLIThresholds(t *testing.T) {
@@ -62,7 +64,10 @@ func TestProcessObservations(t *testing.T) {
 	m.Late(ctx, "sample", time.Second)
 	m.ScopeLag(time.Second)
 	m.ScopeGap(ctx, "sequence")
-	m.Blocked(ctx, "epoch")
+	m.Blocked(ctx, ScopeUnavailable)
+	m.SourceGap(ctx, GapDevice, GapDeadLetter, 2)
+	m.SourceResumed(ctx, ruleengine.Missing)
+	m.SourceSealed("EVENTS_0", "rule-eval", true)
 	m.ArchiveCheck(ctx, "MISSING")
 	m.ArchiveRepair(ctx, "deferred")
 	m.Archive(700, 1000, 2)
@@ -104,6 +109,8 @@ func TestProcessObservations(t *testing.T) {
 			}
 		}
 	}
+	assert.Equal(t, 2.0, seen["iot_rule_source_gaps_total"])
+	assert.Equal(t, 1.0, seen["iot_rule_source_sealed"])
 	assert.Equal(t, 1.0, seen["iot_rule_engine_candidates"])
 	assert.Equal(t, 2.0, seen["iot_rule_archive_gaps"])
 	assert.Equal(t, 9.0, seen["iot_rule_cleanup_rows_total"])

@@ -123,7 +123,7 @@ func TestAlarmGap(t *testing.T) {
 			require.True(t, s.blocked)
 			require.False(t, s.committed)
 			require.Nil(t, s.boundary)
-			require.Equal(t, 1.0, blockedTotal(t, reg, alarmGap))
+			require.Equal(t, 1.0, blockedTotal(t, reg, observe.AlarmHistoryGap.String()))
 		})
 	}
 }

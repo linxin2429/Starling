@@ -3262,7 +3262,8 @@ func (x *RuleDebounce) GetWidth() *durationpb.Duration {
 	return nil
 }
 
-// RuleConsecutive 要求不超过指定间隔的连续真值。
+// RuleConsecutive 要求不超过指定间隔的连续真值，满足次数时触发一次。
+// 平台漏掉该设备的上报后从 0 重新累计，条件一直成立时会再触发一次。
 type RuleConsecutive struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 命中条件。

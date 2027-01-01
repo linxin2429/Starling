@@ -13,10 +13,12 @@ import (
 	eventv1 "github.com/linxin2429/Starling/api/gen/go/iot/event/v1"
 	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/errorx"
+	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/telemetry"
 	wf "github.com/linxin2429/Starling/services/rule/internal/biz/workflow"
 	"github.com/linxin2429/Starling/services/rule/internal/observe"
+	wire "github.com/linxin2429/Starling/services/rule/internal/workflowwire"
 )
 
 const (
@@ -39,17 +41,13 @@ const (
 	settleBudget = time.Second
 	// failingDevices 限制记住的持续失败的设备数。超出的设备仍按正常次数重试。
 	failingDevices = 16384
-
-	gapIsolated = "ISOLATED"
-	gapCorrupt  = "FRAME_CORRUPT"
-	gapLost     = "FRAME_LOST"
-	gapDead     = "DEAD_LETTER"
 )
 
 // FrameJournal 登记遥测日志的缺口。
 type FrameJournal interface {
-	// LoseFrames 登记没有得出结论的帧，跨越它的设备窗口保持冻结。
-	LoseFrames(ctx context.Context, partition int, from, to uint64, reason string) error
+	// LoseFrames 登记没有得出结论的帧，跨越它的窗口重新计时。owners 为空表示认不出设备，影响整个分区。
+	LoseFrames(ctx context.Context, partition int, from, to uint64, reason observe.GapReason,
+		owners []wf.SourceOwner) error
 }
 
 // DeadLetters 把不再处理的记录写入死信。
@@ -302,8 +300,8 @@ func (f *Frames) isolate(ctx context.Context, p int, part *framePartition, frame
 		if fr.Sequence <= part.marked {
 			continue
 		}
-		if reason := frameGap(fr); reason != "" {
-			if err := f.lose(ctx, p, fr.Sequence, fr.Sequence, reason); err != nil {
+		if reason, owners, lost := f.frameGap(p, fr); lost {
+			if err := f.Journal.LoseFrames(ctx, p, fr.Sequence, fr.Sequence, reason, owners); err != nil {
 				return err
 			}
 		}
@@ -312,26 +310,32 @@ func (f *Frames) isolate(ctx context.Context, p int, part *framePartition, frame
 	return nil
 }
 
-func frameGap(f *telemetry.Frame) string {
-	if f.Corrupt {
-		return gapCorrupt
+// frameGap 返回一帧中没有参与判断的上报属于哪些设备。只要有一条认不出设备，就返回空，按整个分区登记。
+func (f *Frames) frameGap(
+	p int, fr *telemetry.Frame,
+) (reason observe.GapReason, owners []wf.SourceOwner, lost bool) {
+	if fr.Corrupt {
+		return observe.GapFrameCorrupt, nil, true
 	}
-	for _, o := range f.GetOutcomes() {
+	located := true
+	for _, o := range fr.GetOutcomes() {
 		switch o.GetConclusion() {
 		case eventv1.TelemetryOutcome_CONCLUSION_ISOLATED, eventv1.TelemetryOutcome_CONCLUSION_FRAME_ISOLATED:
-			return gapIsolated
 		default:
+			continue
 		}
+		lost = true
+		if device, err := idgen.Parse(o.GetDeviceId()); err != nil || !wire.ID(o.GetTenantId()) ||
+			mq.Partition(device, f.Ingress.Partitions) != p {
+			located = false
+			continue
+		}
+		owners = append(owners, wf.SourceOwner{TenantID: o.GetTenantId(), DeviceID: o.GetDeviceId()})
 	}
-	return ""
-}
-
-func (f *Frames) lose(ctx context.Context, p int, from, to uint64, reason string) error {
-	if err := f.Journal.LoseFrames(ctx, p, from, to, reason); err != nil {
-		return err
+	if !located {
+		owners = nil
 	}
-	f.Metrics.Blocked(ctx, "SOURCE_GAP")
-	return nil
+	return observe.GapIsolated, owners, lost
 }
 
 // resume 返回本批的处理进度。依赖故障后会以相同的帧再次调用，已处理的记录不重复求值。
@@ -482,12 +486,18 @@ func (f *Frames) discard(ctx context.Context, r frameRecord, reason string) erro
 	if err != nil {
 		return err
 	}
-	f.Metrics.Blocked(ctx, "SOURCE_DEAD_LETTER")
+	f.Metrics.Blocked(ctx, observe.SourceDeadLetter)
 	if r.replay > 0 {
-		// 原记录进入死信时已登记缺口。再次登记会推后冻结的终点，波及同分区的其他设备。
+		// 原记录进入死信时已登记缺口。再次登记会推后界限，已经重新计时的窗口又要从头开始。
 		return nil
 	}
-	return f.lose(ctx, r.partition, r.frame, r.frame, gapDead)
+	var owners []wf.SourceOwner
+	if msg, _, err := telemetry.Expand(r.partition, f.Ingress.Partitions, r.item.GetRecord()); err == nil {
+		if o := f.Ingress.owner(msg, mq.PartitionStreamName(mq.StreamTelemetry, r.partition)); o.DeviceID != "" {
+			owners = append(owners, o)
+		}
+	}
+	return f.Journal.LoseFrames(ctx, r.partition, r.frame, r.frame, observe.GapDeadLetter, owners)
 }
 
 var errFramePanic = errors.New("规则求值发生 panic")
@@ -526,7 +536,7 @@ func (f *Frames) outage(ctx context.Context, err error) bool {
 
 // Lost 登记确认丢失的帧。
 func (f *Frames) Lost(ctx context.Context, p int, from, to uint64) error {
-	return f.lose(ctx, p, from, to, gapLost)
+	return f.Journal.LoseFrames(ctx, p, from, to, observe.GapFrameLost, nil)
 }
 
 // Retry 处理死信重放，返回仍然失败的下标，由调用方写回死信。原记录已有结论，不进入设备队列，也不影响读者位置。

@@ -48,7 +48,7 @@ groups:
           service: telemetry
         annotations:
           summary: "标准化日志缺少尚未处理的帧"
-          description: "{{ $labels.reader }} 近 10 分钟确认丢失约 {{ $value | humanize }} 帧，相交窗口已冻结，核对谁删除了日志"
+          description: "{{ $labels.reader }} 近 10 分钟确认丢失约 {{ $value | humanize }} 帧，相交窗口缺少数据，核对谁删除了日志"
           runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-frame-lost.md"
 
       - alert: IotTelemetryPartitionUnowned

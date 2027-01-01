@@ -7,6 +7,7 @@ import (
 	"gorm.io/gorm"
 
 	wf "github.com/linxin2429/Starling/services/rule/internal/biz/workflow"
+	"github.com/linxin2429/Starling/services/rule/internal/observe"
 )
 
 // ClaimTimers 按操作批量领取，同一等待各代的处理相互隔离。
@@ -94,7 +95,7 @@ func (s *Store) ApplyTimer(
 	})
 	// 提交后才计数，重复回包和回滚不计入。
 	if err == nil && expired {
-		s.Metrics.Blocked(ctx, reason)
+		s.Metrics.Blocked(ctx, observe.TimerProofExpired)
 	}
 	return err
 }

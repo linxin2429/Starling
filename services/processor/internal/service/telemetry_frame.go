@@ -153,7 +153,8 @@ func outcome(e *entry, a *biz.Assessment) *eventv1.TelemetryOutcome {
 	}
 	if e.envelope.MID != uuid.Nil {
 		id := &e.envelope
-		o.Mid, o.TenantId, o.ProductId = id.MID.String(), id.TenantID.String(), id.ProductID.String()
+		o.Mid, o.TenantId = id.MID.String(), id.TenantID.String()
+		o.ProductId, o.DeviceId = id.ProductID.String(), id.DeviceID.String()
 	}
 	return o
 }

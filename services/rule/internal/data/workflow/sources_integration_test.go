@@ -115,8 +115,9 @@ func TestSourceCutBeforeTimer(t *testing.T) {
 	require.EqualValues(t, 4, sourceRead(t, s).Completed)
 }
 
-// 真实丢失和永久坏消息都留存影响时段。原状态段持续冻结，不能靠后续正常位置或重建消费者补证。
-func TestSourceLossFencesStateEpoch(t *testing.T) {
+// 认不出设备的丢失影响整个分区。到期时跨越缺口就重新计时，不误报，之后无需停用再启用就能继续判断。
+// 已触发的告警跨越新的缺口后保持，由缺口之后的上报重新计满时长才恢复。
+func TestSourceLossRestartsWindow(t *testing.T) {
 	x, s, stream := sourceRig(t)
 	ctx := t.Context()
 	first := x.point(12)
@@ -124,7 +125,7 @@ func TestSourceLossFencesStateEpoch(t *testing.T) {
 	_, err := x.engine.Process(ctx, first)
 	require.NoError(t, err)
 	require.NoError(t, s.RecordSource(ctx, "EVENTS_0", deviceSource, []wf.SourceReceipt{{Sequence: 1}}))
-	initial := x.checkpoint(t)
+	origin := x.checkpoint(t).Snapshot.ValidFrom
 	scheduler := &testScheduler{}
 	x.engine.Scheduler = scheduler
 	x.tick(t, wf.Register)
@@ -137,19 +138,48 @@ func TestSourceLossFencesStateEpoch(t *testing.T) {
 	require.EqualValues(t, 2, row.GapFirst)
 	require.EqualValues(t, 2, row.GapLast)
 	require.Equal(t, "RETENTION", row.GapReason)
-	require.Equal(t, x.db.now(), row.GapEnd.UTC())
+	end := x.db.now().Add(clockMargin)
+	require.True(t, row.PartitionGapEnd.Equal(end))
+	require.True(t, row.ScopedAt.Equal(row.UpdatedAt))
+	got := x.checkpoint(t)
+	require.False(t, got.Snapshot.Active)
+	require.True(t, got.Snapshot.ResumedAt.Equal(end.Add(time.Microsecond)))
+	require.True(t, got.Snapshot.ValidFrom.Equal(origin), "上一版本按绑定的生效时刻核对")
 	x.clk.Advance(time.Second)
 	next := x.point(12)
 	next.Position = sourcePublish(t, s, 3)
 	_, err = x.engine.Process(ctx, next)
 	require.NoError(t, err)
-	require.Equal(t, initial.Snapshot.Revision, x.checkpoint(t).Snapshot.Revision)
-	check, err := s.VerifyWindow(ctx, wf.SourceWindow{Input: next.Position, DeviceID: next.Envelope.DeviceID, ValidFrom: x.db.now()})
-	require.NoError(t, err)
-	require.False(t, check.Lost)
-	require.NoError(t, s.RecordSource(ctx, "EVENTS_0", deviceSource, []wf.SourceReceipt{{Sequence: 3, Lost: true}}))
+	require.Equal(t, got.Snapshot.Revision, x.checkpoint(t).Snapshot.Revision, "界限以内收到的上报不参与判断")
+	require.NoError(t, s.RecordSource(ctx, "EVENTS_0", deviceSource, []wf.SourceReceipt{{Sequence: 3}}))
+	report := func(value float64, n uint64) {
+		t.Helper()
+		in := x.point(value)
+		in.Position = sourcePublish(t, s, n)
+		_, err := x.engine.Process(t.Context(), in)
+		require.NoError(t, err)
+		require.NoError(t, s.RecordSource(t.Context(), "EVENTS_0", deviceSource, []wf.SourceReceipt{{Sequence: n}}))
+	}
+	settle := func() bool {
+		t.Helper()
+		x.tick(t, wf.Register)
+		x.clk.Advance(10 * time.Second)
+		require.NoError(t, x.engine.ObserveTimer(t.Context(), scheduler.proof))
+		x.tick(t, wf.Settle)
+		return x.checkpoint(t).Snapshot.Active
+	}
+	x.clk.Advance(2 * time.Second)
+	report(12, 4)
+	require.True(t, settle())
+	require.Equal(t, "RAISE", x.claim(t, "ACTION").Intent.Signal)
+	sourcePublish(t, s, 5)
+	require.NoError(t, s.RecordSource(ctx, "EVENTS_0", deviceSource, []wf.SourceReceipt{{Sequence: 5, Lost: true}}))
+	x.clk.Advance(3 * time.Second)
+	report(2, 6)
+	require.True(t, x.checkpoint(t).Snapshot.Active)
+	require.False(t, settle())
 	row = sourceRead(t, s)
-	require.EqualValues(t, 3, row.GapLast)
+	require.EqualValues(t, 5, row.GapLast)
 	require.Equal(t, "DEAD_LETTER", row.GapReason)
 	var count int
 	require.NoError(t, x.db.DB.InTx(db.WithTenant(ctx, x.tenant), func(txCtx context.Context) error {
@@ -220,7 +250,7 @@ func TestSourceRecreatedStreamIsNotAProof(t *testing.T) {
 	pos := sourcePublish(t, s, 1)
 	require.NoError(t, s.InspectSource(ctx, name, deviceSource))
 	require.NoError(t, s.RecordSource(ctx, name, deviceSource, []wf.SourceReceipt{{Sequence: 1}}))
-	q := wf.SourceWindow{DeviceID: x.cat.b.DeviceID, Input: pos, ValidFrom: x.cat.b.ValidFrom}
+	q := wf.SourceWindow{DeviceID: x.cat.b.DeviceID, Input: pos}
 	_, err := s.VerifyWindow(ctx, wf.SourceWindow{})
 	require.Error(t, err)
 	q.Input.Stream = "EVENTS_2"

@@ -63,7 +63,7 @@ make tools-tla
 | [既有服务接入](../p3-integration.md) | [复核与成员关系](ingest/README.md)、[许可时限](operations/README.md) |
 | [数据与分析](../p3-data.md) | [计算与归档](ingest/README.md) 的读边界、降采样、核销、导出与重算 |
 | [持久等待与调度](../p3-scheduler.md) | [规则调度](rule/README.md) 的持续条件、日历版本、漏发与对账 |
-| [规则服务](../rule.md) | [规则](rule/README.md) 的目录切换、决定提交和动作汇合 |
+| [规则服务](../rule.md) | [规则](rule/README.md) 的目录切换、决定提交和动作汇合，[来源缺口](../rule.md#105-来源缺口与恢复)后的重新计时与恢复 |
 | [统一运行时](../rule-runtime.md) | [规则](rule/README.md) 的等待与动作证据，[读取证明](ingest/README.md) 和[告警样本](alarm/README.md) |
 | [转发与订阅](../rule-sink.md) | [转发](rule/README.md) 的投递、熔断、票据和组游标，[签发与写出](operations/README.md) |
 | [alarm](../alarm.md) | [告警](alarm/README.md) 的信号、实例、升级与风暴合并 |

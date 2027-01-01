@@ -34,7 +34,7 @@ tests:
   - name: 无抓取样本不推断故障或接管结果
     interval: 15s
     promql_expr_test:
-      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleArchiveConflict|IotRuleArchiveUnverified|IotRuleCleanupBehind|IotRuleDeadLetter|IotRuleDecisionSlow|IotRuleDeliveryUncertain|IotRuleDispatchSlow|IotRuleOutboxStalled|IotRulePartitionMissing|IotRuleScopeStale|IotRuleAlarmHistoryGap|IotRuleSinkAuthorizationDenied|IotRuleSinkBudgetHigh|IotRuleSinkDispatchStalled|IotRuleSinkTargetRejected|IotRuleSinkNoSubscribers|IotRuleSinkUnknown|IotRuleSubscriptionAccessConflict|IotRuleSubscriptionGap|IotRuleWaitOverdue|IotRuleTimerProofExpired"})'
+      - expr: 'count by (alertname,service,severity,team) (ALERTS{alertstate="firing",alertname=~"IotRuleArchiveConflict|IotRuleArchiveUnverified|IotRuleCleanupBehind|IotRuleDeadLetter|IotRuleDecisionSlow|IotRuleDeliveryUncertain|IotRuleDispatchSlow|IotRuleOutboxStalled|IotRulePartitionMissing|IotRuleScopeStale|IotRuleAlarmHistoryGap|IotRuleSinkAuthorizationDenied|IotRuleSinkBudgetHigh|IotRuleSinkDispatchStalled|IotRuleSinkTargetRejected|IotRuleSinkNoSubscribers|IotRuleSinkUnknown|IotRuleSourceGap|IotRuleSourceSealed|IotRuleSubscriptionAccessConflict|IotRuleSubscriptionGap|IotRuleWaitOverdue|IotRuleTimerProofExpired"})'
         eval_time: 1m
         exp_samples: []
 
@@ -259,7 +259,7 @@ tests:
         values: '0x9 2x40'
       - series: 'iot_rule_catalog_blocked_total{reason="other"}'
         values: '0+1x40'
-      - series: 'iot_rule_catalog_blocked_total{reason="epoch"}'
+      - series: 'iot_rule_catalog_blocked_total{reason="SOURCE_BACKLOG"}'
         values: '0+1x40'
       - series: 'iot_rule_catalog_blocked_total{reason="TIMER_NOT_FOUND"}'
         values: '0+1x40'
@@ -318,4 +318,82 @@ tests:
             value: 1
       - expr: 'ALERTS{alertstate="firing",alertname=~"IotRuleAlarmHistoryGap|IotRuleTimerProofExpired"}'
         eval_time: 5m
+        exp_samples: []
+
+  - name: 来源缺口按影响范围区分级别，重启清零与人工换代不触发，封存持续一分钟后告警并随序列消失而解除
+    interval: 15s
+    input_series:
+      - series: 'iot_rule_source_gaps_total{scope="partition",reason="RETENTION",job="rule",instance="a"}'
+        values: '0x4 1x60'
+      - series: 'iot_rule_source_gaps_total{scope="device",reason="DEAD_LETTER",job="rule",instance="a"}'
+        values: '5x2 0x2 1x60'
+      - series: 'iot_rule_source_gaps_total{scope="stream",reason="FILTERED_RETENTION",job="rule",instance="a"}'
+        values: '0x5 1x60'
+      - series: 'iot_rule_source_gaps_total{scope="partition",reason="SOURCE_RETIRED",job="rule",instance="a"}'
+        values: '0+1x64'
+      - series: 'iot_rule_source_sealed{stream="EVENTS_3",durable="rule-eval",instance="a"}'
+        values: '_x8 1x20 stale'
+      - series: 'iot_rule_source_sealed{stream="EVENTS_3",durable="rule-eval",instance="b"}'
+        values: '_x10 1x10 stale'
+    promql_expr_test:
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotRuleSourceGap|IotRuleSourceSealed"}'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotRuleSourceGap|IotRuleSourceSealed"}'
+        eval_time: 1m15s
+        exp_samples:
+          - labels: 'ALERTS{alertname="IotRuleSourceGap",alertstate="firing",severity="critical",service="rule",scope="partition",reason="RETENTION"}'
+            value: 1
+      - expr: 'ALERTS{alertstate="firing",alertname=~"IotRuleSourceGap|IotRuleSourceSealed"}'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: 'ALERTS{alertname="IotRuleSourceGap",alertstate="firing",severity="critical",service="rule",scope="partition",reason="RETENTION"}'
+            value: 1
+          - labels: 'ALERTS{alertname="IotRuleSourceGap",alertstate="firing",severity="warning",service="rule",scope="device",reason="DEAD_LETTER"}'
+            value: 1
+          - labels: 'ALERTS{alertname="IotRuleSourceGap",alertstate="firing",severity="warning",service="rule",scope="stream",reason="FILTERED_RETENTION"}'
+            value: 1
+      - expr: 'ALERTS{alertstate="firing",alertname="IotRuleSourceSealed"}'
+        eval_time: 4m
+        exp_samples:
+          - labels: 'ALERTS{alertname="IotRuleSourceSealed",alertstate="firing",severity="critical",service="rule",stream="EVENTS_3",durable="rule-eval"}'
+            value: 1
+      - expr: 'ALERTS{alertstate="firing",alertname="IotRuleSourceSealed"}'
+        eval_time: 8m
+        exp_samples: []
+      - expr: 'ALERTS{alertstate="firing",alertname="IotRuleSourceGap"}'
+        eval_time: 12m
+        exp_samples: []
+
+  - name: 启动巡检在首次抓取前登记的缺口仍告警十分钟，历史进程不套用兜底
+    interval: 15s
+    input_series:
+      - series: 'iot_rule_source_gaps_total{scope="partition",reason="MISSING_PROOF",job="rule",instance="new"}'
+        values: '1x60'
+      - series: 'iot_rule_source_gaps_total{scope="device",reason="ISOLATED",job="rule",instance="new"}'
+        values: '2x60'
+      - series: 'iot_rule_source_gaps_total{scope="stream",reason="BROKER_LOSS",job="rule",instance="new"}'
+        values: '1x60'
+      - series: 'process_start_time_seconds{job="rule",instance="new"}'
+        values: '0x60'
+      - series: 'iot_rule_source_gaps_total{scope="partition",reason="RETENTION",job="rule",instance="old"}'
+        values: '1x60'
+      - series: 'process_start_time_seconds{job="rule",instance="old"}'
+        values: '-900x60'
+    promql_expr_test:
+      - expr: 'ALERTS{alertstate="firing",alertname="IotRuleSourceGap"}'
+        eval_time: 15s
+        exp_samples:
+          - labels: 'ALERTS{alertname="IotRuleSourceGap",alertstate="firing",severity="critical",service="rule",scope="partition",reason="MISSING_PROOF"}'
+            value: 1
+          - labels: 'ALERTS{alertname="IotRuleSourceGap",alertstate="firing",severity="warning",service="rule",scope="device",reason="ISOLATED"}'
+            value: 1
+          - labels: 'ALERTS{alertname="IotRuleSourceGap",alertstate="firing",severity="warning",service="rule",scope="stream",reason="BROKER_LOSS"}'
+            value: 1
+      - expr: 'count(ALERTS{alertstate="firing",alertname="IotRuleSourceGap"})'
+        eval_time: 9m45s
+        exp_samples:
+          - value: 3
+      - expr: 'ALERTS{alertstate="firing",alertname="IotRuleSourceGap"}'
+        eval_time: 10m
         exp_samples: []

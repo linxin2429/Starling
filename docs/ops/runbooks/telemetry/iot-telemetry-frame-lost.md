@@ -25,7 +25,7 @@
     service: telemetry
   annotations:
     summary: "标准化日志缺少尚未处理的帧"
-    description: "{{ $labels.reader }} 近 10 分钟确认丢失约 {{ $value | humanize }} 帧，相交窗口已冻结，核对谁删除了日志"
+    description: "{{ $labels.reader }} 近 10 分钟确认丢失约 {{ $value | humanize }} 帧，相交窗口缺少数据，核对谁删除了日志"
     runbook_url: "docs/ops/runbooks/telemetry/iot-telemetry-frame-lost.md"
 ```
 
@@ -37,7 +37,7 @@
 
 ## 3. 影响
 
-丢失的帧覆盖的窗口不能完成，相关租户的周期聚合和规则窗口冻结在缺口之前。其他读者如果已经处理过这些帧，不受影响。设备已经收到确认，不会重发。
+读者为 data-writer 时，丢失的帧覆盖的窗口不能完成，相关租户的周期聚合停在缺口之前。读者为 rule-eval 时，该分区全部租户的设备窗口从缺口之后重新计时，见 [IotRuleSourceGap](../rule/iot-rule-source-gap.md)。其他读者如果已经处理过这些帧，不受影响。设备已经收到确认，不会重发。
 
 ## 4. 严重级别与响应时限
 

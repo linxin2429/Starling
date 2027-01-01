@@ -37,7 +37,7 @@ func TestRoleIsolation(t *testing.T) {
 		"SELECT result FROM rule_task",
 		"SELECT wrapped FROM tenant_data_key",
 		"SELECT tenant_id FROM tenant_data_key",
-		"SELECT tenant_id FROM rule_action",
+		"SELECT tenant_id FROM rule_action", "SELECT tenant_id FROM rule_device_gap",
 	} {
 		err := probePlatform(query)
 		require.ErrorContains(t, err, "42501", query)

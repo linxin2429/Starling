@@ -119,7 +119,11 @@ func (e *Engine) commitInput(
 	if (in.Trigger != nil || in.Parent != nil) && len(b.Items) != 1 {
 		return CommitResult{}, forbidden()
 	}
-	return e.Store.Commit(ctx, b, e.Catalog, e.destinations)
+	out, err := e.Store.Commit(ctx, b, e.Catalog, e.destinations)
+	if err == nil && !out.Duplicate {
+		e.countResumed(ctx, b.Items)
+	}
+	return out, err
 }
 
 func (e *Engine) selectBindings(ctx context.Context, q Selection, trigger bool) ([]Binding, error) {

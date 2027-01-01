@@ -65,9 +65,10 @@ Second ==
     /\ st = "first" /\ st' = "cut"
     /\ cut' = [cut EXCEPT !["log"] = IF ~Both THEN 0 ELSE IF Raw THEN tail["log"] ELSE std]
     /\ UNCHANGED <<tail, std, mem, com, done, gap, due, jump, faults>>
+\* 跨越缺口就重新计时，不再等原来的截点（rule-gap/WindowGap）。
 Settle ==
-    /\ st = "cut" /\ \A s \in Src : com[s] >= cut[s]
-    /\ st' = IF gap = Empty THEN "settled" ELSE "frozen"
+    /\ st = "cut" /\ (gap # Empty \/ \A s \in Src : com[s] >= cut[s])
+    /\ st' = IF gap = Empty THEN "settled" ELSE "restarted"
     /\ UNCHANGED <<tail, std, mem, com, done, gap, cut, due, jump, faults>>
 Next == Normalize \/ Expire \/ Second \/ Settle \/ Crash
         \/ \E s \in Src : Report(s) \/ Process(s) \/ Retry(s) \/ Commit(s)
@@ -77,6 +78,6 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Normalize) /\ WF_vars(Second) /\ WF_var
 Whole == st = "settled" => \A s \in Src : 1..due[s] \subseteq done[s]
 \* 同一来源中，后面的观测不会越过前面还没有结论的观测参与判断。
 Ordered == ~jump
-\* 截点固定后最终结算或冻结。
-Ends == (st = "cut") ~> (st \in {"settled","frozen"})
+\* 截点固定后最终结算或重新计时。
+Ends == (st = "cut") ~> (st \in {"settled","restarted"})
 =============================================================================

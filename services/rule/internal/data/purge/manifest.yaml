@@ -28,6 +28,7 @@ tables:
   - {name: rule_delivery, tenant: delete}
   - {name: rule_delivery_attempt, key: [id, created_at], tenant: delete}
   - {name: rule_delivery_closure, key: [id, closed_at], tenant: delete}
+  - {name: rule_device_gap, tenant: delete, device: delete, device_column: device_id}
   - {name: rule_diagnostic, tenant: delete, device: {action: custom, reason: 终止诊断}}
   - {name: rule_diagnostic_event, key: [id, created_at], tenant: delete}
   - {name: rule_execution, tenant: delete, device: *decision}

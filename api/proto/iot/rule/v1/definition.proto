@@ -996,7 +996,8 @@ message RuleDebounce {
   ];
 }
 
-// RuleConsecutive 要求不超过指定间隔的连续真值。
+// RuleConsecutive 要求不超过指定间隔的连续真值，满足次数时触发一次。
+// 平台漏掉该设备的上报后从 0 重新累计，条件一直成立时会再触发一次。
 message RuleConsecutive {
   // 命中条件。
   string when = 1 [

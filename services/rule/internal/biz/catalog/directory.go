@@ -11,6 +11,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/ruleengine"
 	"github.com/linxin2429/Starling/services/rule/internal/biz/workflow"
+	"github.com/linxin2429/Starling/services/rule/internal/observe"
 )
 
 // 每租户单飞，快路径仅读原子指针。广播递增代次，不能被已在途的旧请求清除。
@@ -103,7 +104,7 @@ func (c *Catalog) loadMode(ctx context.Context, tenant string, mode scopeMode, f
 	v, err := c.snapshot(ctx, tenant, mode, old, epoch)
 	if err != nil {
 		if c.metrics != nil && errors.Is(err, ErrRuntimeUnavailable) {
-			c.metrics.Blocked(ctx, "version")
+			c.metrics.Blocked(ctx, observe.VersionUnsupported)
 			if mode != scopeSkip {
 				c.metrics.ScopeGap(ctx, "version")
 			}
@@ -412,7 +413,7 @@ func (c *Catalog) coveredView(ctx context.Context, q workflow.Selection) (*view,
 	}
 	if v.Ready && q.DeviceID != "" && v.scopeGap(q.At) {
 		if c.metrics != nil {
-			c.metrics.Blocked(ctx, "scope")
+			c.metrics.Blocked(ctx, observe.ScopeUnavailable)
 		}
 		return nil, ErrIncomplete
 	}

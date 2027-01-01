@@ -238,7 +238,7 @@ func (e *Engine) settle(ctx context.Context, w Wake) error {
 	}
 	_, err := e.Process(ctx, in)
 	if pending, ok := errors.AsType[*windowPending](err); ok {
-		return errors.Join(pending.cause, e.Coverage.RetryWindow(ctx, w, pending.SourceCheck))
+		return errors.Join(pending.cause, e.Coverage.RetryWindow(ctx, w, pending.SourceCheck, pending.delay))
 	}
 	return err
 }

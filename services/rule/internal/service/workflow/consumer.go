@@ -65,7 +65,7 @@ func (s *Ingress) spec(name string, streams, filter []string, handler mq.Handler
 			return s.Intake.audit(ctx, name, streams)
 		},
 		OnDeadLetter: func(ctx context.Context, _ string) {
-			s.Metrics.Blocked(ctx, "SOURCE_DEAD_LETTER")
+			s.Metrics.Blocked(ctx, observe.SourceDeadLetter)
 			if s.Intake != nil {
 				s.Intake.alert()
 			}
@@ -106,7 +106,7 @@ func (s *Ingress) handle(ctx context.Context, name string, handler mq.Handler, d
 	}
 	if err := s.Intake.Journal.RecordSource(ctx, ds[0].Stream(), name, batch.records); err != nil {
 		gate.hold(s.Intake.Clock.Now())
-		s.Intake.failure(ctx, name, "SOURCE_WRITE", err)
+		s.Intake.failure(ctx, name, observe.SourceWrite, err)
 		for i := range out {
 			out[i] = mq.Hold(err)
 		}
@@ -149,9 +149,15 @@ func (s *Ingress) deliver(
 		if !decision.final {
 			return decision.result
 		}
+		// 原记录进入死信时已登记缺口。重放再次失败不是新的丢失，再次登记会让已经重新计时的窗口从头开始。
+		lost = d.Replay() == 0
 	}
 	if name == "rule-eval" || lost {
-		b.records = append(b.records, wf.SourceReceipt{Sequence: d.Sequence(), Lost: lost})
+		receipt := wf.SourceReceipt{Sequence: d.Sequence(), Lost: lost}
+		if name == "rule-eval" && lost {
+			receipt.Owner = s.owner(&d.Message, d.Stream())
+		}
+		b.records = append(b.records, receipt)
 	}
 	return err
 }

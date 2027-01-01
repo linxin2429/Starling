@@ -61,7 +61,8 @@ func (r *testRemote) Issue(context.Context, wf.Action) (wf.Result, error) {
 func (r *testRemote) Lookup(context.Context, wf.Action) (wf.Result, error) {
 	return r.result, r.lookupErr
 }
-func (r *testRemote) RecheckOffline(context.Context, wf.Action) (bool, error) { return true, nil }
+
+func (r *testRemote) RecheckOffline(context.Context, wf.OfflineSpan) (bool, error) { return true, nil }
 
 func monitor() re.Definition {
 	return re.Definition{

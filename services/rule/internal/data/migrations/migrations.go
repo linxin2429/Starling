@@ -54,7 +54,7 @@ func GoMigrations(r Roles) ([]*goose.Migration, error) {
 	migrations := []*goose.Migration{
 		goose.NewGoMigration(20261227050000, exec(outbox.SchemaUp), exec(outbox.SchemaDown)),
 		goose.NewGoMigration(20261227050010, exec(outbox.RuleArchiveSchemaUp), exec(outbox.RuleArchiveSchemaDown)),
-		task, dek, grants(r), telemetryJournal(r),
+		task, dek, grants(r), telemetryJournal(r), deviceGapGrants(r),
 	}
 	if r.Sink != "" {
 		migrations = append(migrations, sinkGrants(r))
@@ -113,6 +113,11 @@ GRANT SELECT (id,reader,seen_at), INSERT (id,reader,seen_at), UPDATE (seen_at,up
     ON telemetry_member TO %[2]s;`
 	return goose.NewGoMigration(20261231050000,
 		exec(journal.ReaderUp+fmt.Sprintf(up, others, r.App)), exec(journal.ReaderDown))
+}
+
+// deviceGapGrants 收回平台账号的默认授权，设备缺口只在租户事务中读写。
+func deviceGapGrants(r Roles) *goose.Migration {
+	return goose.NewGoMigration(20270101060006, exec("REVOKE ALL ON rule_device_gap FROM "+r.Platform), nil)
 }
 
 func exec(stmt string) *goose.GoFunc {

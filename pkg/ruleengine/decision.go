@@ -69,12 +69,17 @@ const (
 	Deactivate StimulusKind = "DEACTIVATE"
 )
 
+// ReasonSourceGap 是窗口跨越来源缺口后重新计时的诊断原因。
+const ReasonSourceGap = "SOURCE_GAP"
+
 // Stimulus 每次只表示一次激活、输入、唤醒或退出。
+// GapEnd 是来源缺口的界限，接收时刻晚于它的上报都没有丢失。只随输入和唤醒给出，窗口起点不晚于它时重新计时。
 type Stimulus struct {
 	Kind          StimulusKind
 	Envelope      Envelope
 	Now, FireTime time.Time
 	Generation    int64
+	GapEnd        time.Time
 }
 
 // StateKey 标识宿主提交时必须锁定或按修订核对的状态。
@@ -103,10 +108,12 @@ type Snapshot struct {
 	FormatVersion int `json:",omitzero"`
 	Key           StateKey
 	ValidFrom     time.Time
-	Revision      int64
-	Semantic      [32]byte
-	Watermark     time.Time
-	Queue         []Observation `json:",omitempty"`
+	// ResumedAt 是最近一次跨越来源缺口后的起点，零值表示没有跨越。它不进入编码，由宿主随修订另行保存，上一版本仍能解码。
+	ResumedAt time.Time `json:"-"`
+	Revision  int64
+	Semantic  [32]byte
+	Watermark time.Time
+	Queue     []Observation `json:",omitempty"`
 	// PossiblyActive 仅继承旧段尚未确认的实例事实，不能替代新段的进入或恢复证据。
 	PossiblyActive bool
 	// Recovering 标记当前连续段在核实退出条件，与已证实的稳定态分开保存。

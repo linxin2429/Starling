@@ -26,9 +26,9 @@ func (d *endpoint) Lookup(context.Context, Action) (Result, error) {
 	return d.observation, d.missing
 }
 
-func (d *endpoint) Issue(context.Context, Action) (Result, error)        { d.issues++; return d.reply, d.lost }
-func (d *endpoint) RecheckOffline(context.Context, Action) (bool, error) { return false, nil }
-func (d *endpoint) Retry(context.Context, string, string, string) error  { d.retries++; return d.lost }
+func (d *endpoint) Issue(context.Context, Action) (Result, error)             { d.issues++; return d.reply, d.lost }
+func (d *endpoint) RecheckOffline(context.Context, OfflineSpan) (bool, error) { return false, nil }
+func (d *endpoint) Retry(context.Context, string, string, string) error       { d.retries++; return d.lost }
 
 func (d *endpoint) Result(context.Context, string, string) (Result, error) {
 	return d.observation, d.missing

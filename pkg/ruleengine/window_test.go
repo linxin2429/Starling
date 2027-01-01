@@ -28,6 +28,7 @@ type testHost struct {
 	frame   Frame
 	actions []Intent
 	timers  []TimerIntent
+	gap     time.Time
 }
 
 func host(t *testing.T, p *Plan) *testHost {
@@ -45,6 +46,7 @@ func host(t *testing.T, p *Plan) *testHost {
 func (h *testHost) apply(in Stimulus) Decision {
 	h.t.Helper()
 	old := h.state
+	in.GapEnd = h.gap
 	d, err := h.p.Step(h.t.Context(), h.frame, old, in)
 	if err != nil {
 		h.t.Fatalf("%s %s @ %s: %v; state=%+v", in.Kind, in.Envelope.MID, in.Now, err, old)
@@ -71,6 +73,7 @@ func (h *testHost) apply(in Stimulus) Decision {
 	if err != nil || !bytes.Equal(data, again) {
 		h.t.Fatalf("restart: %v", err)
 	}
+	recovered.ResumedAt = d.Next.ResumedAt // 宿主另行保存
 	h.state = recovered
 	return d
 }

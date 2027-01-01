@@ -71,7 +71,7 @@ func (l *FrameLog) Check(context.Context) error {
 // Run 运行到 ctx 取消。
 func (l *FrameLog) Run(ctx context.Context) error {
 	if !until(ctx, l.Clock, l.Store.RegisterLog, func(err error) {
-		l.Metrics.Blocked(ctx, "SOURCE_CHECK")
+		l.Metrics.Blocked(ctx, observe.SourceCheck)
 		l.Logger.ErrorContext(ctx, "登记遥测日志来源失败，稍后重试", log.Err(err))
 	}) {
 		return nil
@@ -125,20 +125,21 @@ func (l *FrameLog) inspect(ctx context.Context) {
 	defer cancel()
 	for p := range l.Partitions {
 		if err := l.Store.InspectLog(call, p); err != nil {
-			l.failure(ctx, "SOURCE_CHECK", err)
+			l.failure(ctx, observe.SourceCheck, err)
 		}
 	}
 	if err := l.Store.SweepLog(call); err != nil {
-		l.failure(ctx, "SOURCE_WRITE", err)
+		l.failure(ctx, observe.SourceWrite, err)
 	}
 }
 
-func (l *FrameLog) failure(ctx context.Context, reason string, err error) {
+func (l *FrameLog) failure(ctx context.Context, reason observe.Reason, err error) {
 	if ctx.Err() != nil {
 		return
 	}
 	l.Metrics.Blocked(ctx, reason)
-	l.Logger.WarnContext(ctx, "遥测日志来源待核对", "class", reason, "reason", errorx.ReasonOf(err), log.Err(err))
+	l.Logger.WarnContext(ctx, "遥测日志来源待核对", "class", reason.String(), "reason", errorx.ReasonOf(err),
+		log.Err(err))
 }
 
 // LogRetirement 在启动后归档旧来源代留下的登记。旧副本可能还在运行，要等它们让出分区。
@@ -157,7 +158,7 @@ func (*LogRetirement) Name() string { return "rule-telemetry-retirement" }
 // Run 归档完成后等待 ctx 取消。
 func (l *LogRetirement) Run(ctx context.Context) error {
 	until(ctx, l.Clock, l.Retire, func(err error) {
-		l.Metrics.Blocked(ctx, "SOURCE_CHECK")
+		l.Metrics.Blocked(ctx, observe.SourceCheck)
 		l.Logger.WarnContext(ctx, "旧来源代的遥测日志登记暂不能归档，稍后重试", log.Err(err))
 	})
 	<-ctx.Done()

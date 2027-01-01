@@ -104,6 +104,17 @@ func (s *Ingress) validDevice(d *mq.Message, m *eventv1.DeviceEvent, token, stre
 	return s.validStream(m, stream, p) && d.Subject == mq.EventSubject(p, token, d.Tenant(), product)
 }
 
+// owner 返回一条丢失的上报所属的设备。只要求身份通过核对，正文的其他部分可以有误。核对不通过时返回零值，
+// 缺口按整个分区登记：登记到错误的设备，会让真正丢数据的设备误报。
+func (s *Ingress) owner(d *mq.Message, stream string) wf.SourceOwner {
+	_, token := eventRoute(d.Type())
+	var msg eventv1.DeviceEvent
+	if token == "" || d.Unmarshal(&msg) != nil || !s.validDevice(d, &msg, token, stream) {
+		return wf.SourceOwner{}
+	}
+	return wf.SourceOwner{TenantID: msg.GetTenantId(), DeviceID: msg.GetDeviceId()}
+}
+
 // validStream 核对事件确实来自设备所在分区的流。遥测日志的属性还须标明原始日志的来源分区 P+p，
 // 两条链路的来源序号各自独立，混用会使截点判断失去依据。
 func (s *Ingress) validStream(m *eventv1.DeviceEvent, stream string, p int) bool {

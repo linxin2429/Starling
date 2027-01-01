@@ -161,11 +161,14 @@ func (s *Store) Clean(ctx context.Context, tenant string, at time.Time) error {
 			},
 			{"rule_diagnostic", "expires_at<?", at.Add(-24 * time.Hour)},
 			{"rule_stage", "completed_at<?", at.Add(-24 * time.Hour)},
+			// 单次等待与观测间隔最长 7 天，更早的界限不再影响任何窗口。
+			{"rule_device_gap", "gap_end<?", at.Add(-30 * 24 * time.Hour)},
 		}
 		for _, rule := range rules {
-			stmt := "DELETE FROM " + rule.table + " WHERE tenant_id=? AND id IN (SELECT id FROM " + rule.table +
-				" WHERE tenant_id=? AND " + rule.where + " ORDER BY id LIMIT 500)"
-			if err := db.MapError(tx.Exec(stmt, tenant, tenant, rule.cutoff).Error); err != nil {
+			// 选中的行可能在等锁期间被更新，外层重复条件，按提交后的值再判断一次。
+			expired := " FROM " + rule.table + " WHERE tenant_id=? AND " + rule.where
+			stmt := "DELETE" + expired + " AND id IN (SELECT id" + expired + " ORDER BY id LIMIT 500)"
+			if err := db.MapError(tx.Exec(stmt, tenant, rule.cutoff, tenant, rule.cutoff).Error); err != nil {
 				return err
 			}
 		}

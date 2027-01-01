@@ -134,10 +134,11 @@ func (m *Intake) audit(ctx context.Context, name string, streams []string) error
 	return errors.Join(errs...)
 }
 
-func (m *Intake) failure(ctx context.Context, name, reason string, err error) {
+func (m *Intake) failure(ctx context.Context, name string, reason observe.Reason, err error) {
 	m.Metrics.Blocked(ctx, reason)
 	if m.Logger != nil && ctx.Err() == nil {
-		m.Logger.WarnContext(ctx, "规则输入待核对", "durable", name, "class", reason, "reason", errorx.ReasonOf(err))
+		m.Logger.WarnContext(ctx, "规则输入待核对", "durable", name, "class", reason.String(),
+			"reason", errorx.ReasonOf(err))
 	}
 }
 
@@ -155,7 +156,7 @@ func (m *Intake) inspect(ctx context.Context) {
 		err := m.audit(op, name, g.streams)
 		cancel()
 		if err != nil {
-			m.failure(ctx, name, "SOURCE_CHECK", err)
+			m.failure(ctx, name, observe.SourceCheck, err)
 		}
 	}
 }
@@ -165,7 +166,7 @@ func (m *Intake) update(ctx context.Context) {
 	err := m.Capacity(op)
 	cancel()
 	if err != nil {
-		m.failure(ctx, "rule-eval", "ARCHIVE_CAPACITY", err)
+		m.failure(ctx, "rule-eval", observe.ArchiveCapacity, err)
 	}
 	now := m.Clock.Now()
 	for name, g := range m.gates {
