@@ -8,7 +8,8 @@ import (
 	"github.com/linxin2429/Starling/protocol/alink"
 )
 
-// properties 为 get_reply 逐个处理直接取值，不拆 value 包装，不使用报文内时间，也不施加 property/post 的上限。
+// properties 规范化属性集合。get 为真时按 get_reply 处理：逐个按直接取值校验，不拆 value 包装，
+// 不使用报文内时间，也不施加 property/post 的属性数上限；展开字段超限时同样不产出 PROPERTY。
 func properties(e Envelope, p Product, body jsontext.Value, top sampleTime, get bool) verdict {
 	a := accumulator{
 		verdict: verdict{code: alink.CodeOK}, env: e, product: p, top: top,
@@ -30,7 +31,23 @@ func properties(e Envelope, p Product, body jsontext.Value, top sampleTime, get 
 		}
 		a.accept(pt)
 	}
-	return a.result()
+	v := a.result()
+	if len(v.events) == 0 {
+		return v
+	}
+	over, err := overFieldLimit(v.events[0].Points)
+	if err != nil {
+		return verdict{err: err}
+	}
+	if !over {
+		return v
+	}
+	rejected := failure(alink.CodeTooLarge)
+	rejected.recheck = v.recheck
+	if get {
+		rejected.droppedProperties = v.droppedProperties + len(v.events[0].Points)
+	}
+	return rejected
 }
 
 // visitBatch 先检查整条消息的结构，按输入顺序留下有限条数据供校验。结构错误优先于数量错误。

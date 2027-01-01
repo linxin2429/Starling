@@ -21,7 +21,8 @@ const (
 	Version = "1.0"
 	// MaxPayloadBytes 是报文的长度上限（§4.7）。
 	MaxPayloadBytes = 256 << 10
-	// MaxExpandedFields 是 batch/post 单个采样组的根属性与结构化取值中标量路径的总数上限（§4.7）。
+	// MaxExpandedFields 是单条属性事件（property/post、property/get_reply 与 batch/post 的每个采样组）中
+	// 根属性与结构化取值内标量路径的总数上限（§4.7）。
 	MaxExpandedFields = 8192
 	// MaxIDBytes 是 id 的长度上限（§4.1）。
 	MaxIDBytes = 64

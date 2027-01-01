@@ -211,7 +211,7 @@ flowchart TB
 
 输入为信封、产品配置、物模型校验器，输出为判定结果。规则来自协议 §4、§5 与数据面契约 §5.4、§5.6、§7.4，此处给出判定次序与边界。
 
-**次序**：产品存在（404）→ 报文大小与结构（`protocol/alink`）→ `method` 与 Topic 一致 → 物模型已发布（6100）→ 报文 `ts` 可解析（6109）→ `params` 结构（460）→ 数量上限 → 逐数据点校验 → 组装事件 → 核对 `batch/post` 单组字段数。前一步失败时返回该步的 code，不继续。
+**次序**：产品存在（404）→ 报文大小与结构（`protocol/alink`）→ `method` 与 Topic 一致 → 物模型已发布（6100）→ 报文 `ts` 可解析（6109）→ `params` 结构（460）→ 数量上限 → 逐数据点校验 → 组装事件 → 核对属性事件的展开字段数（`property/post`、`property/get_reply` 与 `batch/post` 各采样组）。前一步失败时返回该步的 code，不继续。
 
 | 判定 | 规则 |
 |---|---|
@@ -228,7 +228,7 @@ flowchart TB
 | 数据点时间 | 取自身 `time`，没有时取报文 `ts`；超前的处理同报文 `ts`；无法解析或早于 2000-01-01 判为该点的 6109 |
 | 严格模式 | 按报文中的出现次序取第一个错误的 code，整条不产出 |
 | 宽松模式 | 丢弃非法数据点，其余照常，应答 200 并列出 `data.dropped`（`batch/post` 的 `{time}` 为原取值的 JSON 文本）；事件上报没有可丢弃的单位，非法时与严格模式相同 |
-| 批量上报的展开字段 | 按[设备协议](../protocol/device-protocol-v1.md)第 5.6 节核对各 PROPERTY 的最终取值，每组最多 8,192 个根属性与结构中的标量路径。超限时整个 `batch/post` 回 413，不保留该请求的 PROPERTY、EVENT 或丢弃清单。未知标识符仍触发复核。透传解码时其余元素独立判定，只有保留的事件参与编号 |
+| 属性事件的展开字段 | 按[设备协议](../protocol/device-protocol-v1.md)第 5.1、5.3、5.6 节核对每条 PROPERTY 的最终取值，最多 8,192 个根属性与结构中的标量路径。`property/post` 与 `batch/post` 超限时整条回 413，不保留该请求的 PROPERTY、EVENT 或丢弃清单；`property/get_reply` 超限时保留 REPLY、丢弃派生 PROPERTY，不向设备应答，追踪记录 `code=413`、`reason=too_large`（不保留 `dropped` 列表），该条应答的全部属性点（含校验未通过与本次因超限丢弃的点）计入 `iot_processor_points_total{kind="property",result="dropped"}`。未知标识符仍触发复核。透传解码时其余元素独立判定，只有保留的事件参与编号，`get_reply` 超限不污染同批其他请求元素的聚合应答码 |
 | `ts` 过早时的 `property/post` | 各数据点按上面三行判定：自带合法 `time` 的属性仍然产出。此时 PROPERTY 的事件时间改用接收时间，置 `event_time_corrected` |
 | 迟到 | `property/post` 按事件时间、`batch/post` 按每组时间、事件按自身时间与接收时间比较，落后超过产品迟到阈值置 `backfill` |
 | `event_time_corrected` | 事件时间或其中任一数据点的时间被改用接收时间时为 true |
@@ -238,7 +238,7 @@ flowchart TB
 | `dropped` 的上限 | 应答、PROPERTY 与追踪相同：标识符截断到 64 字节，`{time}` 截断到 32 字节，最多 500 条，超出的省略；空字符串键按未知标识符判定，写作 `(empty)`。只有未知标识符过多的 `get_reply` 会超出 500 条 |
 | 指令应答 | 报文结构不合法（code 同上），`id` 为空或缺少 `code`（400）时只写追踪并确认，不产出事件；其余一律产出 REPLY，不校验服务输出（command 同样原样返回） |
 | `command_mid` | 产品开启「数字 ID 兼容」时留空，否则复制报文 `id` |
-| `get_reply` | 先产出 REPLY；`code` 为 200、`data` 是对象、至少一个取值合法时再产出 PROPERTY，全部时间取接收时间，不受校验模式影响。`data` 的取值一律按直接取值解析：`{value, time}` 形式的对象不拆包装，按物模型判为不合法并列入 `dropped`。解码出的 `thing.property.get` 应答相同 |
+| `get_reply` | 先产出 REPLY；`code` 为 200、`data` 是对象、至少一个取值合法且展开字段不超过 8,192 时再产出 PROPERTY，全部时间取接收时间，不受校验模式影响。`data` 的取值一律按直接取值解析：`{value, time}` 形式的对象不拆包装，按物模型判为不合法并列入 `dropped`。展开字段超过 8,192 时保留 REPLY、丢弃 PROPERTY，追踪记 `code=413`、`reason=too_large`，全部属性点计入 `iot_processor_points_total{kind="property",result="dropped"}`。解码出的 `thing.property.get` 应答相同 |
 | 编号 | 一条信封的全部事件按产出次序从 0 编号：第 0 条沿用信封 mid，第 i 条（i ≥ 1）为 `idgen.Derive(信封 mid, i)` |
 
 字段数核算只依赖本次规范化的结果，不增加状态转换。发布、重投与确认沿用第 6.12 节的处理计划和 [ProcessorCommit](tla/command/ProcessorCommit.tla) 的提交次序。模型不展开属性值，计数与应答边界由回归测试核对。
@@ -1087,7 +1087,7 @@ type Notifier interface {
 | 单元：产品配置与物模型 | 配置可用而物模型不可用、损坏时：断开取得防抖时长，自定义 Topic 与 `set_reply` 照常处理，`get_reply` 先发 REPLY，其余需要物模型的报文按第 7.2 节重试或进 DLQ；没有已发布物模型时回 6100 |
 | 单元：脚本负载 | 可控时钟下旁路的进入与恢复，两个积压条件（调用数等于名额、名额用满不足 1 s 后回落、积压不足 500 ms、积压正在快速缩短、只有重投的旧消息时都不触发），两项转存上限（流用量过半后平台侧故障照常转存），等不到名额与 `SCRIPT_TENANT_BUSY` 在两个消费者上的处理，设备码与 `reason` 的来源表逐行；一批含 5 个以上脚本租户且其中 4 个很慢时，其余租户的调用仍有完整的 2 s 超时，结果不受影响 |
 | 单元（性质） | 同一信封处理两次产出的事件字节相同；一条信封内 mid 互不相同；产出的事件、应答与 `MessageTrace` 全部通过 `protovalidate`，含未知标识符超过 500 个的 `get_reply`、超长标识符、空字符串键（`property/post`、`batch/post`、`get_reply`），以及 `receive_time` 晚于本机时钟的信封 |
-| fuzz（TEST-32～34） | `FuzzNormalize`：任意报文 × 固定物模型不 panic，只有接受与错误两类结果，事件数 ≤ 500，产出的事件与追踪都能 `proto.Marshal`；语料含字符串为 GBK 编码的上报与应答，两者结果码为 400；`FuzzRawElements`：任意解码输出，不变式相同；`FuzzTimerPayload`：任意 `payload` |
+| fuzz（TEST-32～34） | `FuzzNormalize`：任意报文 × 含标量、带浮点字段的结构体、结构体数组与 16 个 512 元整数数组的固定物模型（含严格、宽松模式与亚毫秒接收时刻）不 panic，只有接受与错误两类结果，事件数 ≤ 500，产出的事件与追踪都能 `proto.Marshal`，且满足规则服务三条接收条件（同事件及同批量上报同毫秒不重复属性、结构化 JSON 合法可展开、单条属性事件展开字段 ≤ 8,192）；语料含 GBK 字符串、空结构体合并、校时同毫秒合组、超出 int64 的浮点数与超限边界种子；`FuzzRawElements`：任意解码输出，使用相同的物模型和超限种子，只用严格模式，不核对同批同毫秒重复；`FuzzTimerPayload`：任意 `payload` |
 | 基准（TEST-17） | 属性上报与 500 点批量报文的单条处理耗时与分配 |
 | 集成 | testcontainers 的 NATS、Valkey，加进程内 gRPC 的 product、scheduler、script-runner 替身 |
 | 集成：幂等 | 在第 13 节表中的每个时刻中断处理后重投，比较事件集合；DLQ 重放；设备重发先于原消息处理且跨分桶边界时不产出新事件；应答编码阶段池故障超过 2 分钟、短于 15 分钟，恢复后 EVENTS 没有新增消息，设备收到应答 |
@@ -1107,7 +1107,7 @@ type Notifier interface {
 
 ## 18. 发布与回滚
 
-- **批量上报的字段上限**：升级前先核对设备和脚本的输出。旧处理计划和去重结果仍可能返回 200。P2 兼容模式升级、回滚均须排空，透传数组删除一个超限元素的产出也可能改变后续事件的派生 mid。操作及限制见 [ADR-0078](../adr/0078-batch-field-budget.md)。
+- **属性事件的字段上限**：升级前先核对设备、属性获取应答和脚本的输出。旧处理计划和去重结果仍可能返回 200。P2 兼容模式升级、回滚均须排空，透传数组删除一个超限元素的产出也可能改变后续事件的派生 mid。操作及限制见 [ADR-0078](../adr/0078-batch-field-budget.md)。
 - **前置**：第 6.11 节第 1 步列出的流已建；NATS、Valkey 用户 `processor` 与授权已配置，含这些流的 `$JS.API.STREAM.INFO` 与 `audit.processor.>`；product、scheduler、script-runner 登记 `processordev1`（生产为正式 kid）与 `internal.callers`；product 已注明单个产品的数据损坏（第 7.2 节），否则几个损坏的产品就会打开熔断；script-runner 两个池可用。
 - **次序**：product、scheduler、script-runner → processor → connector。connector 先上线时消息积压在 UPLINK，不丢失。管理入口：先在 iam 目录登记权限码，再升级 apigw。
 - **分组规则变化**：未设置 `ingest.source_epoch` 的 P2 兼容模式在部分发布后重投时会再次规范化。新旧版本若把同一信封拆成不同数量的事件，相同的派生 mid 可能对应不同内容。升级和回滚前先暂停新增上行、调试注入和重放，保持当前版本消费，排空各分区 UPLINK、各池 SCRIPT_RETRY 和在途 EVENTS 发布。逐个核对待投与未确认数均为零、发布结果已确定。清点 DLQ 与待重放记录，按原信封和已发布的事件核对处理结果，未结清时保留原版本处理能力并停止切换。确认原副本退出后再换版放流。启用第 6.12 节处理计划后，已选结果按原字节恢复。

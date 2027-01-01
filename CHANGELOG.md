@@ -100,6 +100,7 @@
 - Compose 和 Helm 默认启用常规上报的遥测日志。Compose 首次启动会等待读者就绪后打开全部分区。Helm 部署须先用 iotctl 建流，升级完成后执行首次引导。暂停时执行 `iotctl nats telemetry close --all --execute`，重启保留分区选择。详见[启用与回退手册](docs/ops/telemetry-log.md)。
 
 - **设备协议 v1.0 收紧批量上报限制。** `batch/post` 校时合并后，任一采样组超过 8,192 个展开字段，整条请求按 413 拒绝，属性与设备事件均不写入。透传按批量元素判定。升级前核对设备与脚本，P2 兼容模式须先排空。计数与迁移说明见 [0339](docs/0339-batch-field-budget.md)。
+- **设备协议 v1.0 收紧属性上报限制。** `property/post` 超过 8,192 个展开字段时按 413 拒绝，不写入属性。`property/get` 的应答超限时指令照常完成，但不写入其中的属性，并留下异常追踪。此前这类上报会使同一分区的窗口规则停止判断。升级要求与批量上报相同，见 [0383](docs/0383-property-field-budget.md)。
 - **REST 查询参数和路径参数的整数格式收紧。** 不再接受前导 `+` 和前导零，例如 `+1`、`010`，返回 400。`updateMask` 的路径除 snake_case 外，也可使用 lowerCamelCase。详见 [0324](docs/0324-go-modules-upgrade.md)。
 - data-writer 按接收时刻逐点检查属性与事件。30 天档位只接收最近 28 天的补传，其他档位同样预留两天。原始数据分析与导出的完整性下界后移一天。过早的设备日志改用接收时间保留，见 [0316](docs/0316-device-archives.md)。
 - **IAM 权限目录升至第 9 版。** 第 8 版的长期授权仍可续租。内置角色新增权限后，有些自定义管理角色将无法再分配对应的内置角色或编辑持有该角色的用户。租户管理员请按[模板增量](docs/design/p4-iam.md#82-管理接口)逐项复核。企业版默认启用 OIDC 与 LDAP 套餐功能，其他套餐可按租户覆盖。部署配置的 `features` 仅保留默认关闭的 `tenant_purge`。
@@ -118,6 +119,7 @@
 
 ### Fixed
 
+- 规则服务可以接收结构体、数组和事件参数中超出 int64 范围的浮点数，正负都包括。此前一条这样的合规上报就会使同一分区的窗口规则停止判断，见 [0383](docs/0383-property-field-budget.md)。
 - processor 将 `batch/post` 中校时点与显式上报的同毫秒属性点合并到同一组，两个空 struct 合并后仍为 `{}`。P2 兼容模式升级和回滚前须按 [processor 发布与回滚](docs/design/processor.md#18-发布与回滚)排空原版本的消息，见 [0337](docs/0337-batch-millisecond.md)。
 - 托管订阅的 WebSocket 客户端读到拉取响应后立即再次拉取，不再偶发收到 `CONFLICT`（0326）。
 - 物模型在试算和发布时检查数值镜像列数，累计最多 4088 个数值列，含已废弃的列。属性表仍可容纳 4092 个混合类型的属性列，见 [0314](docs/0314-mirror-budget.md)。

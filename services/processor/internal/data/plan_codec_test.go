@@ -19,6 +19,7 @@ import (
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/mq/ingest"
+	"github.com/linxin2429/Starling/protocol/alink"
 	"github.com/linxin2429/Starling/protocol/tsl"
 	"github.com/linxin2429/Starling/services/processor/internal/biz"
 )
@@ -112,6 +113,69 @@ func TestBatchFieldBudgetResumesSelectedPlan(t *testing.T) {
 			require.Equal(t, "a"+strconv.Itoa(i), point.GetPropertyId())
 			require.Equal(t, raw, point.GetValue().GetJsonValue())
 		}
+	})
+}
+
+func TestPropertyFieldBudgetPlans(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		// 旧版已选定的 8208 字段 property/post 计划按原字节恢复。
+		h := newPlanFixture(t)
+		h.e.Topic = "/sys/Product1/meter1/thing/property/post"
+		h.d.Method, h.d.ID = "thing.property.post", "1"
+		raw := "[" + strings.Repeat("0,", 511) + "0]"
+		ev := &h.d.Events[0]
+		ev.Points = make([]biz.Point, 16)
+		for i := range ev.Points {
+			ev.Points[i] = biz.Point{
+				Identifier: "a" + strconv.Itoa(i), Value: tsl.Value{Type: tsl.TypeArray, JSON: []byte(raw)},
+				Time: ev.ReceiveTime, RuleEligible: true,
+			}
+		}
+		s, _ := h.open(t, h.e)
+		first, err := s.Select(t.Context(), h.d, false)
+		require.NoError(t, err)
+		require.Len(t, first.Events, 1)
+		want := bytes.Clone(first.Events[0].Frozen.Body)
+		s.Release()
+		reader, got := h.open(t, h.e)
+		require.NotNil(t, got)
+		require.Equal(t, want, got.Events[0].Frozen.Body)
+		reader.Release()
+
+		// 新版 property/get_reply 超限时保留 REPLY、记 413 与丢弃计数，无设备应答。
+		h2 := newPlanFixture(t)
+		h2.e.Topic = "/sys/Product1/meter1/thing/property/get_reply"
+		replyEvent := h2.d.Events[0]
+		replyEvent.Points = nil
+		replyEvent.Command = &biz.CommandReply{
+			ID: "cmd-1", CommandMID: "cmd-1", Method: "thing.property.get", Code: 200, Message: "ok", DataJSON: "{}",
+		}
+		h2.d.Method, h2.d.ID = "thing.property.get", "cmd-1"
+		h2.d.Code, h2.d.ReplyCode, h2.d.Reason = alink.CodeTooLarge, alink.CodeTooLarge, "too_large"
+		h2.d.Dropped, h2.d.DroppedProperties = nil, 16
+		h2.d.RecordDedup = true
+		h2.d.Reply = biz.Reply{}
+		h2.d.Events = []biz.Event{replyEvent}
+		s2, _ := h2.open(t, h2.e)
+		sel, err := s2.Select(t.Context(), h2.d, false)
+		require.NoError(t, err)
+		require.Equal(t, alink.CodeTooLarge, sel.Code)
+		require.Equal(t, "too_large", sel.Reason)
+		require.Equal(t, 16, sel.DroppedProperties)
+		require.Len(t, sel.Events, 1)
+		require.NotNil(t, sel.Events[0].Command)
+		s2.Release()
+		r2, got2 := h2.open(t, h2.e)
+		defer r2.Release()
+		require.NotNil(t, got2)
+		require.Equal(t, alink.CodeTooLarge, got2.Code)
+		require.Equal(t, alink.CodeTooLarge, got2.ReplyCode)
+		require.Equal(t, "too_large", got2.Reason)
+		require.Equal(t, 16, got2.DroppedProperties)
+		require.Empty(t, got2.Reply.Payload)
+		require.Len(t, got2.Events, 1)
+		require.Equal(t, "cmd-1", got2.Events[0].Command.ID)
 	})
 }
 

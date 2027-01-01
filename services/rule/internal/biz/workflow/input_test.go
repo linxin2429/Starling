@@ -24,7 +24,7 @@ func TestParseFields(t *testing.T) {
 	require.InDelta(t, -0.5, v["p[0].v"].Value.Double, 0.0001)
 	for _, raw := range []string{
 		`{"a.b":1}`, `{"a[1]":1}`, `{"":1}`, `{"a":"b","a":1}`, `{"n":1e700}`, `{"x":null}`,
-		`{"i":9223372036854775808}`, `[[[[[[[[[1]]]]]]]]]`, `true0`, `false,true`,
+		`[[[[[[[[[1]]]]]]]]]`, `true0`, `false,true`, "[1" + strings.Repeat("0", 400) + "]",
 		"[" + strings.Repeat("1,", MaxInputFields) + "2]",
 	} {
 		_, err = ParseFields("p", []byte(raw))
@@ -40,6 +40,29 @@ func TestParseFields(t *testing.T) {
 		_, err = ParseObject([]byte(raw))
 		require.Error(t, err)
 	}
+}
+
+// 物模型的 float、double 小于 1e21 时编码成不带小数点的整数，可以超出 int64。
+func TestParseFieldsLargeDouble(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want re.Value
+	}{
+		{`9223372036854775807`, re.Value{Type: re.Int, Int: math.MaxInt64}},
+		{`9223372036854775808`, re.Value{Type: re.Double, Double: 1 << 63}},
+		{`-9223372036854775808`, re.Value{Type: re.Int, Int: math.MinInt64}},
+		{`-9223372036854777856`, re.Value{Type: re.Double, Double: -9223372036854777856}},
+		{`100000000000000000000`, re.Value{Type: re.Double, Double: 1e20}},
+		{`1e21`, re.Value{Type: re.Double, Double: 1e21}},
+	} {
+		for _, doc := range []string{`{"x":` + tc.raw + `}`, `[` + tc.raw + `]`} {
+			v, err := ParseFields("p", []byte(doc))
+			require.NoError(t, err, doc)
+			require.Contains(t, []re.Value{v["p.x"].Value, v["p[0]"].Value}, tc.want, doc)
+		}
+	}
+	_, err := ParseObject([]byte(`{"x":9223372036854775808}`))
+	require.Error(t, err, "API 和脚本输入不放宽")
 }
 
 func FuzzParseFields(f *testing.F) {

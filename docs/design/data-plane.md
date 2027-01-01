@@ -404,6 +404,7 @@ sequenceDiagram
 - 物模型校验失败（严格模式）、报文格式错误：不产出事件，应答错误码（6101～6108、400、413、460）。以上设备报文错误都记 `MessageTrace` 后 ack，不进 DLQ；只有信封解码失败等平台侧不可恢复错误用 `mq.Permanent` 进 DLQ。
 - `params` 内部结构不合法时整条回 460，与校验模式无关：`params` 不是对象；事件缺少 `value`；`batch/post` 的 `properties`、`events` 或其成员类型不对，数据点缺少 `value` 或 `time`。报文不是合法 UTF-8（含字符串内的字节）按 JSON 非法处理，回 400；指令应答与 `get_reply` 只记追踪、不产出事件，确认而不重试。
 - 物模型中不存在的标识符触发 `pkg/productclient` 的按失败复核（每副本每 productKey 每 10 s 最多 1 次，ADR-0033 约定 2）。
+- `property/post` 在逐属性校验与宽松丢弃后，按[设备协议第 5.1、5.6 节](../protocol/device-protocol-v1.md#51-属性上报)核对最终取值，最多 8,192 个展开字段。超限时严格与宽松模式均整条拒绝，按 413 处理，不产出 PROPERTY，应答与追踪均不保留丢弃清单。
 - `batch/post` 的拆分：
   - 按校时后的 Unix 毫秒分组，同组同名属性合并。按[设备协议第 5.6 节](../protocol/device-protocol-v1.md#56-批量上报)核对最终取值，每组最多 8,192 个展开字段。任何一组超限，两种校验模式都整条拒绝，按 413 处理，不产出 PROPERTY 或 EVENT，应答与追踪均不保留该请求的丢弃清单。
   - 通过后每个属性组产出一条 PROPERTY，`points` 含该组的全部标识符，`events` 的每个保留点产出一条 EVENT。
@@ -562,7 +563,7 @@ sequenceDiagram
 - 属性获取同为同步语义：设备离线直接失败；`get_reply` 先产出 REPLY 事件、再产出 PROPERTY 事件（两者的 `event_time` 与 PROPERTY 各点的 `sample_time` 都取信封 `receive_time`，第 7.4 节），mid 按第 6.6 节的全局产出顺序编号，单独的 `get_reply` 报文即 REPLY 为信封 mid、PROPERTY（产出时）为 `Derive(信封 mid, 1)`。
 - `get_reply` 的产出条件（含 `down_raw_reply` 与 `up_raw` 解码出的 `thing.property.get` 应答）：
   - 一律产出 REPLY，不受下面任何校验结果影响。需要物模型而取不到时，先发布 REPLY，再按 product 不可用或单个产品的数据损坏重试或进 DLQ（第 6.4 节），重新处理时补出 PROPERTY，不得按没有合法取值确认。
-  - PROPERTY 只在同时满足以下条件时产出：应答 `code` = 200；`data` 是对象；至少有一个取值通过物模型校验。
+  - PROPERTY 只在同时满足以下条件时产出：应答 `code` = 200；`data` 是对象；至少有一个取值通过物模型校验；最终取值按协议 §5.6 规则展开不超过 8,192 个字段。展开超限时保留 REPLY、丢弃派生 PROPERTY，追踪记录 `code = 413`、`reason = too_large`（不保留 `dropped` 列表，该条应答的全部属性点计入 `iot_processor_points_total{kind="property",result="dropped"}`）。
   - `data` 中的取值逐个按直接取值解析、按物模型校验，不受产品严格或宽松模式影响：不合法的标识符列入 `PropertyReport.dropped` 与 `MessageTrace`，其余取值照常写入。6109 不适用（时间取信封 `receive_time`）；该 Topic 不应答设备，校验错误不回给设备。
   - 不产出 PROPERTY 时不占用 mid 编号，按第 6.6 节由实际产出的事件依次编号。物模型中不存在的标识符与属性上报一样，触发 `pkg/productclient` 的按失败复核。
 - 超时（协议 §5.5「超时先到则标记 TIMEOUT」）：等待副本自身超时时，在一个 PG 事务中用条件更新把记录从 CREATED、SENT、DELIVERED 置为 TIMEOUT，同一事务经 `mq_outbox` 写 `cmd` 事件，更新成功后才返回 TIMEOUT。条件更新落空说明应答已先记录：读取记录，返回已记录的结果（SUCCEEDED 返回服务输出，FAILED 返回对应错误），这也覆盖了 core `iot.rpc.reply.{mid}`（至多一次投递）丢失的情况。PG 不可用时返回 TIMEOUT，计 `iot_command_rrpc_timeout_write_failures_total` 并告警，记录交给 rrpc 定时器或终结扫描。因此调用方拿到的结果总与记录的终态一致。
@@ -1146,7 +1147,7 @@ command 的契约测试覆盖：二进制 `CUSTOM` 下行、超过 16000 字节�
 | 消息（文件） | 用途 | 主要字段 |
 |---|---|---|
 | `MessageTraceBatch`（`trace.proto`） | 同一处理批次中分区与租户都相同的一组报文追踪（ADR-0047） | `traces`：1～1024 条 `MessageTrace`，按处理次序；编码后超过 64 KiB 时拆成多条消息 |
-| `MessageTrace`（`trace.proto`） | 一条 `PUBLISH` 信封的处理记录，符合 D13 的条件时产生，写 `msg_log`。`node` 沿用信封，在线调试注入为空 | `mid`、租户 / 产品 / 设备 / 网关 ID、`receive_time`、`topic`、`method`、`device_message_id`、`code`、`reason`、`payload_size`、`payload`（产品开调试或出错时，≤ 16 KiB）、`event_count`、`process_latency`、`node`、`qos`、`protocol`、`simulated`、`duplicate`、`dropped`（宽松模式丢弃的数据点与 `get_reply` 未通过校验的标识符，即使没有 PROPERTY 也写入。第 5.4 节因展开字段超限而拒绝的请求不保留丢弃项。最多 500 条，超出的省略，只有未知标识符过多的 `get_reply` 会超出。单条 ≤ 97 字节，标识符部分超过 64 字节、`{time}` 部分超过 32 字节时由 processor 截断。空字符串键写作 `(empty)`。应答的 `data.dropped` 与 `PropertyReport.dropped` 使用相同的规则）。透传信封解码后含多个元素时，`code` 取全部元素按次序第一个不是 200 的值（模拟信封丢弃了应答元素时固定为 403），`method` 与 `device_message_id` 取作为去重键的元素 |
+| `MessageTrace`（`trace.proto`） | 一条 `PUBLISH` 信封的处理记录，符合 D13 的条件时产生，写 `msg_log`。`node` 沿用信封，在线调试注入为空 | `mid`、租户 / 产品 / 设备 / 网关 ID、`receive_time`、`topic`、`method`、`device_message_id`、`code`、`reason`、`payload_size`、`payload`（产品开调试或出错时，≤ 16 KiB）、`event_count`、`process_latency`、`node`、`qos`、`protocol`、`simulated`、`duplicate`、`dropped`（宽松模式丢弃的数据点与 `get_reply` 未通过校验的标识符，即使没有 PROPERTY 也写入。第 5.4、5.6 节因展开字段超限而拒绝请求或丢弃派生属性时不保留丢弃项。最多 500 条，超出的省略，只有未知标识符过多的 `get_reply` 会超出。单条 ≤ 97 字节，标识符部分超过 64 字节、`{time}` 部分超过 32 字节时由 processor 截断。空字符串键写作 `(empty)`。应答的 `data.dropped` 与 `PropertyReport.dropped` 使用相同的规则）。透传信封解码后含多个元素时，`code` 取全部元素按次序第一个不是 200 的值（模拟信封丢弃了应答元素时固定为 403），`method` 与 `device_message_id` 取作为去重键的元素 |
 | `ConnectionTrace`（`trace.proto`） | 已识别设备的连接事件，写 `conn_log` | `id`、`kind`（CONNECTED / CONNECT_REJECTED / DISCONNECTED / PUBLISH_REJECTED / SUBSCRIBE_REJECTED）、租户 / 产品 / 设备 ID、`occur_time`、`node`、`epoch`、`remote_addr`、`protocol`、`mqtt_version`、`reason_code`、`reason`、`detail`、`count`（窗口内聚合次数）、`auth_method`、`keepalive` |
 | `TimerFired`（`timer.proto`） | 定时器到期 | `fire_id`、`tenant_id`、`owner`、`kind`、`key`、`version`、`fire_time`、`schedule_time`、`payload`（≤ 4 KiB，登记方自定义） |
 | `NodeControl` / `NodeControlResult`（`node_control.proto`） | 节点控制请求与结果 | `id`、`action`（KICK_SESSION / KICK_DEVICE / KICK_TENANT / DRAIN / KICK_CERTIFICATE）、`client_id`、`epoch`、`tenant_id`、`device_id`、`revision`、`reason`、`from_node`、`fingerprint_sha256`（KICK_CERTIFICATE 专用）；结果 `id`、`outcome`、`node`、`affected` |

@@ -93,7 +93,7 @@ message MessageTrace {
   bool duplicate = 20;
   // 被丢弃的数据点：宽松模式下因校验失败（含时间戳非法）丢弃的属性标识符（batch/post 为 {identifier}@{time}），以及
   // get_reply 中未通过物模型校验的标识符。只要有丢弃就产生追踪，不论该信封是否产出 PROPERTY（data-plane.md §5.4、§5.6、§7.5）。
-  // 严格模式与没有丢弃时为空。最多 500 条（设备协议 §4.7），超出的省略，只有未知标识符过多的 get_reply 会超出；单条不超过
+  // 严格模式与没有丢弃时为空，属性展开字段超限（413）的元素不列出。最多 500 条（设备协议 §4.7），超出的省略，只有未知标识符过多的 get_reply 会超出；单条不超过
   // 97 字节：标识符部分不超过物模型标识符上限 64 字节，{time} 部分为报文 time 取值的 JSON 文本、不超过 32 字节，超长部分由
   // processor 在 UTF-8 字符边界截断。空字符串键写作 (empty)。
   repeated string dropped = 21 [(buf.validate.field).repeated = {

@@ -44,13 +44,24 @@ func expandField(out map[string]ruleengine.Reading, key string, raw jsontext.Val
 		if key == "" {
 			return false
 		}
-		v, ok := parseScalar(raw)
+		v, ok := parseField(raw)
 		if !ok || !v.Valid() {
 			return false
 		}
 		out[key] = ruleengine.Reading{Value: v, Complete: true}
 	}
 	return true
+}
+
+// parseField 把超出 int64 的整数按浮点数接收。它只可能来自 float、double：绝对值小于 1e21 时可以不带小数点和指数，
+// 而大的 long 用字符串表示。
+func parseField(raw jsontext.Value) (ruleengine.Value, bool) {
+	v, ok := parseScalar(raw)
+	if ok || raw.Kind() != '0' {
+		return v, ok
+	}
+	d, err := strconv.ParseFloat(string(raw), 64)
+	return ruleengine.Value{Type: ruleengine.Double, Double: d}, err == nil
 }
 
 func expandObject(out map[string]ruleengine.Reading, key string, raw jsontext.Value, depth int) bool {
