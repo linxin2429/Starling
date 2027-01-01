@@ -122,6 +122,7 @@ func (p *recoveryPair) promote(t *testing.T, wal string) {
 }
 
 func TestIngestRecoveryPromotion(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	p := newRecoveryPair(t)
 	d := p.primaryDB(t)

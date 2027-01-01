@@ -314,6 +314,7 @@ func (r *writerRig) ready(t *testing.T) {
 }
 
 func TestDataIntegration(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	first := r.run(t, "writer1", conf.UnitWriter)
 	require.Empty(t, first.GRPCAddr())

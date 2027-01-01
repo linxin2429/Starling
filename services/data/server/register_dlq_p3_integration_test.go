@@ -26,6 +26,7 @@ import (
 // 连接真实 data_app、writer 和 NATS，验证激活代只读查询、原文回放及冻结后的行为。
 // 旧测试的 P2 兼容判断只在尚无激活记录时成立。
 func TestIntegrationP3DLQ(t *testing.T) {
+	t.Parallel()
 	r := newDLQRig(t)
 	epoch := idgen.New()
 	now := r.w.app.Clock().Now().UTC().Truncate(time.Millisecond)

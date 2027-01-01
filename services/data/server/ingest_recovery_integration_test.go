@@ -212,6 +212,7 @@ func (r *recoveryRig) deliver(t *testing.T, stream string, seq int, body []byte)
 }
 
 func TestIngestRecovery(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cluster, err := pkgtest.StartDurablePostgres(ctx)
 	require.NoError(t, err)
@@ -225,7 +226,6 @@ func TestIngestRecovery(t *testing.T) {
 		{"upstream", (*recoveryRig).testUpstream},
 		{"archiveRetry", (*recoveryRig).archiveRetry},
 		{"epoch", (*recoveryRig).testEpoch},
-		{"command", (*recoveryRig).command},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := testutil.NewDB(t, cluster, clock.Real())

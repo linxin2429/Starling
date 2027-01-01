@@ -303,6 +303,7 @@ func recoveryTests(t *testing.T, long bool) {
 }
 
 func TestWriterRecovery(t *testing.T) {
+	t.Parallel()
 	recoveryTests(t, false)
 }
 

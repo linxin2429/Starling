@@ -47,6 +47,7 @@ func (p recoveryProduct) Model(context.Context, schema.Key, int64) (*tsl.Model, 
 }
 
 func TestModelRecovery(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cluster, err := pkgtest.StartDurablePostgres(ctx)
 	require.NoError(t, err)

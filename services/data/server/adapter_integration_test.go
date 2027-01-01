@@ -159,6 +159,7 @@ func (e *adapterPair) restSQL(t *testing.T, query string) error {
 
 // TestAdapterIsolation 锁定 ADR-0046 的允许与拒绝矩阵。任何方向的变化都需重新审视补偿措施。
 func TestAdapterIsolation(t *testing.T) {
+	t.Parallel()
 	e := newAdapterPair(t)
 	_, err := e.writer.DB().ExecContext(t.Context(), "CREATE TABLE iot_d30.probe (ts TIMESTAMP, reading INT)")
 	require.NoError(t, err)

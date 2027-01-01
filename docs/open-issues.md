@@ -50,6 +50,7 @@
 | connector 的 `TestReaperRegistry/standalone` 过期节点数期望 1，实际为 0 | 0350 | 待核实。租约只有 100 毫秒，推测失去领导权后指标被清零。延长租约或轮询指标 |
 | connector 的 `TestDomainRedeliveryAndReplay` 在启动节点写入代标记时偶发 Valkey 读超时 | 0352 | 待核实。全仓集成中启动失败，退出清理也超时，单独复测通过。采集并发负载下的写入、刷盘与调度时延，区分环境与实现原因 |
 | IAM 用例沿用 250 毫秒的 Valkey 时限，机器过载时失败 | 0341、0352 | `authValkeyCallTimeout` 是常量。参照 0326 对 connector 的处理，在测试中放宽 |
+| data 的 `TestIntegrationDLQ/一万条五分钟内完成` 在机器过载时超时 | 0316、0393 | 空闲时约 150 秒，负载 55 时超过 300 秒。每条约 14.4 毫秒，其中 8.8 毫秒是浏览、读取和发布前各核对一次激活代（每次一个事务、三条查询），约 2.4 毫秒是 `pkg/mq/inspect.go` 每次操作前多查一次流信息。可复用流句柄，并把同一批的核对合并到发布前。后者影响重放的安全边界，须单独设计和审查 |
 | rule 集成与全仓静态分析并行时，`TestRuleDecisionCrash`、`TestCommandCutover` 和 `TestRuleService` 出现过失败 | 0352 | 待核实。分别未观察到提交、数据库连接超时和发布仍待处理。静态分析结束后同版三个用例均通过，需区分机器资源争用与用例时序问题 |
 | `TestSSESharedShutdown/TENANT_DISABLED` 关闭测试服务器超时一次 | 0311 | 待核实。加压复现，检查连接是否及时关闭 |
 | `make tla` 偶尔一直不结束，没有任何提示 | 0386 | TLC 自身死锁：主线程做周期检查时等工作线程挂起，工作线程在状态队列上等唤醒，40 分钟只用 4 秒 CPU。出现在 `telemetry-log/Commit.async.violation.cfg`，只见过一次。`scripts/check-tla.sh` 没有时限，可为单份配置设置足够宽的上限，超时后报告配置名并失败 |

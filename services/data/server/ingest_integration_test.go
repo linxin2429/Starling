@@ -144,6 +144,7 @@ func (r *writerRig) archive(t *testing.T) {
 }
 
 func TestWriterEvidence(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r := newWriterRig(t)
 	g := r.activateWriter(t)

@@ -38,6 +38,7 @@ func (d *inspectionDevices) ResolveDeviceTargets(_ context.Context, _ *devicev1.
 }
 
 func TestInspectionComponents(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	w, clk := rollupWiring(t)
 	clk.Set(time.Date(2026, 12, 27, 6, 0, 0, 0, time.UTC))

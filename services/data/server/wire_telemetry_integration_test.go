@@ -109,6 +109,7 @@ func (r *logRig) exhaust(t *testing.T, reader string, frame uint64) {
 }
 
 func TestWriterTelemetry(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	base := newWriterRig(t)
 	base.activateWriter(t)

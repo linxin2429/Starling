@@ -9,15 +9,28 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
 	"github.com/linxin2429/Starling/pkg/app/cli"
+	"github.com/linxin2429/Starling/pkg/clock"
 	"github.com/linxin2429/Starling/pkg/idgen"
+	pkgtest "github.com/linxin2429/Starling/pkg/testutil"
 	"github.com/linxin2429/Starling/services/data/conf"
 	"github.com/linxin2429/Starling/services/data/internal/biz/coverage"
+	"github.com/linxin2429/Starling/services/data/internal/testutil"
 )
+
+// 命令从环境变量读取连接参数，t.Setenv 不能用于并行用例，因此与 TestIngestRecovery 分开。
+func TestIngestRecoveryCommand(t *testing.T) {
+	cluster, err := pkgtest.StartDurablePostgres(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, cluster.Terminate()) })
+	i := recoveryInspector(t, clock.Real().Now().Add(-time.Hour))
+	newRecoveryRig(t, testutil.NewDB(t, cluster, clock.Real()), i).command(t)
+}
 
 func (r *recoveryRig) command(t *testing.T) {
 	r.round(t)

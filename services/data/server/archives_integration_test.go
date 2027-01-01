@@ -29,6 +29,7 @@ import (
 
 // 坏日志、补传和正常点共用一个物理流。必须同时核对消费、证据、死信和实际行。
 func TestArchiveProgress(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.activateWriter(t)
 	r.run(t, "writer-archives", conf.UnitWriter)

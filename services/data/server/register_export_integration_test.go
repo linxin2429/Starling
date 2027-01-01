@@ -169,6 +169,7 @@ func (r *dlqRig) exportWait(t *testing.T, name string, state datav1.DataExportTa
 // TestIntegrationExports 真实经过任务表、outbox、JetStream、执行器、审计和 S3 分片。
 // 设备身份、IAM 和少量离散测点使用固定替身，测试撤权时机不依赖网络调度。
 func TestIntegrationExports(t *testing.T) {
+	t.Parallel()
 	f := &exportFixture{product: idgen.New(), device: idgen.New(), now: clock.Real().Now().UTC().Truncate(time.Millisecond)}
 	r := newTaskRig(t, func(w *wiring, users dlqIdentities) { f.setup(t, w, users) })
 	ctx := dlqCaller(t, "owner")
