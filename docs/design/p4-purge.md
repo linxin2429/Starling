@@ -772,6 +772,7 @@ erDiagram
 | `round`、`first_round`、`attempt` | `integer NOT NULL DEFAULT 1`，`first_round ≤ round` | 当前轮次，本次运行的首轮，当前阶段的发布次数 |
 | `next_action_at` | `timestamptz NOT NULL` | 下次发布、检查或推进的时间 |
 | `request_time` | `timestamptz NOT NULL` | 用户删除的时间，设备批次取最早一台 |
+| `created_at` | `timestamptz NOT NULL` | 建立编排记录的时间，产品等待 24 小时从这里起算，补清存量数据时可能晚于删除请求 |
 | `started_at`、`stage_started_at` | `timestamptz NULL` | 进入阶段 1 的时间，`purge reopen` 时重写；进入当前阶段的时间。等待设备归零的产品两者都为空 |
 | `completed_at`、`finalized_at` | `timestamptz NULL` | `finalized_at` 仅设备批次使用 |
 | `revision` | `bigint NOT NULL DEFAULT 1` | — |
@@ -784,6 +785,7 @@ erDiagram
 |---|---|---|
 | `id` | `uuid`，主键 | — |
 | `purge_id`、`round`、`participant` | `uuid`、`integer`、`text`，均 `NOT NULL`，唯一 `uk_purge_receipt_purge_id_round_participant` | 每轮每个参与方一行，历史轮次保留。阶段 3 的行在进入该阶段时写入 |
+| `tenant_id` | `uuid NOT NULL` | 与 `purge_run.tenant_id` 一致，回执写入、查询、过期清理都同时核对清理编号与租户 |
 | `stage` | `smallint NOT NULL`，1～3 | — |
 | `state` | `text NOT NULL`，第 8.3 节 | — |
 | `items` | `jsonb NOT NULL DEFAULT '[]'`，≤ 64 KiB | 第 10.2 节的 `PurgeItem` 列表 |
