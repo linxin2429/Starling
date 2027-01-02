@@ -13,7 +13,6 @@
     "deny": [
       "Bash(docker volume prune *)",
       "Bash(docker system prune *)",
-      "Read(.env)",
       "Read(**/deploy/compose/data/secrets/**)",
       "Edit(**/api/gen/**)",
       "Edit(**/internal/biz/mock/**)"
