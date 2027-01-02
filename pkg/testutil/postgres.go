@@ -113,7 +113,8 @@ func (d *Database) PlatformRole() string { return d.Name + "_platform" }
 // PurgeRole 返回只删账号名。
 func (d *Database) PurgeRole() string { return d.Name + "_purge" }
 
-// NewDatabase 创建独立的测试库与账号，测试结束时删除（TEST-26）。
+// NewDatabase 创建独立的测试库与账号，测试结束时删除（TEST-26）。账号级超时与 iotctl pg init 相同（PG-42），
+// 运行时连接不下发超时参数，缺少时锁等待没有期限，与部署环境不符。
 func (p *Postgres) NewDatabase(t testing.TB) *Database {
 	t.Helper()
 	d := &Database{Name: fmt.Sprintf("it_%s_%d", randomHex(t, 4), p.seq.Add(1)), Password: randomHex(t, 16)}
@@ -126,6 +127,10 @@ func (p *Postgres) NewDatabase(t testing.TB) *Database {
 		fmt.Sprintf("CREATE ROLE %s LOGIN NOBYPASSRLS PASSWORD '%s'", d.PlatformRole(), d.Password),
 		fmt.Sprintf("CREATE ROLE %s LOGIN NOINHERIT NOBYPASSRLS PASSWORD '%s'", d.PurgeRole(), d.Password),
 		fmt.Sprintf("CREATE DATABASE %s OWNER %s", d.Name, d.MigratorRole()),
+		roleTimeouts(d.MigratorRole(), "15min", "5s", "60s"),
+		roleTimeouts(d.AppRole(), "5s", "2s", "30s"),
+		roleTimeouts(d.PlatformRole(), "60s", "5s", "60s"),
+		roleTimeouts(d.PurgeRole(), "10min", "5s", "60s"),
 	}
 	for _, s := range stmts {
 		if _, err := admin.Exec(ctx, s); err != nil {
@@ -152,6 +157,13 @@ func (p *Postgres) NewDatabase(t testing.TB) *Database {
 	d.PlatformDSN = p.dsnFor(t, d.PlatformRole(), d.Name)
 	d.PurgeDSN = p.dsnFor(t, d.PurgeRole(), d.Name)
 	return d
+}
+
+// roleTimeouts 返回设置账号级超时的语句。
+func roleTimeouts(role, statement, lock, idle string) string {
+	return fmt.Sprintf(`ALTER ROLE %[1]s SET statement_timeout = '%[2]s';
+ALTER ROLE %[1]s SET lock_timeout = '%[3]s';
+ALTER ROLE %[1]s SET idle_in_transaction_session_timeout = '%[4]s'`, role, statement, lock, idle)
 }
 
 func (p *Postgres) dropDatabase(t testing.TB, d *Database) {

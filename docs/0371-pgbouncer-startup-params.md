@@ -70,12 +70,19 @@
 | 修改 | `pkg/testutil/postgres.go` | 新增 `StartPostgresWithOptions`，保留 `StartPostgres` 原签名 |
 | 修改 | `services/device/conf/conf_test.go` | 更新默认超时断言为零值，并在 `TestDerivedPools` 中显式赋值以继续覆盖派生池透传 |
 | 修改 | `apps/iotctl/internal/pginit/config.go`、`config_test.go` | `iotctl pg init` 直连主库且使用没有账号级超时的管理账号，由连接显式设置 5 秒、2 秒、30 秒，保持原来遇到锁冲突时的快速失败 |
+| 修改 | `pkg/testutil/postgres.go`、`pkg/db/db_integration_test.go` | 测试库的账号按 PG-42 设置超时，死锁用例显式设置更长的锁超时 |
+| 修改 | `services/scheduler/internal/data/due.go`、`docs/design/scheduler.md` | 读取到期定时器时在事务内把锁等待限制为 2 秒 |
 | 修改 | `docs/standards/database-postgresql.md` | PG-67 补充 `pkg/db.DefaultConfig` 不下发三类启动参数与直连覆盖约定 |
 | 修改 | `docs/open-issues.md` | 从 §1.1 移除已解决的 PgBouncer 启动参数问题 |
 
 ### 2.2 与计划的偏差
 
 计划没有列出管理账号。`iotctl pg init` 也使用 `DefaultConfig`，默认值置 `0` 后会变成不限时，只剩一分钟的整体时限，因此改为显式设置，并在 `TestPGConfig` 中断言。去掉设置时该断言失败，实际值为三个 `0`。
+
+最后一轮全仓集成中，scheduler 的 `TestDueWaitTimeout` 失败，查出两处遗漏：
+
+- **测试库的账号没有设置超时。** `pkg/testutil` 只建账号，运行时连接不再下发超时后，全部集成用例的锁等待和语句都没有期限，与部署环境不符。`NewDatabase` 改为按 PG-42 设置四类账号，`TestPgBouncerTransactionPool` 不再自行设置。`TestInTxDeadlockRetry` 需要死锁检测先于锁超时触发，改为显式设置 30 秒。
+- **到期扫描的锁等待超过了自身的时限。** 平台账号的 `lock_timeout` 由 2 秒变为 5 秒，长于 scheduler `ListDue` 每页的 3 秒时限，等不到锁时先由客户端取消，连接随之关闭，数据库没有报告锁超时。到期的定时器不会丢失，下一轮重新读取。`ListDue` 改为在事务内把锁等待设为 2 秒，与原有的规划器设置合并成一条语句，不增加往返。补上账号超时后用例仍然失败，加上这项设置后通过。
 
 ### 2.3 验证结果
 

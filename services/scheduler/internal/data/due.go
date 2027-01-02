@@ -54,6 +54,10 @@ const nextSQL = `SELECT fire_at FROM timer WHERE shard = ? AND state = 'pending'
 const lockDueSQL = timerColumns + `
 FROM timer t WHERE t.id = ANY(?::uuid[]) ORDER BY t.id FOR SHARE OF t`
 
+// 沿索引顺序读取的理由见 scanInOrder。平台账号的锁超时是 5 秒，长于整页的 3 秒时限，
+// 因此只等 2 秒，由数据库报告锁超时，连接可以继续使用。
+const dueSettingsSQL = `SELECT set_config('enable_sort', 'off', true), set_config('lock_timeout', '2s', true)`
+
 // ListDue 首次取主库时间。先沿部分索引选候选，再按登记方的主键顺序等待行锁。
 // 共享锁需要读写事务。提交后才交给发布者，等待 PubAck 时不持锁。
 func (s *DueStore) ListDue(ctx context.Context, shard int, cutoff time.Time, after biz.Cursor,
@@ -65,7 +69,7 @@ func (s *DueStore) ListDue(ctx context.Context, shard int, cutoff time.Time, aft
 	err := s.pool.InTx(db.AsPlatform(ctx), func(ctx context.Context) error {
 		page = biz.DuePage{Cutoff: cutoff}
 		tx := s.pool.Conn(ctx)
-		if err := tx.Exec("SET LOCAL enable_sort = off").Error; err != nil {
+		if err := tx.Exec(dueSettingsSQL).Error; err != nil {
 			return db.MapError(err)
 		}
 		query := dueSQL

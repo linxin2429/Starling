@@ -513,7 +513,7 @@ func TestInTxDeadlockRetry(t *testing.T) {
 	ctx := db.WithTenant(t.Context(), tenantA)
 	reg := prometheus.NewRegistry()
 	app := open(t, config(d.AppDSN, d.Password, func(c *db.Config) {
-		c.LockTimeout = 0 // 让死锁检测（deadlock_timeout 默认 1s）先于锁超时触发
+		c.LockTimeout = 30 * time.Second // 让死锁检测（deadlock_timeout 默认 1s）先于锁超时触发
 		c.TxRetryBaseDelay, c.TxRetryMaxDelay = 5*time.Millisecond, 20*time.Millisecond
 	}), db.WithName("app"), db.WithRegisterer(reg))
 	require.NoError(t, insertDevice(ctx, app, tenantA, "row-1"))

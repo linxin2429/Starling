@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
@@ -82,27 +81,6 @@ func pgBouncerDSN(endpoint, user, database string) string {
 	}).String()
 }
 
-// applyRoleTimeouts 按 PG-42（同 iotctl pg init）为测试角色设置账号级超时。
-func applyRoleTimeouts(t *testing.T, d *testutil.Database) {
-	t.Helper()
-	ctx := t.Context()
-	admin, err := pgx.Connect(ctx, pg.AdminDSN())
-	require.NoError(t, err)
-	defer func() { _ = admin.Close(context.Background()) }()
-	stmts := []string{
-		fmt.Sprintf("ALTER ROLE %s SET statement_timeout = '5s'", d.AppRole()),
-		fmt.Sprintf("ALTER ROLE %s SET lock_timeout = '2s'", d.AppRole()),
-		fmt.Sprintf("ALTER ROLE %s SET idle_in_transaction_session_timeout = '30s'", d.AppRole()),
-		fmt.Sprintf("ALTER ROLE %s SET statement_timeout = '60s'", d.PlatformRole()),
-		fmt.Sprintf("ALTER ROLE %s SET lock_timeout = '5s'", d.PlatformRole()),
-		fmt.Sprintf("ALTER ROLE %s SET idle_in_transaction_session_timeout = '60s'", d.PlatformRole()),
-	}
-	for _, stmt := range stmts {
-		_, err := admin.Exec(ctx, stmt)
-		require.NoError(t, err, stmt)
-	}
-}
-
 func readSessionSettings(ctx context.Context, t *testing.T, pool *db.DB) (stmt, lock, idle, appName string) {
 	t.Helper()
 	require.NoError(t, pool.InTx(ctx, func(ctx context.Context) error {
@@ -118,7 +96,6 @@ func readSessionSettings(ctx context.Context, t *testing.T, pool *db.DB) (stmt, 
 // 沿用 ALTER ROLE 账号级超时（PG-42），并覆盖 RLS 复用、管道化事务与 simple_protocol 回退（PG-67）。
 func TestPgBouncerTransactionPool(t *testing.T) {
 	d := setup(t)
-	applyRoleTimeouts(t, d)
 	endpoint := startPgBouncer(t, d, 200)
 	ctx := t.Context()
 
