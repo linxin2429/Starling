@@ -7,6 +7,8 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/app"
 	"github.com/linxin2429/Starling/pkg/conf"
+	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/mq"
 )
 
 // SecretPolicy 拒绝共享开发数据库和 Valkey 口令。按环境生成的开发凭据由 app.dev_secret_sha256 追加。
@@ -64,6 +66,34 @@ func LoadMigration(path string, opts ...conf.Option) (Migration, error) {
 		return Migration{}, err
 	}
 	return m, nil
+}
+
+// Recovery 是来源恢复命令的配置，沿用执行单元的业务账号与 NATS 账号，不读取其余凭据。
+type Recovery struct {
+	App  app.Config `koanf:"app"`
+	DB   db.Config  `koanf:"db"`
+	NATS mq.Config  `koanf:"nats"`
+}
+
+// IsProd 决定是否检查生产密钥。
+func (c Recovery) IsProd() bool { return c.App.IsProd() }
+
+// Validate 校验两处连接，不接受绕过租户隔离的账号。
+func (c Recovery) Validate() error {
+	if c.DB.AllowPlatform {
+		return errors.New("rule: 恢复命令不使用平台账号")
+	}
+	return errors.Join(c.App.Validate(), c.DB.Validate(), c.NATS.Validate())
+}
+
+// LoadRecovery 读取执行单元的配置文件与环境变量中恢复命令需要的部分。
+func LoadRecovery(path string, opts ...conf.Option) (Recovery, error) {
+	d := DefaultConfig()
+	c := Recovery{App: d.App, DB: d.DB, NATS: d.NATS}
+	if err := load(&c, path, append(slices.Clip(opts), conf.WithEnvSections("app", "db", "nats"))...); err != nil {
+		return Recovery{}, err
+	}
+	return c, c.Validate()
 }
 
 func load(target any, path string, opts ...conf.Option) error {

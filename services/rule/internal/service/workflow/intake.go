@@ -16,6 +16,9 @@ import (
 	"github.com/linxin2429/Starling/services/rule/internal/observe"
 )
 
+// firstCheckRetry 是还有持久组没有放行时的重试间隔，不能等到下一次每分钟的巡检才开始领取。
+const firstCheckRetry = 5 * time.Second
+
 // SourceJournal 在每批确认前登记证据，并在后台独立复核物理来源。
 type SourceJournal interface {
 	InspectSource(ctx context.Context, stream, durable string) error
@@ -34,11 +37,14 @@ type pullGate struct {
 	streams      []string
 	active       int
 	full, paused bool
-	until        time.Time
+	// admitted 表示全部来源都已核对过，并且至少有一条没有封存。核对之前领取的投递可能来自重建之前的流，登记时认不出来。
+	// 全部封存时可能连到了另一套 NATS，不能处理它的消息。
+	admitted bool
+	until    time.Time
 }
 
 func (g *pullGate) apply() {
-	stop := g.full || !g.until.IsZero()
+	stop := g.full || !g.admitted || !g.until.IsZero()
 	if stop == g.paused {
 		return
 	}
@@ -84,6 +90,19 @@ func (g *pullGate) refresh(now time.Time, full bool) {
 	g.apply()
 }
 
+func (g *pullGate) admit(ok bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.admitted = ok
+	g.apply()
+}
+
+func (g *pullGate) ready() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.admitted
+}
+
 // Intake 合并依赖中断与归档预留区告警。启动前逐个绑定，运行期间不增加或删除消费者。
 type Intake struct {
 	Clock    clock.Clock
@@ -99,7 +118,8 @@ func newInput(durable string) bool {
 	return durable == "rule-eval" || durable == "rule-security"
 }
 
-// Bind 在启动消费者之前安装该持久组独立的暂停端口，容量检查成功前不领取新输入。
+// Bind 在启动消费者之前安装该持久组独立的暂停端口。来源首次核对之前不领取，新输入还要等容量检查成功。
+// 只影响领取，不影响就绪。
 func (m *Intake) Bind(spec mq.ConsumerSpec, c PullControl) {
 	if m.gates == nil {
 		m.gates = map[string]*pullGate{}
@@ -121,17 +141,39 @@ func (m *Intake) Full(durable string) bool {
 	return g.full
 }
 
-func (m *Intake) audit(ctx context.Context, name string, streams []string) error {
+// audit 核对一个持久组的全部来源，返回是否满足 pullGate.admitted 的条件，满足时放行。
+// 流与启动时不同时停止领取，并把其余来源核对完再返回：连到另一套 NATS 时它们也要封存。
+func (m *Intake) audit(ctx context.Context, name string, streams []string) (admitted bool, err error) {
 	var errs []error
+	var renewed error
+	var sealed int
 	for _, stream := range streams {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return false, errors.Join(renewed, ctx.Err())
 		}
-		if err := m.Journal.InspectSource(ctx, stream, name); err != nil {
+		err := m.Journal.InspectSource(ctx, stream, name)
+		if errors.Is(err, wf.ErrSourceRenewed) {
+			if renewed == nil {
+				renewed = err
+				m.gates[name].admit(false)
+			}
+			continue
+		}
+		if errors.Is(err, wf.ErrSourceSealed) {
+			sealed++
+		}
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}
-	return errors.Join(errs...)
+	if renewed != nil {
+		return false, renewed
+	}
+	admitted = len(errs) == sealed && sealed < len(streams)
+	if admitted {
+		m.gates[name].admit(true)
+	}
+	return admitted, errors.Join(errs...)
 }
 
 func (m *Intake) failure(ctx context.Context, name string, reason observe.Reason, err error) {
@@ -150,15 +192,25 @@ func (m *Intake) alert() {
 	}
 }
 
-func (m *Intake) inspect(ctx context.Context) {
+// inspect 巡检全部来源，返回各持久组是否都已放行。流与启动时不同时返回错误，使进程退出并由编排重新启动：
+// 本地可能还保留着别的流的投递，它们不能确认，也不能登记。
+func (m *Intake) inspect(ctx context.Context) (admitted bool, err error) {
+	admitted = true
+	var renewed error
 	for name, g := range m.gates {
 		op, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err := m.audit(op, name, g.streams)
+		_, err := m.audit(op, name, g.streams)
 		cancel()
-		if err != nil {
+		switch {
+		case errors.Is(err, wf.ErrSourceRenewed):
+			renewed = err
+		case err != nil:
 			m.failure(ctx, name, observe.SourceCheck, err)
+		default:
 		}
+		admitted = admitted && g.ready()
 	}
+	return admitted && renewed == nil, renewed
 }
 
 func (m *Intake) update(ctx context.Context) {
@@ -195,10 +247,18 @@ func (m *Intake) Run(ctx context.Context) error {
 		tick := m.Clock.NewTicker(time.Minute)
 		defer tick.Stop()
 		for inner.Err() == nil {
-			m.inspect(inner)
+			admitted, err := m.inspect(inner)
+			if err != nil {
+				return err
+			}
+			var retry <-chan time.Time
+			if !admitted {
+				retry = m.Clock.After(firstCheckRetry)
+			}
 			select {
 			case <-inner.Done():
 				return nil
+			case <-retry:
 			case <-tick.C():
 			case <-m.alerts:
 			}

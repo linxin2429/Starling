@@ -59,6 +59,13 @@ type Coverage interface {
 // ErrSourceBacklog 表示依赖的早期物理位置尚未交付，交还本次投递让前序消息继续前进。
 var ErrSourceBacklog = errors.New("规则设备输入仍有前序位置待确认")
 
+// ErrSourceSealed 表示来源的登记已封存，解除之前不接受登记。
+var ErrSourceSealed = errors.New("规则来源已封存")
+
+// ErrSourceRenewed 表示现有流或登记的流与本副本首次核对时的不同：流被重建，或连到了另一套 NATS。
+// 本地保留的投递分不清来自哪一条流，须退出后重新开始。
+var ErrSourceRenewed = errors.New("规则来源的流与本副本启动时不同，须重新启动")
+
 // sourceRetry 是等待来源位置的窗口再次结算的间隔。位置通常很快补齐，间隔固定，避免推迟告警。
 const sourceRetry = time.Second
 

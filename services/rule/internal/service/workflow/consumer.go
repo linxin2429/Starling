@@ -62,7 +62,11 @@ func (s *Ingress) spec(name string, streams, filter []string, handler mq.Handler
 			if s.Intake == nil {
 				return nil
 			}
-			return s.Intake.audit(ctx, name, streams)
+			// 各流依次创建消费者。封存的流由巡检记录，在这里返回错误会挡住其他的流。
+			if admitted, err := s.Intake.audit(ctx, name, streams); !admitted {
+				return err
+			}
+			return nil
 		},
 		OnDeadLetter: func(ctx context.Context, _ string) {
 			s.Metrics.Blocked(ctx, observe.SourceDeadLetter)

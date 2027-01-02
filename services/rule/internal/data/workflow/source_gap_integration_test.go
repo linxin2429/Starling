@@ -225,7 +225,9 @@ func TestGapRecordedOnce(t *testing.T) {
 func (r *gapRig) slow(behind time.Duration) *Sources {
 	db := NewStore(r.db.Options)
 	db.Clock = clock.NewFake(r.clk.Now().Add(-behind))
-	return &Sources{Store: db, Bus: r.s.Bus, Partitions: 1}
+	s := &Sources{Store: db, Bus: r.s.Bus, Partitions: 1}
+	s.pin("EVENTS_0", deviceSource, r.s.origin("EVENTS_0", deviceSource))
+	return s
 }
 
 // interleaved 在求值的两次读取之间插入一步，不论先读哪一个。

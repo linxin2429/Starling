@@ -32,7 +32,7 @@ critical 在 5 分钟内确认，目标 30 分钟内缓解。warning 在 30 分�
 | [IotRuleScopeStale](iot-rule-scope-stale.md) | critical | 平台值班 | 活动规则的数据范围长期未核验或规则范围目录出现缺口 |
 | [IotRuleAlarmHistoryGap](iot-rule-alarm-history-gap.md) | critical | 平台值班 | 规则服务无法取得连续的告警变更历史 |
 | [IotRuleSourceGap](iot-rule-source-gap.md) | critical / warning | 平台值班 | 规则服务漏掉上报，受影响的窗口重新计时 |
-| [IotRuleSourceSealed](iot-rule-source-sealed.md) | critical | 平台值班 | 规则来源已封存并停止处理 |
+| [IotRuleSourceSealed](iot-rule-source-sealed.md) | critical | 平台值班 | 规则来源已封存，处理结果不能登记 |
 | [IotRuleDecisionSlow](iot-rule-decision-slow.md) | warning | 平台值班 | 规则从接收到首个决定变慢 |
 | [IotRuleDispatchSlow](iot-rule-dispatch-slow.md) | warning | 平台值班 | 规则从就绪到首次派发变慢 |
 | [IotRuleWaitOverdue](iot-rule-wait-overdue.md) | warning | 平台值班 | 规则等待超过原截止仍未结论 |

@@ -123,8 +123,8 @@ groups:
           severity: critical
           service: rule
         annotations:
-          summary: "规则来源已封存并停止处理"
-          description: "{{ $labels.durable }} 在 {{ $labels.stream }} 上的进度与现有流不符，已停止领取和登记，不会自动恢复。"
+          summary: "规则来源已封存，处理结果不能登记"
+          description: "{{ $labels.durable }} 在 {{ $labels.stream }} 上的进度与现有流不符，处理结果不能登记，窗口规则停止判断，不会自动恢复。"
           runbook_url: "docs/ops/runbooks/rule/iot-rule-source-sealed.md"
 
       - alert: IotRuleDecisionSlow

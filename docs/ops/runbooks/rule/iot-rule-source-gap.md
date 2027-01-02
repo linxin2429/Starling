@@ -73,7 +73,7 @@
 | `BROKER_LOSS` | NATS 报告存储中缺少消息 |
 | `STREAM_REPLACED`、`UNLOCATED_LOSS` | 流被重建，或 NATS 说不出丢失范围。来源随即封存，按 [IotRuleSourceSealed](iot-rule-source-sealed.md) 处理 |
 
-按计划更换来源代时登记的 `SOURCE_RETIRED` 不触发告警。
+按计划更换来源代时登记的 `SOURCE_RETIRED` 不触发告警。恢复封存的来源时登记的 `STREAM_RECOVERED` 没有指标，只出现在第 5 节第 3 步的查询中。
 
 ## 3. 影响
 

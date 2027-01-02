@@ -117,7 +117,7 @@ func newSourceMetrics(reg prometheus.Registerer, s metrics.Scope) sourceMetrics 
 		// 流名随分区数变化，不能预先枚举，因此只为封存的来源产生序列。
 		sealed: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: metrics.Namespace, Subsystem: "rule", Name: "source_sealed",
-			Help: "已封存、停止处理的来源，取值恒为 1，解除封存后序列消失。",
+			Help: "已封存、处理结果不能登记的来源，取值恒为 1，解除封存后序列消失。",
 		}, []string{"stream", "durable"}),
 	}
 	if reg != nil {

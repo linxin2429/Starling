@@ -123,4 +123,5 @@ WHERE id = :'request_id'::uuid;
 
 - `activate` 有准备阶段。若 `finished_at` 为空，核对 `ingest_retired_epoch.archive_count`、目标摘要和已完成的租户归档，禁止放开入口。作业在本地事务中同写审计 outbox。恢复普通进程后核对 `ingest_recovery` 的 `reserved` 和 `completed` 审计事件。其他动作只有完成事件。
 - 完成事件只证明受控变更已提交。启动原定处理链，核对新租约、全分区实时拓扑、U/R/E 实际连续前缀、事件输出上界、guard、最新检查点与健康观测。逐租户检查范围损失、模型和连接前缀修订。待原事故确证后按正常核销流程处理重算，历史永久 GAP 仍然有效。
+- 新环境的 `EVENTS_{p}`、`DOMAIN` 和 `TIMERS` 都是新建的流，规则服务会封存旧进度。放开入口之前，按[处置手册](../ops/runbooks/rule/iot-rule-source-sealed.md)恢复。
 - 核实依赖服务健康、静止基线、冷填充和审计投递。先用一个获准的合成样本确认原始、镜像、资格和拒绝范围，再按[升级手册](../ops/p3-upgrade.md)单独审批放行。撤销离线凭据并归档审批材料。任一项无法验证时维持隔离，禁止把永久损失当成空结果。

@@ -16,6 +16,8 @@ const (
 	deviceSource = "rule-eval"
 	// sourceRenewed 表示进度已换成新来源代的流，缺口的时段沿用归档时的登记。
 	sourceRenewed = "SOURCE_RENEWED"
+	// sourceRecovered 表示封存已由恢复命令解除，此前的时段记为缺口。
+	sourceRecovered = "STREAM_RECOVERED"
 
 	// clockMargin 是界限比登记时刻多出的余量。上报由接入节点盖接收时刻，登记由规则副本盖时刻，两者至多相差这么多。
 	clockMargin = 2 * time.Second
@@ -226,7 +228,8 @@ func (p *sourceRow) replace(at time.Time, reason observe.GapReason) {
 
 func (p *sourceRow) retired() bool { return p.GapReason == sourceRetired }
 
-// retire 归档旧来源代的进度。最近一次核对之后的上报不能证明已经处理，到此刻为止全部记为缺口。
+// retire 结束现有的进度，用于归档旧来源代和恢复封存的来源。
+// 最近一次核对之后的上报不能证明已经处理，到此刻为止全部记为缺口。
 func (p *sourceRow) retire(at time.Time) {
 	if p.GapStart.IsZero() {
 		p.GapStart = p.CheckedAt
@@ -253,6 +256,35 @@ func (p *sourceRow) renew(since, at time.Time) {
 		GapStart: p.GapStart, GapEnd: p.GapEnd, GapReason: sourceRenewed,
 		PartitionGapEnd: p.PartitionGapEnd, wide: p.wide,
 	}
+}
+
+// recover 解除封存，到此刻为止全部记为缺口。流已经更换时换成现有流，没有更换时保留不超过现有流末尾的位置。
+// 超过末尾的位置来自连错的另一套 NATS，留下来会把以后相同序号的上报当成已经处理。
+func (p *sourceRow) recover(now sourceRow, at time.Time) error {
+	p.retire(at)
+	if !p.StreamSince.Equal(now.StreamSince) {
+		p.renew(now.StreamSince, at)
+	} else if err := p.truncate(now.TailSeq); err != nil {
+		return err
+	}
+	p.CheckedAt, p.GapReason = at, sourceRecovered
+	return nil
+}
+
+// truncate 舍弃超过 tail 的处置记录。
+func (p *sourceRow) truncate(tail uint64) error {
+	spans, err := p.ahead()
+	if err != nil {
+		return err
+	}
+	p.Completed = min(p.Completed, tail)
+	kept := spans[:0]
+	for _, s := range spans {
+		if s.First <= tail {
+			kept = append(kept, serialRange{s.First, min(s.Last, tail)})
+		}
+	}
+	return p.merge(kept)
 }
 
 // follow 更新遥测日志的巡检结果。日志按位置裁剪，首序号前移不代表丢失，丢失由读者按序号发现。

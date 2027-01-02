@@ -16,13 +16,14 @@
 | 缺报告警恢复后，设备只上报一条又沉默时，不再触发新的缺报告警，直到设备再次上报 | 0390 | 恢复和再次触发都以同一条上报为因果根，`services/rule/internal/data/workflow/guard.go` 的 `repeated` 把第二次当成反馈环，以 `FEEDBACK_LOOP` 抑制，状态不更新，等待也随之结束。复现：缺报规则触发后上报一条使它恢复，再等满一个宽度。起点由 `pkg/ruleengine/operators.go` 的 `missing` 写入 `FirstCause`。建议由到期触发的动作以这次唤醒为因果根，或把触发与恢复的分支计入路径，并补上述集成用例 |
 | 一条合规的设备上报仍可能被规则服务整条拒绝，使这台设备的窗口重新计时。租户的规则读取八个以上文本属性，且上报的取值都接近 4 KiB 时，合计超过 32 KiB，规则服务判为永久错误并登记来源丢失 | 0383 | `pkg/ruleengine/project.go` 的 `project` 返回 `ErrBudget`，`consumer.go` 的 `classified` 归为永久错误。由代码和现有单元测试得出，尚未端到端复现。建议只让这条规则本次不成立并记录原因，不影响来源进度 |
 | 结构体、数组和事件参数中的 `float`、`double` 恰好取整数值时（如 `30.0`），读取它的规则判为类型不符，不会触发。绝对值超过 2^53−1 的 `long` 在这些位置也读不到 | 0383 | 取值编码成 JSON 后只剩 `30`，`ParseFields` 按字面量得到整数，`services/rule/internal/biz/workflow/evaluate.go` 的 `typed` 只还原枚举和日期。由代码和单元测试得出，尚未端到端复现。建议在 `typed` 中按规则声明的类型还原，只限来自 JSON 的取值，并增加端到端用例。单独上报的标量属性自带类型，不受影响 |
-| 设备事件流被重建或更换来源代后，规则服务停止确认全部设备事件，没有工具可以恢复。连错 NATS 也会封存，改正配置后同样不解除 | 0347、0390 | 旧进度封存为 `STREAM_REPLACED`，也不能手工改库。增加运维命令，核对旧进度、把中间一段登记为缺口后继续处理。设计见 [0391](0391-rule-source-recovery.md) |
+| 停用租户后，规则服务把它的设备事件重试 5 次再转入死信，告警服务每 2 秒重试释放它的托管策略，没有终点。两者触发 `IotRuleDeadLetter` 与 `IotAlarmReleaseStalled`，需要人工处理 | 0391 | 隔离全栈的端到端用例停用测试租户后出现。规则设计要求租户停用时立即停止新处置，但规则目录返回的 `ErrDenied` 没有在 `services/rule/internal/service/workflow/consumer.go` 的 `classified` 中单独归类，按暂时错误重投。`services/alarm/internal/biz/queue.go` 的 `reschedule` 对 `release` 固定 2 秒重试，不区分拒绝与暂时故障。建议确认租户已停用时直接跳过这条事件，并结束释放任务，重新启用时再对账 |
 | 设备上线瞬间入队的异步指令，若当时 scheduler 短暂不可用，可能要等周期核对（约 3～13 分钟）才写出 | 0385 | `services/command/internal/biz/queue.go` 的 `recheckSession` 登记失败时把队首键写入意图表，补登记得到 `SUPERSEDED` 后按完成处理，不会改用指令键。0385 审查时用临时用例复现。可在登记失败时改存指令键，或由登记者对队首键的 `SUPERSEDED` 换键，先补 `TimerResend` 模型 |
 | scheduler 的 `ScheduleTimerIntents` 与 `timer_receipt` 表没有调用方，却增加了一套判定分支、迁移、清理清单和测试 | 0304、0385 | ADR-0076 已否决。删除接口、权限码、`services/scheduler/internal/biz/intent.go` 与回执仓储，新增迁移删表。删表须先向仓库所有者确认 |
 | 接入节点被回收后，迟到的登记可以恢复没有索引的会话，使下行指向已退出的节点，直到设备下次上线。同节点重连时，迟到的旧移除还可能删掉新会话的索引 | 0297、0300、0304、0310、0382、0386 | 见[反例清单](design/counterexample-backlog.md)第 02 条。残留条目不再压掉离线事件。先统计残留条目的数量和来源，再决定是否采用 ADR-0072 的跨分片写入截止，采用前补齐不同宿主机之间的时差数据 |
 | 查询隔离没有达到目标。另一租户执行大范围聚合时，单设备原始数据查询的 P99 增长 25%，要求低于 20% | 0103、0240、0243 | [data 设计](design/data.md)的 G7 标注尚未达标。0379 已将聚合名额改为每 13 台占 1 个、增加副本级重聚合通道与可见性前名额预检、单设备交互聚合改直查子表并提高查询池 `MaxIdleConns` 至 16，真实 TDengine 模拟对比已显著收窄 P99 增量，仍需在两台主机的全栈压测环境重跑 `TestDataLoad` 确认达标（低于 20%）后才能关闭（AGENTS.md §9） |
 | `iam_platform` 可以修改和删除 `tenant_data_key`，代码只用它读取。该账号能绕过 RLS，泄露后可以破坏全部租户的数据密钥 | 0058 | `services/iam/internal/data/migrations/migrations.go` 授予了 `SELECT, UPDATE, DELETE`。新增迁移收回后两项，需独立审查 |
 | 单副本的计划流也启用原子发布，每批都要落盘，处理器吞吐由约 1.8 万降到 4,176 条/秒，影响默认的本地环境 | 0345 | `pkg/mq/pipeline.go` 无条件设置 `AllowAtomicPublish`。只在副本数大于 1 时启用 |
+| 一个 `EVENTS_{p}` 的登记封存时，规则服务的其他分区明显变慢，约 2～3 秒才处理一批，流量大时积压 | 0391 | 封存分区的消息不能登记，`services/rule/internal/service/workflow/consumer.go` 的 `handle` 每次都暂停整个消费组约 1 秒。`pkg/mq` 的 `Hold` 只在整个消费者暂停时保留投递，否则会耗尽重试转入死信。建议在 `pkg/mq` 增加按流暂停，封存时只停这一条流 |
 | iam、product、device 的 15 个计数与排序列停在双写阶段，读取与配额仍用 `integer` 原列，10 个约束仍为 `NOT VALID` | 0091、0093、0094、0095、0096、0097 | [计数列升级手册](ops/p1-counts-upgrade.md)的后续发布条件都没有执行。软件尚未发布，不需要兼容旧版本，建议把回填、切读和删列合并为一次迁移 |
 | KMS 与信封加密没有错误指标，故障只能从间接现象推断 | 0035 | `pkg/crypto`、`pkg/dekstore` 没有指标，iam 设计中两处说法也不一致。按操作与结果增加计数和告警 |
 | 审计与数据行中的操作者格式不统一，违反 PG-15 | 0065、0351 | `pkg/mq` 注入的主体 ID 已带 `system:`。alarm 会写出 `service:system:…`，notify 写不带前缀的用户 ID。统一使用 `authz.CreatedBy`，同步修订 MQ-52 |
@@ -36,6 +37,7 @@
 | 各服务的 NATS 授权包含用不到的 `$JS.API.CONSUMER.DURABLE.CREATE.*` | 0044 | `deploy/nats/nats-server.conf` 有 111 处，新服务仍在照抄。先改消息规范第 13 节，再统一删除并跑授权测试 |
 | OpenAPI 文档中的路径参数名错误，例如 `{categorie}`、`{alarmPolicie}` | 0054 | 由 `api/buf.gen.yaml` 的 `expand_slashed_path_patterns` 生成。在 http 注解中显式命名变量 |
 | data 服务手写 subject `iot.trace.*`，违反 MQ-14 | 0292 | `services/data/server/consumers.go` 与 `services/data/internal/biz/dlq/registry.go` 各一处。在 `pkg/mq` 增加构造函数 |
+| 处理器写来源证明偶尔超时一次就触发 critical 告警 `IotProcessorIngestProofFailure` | 0391 | 单批时限是 50 毫秒（`services/processor/internal/data/plan_verify.go` 的 `verifyTimeout`），告警的 `for` 为 0。隔离全栈冒烟时，机器繁忙的情况下出现 1 次，消息随后重投，386 条上行对账没有缺失。建议区分一次性超时和持续失败，再决定级别 |
 
 ### 1.2 测试与工具
 
@@ -54,6 +56,7 @@
 | `TestSSESharedShutdown/TENANT_DISABLED` 关闭测试服务器超时一次 | 0311 | 待核实。加压复现，检查连接是否及时关闭 |
 | `make tla` 偶尔一直不结束，没有任何提示 | 0386 | TLC 自身死锁：主线程做周期检查时等工作线程挂起，工作线程在状态队列上等唤醒，40 分钟只用 4 秒 CPU。出现在 `telemetry-log/Commit.async.violation.cfg`，只见过一次。`scripts/check-tla.sh` 没有时限，可为单份配置设置足够宽的上限，超时后报告配置名并失败 |
 | 改动涉及只含集成测试或 Helm 用例的包时，不指定包的 `make test-focus` 报「Go 包枚举失败」，其余改动包的单测也不执行 | 0368 | `scripts/test-focus.mjs` 把带构建标签的包一并传给 `go list`。排除当前标签下没有文件的包并提示，显式指定时仍报错 |
+| 改动中有整个目录被删除的包时，不指定包的 `make test-focus` 报「no such file or directory」后退出，其余改动包的单测也不执行 | 0391 | `scripts/test-focus.mjs` 对每个改动目录解析真实路径，目录已不存在时抛出异常。先排除已删除的目录 |
 | 在干净的工作树上执行 `make generate`，会改动 device 的 `mock_internal_targets.go`，只有导入顺序不同 | 0347 | 仓库中的文件与当前生成工具的输出不一致。重新生成并提交。`make check-generated` 只核对 proto 产物，把 mock 也纳入 |
 | `TestP3ExpandWriter` 失败过一次 | 0313 | 待核实，当时的输出没有保留 |
 | TDengine 停机压测要求每条追踪都有淘汰通告，遇到 0328 查明的竞争时会误判失败 | 0328 | `test/load/pipeline/outage_proof.go`。重跑停机场景前改用流首序号 |

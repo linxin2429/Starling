@@ -121,6 +121,7 @@
 
 - 离线时长告警从本版本起真正发出。此前规则服务在发出告警之前用断开时刻核对设备是否仍然离线，而设备服务与规则服务保存的时间精度不同，绝大多数告警因此被跳过，执行记录显示 `CONNECTIVITY_CHANGED`。现在按会话代与连接状态核对，设备服务的记录落后时稍后重试。以前跳过的告警不会补发，升级时已经离线、告警又被跳过的设备，要等下次重新上线再离线才会告警，见 [0390](docs/0390-rule-gap-reset.md)。
 - 规则服务漏掉上报后不再停止判断。窗口从缺口之后自动重新计时，已触发的告警保持原状态，设备一直沉默时缺报仍会告警。认得出设备的丢失只影响这台设备，认不出时才影响整个分区。连续次数条件会从 0 重新累计，同一次持续异常可能再触发一次。processor 与规则服务的升级没有先后要求，旧版规则副本全部退出约 2 分钟后，此前已经停止的窗口自动恢复，不需要停用再启用。新增告警 `IotRuleSourceGap` 与 `IotRuleSourceSealed`。指标 `iot_rule_catalog_blocked_total` 此前归为 `other` 的原因现在单独列出，按 `reason="other"` 写的查询需要调整，见 [0390](docs/0390-rule-gap-reset.md)。
+- `EVENTS_{p}`、`DOMAIN` 或 `TIMERS` 重建、更换来源代，或者连错 NATS 之后，规则服务可以恢复。新增 `rule source-recovery inspect|apply`：先核对，再按摘要解除封存，把中间一段记为缺口，窗口重新计时。使用 `rule-eval` 已有的账号，没有新增配置。执行前须先升级全部 `rule-eval`，改正过 NATS 地址时还要先滚动重启，步骤见[处置手册](docs/ops/runbooks/rule/iot-rule-source-sealed.md)与 [0391](docs/0391-rule-source-recovery.md)。
 - 规则服务可以接收结构体、数组和事件参数中超出 int64 范围的浮点数，正负都包括。此前一条这样的合规上报就会使同一分区的窗口规则停止判断，见 [0383](docs/0383-property-field-budget.md)。
 - 接入节点被回收后，旧实例不再因 Valkey 换主丢失墓碑或长时间停顿而重新取得租约，避免设备实际在线却一直显示离线。回收者等墓碑在从库落盘后才清理会话，从库不可用时回收推迟。宕机节点残留的会话条目也不再压掉离线事件。升级 processor 前须先为 Valkey 用户 `processor` 增加 `%R~iot:node:index`，`registry.wait_replicas` 须等于每个分片的从库数，见 [0386](docs/0386-connector-lease.md)。
 - 死信写不进去时不再丢失消息。原消息留在流中反复重试，DLQ 恢复后自动补写，不依赖服务端通告。升级时先执行 `iotctl nats init`，再滚动服务，最后收紧 NATS 授权，步骤见 [iotctl 手册](docs/ops/iotctl.md#74-取消服务端投递上限)。指标 `iot_mq_dlq_unconfirmed_total` 去掉 `stage` 标签，死信原因不再有 `max_deliver_advisory`，见 [0387](docs/0387-dead-letter-hold.md)。

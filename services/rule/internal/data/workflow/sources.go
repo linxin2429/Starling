@@ -3,8 +3,10 @@ package workflow
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/linxin2429/Starling/pkg/audit"
 	"github.com/linxin2429/Starling/pkg/db"
+	"github.com/linxin2429/Starling/pkg/errorx"
 	"github.com/linxin2429/Starling/pkg/idgen"
 	"github.com/linxin2429/Starling/pkg/mq"
 	"github.com/linxin2429/Starling/pkg/ruleengine"
@@ -29,6 +32,11 @@ type Sources struct {
 	Epoch uuid.UUID
 	// Telemetry 为空表示本副本没有启用遥测日志。
 	Telemetry *TelemetryLog
+
+	mu sync.Mutex
+	// origins 是本副本首次核对时各来源现有流的创建时间，由 mu 保护。之后看到的流不同时改为零值，不再接受登记：
+	// 流被重建，或连到了另一套 NATS，内存中的投递分不清来自哪一条流。
+	origins map[sourceKey]time.Time
 }
 
 var _ wf.Coverage = (*Sources)(nil)
@@ -40,6 +48,35 @@ const (
 	progressQuery = "SELECT " + progressColumns +
 		" FROM rule_source_progress WHERE tenant_id=? AND stream_name=? AND durable=?"
 )
+
+type sourceKey struct{ stream, durable string }
+
+// origin 返回本副本首次核对时流的创建时间，还没有核对或已经发现流不同时为零值。
+func (s *Sources) origin(stream, durable string) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.origins[sourceKey{stream, durable}]
+}
+
+// pin 记下首次核对时流的创建时间，返回现在看到的是否仍是这条流。
+func (s *Sources) pin(stream, durable string, since time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.origins == nil {
+		s.origins = make(map[sourceKey]time.Time)
+	}
+	key := sourceKey{stream, durable}
+	origin, ok := s.origins[key]
+	if !ok {
+		s.origins[key] = since
+		return true
+	}
+	if !origin.Equal(since) {
+		s.origins[key] = time.Time{}
+		return false
+	}
+	return true
+}
 
 // update 锁定并更新一条来源进度。mutate 可以在同一事务中核对其他条件。
 func (s *Sources) update(
@@ -83,7 +120,8 @@ func (s *Sources) update(
 }
 
 func errSealed() error {
-	return unavailable("来源流已经重建或存在无法定位的丢失，须先核验原始进度")
+	return errorx.Unavailable(errorx.ReasonUnavailable, "来源流已经重建或存在无法定位的丢失，须先核验原始进度").
+		WithCause(wf.ErrSourceSealed)
 }
 
 // transaction 使用平台保留租户，来源进度不属于任何业务租户。
@@ -160,12 +198,14 @@ func (s *Sources) sample(ctx context.Context, stream, durable string) (sourceRow
 }
 
 // InspectSource 在启动、收到缺口提示和周期巡检时核对实际保留范围。不能把重建消费者视为历史恢复。
+// 现有流与首次核对时不同时照常封存，再返回 ErrSourceRenewed，封存写不进去也一样。
 func (s *Sources) InspectSource(ctx context.Context, stream, durable string) error {
 	seen, err := s.sample(ctx, stream, durable)
 	if err != nil {
 		return err
 	}
-	return s.update(ctx, stream, durable, &seen, func(_ *gorm.DB, row *sourceRow) error {
+	same := s.pin(stream, durable, seen.StreamSince)
+	err = s.update(ctx, stream, durable, &seen, func(_ *gorm.DB, row *sourceRow) error {
 		if err := row.inspect(seen, durable); err != nil {
 			return err
 		}
@@ -174,17 +214,31 @@ func (s *Sources) InspectSource(ctx context.Context, stream, durable string) err
 		}
 		return nil
 	})
+	if same {
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", wf.ErrSourceRenewed, err)
+	}
+	return wf.ErrSourceRenewed
 }
 
 // RecordSource 登记处置位置和缺口。认得出设备的缺口先按设备提交，再推进位置，中途退出时原消息重投，再登记一次。
 // 反过来写时，窗口可能看到位置已经越过这条上报，却看不到缺口，把丢失当成没有上报。
 func (s *Sources) RecordSource(ctx context.Context, stream, durable string, records []wf.SourceReceipt) error {
+	origin := s.origin(stream, durable)
+	if origin.IsZero() {
+		return unavailable("来源还没有核对，或现有流已经不同，不能登记处置位置")
+	}
 	if durable == deviceSource {
 		if err := s.loseLocated(ctx, stream, records); err != nil {
 			return err
 		}
 	}
 	return s.update(ctx, stream, durable, nil, func(_ *gorm.DB, row *sourceRow) error {
+		if !row.StreamSince.Equal(origin) {
+			return wf.ErrSourceRenewed
+		}
 		now := s.Store.now()
 		if durable == deviceSource {
 			return row.advance(records, now)
@@ -359,6 +413,8 @@ func (s *Sources) cut(ctx context.Context, stream, frames string, q wf.SourceWin
 	if err != nil {
 		return 0, err
 	}
+	// 结算比巡检频繁，可能先看到流不同并写入封存。这时也不再接受登记，由下一次巡检退出。
+	s.pin(stream, deviceSource, seen.StreamSince)
 	if seen.ConsumerSince.IsZero() {
 		return 0, unavailable("设备事件消费组缺失")
 	}

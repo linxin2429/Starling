@@ -186,3 +186,52 @@ func TestProofRetiredBoundary(t *testing.T) {
 		require.Equal(t, []observe.GapReason{observe.GapSourceRetired}, p.wide)
 	}
 }
+
+// 恢复后的界限晚于封存时和上一版本写入时登记的界限。流没有更换时只保留现有流末尾以内的位置。
+func TestProofRecover(t *testing.T) {
+	at := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	sealed := func(completed uint64, sparse string) sourceRow {
+		p := sourceRow{StreamSince: at.Add(-time.Hour), Completed: completed, TailSeq: 9, Sparse: []byte(sparse)}
+		p.replace(at, observe.GapStreamReplaced)
+		return p
+	}
+	for _, tt := range []struct {
+		name      string
+		completed uint64
+		sparse    string
+		tail      uint64
+		want      uint64
+		kept      string
+	}{
+		{"within", 4, `[{"First":6,"Last":8}]`, 9, 4, `[{"First":6,"Last":8}]`},
+		{"split", 4, `[{"First":6,"Last":8},{"First":11,"Last":12}]`, 7, 4, `[{"First":6,"Last":7}]`},
+		{"adjacent", 4, `[{"First":6,"Last":8}]`, 5, 4, `[]`},
+		{"prefix", 8, `[{"First":10,"Last":12}]`, 5, 5, `[]`},
+		{"empty", 3, `[]`, 0, 0, `[]`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := sealed(tt.completed, tt.sparse)
+			before := p.boundary()
+			require.NoError(t, p.recover(sourceRow{StreamSince: p.StreamSince, TailSeq: tt.tail}, at))
+			require.False(t, p.sealed())
+			require.Equal(t, tt.want, p.Completed)
+			require.JSONEq(t, tt.kept, string(p.Sparse))
+			require.True(t, p.boundary().After(before))
+			require.Equal(t, at, p.CheckedAt)
+		})
+	}
+	p := sealed(4, `[{"First":6,"Last":8}]`)
+	p.PartitionGapEnd = at.Add(legacyWindow)
+	next := at.Add(time.Second)
+	require.NoError(t, p.recover(sourceRow{StreamSince: next, TailSeq: 9}, next))
+	require.Equal(t, next, p.StreamSince)
+	require.Zero(t, p.Completed)
+	require.JSONEq(t, "[]", string(p.Sparse))
+	require.Equal(t, sourceRecovered, p.GapReason)
+	require.True(t, p.boundary().After(at.Add(legacyWindow)))
+
+	p = sealed(4, "-")
+	require.Error(t, p.recover(sourceRow{StreamSince: p.StreamSince, TailSeq: 9}, at))
+	p = sealed(4, "-")
+	require.NoError(t, p.recover(sourceRow{StreamSince: next}, next), "换成新流时不读取旧的处置记录")
+}
