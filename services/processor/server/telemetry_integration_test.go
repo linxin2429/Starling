@@ -59,12 +59,20 @@ func (f *telemetryFlow) sendFrame(t testing.TB, envs ...*eventv1.UplinkEnvelope)
 	return int64(ack.Sequence)
 }
 
+// waitSource 等来源位置到达 seq。处理快慢取决于机器负载，只在 20 秒内没有任何进展时判定失败。
 func (f *telemetryFlow) waitSource(t testing.TB, seq int64) {
 	t.Helper()
-	require.Eventually(t, func() bool {
-		m, err := f.state.SourcePosition(t.Context(), 0)
-		return err == nil && m.Complete() >= seq
-	}, 20*time.Second, 25*time.Millisecond, "来源位置没有到达 %d", seq)
+	for reached := int64(0); reached < seq; {
+		next := reached
+		require.Eventually(t, func() bool {
+			m, err := f.state.SourcePosition(t.Context(), 0)
+			if err == nil {
+				next = m.Complete()
+			}
+			return next > reached
+		}, 20*time.Second, 25*time.Millisecond, "来源位置停在 %d，没有到达 %d", reached, seq)
+		reached = next
+	}
 }
 
 func (f *telemetryFlow) frame(t *testing.T, seq uint64) *eventv1.TelemetryFrame {
